@@ -1,0 +1,25 @@
+# Advanced checklist
+
+- [ ] Full auth→authz chain verified per sensitive resource
+- [ ] Missing auth returns 401 not empty data
+- [ ] Expired/revoked session rejected everywhere
+- [ ] Disabled user blocked on all paths including WS/jobs
+- [ ] Role removal takes effect without stale cache
+- [ ] Deleted resource 404 on all alternate endpoints
+- [ ] Replay of state-changing request rejected
+- [ ] Malformed input fails safe; no partial writes
+- [ ] Concurrent duplicate requests handled (see business-logic)
+- [ ] Untrusted external API response validated not trusted
+- [ ] Proxy vs app path normalization compared
+- [ ] Duplicate query/body keys handled deterministically
+- [ ] URL parser vs HTTP client IP/host agree
+- [ ] JWT parser vs authz logic claim set agree
+- [ ] Archive extractor vs FS path canonicalization agree
+- [ ] Unicode NFC/NFD mismatch on username/email login
+- [ ] Homoglyph domain/email registration blocked or normalized
+- [ ] Case-insensitive email compare consistent
+- [ ] Punycode/IDN homograph in OAuth redirect blocked
+- [ ] Filename Unicode normalization before authz
+- [ ] Secret compare uses constant-time (`timingSafeEqual`)
+- [ ] Account enumeration via timing only reported if realistic
+- [ ] Parser bypass doesn't skip authz middleware

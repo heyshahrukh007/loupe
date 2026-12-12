@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability in Loupe
+    url: https://github.com/heyshahrukh007/loupe/blob/main/SECURITY.md
+    about: Report privately — do not open a public issue
+  - name: Ponytail (lean coding)
+    url: https://github.com/DietrichGebert/ponytail/issues
+    about: Always-on levels and quality review belong upstream

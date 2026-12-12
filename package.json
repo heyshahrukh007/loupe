@@ -1,0 +1,45 @@
+{
+  "name": "loupe",
+  "version": "1.0.0",
+  "description": "Security review pack that installs Ponytail (full) underneath. Trace the path. Post only real issues.",
+  "license": "MIT",
+  "author": {
+    "name": "heyshahrukh007",
+    "url": "https://github.com/heyshahrukh007"
+  },
+  "homepage": "https://github.com/heyshahrukh007/loupe",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/heyshahrukh007/loupe.git"
+  },
+  "bugs": {
+    "url": "https://github.com/heyshahrukh007/loupe/issues"
+  },
+  "keywords": [
+    "skills",
+    "code-review",
+    "security",
+    "ponytail",
+    "cursor",
+    "claude-code",
+    "agent"
+  ],
+  "files": [
+    "AGENTS.md",
+    "assets/",
+    "content/",
+    "hooks/",
+    "skills/",
+    "scripts/",
+    "docs/",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "install:loupe": "node scripts/install.js",
+    "uninstall:loupe": "node scripts/uninstall.js",
+    "test": "node --test tests/*.test.js",
+    "sync": "node scripts/sync-adapters.js",
+    "sync:check": "node scripts/sync-adapters.js --check"
+  }
+}

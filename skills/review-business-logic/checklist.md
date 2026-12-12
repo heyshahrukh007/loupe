@@ -1,0 +1,26 @@
+# Business logic checklist
+
+- [ ] Price/quantity/discount computed server-side from trusted catalog
+- [ ] Refund amount ≤ original; can't refund twice; partial refund rules enforced
+- [ ] Payment provider webhook verified before state change (see `review-api-surface`)
+- [ ] Idempotency keys on charge, refund, transfer, payout
+- [ ] Transaction ownership checked before any financial action
+- [ ] Currency conversion uses server rate snapshot; no client rate
+- [ ] Negative/zero amounts rejected where invalid
+- [ ] Integer/float precision handled (no rounding-to-zero exploit)
+- [ ] Balance/inventory: atomic decrement; no negative balance
+- [ ] Coupon: single-use, expiry, user scope, min cart enforced atomically
+- [ ] Withdrawal/transfer: daily limits, cooldown, approval workflow
+- [ ] Approval chain: can't self-approve; can't skip required approver
+- [ ] State machine: illegal transitions return error; no direct DB status set
+- [ ] Cancel/revert rules: can't cancel after shipped/paid without policy
+- [ ] Ownership transfer: both parties verified; can't hijack via ID
+- [ ] Invitation: token single-use, expiry, can't invite to wrong tenant
+- [ ] Account recovery: can't takeover without verified factor
+- [ ] Subscription: can't upgrade without payment; downgrade doesn't retain premium
+- [ ] Quota/credit: server-enforced; cache invalidation on change
+- [ ] Replay: same request ID / nonce rejected on sensitive ops
+- [ ] Race: parallel requests can't double-spend coupon or credit
+- [ ] TOCTOU: check-then-act wrapped in transaction or unique index
+- [ ] Scheduled job can't process stale state (e.g. expired hold)
+- [ ] Audit log on financial and privilege state changes

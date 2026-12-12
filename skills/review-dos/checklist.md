@@ -1,0 +1,24 @@
+# DoS checklist
+
+- [ ] Max request body size enforced at edge and app
+- [ ] Max file upload size enforced
+- [ ] Decompression limits (zip/gzip bomb)
+- [ ] Image/PDF processing timeout and size cap
+- [ ] User-supplied regex avoided or sandboxed
+- [ ] ReDoS patterns in validators flagged
+- [ ] DB queries bounded; no full table scan from user filter
+- [ ] Pagination max page size enforced server-side
+- [ ] Cursor/range pagination preferred over huge offset
+- [ ] Batch endpoints cap item count
+- [ ] GraphQL depth/complexity/cost limits
+- [ ] N+1 or fan-out queries on list endpoints
+- [ ] Expensive endpoints rate-limited
+- [ ] Auth endpoints rate-limited (login/reset)
+- [ ] Webhook/email/SMS triggers rate-limited per user
+- [ ] Concurrent request limits on costly ops
+- [ ] Worker queue depth monitored; poison message handling
+- [ ] Connection pool not exhausted by slowloris-style patterns
+- [ ] External API calls timeout + circuit breaker
+- [ ] Memory-heavy ops streamed not buffered whole file
+- [ ] Search/autocomplete debounced and limited server-side
+- [ ] Export async with quota; not sync unbounded dump

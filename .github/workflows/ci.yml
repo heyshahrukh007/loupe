@@ -1,0 +1,29 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test
+        run: npm test
+      - name: Sync check
+        run: npm run sync:check
+      - name: Vendor ponytail present
+        run: test -f vendor/ponytail/scripts/cursor-hooks.js
+      - name: No WealthLedger path leaks
+        run: |
+          if grep -RIn --exclude-dir=.git --exclude-dir=vendor -E 'wealthledger|e:\\\\projects\\\\wealthledger|E:/projects/wealthledger' skills hooks content scripts README.md INSTALL.md AGENTS.md; then
+            echo "Found WealthLedger path references" >&2
+            exit 1
+          fi

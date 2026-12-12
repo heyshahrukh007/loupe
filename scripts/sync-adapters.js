@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+// Sync AGENTS.md and thin IDE rule copies from content/ruleset.md
+
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..');
+const SOURCE = path.join(ROOT, 'content', 'ruleset.md');
+
+const TARGETS = [
+  { file: 'AGENTS.md', wrap: (body) => body.trimEnd() + '\n' },
+  {
+    file: path.join('.cursor', 'rules', 'loupe.mdc'),
+    wrap: (body) =>
+      '---\ndescription: Loupe security review companion (Ponytail owns always-on; use /loupe-review)\nalwaysApply: false\n---\n\n' +
+      body.trimEnd() + '\n',
+  },
+  {
+    file: path.join('.windsurf', 'rules', 'loupe.md'),
+    wrap: (body) => body.trimEnd() + '\n',
+  },
+  {
+    file: path.join('.clinerules', 'loupe.md'),
+    wrap: (body) => body.trimEnd() + '\n',
+  },
+  {
+    file: path.join('.kiro', 'steering', 'loupe.md'),
+    wrap: (body) => body.trimEnd() + '\n',
+  },
+  {
+    file: path.join('.qoder', 'rules', 'loupe.md'),
+    wrap: (body) => body.trimEnd() + '\n',
+  },
+  {
+    file: path.join('.github', 'copilot-instructions.md'),
+    wrap: (body) => body.trimEnd() + '\n',
+  },
+];
+
+function sync(checkOnly) {
+  const body = fs.readFileSync(SOURCE, 'utf8');
+  let drifted = false;
+  for (const target of TARGETS) {
+    const abs = path.join(ROOT, target.file);
+    const next = target.wrap(body);
+    if (checkOnly) {
+      let current = null;
+      try { current = fs.readFileSync(abs, 'utf8'); } catch (_) { current = null; }
+      if (current !== next) {
+        console.error('drift: ' + target.file);
+        drifted = true;
+      }
+    } else {
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, next, 'utf8');
+      console.log('wrote ' + target.file);
+    }
+  }
+  if (checkOnly && drifted) process.exit(1);
+}
+
+const checkOnly = process.argv.includes('--check');
+sync(checkOnly);
+if (checkOnly) console.log('sync-adapters: ok');

@@ -1,0 +1,159 @@
+---
+name: loupe-pr
+description: >
+  PR review lifecycle (default review-only): CI check, Loupe review (Ponytail
+  quality + Loupe security), one GitHub review with human-readable inline
+  comments. Opt into drive to fix/reply/re-review/approve. Use for /loupe-pr.
+  Never start on your own — only when the user calls it.
+disable-model-invocation: true
+license: MIT
+---
+
+# Loupe PR lifecycle
+
+Review an open PR like a teammate. Default is **review-only** (comment, do not change code). Opt into **drive** to fix and re-review until clean.
+
+Needs git, a GitHub repo, authenticated `gh`, Ponytail skills (vendored or installed), and Loupe `loupe-review`.
+
+Prefer Ponytail session level **full**.
+
+## Modes
+
+| Mode | When | Behavior |
+|------|------|----------|
+| **review-only** (default) | `/loupe-pr <pr>` | Check CI, run Loupe review, submit **one GitHub review** (summary + all inline comments together), summarize in chat; **do not** edit code, push, approve, or merge |
+| **drive** | `/loupe-pr <pr> drive` | Review → fix → reply/resolve → re-review until clean (max 10 rounds) → approve |
+| **security-only** | add `security-only` | Skip Ponytail quality inside each review round |
+
+### What “one GitHub review” means
+
+On GitHub, a **review** is one submission on the PR (the “Review changes” action). That single review can include:
+
+- a **summary body** (e.g. “3 issues found” or “Loupe (round 1): no findings.”), and
+- **many inline comments**, each on a different changed line.
+
+So “one review post” ≠ one comment. It means **one review API call** that batches every finding for this round, instead of scattering separate one-off comments.
+
+Restate the mode and PR in one line, then start. Ask before expanding scope (e.g. rewrite design, merge, switching to drive).
+
+Locate Loupe’s `scripts/pr-status.js` (this install / clone) as `<loupe>/scripts/pr-status.js`.
+
+## 1. Intake + loader immediately
+
+- Argument is a PR URL or number → that PR.
+- No argument → current branch’s PR.
+- No PR → stop and say to open one, or use `/loupe-review` on the diff.
+
+**Order is mandatory:**
+
+```bash
+# 1) Resolve number only
+gh pr view <n-or-url> --json number,url,state,title,isDraft -q .
+
+# 2) Post loader NOW — before diff, checks, or analysis
+node <loupe>/scripts/pr-status.js start <n> --round <N>
+node <loupe>/scripts/pr-status.js stage <n> source --round <N>
+
+# 3) Then gather context
+gh pr view <n> --json number,url,state,title,body,headRefOid,baseRefName,headRefName,isDraft,reviewDecision,statusCheckRollup
+gh pr checks <n>
+gh pr diff <n>
+```
+
+Round `<N>` starts at 1, or one past the highest `Loupe · … · round` / `Loupe (round N)` already on the PR.
+
+## 2. Preconditions
+
+- `state` must be `OPEN` (or draft: review but do not approve until ready).
+- Note CI: failing checks → still review, and say CI is red (loader already visible).
+- **drive** only: checkout the PR head if needed (`gh pr checkout <n>`).
+- **review-only:** do not switch branches unless required to read the diff; never push.
+
+## 3. Review loop
+
+Keep a **round** counter and a **decisions** list (rejected findings + why). **review-only** runs a single round (3a + 3b) and stops.
+
+### 3a. Review (prefer fresh eyes)
+
+Loader for this round must already be on the PR (from §1). Mid-pass: `stage … evidence` / `finding`.
+
+Each round, prefer a **new** agent that has not seen this chat (same idea as `ponytail-task-to-pr`). If the host cannot spawn one, review in this session from the current diff and say the review was not independent.
+
+Tell the reviewer: loader already started for round `<N>` — do **not** delay `start`; skip duplicate `start`.
+
+Reviewer must:
+
+1. Follow `loupe-review` (Ponytail quality then Loupe security), same PR target. Honor `security-only` if set.
+2. Skip items already on the **decisions** list unless there is a new concrete case.
+3. **Complete the status loader**, then post the **final findings review** via script (never hand-escaped `\n` JSON):
+
+```bash
+# comments JSON: [{ "path", "line", "body": "**Loupe (round N):** …" }, ...]
+node <loupe>/scripts/pr-status.js complete <n> --findings <count> --round <N>
+node <loupe>/scripts/pr-review.js post <n> --findings <count> --round <N> --comments-file <file.json>
+node <loupe>/scripts/pr-status.js complete <n> --findings <count> --round <N> --review-url <html_url>
+```
+
+Inline comments only on diff lines (`gh pr diff` check). Prefix: `**Loupe (round <N>):**` then plain English. Optional: `Must fix —` / `Should fix —` / `Nice to have —`.
+
+4. No findings → `complete --findings 0` then `pr-review.js post … --findings 0` (no comments file).
+5. On hard failure: `node <loupe>/scripts/pr-status.js fail <n> --message "<reason>" --round <N>`
+6. Return finding counts and the review URL.
+
+### 3b. Collect everything open
+
+```bash
+gh api graphql -F owner='{owner}' -F repo='{repo}' -F pr=<n> -f query='
+query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
+  reviewThreads(first:100){nodes{id isResolved isOutdated path line
+    comments(first:50){nodes{author{login} body url}}}}
+  reviews(first:50){nodes{author{login} body state submittedAt url}}
+  comments(first:100){nodes{author{login} body createdAt url}}}}}'
+```
+
+Summarize unresolved threads for the user.
+
+### 3c. Drive mode only — judge, fix, answer, resolve
+
+**review-only:** stop after 3a (+ 3b summary). Do not edit code.
+
+**drive:** for each open item:
+
+- **Real issue** → fix it (must / should / nice to have).
+- **False positive** → prove with a concrete case from the code.
+- **Intended** → product/design reason from ticket, PR body, or docs.
+
+Then, in order:
+
+1. Run the repo’s tests/linters when practical. Commit and push (no force push).
+2. Reply in plain English on GitHub:
+   - fixed: `Fixed in <short sha>: <what changed>.`
+   - false positive / intended: one or two sentences why.
+3. Resolve Loupe/review-agent threads after answer. Human threads you reject: answer but **leave open**. Fixed threads: resolve.
+4. Add rejected findings to **decisions**.
+
+### 3d. Drive mode — again or done
+
+- **Done** when the latest review round reported no findings **and** the only unresolved threads are human ones you answered and left open.
+- Else: round += 1, back to 3a.
+- After **10** rounds with work left: stop, list what remains, ask whether to continue.
+
+## 4. Approve (drive mode, when done)
+
+If the PR is not draft and the cycle is clean:
+
+```bash
+gh pr review <n> --approve --body "Loupe lifecycle: clean after <N> round(s). Ready for human merge."
+```
+
+If you cannot approve (permissions): say so and post a COMMENT that the cycle is clean.
+
+**review-only** never approves. **Never merge** unless the user explicitly asks.
+
+## 5. Report
+
+PR link, mode, rounds (1 for review-only), finding summary, CI status, open threads, and next step (e.g. “author can fix; re-run `/loupe-pr` or `/loupe-pr <n> drive`”).
+
+## Do not
+
+Start without the user calling `/loupe-pr`; treat drive as default; merge by default; approve in review-only; post scanner-jargon comments; skip Ponytail quality unless `security-only`; force-push; resolve unanswered human disagreements.

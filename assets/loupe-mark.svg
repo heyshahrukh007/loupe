@@ -1,0 +1,19 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Loupe">
+  <!-- Full canvas + stroke padding so the glass never clips at 28px display -->
+  <path
+    d="M58 92C49.4 91.5 41.3 88.1 35 82.3C28.7 76.5 24.6 68.7 23.3 60.2C22 51.7 23.7 43 28 35.6C32.4 28.2 39.1 22.5 47.1 19.5C55.1 16.4 64 16.2 72.1 18.9C80.3 21.5 87.3 26.9 91.9 34.1C96.6 41.3 98.6 49.9 97.7 58.4C96.9 67 93.1 75 87 81.1L104 98.1"
+    stroke="#D9FF66"
+    stroke-width="7"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    fill="none"
+  />
+  <path
+    d="M42 70V56H72V44M58 56V71H74"
+    stroke="#D9FF66"
+    stroke-width="5"
+    stroke-linecap="square"
+    fill="none"
+  />
+  <circle cx="42" cy="70" r="5" fill="#D9FF66" />
+</svg>

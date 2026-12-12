@@ -1,0 +1,24 @@
+# Frontend checklist
+
+- [ ] All redirect params allowlisted or relative-only
+- [ ] OAuth/login callbacks reject external open redirects
+- [ ] CSP present and not bypassable via unsafe-inline/eval where avoidable
+- [ ] frame-ancestors or X-Frame-Options on sensitive pages
+- [ ] HSTS on production HTTPS
+- [ ] Referrer-Policy limits leakage on auth pages
+- [ ] postMessage: origin checked; not `*`
+- [ ] postMessage: no sensitive action on message alone
+- [ ] iframe/window references don't expose privileged objects
+- [ ] localStorage/sessionStorage: no long-lived secrets
+- [ ] IndexedDB: no unencrypted creds
+- [ ] Public env vars: no secrets (only public keys OK)
+- [ ] Source maps disabled or not published with secrets
+- [ ] Client route guards duplicated server-side on API
+- [ ] Admin UI features blocked server-side not just hidden
+- [ ] Deep links don't bypass auth (mobile overlap → `review-integrations`)
+- [ ] Markdown/rich-text rendering sanitized
+- [ ] URL handlers block `javascript:` and dangerous schemes
+- [ ] Browser extension assumptions not relied on for security
+- [ ] Clipboard/screenshot sensitive data policy considered
+- [ ] MIME type sniffing mitigated (X-Content-Type-Options)
+- [ ] Trusted Types where high XSS risk

@@ -1,0 +1,13 @@
+{
+  "name": "loupe",
+  "owner": {
+    "name": "Loupe"
+  },
+  "plugins": [
+    {
+      "name": "loupe",
+      "source": "./",
+      "description": "Evidence-based security code review for AI agents."
+    }
+  ]
+}

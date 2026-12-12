@@ -1,0 +1,25 @@
+# Integrations checklist
+
+- [ ] Third-party creds scoped minimally; rotatable
+- [ ] Outbound calls use TLS; cert validation on
+- [ ] Webhook/callback signatures verified (see api-surface)
+- [ ] Retry doesn't amplify abuse; idempotent
+- [ ] Compromised vendor scenario considered
+- [ ] Tenant mapping on inbound vendor events verified server-side
+- [ ] SSRF on callback URL registration blocked
+- [ ] Mobile: tokens in secure storage not plaintext prefs
+- [ ] Mobile: deep links require auth before sensitive action
+- [ ] Mobile: cert pinning or system trust store correctly used
+- [ ] Mobile: debug flag/API disabled in release builds
+- [ ] Mobile: no secrets in APK/IPA strings
+- [ ] Mobile: exported activities/intents filtered
+- [ ] LLM: user input separated from system instructions
+- [ ] LLM: RAG docs filtered by tenant/user ACL
+- [ ] LLM: retrieved content can't override system policy
+- [ ] LLM: tool calls re-check authz server-side per action
+- [ ] LLM: no arbitrary shell/SQL from model output
+- [ ] LLM: prompts/logs don't contain secrets/PII
+- [ ] LLM: vector index isolated per tenant
+- [ ] LLM: human approval for high-impact actions if required
+- [ ] Agent can be stopped; rate limits on tool calls
+- [ ] File uploads to LLM pipeline scanned/sandboxed

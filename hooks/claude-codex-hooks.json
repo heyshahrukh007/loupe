@@ -1,0 +1,41 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"/*'*/require(path.join(process.env.CLAUDE_PLUGIN_ROOT.split(path.win32.sep).join(path.posix.sep),process.argv[1]))/*'*/\" hooks/loupe-activate.js",
+            "timeout": 15,
+            "statusMessage": "Loading loupe mode..."
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"/*'*/require(path.join(process.env.CLAUDE_PLUGIN_ROOT.split(path.win32.sep).join(path.posix.sep),process.argv[1]))/*'*/\" hooks/loupe-subagent.js",
+            "timeout": 15,
+            "statusMessage": "Loading loupe mode..."
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"/*'*/require(path.join(process.env.CLAUDE_PLUGIN_ROOT.split(path.win32.sep).join(path.posix.sep),process.argv[1]))/*'*/\" hooks/loupe-mode-tracker.js",
+            "timeout": 15,
+            "statusMessage": "Tracking loupe mode..."
+          }
+        ]
+      }
+    ]
+  }
+}

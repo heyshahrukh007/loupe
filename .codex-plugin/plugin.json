@@ -1,0 +1,5 @@
+{
+  "name": "loupe",
+  "version": "1.0.0",
+  "description": "Security review skills on top of Ponytail. Skills only — use Loupe scripts/install.js on Cursor for Ponytail hooks."
+}

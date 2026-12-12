@@ -1,0 +1,25 @@
+# Privacy & ops checklist
+
+- [ ] Auth success/failure logged with actor + IP (not password)
+- [ ] Authz denial logged on sensitive resources
+- [ ] Role/permission changes audited
+- [ ] API key create/rotate/revoke audited
+- [ ] Admin actions attributable to actor
+- [ ] Export/download events logged
+- [ ] Log injection via user-controlled fields prevented
+- [ ] No tokens/passwords/session IDs in logs
+- [ ] PII minimized in logs (redact where possible)
+- [ ] Log timestamps UTC; actor identity present
+- [ ] Prod: generic errors to client; details server-side only
+- [ ] DB errors not returned verbatim
+- [ ] Stack traces disabled in production responses
+- [ ] Error paths don't skip rollback/audit
+- [ ] Partial success doesn't leak other users' rows
+- [ ] API list endpoints don't over-return PII fields
+- [ ] Data minimization on collection forms
+- [ ] Retention policy enforced in code/jobs
+- [ ] Delete/export requests scoped to requester
+- [ ] Search/index doesn't expose cross-user PII
+- [ ] Analytics aggregates don't re-identify individuals
+- [ ] Backup/export encryption considered
+- [ ] Right-to-delete: hard/soft delete consistent everywhere

@@ -1,0 +1,66 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Loupe" overflow="visible">
+  <!--
+    Full canvas so strokes/animation never clip.
+    Sized small in PR comments via <img width="28">.
+  -->
+  <style type="text/css"><![CDATA[
+    @keyframes loupe-glass-scale {
+      0% { transform: scale(0.96); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+      55%, 100% { transform: scale(1); }
+    }
+    @keyframes loupe-glass-draw {
+      0% { stroke-dasharray: 0 1; visibility: hidden; animation-timing-function: cubic-bezier(0.65, 0, 0.2, 1); }
+      46%, 100% { stroke-dasharray: 1 1; visibility: visible; }
+    }
+    @keyframes loupe-trace-opacity {
+      0%, 21% { opacity: 0; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+      40%, 100% { opacity: 1; }
+    }
+    @keyframes loupe-trace-scale {
+      0%, 21% { transform: scaleX(0.55); animation-timing-function: cubic-bezier(0.65, 0, 0.2, 1); }
+      61.5%, 100% { transform: scaleX(1); }
+    }
+    @keyframes loupe-dot-opacity {
+      0%, 18% { opacity: 0; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+      26.5%, 100% { opacity: 1; }
+    }
+    @keyframes loupe-dot-scale {
+      0%, 18% { transform: scale(0.35); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+      31% { transform: scale(1.12); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+      45%, 100% { transform: scale(1); }
+    }
+    #glass { transform-origin: 64px 56px; animation: loupe-glass-scale 2s linear infinite; }
+    #glass-path { animation: loupe-glass-draw 2s linear infinite; }
+    #trace {
+      transform-origin: 42px 56px;
+      animation: loupe-trace-opacity 2s linear infinite, loupe-trace-scale 2s linear infinite;
+    }
+    #dot {
+      transform-origin: 42px 70px;
+      animation: loupe-dot-opacity 2s linear infinite, loupe-dot-scale 2s linear infinite;
+    }
+  ]]></style>
+  <g id="glass">
+    <path
+      id="glass-path"
+      pathLength="1"
+      d="M58 92C49.4 91.5 41.3 88.1 35 82.3C28.7 76.5 24.6 68.7 23.3 60.2C22 51.7 23.7 43 28 35.6C32.4 28.2 39.1 22.5 47.1 19.5C55.1 16.4 64 16.2 72.1 18.9C80.3 21.5 87.3 26.9 91.9 34.1C96.6 41.3 98.6 49.9 97.7 58.4C96.9 67 93.1 75 87 81.1L104 98.1"
+      stroke="#D9FF66"
+      stroke-width="7"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      fill="none"
+      stroke-dasharray="0 1"
+    />
+  </g>
+  <g id="trace">
+    <path
+      d="M42 70V56H72V44M58 56V71H74"
+      stroke="#D9FF66"
+      stroke-width="5"
+      stroke-linecap="square"
+      fill="none"
+    />
+  </g>
+  <circle id="dot" cx="42" cy="70" r="5" fill="#D9FF66" />
+</svg>

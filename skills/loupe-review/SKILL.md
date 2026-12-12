@@ -1,0 +1,149 @@
+---
+name: loupe-review
+description: >
+  Full PR/diff review via Ponytail quality + Loupe security: load ponytail-review,
+  then source→sink / authz domain skills and GitHub inline comments. Posts a
+  Loupe PR status loader at start and completes it when done. Use for
+  /loupe-review, "full review", vuln+quality PR. Quality-only → ponytail-review.
+license: MIT
+---
+
+# Loupe review (Ponytail + security)
+
+**Umbrella:** `/loupe-review` is a **one-shot full** review. Run **Ponytail quality** then **Loupe security**. Quality-only → `ponytail-review`. PR lifecycle (default review-only; `drive` to fix/re-review) → **`loupe-pr`**.
+
+**Mode:** read-only for product code; no prod mutation. Prefer Ponytail session level **full**. **Always post review to GitHub when a PR exists.** Needs authenticated `gh`. After fixes, follow **Ponytail**.
+
+Depth: `/loupe-review lite|full|ultra` (default **full**). Applies to the **security** skill budget; Ponytail quality always runs unless the user says `security-only`.
+
+Locate Loupe’s `scripts/pr-status.js` (this install / clone). Use that path below as `<loupe>/scripts/pr-status.js`.
+
+## 0. Loader first (hard rule when a PR exists)
+
+The status comment must appear on the PR **immediately when the review starts** — before reading the diff, before Ponytail, before domain skills, before any findings.
+
+1. Resolve the PR number only (fast):
+
+```bash
+gh pr view <n-or-url> --json number -q .number
+```
+
+2. **Next command (mandatory)** — do not run anything else first:
+
+```bash
+node <loupe>/scripts/pr-status.js start <n> --round 1
+node <loupe>/scripts/pr-status.js stage <n> source --round 1
+```
+
+If `loupe-pr` (or a parent) already started this round’s loader, skip re-`start` and continue.
+
+3. Mid-pass (best effort): `stage … evidence` then `stage … finding`.
+
+4. After findings are ready, **complete (or fail) before** `pr-review.js post`:
+
+```bash
+node <loupe>/scripts/pr-status.js complete <n> --findings <N> --round 1 [--review-url <url>]
+# on hard error:
+node <loupe>/scripts/pr-status.js fail <n> --message "<short reason>" --round 1
+```
+
+Status comments are conversation-only (allowed in review-only). Marker: `<!-- loupe:status -->`.
+
+**Do not** post the findings review, finish chat, or claim “reviewing” until `start` has succeeded (or printed an error you surface to the user).
+
+## 1. Get the diff (only after loader start)
+
+- PR link or number → `gh pr view` + `gh pr diff`
+- Branch only → `git diff <base>...HEAD`
+- Uncommitted → `git diff` / `git diff --staged`
+
+Collect: `changedFiles` count; paths grouped (auth, api, UI, db, middleware, CI).
+
+## 2. Ponytail quality (required)
+
+1. Load and follow vendored `ponytail-review` (`vendor/ponytail/skills/ponytail-review/SKILL.md`, or the installed `ponytail-review` skill).
+2. Same target as this review (PR / branch / uncommitted).
+3. Keep its findings (correctness, load, tests, lean, plain-English fixes).
+
+Skip this step only if the user explicitly asks for **security-only**.
+
+## 3. Load Loupe domain skills (read each `SKILL.md`)
+
+**Security question:** Can an attacker control this, cross a boundary, violate an invariant, or access/modify what they should not?
+
+### Skill budget (by PR size) — full depth
+
+| Tier | `changedFiles` | Domain skills |
+|------|----------------|---------------|
+| S | ≤15 | 2 |
+| M | 16–60 | 3 |
+| L | 61+ | 4 |
+
+**lite:** ≤2 domain skills; name a deeper option. **ultra / full audit:** `loupe-audit` walk; ignore tier cap.
+
+### Domain routing
+
+| Signal | Skill |
+|--------|-------|
+| full audit, threat model, coverage matrix | `review-audit-process` |
+| auth, session, jwt, oauth, ownership, tenant, idor | `review-authz` |
+| sql, mongo, xss, ssrf, upload, path, eval | `review-injection` |
+| csrf, cors, cookie, webhook, graphql, mass assign | `review-api-surface` |
+| payment, refund, workflow, race, idempot | `review-business-logic` |
+| secret, env, docker, ci, iam, lockfile, crypto | `review-supply-config` |
+| redirect, csp, postMessage, frontend, localStorage | `review-frontend` |
+| smuggling, host header, cache poison | `review-transport` |
+| dos, rate limit, regex, pagination | `review-dos` |
+| log, pii, privacy, gdpr | `review-privacy-ops` |
+| llm, rag, agent, mobile, sdk | `review-integrations` |
+| unicode, timing, parser differentials | `review-advanced` |
+| security test, sast, false positive | `review-assurance` |
+| schema, prisma, repository, migration | `db-a-plus` |
+
+### Path presets
+
+| PR shape | Skills (order) |
+|----------|----------------|
+| Auth / session | `review-authz`, `review-api-surface`, `review-frontend`, `review-dos` |
+| API routes | `review-api-surface`, `review-authz`, `review-injection` |
+| DB / migrations | `db-a-plus`, `review-authz`, `review-injection` |
+| Webhooks / email | `review-api-surface`, `review-privacy-ops`, `review-dos` |
+| Admin / payments | `review-business-logic`, `review-authz`, `review-api-surface` |
+
+## 4. Review (security)
+
+Before a GitHub comment: **file:line**, what goes wrong for a real user/attacker, how to fix. Client-only gates ≠ server enforcement. Mass assignment: contract field ≠ service persist.
+
+## 5. Post findings (when PR exists) — final review
+
+Do **not** hand-build `gh api` JSON with literal `\n` (breaks the logo and body). Use the scripts:
+
+1. Write inline comments to a temp JSON file (array of `{ "path", "line", "body" }`). HIGH/MEDIUM or clear bugs only. Human-readable bodies: `**Loupe:**` + plain English problem + fix.
+2. Complete the status loader, then post the **final findings review**:
+
+```bash
+node <loupe>/scripts/pr-status.js complete <n> --findings <N> --round 1
+node <loupe>/scripts/pr-review.js post <n> --findings <N> --round 1 --comments-file /tmp/loupe-comments.json
+# then attach the review URL to the status comment:
+node <loupe>/scripts/pr-status.js complete <n> --findings <N> --round 1 --review-url "<html_url from post>"
+```
+
+Zero findings: omit `--comments-file` (or pass an empty array file).
+
+`pr-review.js` builds the branded final body (mark PNG + `SOURCE → EVIDENCE → FINDING` + Complete status + tagline) with real newlines so GitHub renders the logo.
+
+**Inline comments must be human-readable** (a teammate skimming the PR, not a scanner dump):
+
+- Plain English: what this code does → what’s wrong → how to fix (one or two short sentences).
+- No severity tags, CVE-speak, skill names, or unexplained jargon (`IDOR`, `BOLA`, etc.) unless you also say what it means in normal words.
+- Prefer: “Anyone who knows another user’s id can load their invoice; check ownership on the server before returning it.”
+- Avoid: “HIGH IDOR BOLA missing authz check on resource id.”
+
+
+## 6. No PR
+
+Skip `pr-status.js`. Chat: Ponytail quality findings, then Loupe security table (Severity | File:line | Note). Include tier and skills read.
+
+## 7. Do not
+
+Defer or skip the status loader when a PR exists (never analyze first); skip `ponytail-review` unless security-only; review from memory without reading skills; load every `review-*` on S/M; skip GitHub findings post when a PR exists; fix unless asked.

@@ -1,0 +1,33 @@
+# Supply & config checklist
+
+- [ ] No secrets in source, comments, tests, or example env committed with real values
+- [ ] Git history: removed secrets still rotated; scan noted in finding not value
+- [ ] `.env*` / credentials not in repo; `.gitignore` covers local secrets
+- [ ] Secrets in env/KMS/secret manager; not hardcoded in app or Docker image
+- [ ] Frontend bundle / source maps: no API keys, admin tokens, internal URLs
+- [ ] Logs/errors: no passwords, tokens, PII beyond need
+- [ ] JWT/session secrets: sufficient entropy; rotation path exists
+- [ ] Password hashing: bcrypt/argon2/scrypt; not reversible encryption
+- [ ] AEAD for encryption; unique nonce/IV per operation
+- [ ] Key rotation path; old keys can't mint new tokens indefinitely
+- [ ] HMAC/signature verify uses correct key version
+- [ ] KMS/HSM for master keys where applicable
+- [ ] TLS: verify enabled; no `rejectUnauthorized: false` in prod paths
+- [ ] Encryption at rest for sensitive DB fields where required
+- [ ] Lockfile committed; install uses frozen lockfile in CI
+- [ ] Dependency install scripts reviewed (`postinstall` etc.)
+- [ ] Known CVE deps: reachable import path traced; not auto-reported
+- [ ] Private registry / scope confusion prevented
+- [ ] GitHub Actions: secrets only on trusted branches/events
+- [ ] PR from fork: no secret access; no deploy from fork HEAD
+- [ ] Workflow inputs sanitized; no `run: ${{ github.event... }}` injection
+- [ ] Actions pinned to SHA or trusted version; not `@main`
+- [ ] OIDC/cloud deploy role least privilege; not long-lived keys in CI
+- [ ] Docker: multi-stage; non-root USER; no `COPY .env`
+- [ ] Docker: minimal packages; no dev tools in prod image
+- [ ] K8s: RBAC scoped; service account per workload
+- [ ] K8s: secrets as volumes not env when possible; no privileged/hostNetwork
+- [ ] Cloud storage: not public-read; bucket policy reviewed
+- [ ] IAM: no `*` actions/resources unless justified; no overly broad trust policy
+- [ ] Metadata service: IMDSv2 or equivalent when SSRF risk exists
+- [ ] Prod config: debug off, stack traces off, default accounts removed

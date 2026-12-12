@@ -1,0 +1,27 @@
+# Assurance checklist
+
+- [ ] No test-only auth bypass in prod build/config
+- [ ] Seed/default creds not in prod database
+- [ ] Dev routes gated by env flag; flag false in prod
+- [ ] Staging not exposed publicly without auth
+- [ ] Git diff reviewed for auth/authz regressions
+- [ ] Migration doesn't drop security index/constraint
+- [ ] Dependency upgrade didn't remove security control
+- [ ] Security tests exist for new sensitive endpoints
+- [ ] Tests assert 403 not 200 on unauthorized access
+- [ ] Tenant isolation tested with two fixtures
+- [ ] IDOR tests swap resource IDs
+- [ ] CSRF test on cookie-authenticated mutation
+- [ ] Webhook signature test with invalid sig
+- [ ] Rate limit test or documented manual check
+- [ ] Race test or idempotency test on financial op
+- [ ] Scanner findings triaged with reachability
+- [ ] Secret scan clean or rotated if hit
+- [ ] SAST rules not globally suppressed without reason
+- [ ] Runtime test plan for auth/session if static unclear
+- [ ] Authz logic centralized or all copies verified identical
+- [ ] Middleware order correct in integration test
+- [ ] False positive documented with evidence path
+- [ ] Duplicate findings merged by root cause
+- [ ] Security property matrix filled for critical assets
+- [ ] Regression test required in finding remediation

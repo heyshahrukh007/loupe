@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "node \"LOUPE_DIR/hooks/loupe-activate.js\"",
+        "timeout": 15
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "node \"LOUPE_DIR/hooks/loupe-mode-tracker.js\"",
+        "timeout": 15
+      }
+    ]
+  }
+}

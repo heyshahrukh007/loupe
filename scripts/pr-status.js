@@ -1,0 +1,312 @@
+#!/usr/bin/env node
+// Loupe PR status comment (review loader). Uses gh CLI.
+//
+//   node scripts/pr-status.js start <pr> [--round N]
+//   node scripts/pr-status.js stage <pr> source|evidence|finding [--round N]
+//   node scripts/pr-status.js complete <pr> [--findings N] [--review-url URL] [--round N]
+//   node scripts/pr-status.js fail <pr> [--message "..."] [--round N]
+
+const { spawnSync } = require('child_process');
+
+const MARKER = '<!-- loupe:status -->';
+const MARK_URL =
+  'https://raw.githubusercontent.com/heyshahrukh007/loupe/main/assets/loupe-mark.svg';
+const MARK_ANIMATED_URL =
+  'https://raw.githubusercontent.com/heyshahrukh007/loupe/main/assets/loupe-mark-animated.svg';
+/** Display size in GitHub comments — badge, not hero (~avatar-sm). */
+const MARK_PX = 28;
+
+const STAGES = ['source', 'evidence', 'finding'];
+
+function usage() {
+  return [
+    'Usage:',
+    '  node scripts/pr-status.js start <pr> [--round N]',
+    '  node scripts/pr-status.js stage <pr> source|evidence|finding [--round N]',
+    '  node scripts/pr-status.js complete <pr> [--findings N] [--review-url URL] [--round N]',
+    '  node scripts/pr-status.js fail <pr> [--message "..."] [--round N]',
+    '',
+    'Findings review (final):',
+    '  node scripts/pr-review.js post <pr> --findings N [--round N] [--comments-file path.json]',
+  ].join('\n');
+}
+
+function stageLine(active) {
+  const order = STAGES;
+  const idx = order.indexOf(active);
+  return order
+    .map((name, i) => {
+      const label = '`' + name.toUpperCase() + '`';
+      if (idx < 0) return label;
+      if (i < idx) return label;
+      if (i === idx) return '**' + label + '**';
+      return label;
+    })
+    .join(' → ');
+}
+
+function markImg(src) {
+  // HTML width is the only reliable size control in GitHub comments.
+  return (
+    '<img src="' +
+    src +
+    '" width="' +
+    MARK_PX +
+    '" height="' +
+    MARK_PX +
+    '" alt="" />'
+  );
+}
+
+/**
+ * Compact PR chrome (UI): badge-sized mark + title/status on one line,
+ * stages on the next, tagline as subtext. No hero heading / giant image.
+ */
+function buildChrome(opts) {
+  const round = opts.round != null ? opts.round : 1;
+  const stage = opts.stage || 'source';
+  const reviewing = opts.state === 'reviewing' || !opts.state;
+  const mark = reviewing ? MARK_ANIMATED_URL : MARK_URL;
+
+  let headline;
+  if (opts.state === 'complete') {
+    const n = opts.findings != null ? Number(opts.findings) : 0;
+    headline =
+      n === 0
+        ? '**Loupe** · Complete — no findings · round ' + round
+        : '**Loupe** · Complete — ' + n + ' issue(s) · round ' + round;
+  } else if (opts.state === 'failed') {
+    headline =
+      '**Loupe** · Failed' +
+      (opts.message ? ' — ' + opts.message : '') +
+      ' · round ' +
+      round;
+  } else {
+    headline = '**Loupe** · Reviewing… · round ' + round;
+  }
+
+  const lines = [
+    markImg(mark) + ' ' + headline,
+    stageLine(
+      opts.state === 'complete' || opts.state === 'failed' ? 'finding' : stage,
+    ),
+  ];
+  if (opts.state === 'complete' && opts.reviewUrl) {
+    lines.push(opts.reviewUrl);
+  }
+  lines.push('<sub>Trace the path. Post only real issues.</sub>');
+  return lines.join('\n\n');
+}
+
+function buildBody(opts) {
+  return MARKER + '\n' + buildChrome(opts);
+}
+
+/** Final findings review body — same compact chrome (no status marker). */
+function buildFindingsReviewBody(opts) {
+  return buildChrome({
+    state: 'complete',
+    findings: opts.findings,
+    round: opts.round,
+    reviewUrl: opts.reviewUrl,
+  });
+}
+
+function ghJson(args) {
+  const result = spawnSync('gh', args, { encoding: 'utf8' });
+  if (result.status !== 0) {
+    const err = (result.stderr || result.stdout || 'gh failed').trim();
+    throw new Error(err);
+  }
+  const out = (result.stdout || '').trim();
+  return out ? JSON.parse(out) : null;
+}
+
+function gh(args, input) {
+  const result = spawnSync('gh', args, {
+    encoding: 'utf8',
+    input: input != null ? input : undefined,
+  });
+  if (result.status !== 0) {
+    const err = (result.stderr || result.stdout || 'gh failed').trim();
+    throw new Error(err);
+  }
+  return (result.stdout || '').trim();
+}
+
+function resolveRepoPr(pr) {
+  const view = ghJson(['pr', 'view', String(pr), '--json', 'number,url']);
+  const m = String(view.url || '').match(
+    /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i,
+  );
+  if (m) {
+    return { owner: m[1], repo: m[2], number: Number(m[3]), url: view.url };
+  }
+  const r = ghJson(['repo', 'view', '--json', 'nameWithOwner']);
+  const parts = String(r.nameWithOwner).split('/');
+  return {
+    owner: parts[0],
+    repo: parts[1],
+    number: view.number,
+    url: view.url,
+  };
+}
+
+function listIssueComments(owner, repo, number) {
+  return (
+    ghJson([
+      'api',
+      'repos/' + owner + '/' + repo + '/issues/' + number + '/comments?per_page=100',
+    ]) || []
+  );
+}
+
+function findStatusComment(comments) {
+  return (comments || []).find(
+    (c) => typeof c.body === 'string' && c.body.includes(MARKER),
+  );
+}
+
+function upsertStatus(owner, repo, number, body) {
+  const payload = JSON.stringify({ body });
+  const existing = findStatusComment(listIssueComments(owner, repo, number));
+  if (existing) {
+    const updated = JSON.parse(
+      gh(
+        [
+          'api',
+          '-X',
+          'PATCH',
+          'repos/' + owner + '/' + repo + '/issues/comments/' + existing.id,
+          '--input',
+          '-',
+        ],
+        payload,
+      ),
+    );
+    return { id: updated.id, url: updated.html_url, created: false };
+  }
+  const created = JSON.parse(
+    gh(
+      [
+        'api',
+        '-X',
+        'POST',
+        'repos/' + owner + '/' + repo + '/issues/' + number + '/comments',
+        '--input',
+        '-',
+      ],
+      payload,
+    ),
+  );
+  return {
+    id: created.id,
+    url: created.html_url,
+    created: true,
+  };
+}
+
+function parseArgs(argv) {
+  const args = argv.slice(2);
+  if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
+    return { help: true };
+  }
+  const cmd = args[0];
+  const pr = args[1];
+  const out = { cmd, pr, round: 1, stage: 'source', findings: 0, reviewUrl: '', message: '' };
+  for (let i = 2; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--round' && args[i + 1]) {
+      out.round = Number(args[++i]);
+    } else if (a === '--findings' && args[i + 1]) {
+      out.findings = Number(args[++i]);
+    } else if (a === '--review-url' && args[i + 1]) {
+      out.reviewUrl = args[++i];
+    } else if (a === '--message' && args[i + 1]) {
+      out.message = args[++i];
+    } else if (STAGES.includes(a)) {
+      out.stage = a;
+    }
+  }
+  if (cmd === 'stage' && args[2] && STAGES.includes(args[2])) {
+    out.stage = args[2];
+  }
+  return out;
+}
+
+function main() {
+  const opts = parseArgs(process.argv);
+  if (opts.help) {
+    console.log(usage());
+    process.exit(0);
+  }
+  if (!opts.pr || !['start', 'stage', 'complete', 'fail'].includes(opts.cmd)) {
+    console.error(usage());
+    process.exit(1);
+  }
+  if (opts.cmd === 'stage' && !STAGES.includes(opts.stage)) {
+    console.error('stage must be source|evidence|finding');
+    process.exit(1);
+  }
+
+  let state = 'reviewing';
+  let stage = opts.stage || 'source';
+  if (opts.cmd === 'start') {
+    state = 'reviewing';
+    stage = 'source';
+  } else if (opts.cmd === 'stage') {
+    state = 'reviewing';
+  } else if (opts.cmd === 'complete') {
+    state = 'complete';
+    stage = 'finding';
+  } else if (opts.cmd === 'fail') {
+    state = 'failed';
+  }
+
+  const body = buildBody({
+    state,
+    stage,
+    round: opts.round,
+    findings: opts.findings,
+    reviewUrl: opts.reviewUrl,
+    message: opts.message,
+  });
+
+  const { owner, repo, number } = resolveRepoPr(opts.pr);
+  const result = upsertStatus(owner, repo, number, body);
+  console.log(
+    JSON.stringify({
+      ok: true,
+      cmd: opts.cmd,
+      pr: number,
+      commentUrl: result.url,
+      created: result.created,
+      state,
+      stage,
+    }),
+  );
+}
+
+module.exports = {
+  MARKER,
+  MARK_URL,
+  MARK_ANIMATED_URL,
+  MARK_PX,
+  STAGES,
+  buildBody,
+  buildFindingsReviewBody,
+  buildChrome,
+  markImg,
+  stageLine,
+  findStatusComment,
+  parseArgs,
+};
+
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    console.error(err.message || err);
+    process.exit(1);
+  }
+}

@@ -1,0 +1,27 @@
+# API surface checklist
+
+- [ ] Every route: authn required where expected; anonymous only by design
+- [ ] Authorization at object + action level; not only route prefix
+- [ ] Input schema validation (Zod/etc.) on all entry points including WS messages
+- [ ] PATCH/PUT use explicit allowlist; no spread of request body into model
+- [ ] Protected fields blocked: role, permissions, tenantId, ownerId, verified, balance, flags
+- [ ] List endpoints: pagination enforced; no unbounded dump; filter injection safe
+- [ ] Max request/response size; timeout on slow handlers
+- [ ] Rate limiting on auth, reset, webhook, expensive queries
+- [ ] Error responses: no stack traces, SQL, paths, secrets in prod
+- [ ] Security headers present (CSP, HSTS, X-Frame-Options, etc.) where applicable
+- [ ] Content-Type enforced on mutating endpoints
+- [ ] API versioning: old version not weaker authz
+- [ ] Parameter pollution / duplicate keys handled deterministically
+- [ ] CSRF: cookie-session mutations protected; double-submit or SameSite=Strict/Lax appropriate
+- [ ] JSON APIs with cookies: CSRF still considered
+- [ ] CORS: explicit allowlist; no regex Origin match too broad; preflight correct
+- [ ] Session cookie flags: Secure, HttpOnly, SameSite, Path, reasonable expiry
+- [ ] Session rotation on login; concurrent session policy documented
+- [ ] GraphQL: depth/complexity/cost limits; introspection off in prod
+- [ ] GraphQL: N+1 not used to bypass rate limits; batch queries capped
+- [ ] WebSocket: auth token not in query string logged; re-auth on reconnect
+- [ ] SSE: same-origin or CORS policy consistent with data sensitivity
+- [ ] Webhook: HMAC/signature verified with constant-time compare; timestamp window
+- [ ] Webhook: idempotency key / event ID dedup; ordering assumptions documented
+- [ ] Open redirect on OAuth/login callback URLs

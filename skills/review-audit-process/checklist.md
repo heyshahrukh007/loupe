@@ -1,0 +1,30 @@
+# Audit process checklist
+
+- [ ] Monorepo/workspaces mapped; shared libs traced
+- [ ] All apps, workers, queues, cron, CLI identified
+- [ ] Docker, k8s, Terraform, Helm, CI configs in scope
+- [ ] OpenAPI/GraphQL/proto schemas collected
+- [ ] Repository inventory table produced
+- [ ] Audit coverage table: nothing skipped silently
+- [ ] Architecture diagram from actual imports/routes
+- [ ] Documented vs actual architecture gaps listed
+- [ ] Threat actors enumerated for this system
+- [ ] Critical assets and trust boundaries documented
+- [ ] Security requirements baseline noted
+- [ ] Declared API inventory from specs/docs
+- [ ] Discovered API inventory from code search
+- [ ] Inventories compared; undocumented endpoints flagged
+- [ ] HTTP, GraphQL, WS, webhooks, jobs, files, admin in surface list
+- [ ] Evidence ledger maintained per area
+- [ ] Component state tracked (not CLOSED without analysis)
+- [ ] Attack-surface state tracked per entry point
+- [ ] Finding state: no CANDIDATE reported as confirmed
+- [ ] Invariant state tracked for critical resources
+- [ ] High-risk findings escalated: variants + alt paths + chains
+- [ ] Low-risk items compressed; no repeated identical checks
+- [ ] Coverage matrix: all security areas row present
+- [ ] Final report sections 1–11 complete
+- [ ] Mandatory completion criteria (§86) satisfied
+- [ ] Residual risk explicitly stated
+- [ ] Context handoff summary if audit spans sessions
+- [ ] Independent completeness pass before sign-off

@@ -1,0 +1,27 @@
+# Authz checklist
+
+- [ ] Login/logout/register/reset/MFA/passkeys/API keys/service accounts covered
+- [ ] Brute-force, credential stuffing, account enumeration (timing/error messages)
+- [ ] Session fixation, rotation, invalidation on logout/password change/privilege change
+- [ ] Refresh token rotation, revocation, replay, substitution
+- [ ] MFA bypass, recovery codes, email verification bypass
+- [ ] OAuth: auth code flow, PKCE, state, nonce, redirect URI, issuer, audience, scopes, consent
+- [ ] OAuth failures: code injection, login CSRF, open redirect, scope escalation, confused deputy
+- [ ] JWT: signature, exp, nbf, aud, iss, jti; no `none`/alg confusion; claims not trusted from payload alone
+- [ ] API keys: scoped, revocable, not in logs/URLs; rotation path
+- [ ] Impersonation/account-switch: audited, time-bound, can't self-escalate
+- [ ] RBAC/ABAC/policy engine: deny-by-default; consistent across routes
+- [ ] Horizontal escalation: access peer user/org resources by ID swap
+- [ ] Vertical escalation: user→admin, support→full admin, role self-grant
+- [ ] Missing authz on PATCH/DELETE/POST where GET is protected
+- [ ] Direct service/repo call bypasses controller authz
+- [ ] GraphQL resolver/field authz (not just route-level)
+- [ ] WebSocket/SSE: connect + subscribe + message authz; revoked user disconnected
+- [ ] Background job/queue: carries tenant context; can't process cross-tenant messages
+- [ ] Cached tenant/org data stale after membership change
+- [ ] Search/index/export includes tenant filter
+- [ ] Signed URLs / object storage: tenant-scoped; expiry; no path swap
+- [ ] Admin/support endpoints: separate authz; no IDOR via support tools
+- [ ] Auth→authz chain complete: identity→session→status→tenant→role→ownership→action→state
+- [ ] Security invariants documented and tested on negative paths
+- [ ] Duplicated authz logic diverges between layers

@@ -1,0 +1,8 @@
+{
+  "name": "loupe",
+  "version": "1.0.0",
+  "description": "Evidence-based security code review for AI agents. Trace the path. Post only real issues.",
+  "author": {
+    "name": "Loupe"
+  }
+}

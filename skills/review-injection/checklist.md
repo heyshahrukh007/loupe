@@ -1,0 +1,27 @@
+# Injection checklist
+
+- [ ] Every user-controlled value to SQL traced; parameterized; identifiers allowlisted
+- [ ] ORM raw/`$queryRaw`/`$runCommandRaw` reviewed for interpolation
+- [ ] NoSQL: no `$where`; filter objects not built from unvalidated user merge
+- [ ] Command injection: no shell=true with user fragments; argv array used
+- [ ] LDAP/XPath/template/expression injection on relevant integrations
+- [ ] Header/CRLF/log/email injection on mail or redirect paths
+- [ ] Search injection (Elasticsearch/Lucene/etc.) on user query strings
+- [ ] Reflected/stored/DOM XSS: encoding matches context (HTML/attr/JS/URL)
+- [ ] Dangerous DOM APIs audited; CSP/Trusted Types where applicable
+- [ ] Markdown/rich-text: sanitizer on server; not bypassable client-only
+- [ ] SSRF: URL allowlist; block localhost/private/link-local/metadata IPs
+- [ ] SSRF: DNS rebinding, redirect chains, IPv6/decimal/hex IP bypass tested
+- [ ] Outbound fetch: no credential forwarding to attacker host
+- [ ] File upload: magic bytes + extension; size limits; virus scan if required
+- [ ] Upload storage: private by default; no execution (no webroot, no `Content-Type` trust)
+- [ ] Archive extract: path traversal, zip bomb, symlink, nested depth limits
+- [ ] Path traversal: canonical path before authz; no `..`, null byte, encoding tricks
+- [ ] Path: download/export/import use fixed base + validated relative segment
+- [ ] Deserialization: no unsafe `pickle`/YAML `load`/native object deserialize
+- [ ] XML: XXE disabled; external entities off; entity expansion limited
+- [ ] XML: billion laughs / quadratic blowup mitigated
+- [ ] Prototype pollution: deep merge on user object → auth/config/query sink
+- [ ] ReDoS: user regex or catastrophic backtracking patterns
+- [ ] GraphQL injection / batching abuse on custom resolvers
+- [ ] Unicode/normalization bypass on path, auth, or filter comparisons

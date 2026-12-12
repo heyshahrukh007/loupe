@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+// loupe — UserPromptSubmit / beforeSubmitPrompt mode tracker
+
+const { getDefaultMode, isDeactivationCommand, writeDefaultMode } = require('./loupe-config');
+const { getLoupeInstructions } = require('./loupe-instructions');
+const {
+  clearMode,
+  cursorRuleNotice,
+  cursorRulePath,
+  isCodex,
+  isCursor,
+  isQoder,
+  readMode,
+  setMode,
+  writeHookOutput,
+} = require('./loupe-runtime');
+
+let input = '';
+let done = false;
+
+function finish() {
+  if (done) return;
+  done = true;
+  try {
+    const data = JSON.parse(input.replace(/^\uFEFF/, ''));
+    const prompt = (data.prompt || '').trim().toLowerCase();
+
+    if (isCursor && (/^[/@$]loupe/.test(prompt) || isDeactivationCommand(prompt))) {
+      const rule = cursorRulePath();
+      if (rule) {
+        writeHookOutput('UserPromptSubmit', readMode() || 'off', cursorRuleNotice(rule));
+        return;
+      }
+    }
+
+    let modeSwitched = false;
+    let deactivated = false;
+    let defaultNotice = '';
+
+    if (/^[/@$]loupe/.test(prompt)) {
+      const parts = prompt.split(/\s+/);
+      const cmd = parts[0].replace(/^[@$]/, '/');
+      const arg = parts[1] || '';
+      let mode = null;
+      let isReportOnly = false;
+
+      if (cmd === '/loupe' || cmd === '/loupe:loupe') {
+        if (arg === 'default') {
+          const dmode = parts[2];
+          if (dmode === 'off' || dmode === 'lite' || dmode === 'full' || dmode === 'ultra') {
+            try {
+              writeDefaultMode(dmode);
+              defaultNotice = 'LOUPE DEFAULT SET — new sessions start in ' + dmode + '.';
+            } catch (error) {
+              if (error.code !== 'LOUPE_CONFIG_INVALID') throw error;
+              defaultNotice = 'LOUPE DEFAULT NOT SAVED. ' + error.message;
+            }
+            if (!isQoder) writeHookOutput('UserPromptSubmit', dmode, defaultNotice);
+          }
+          if (!isQoder) return;
+        }
+        if (arg === 'lite') mode = 'lite';
+        else if (arg === 'full') mode = 'full';
+        else if (arg === 'ultra') mode = 'ultra';
+        else if (arg === 'off') mode = 'off';
+        else if (arg === '') {
+          const live = readMode();
+          if (live && live !== 'off') {
+            isReportOnly = true;
+            mode = live;
+          } else {
+            mode = getDefaultMode() === 'off' ? 'full' : getDefaultMode();
+          }
+        }
+      }
+
+      if (isReportOnly) {
+        if (!isQoder) {
+          writeHookOutput('UserPromptSubmit', mode, 'LOUPE MODE ACTIVE — level: ' + mode);
+        }
+      } else if (mode && mode !== 'off') {
+        setMode(mode);
+        modeSwitched = true;
+        if (!isQoder) {
+          const header = 'LOUPE MODE CHANGED — level: ' + mode;
+          writeHookOutput(
+            'UserPromptSubmit',
+            mode,
+            (isCodex || isCursor) ? header + '\n\n' + getLoupeInstructions(mode) : header,
+          );
+        }
+      } else if (mode === 'off') {
+        if (isQoder) setMode('off');
+        else clearMode();
+        deactivated = true;
+        writeHookOutput('UserPromptSubmit', 'off', 'LOUPE MODE OFF');
+      }
+    }
+
+    if (!modeSwitched && !deactivated && isDeactivationCommand(prompt)) {
+      if (isQoder) setMode('off');
+      else clearMode();
+      deactivated = true;
+      writeHookOutput('UserPromptSubmit', 'off', 'LOUPE MODE OFF');
+    }
+
+    if (isQoder && !deactivated) {
+      let currentMode = readMode();
+      if (!currentMode) {
+        currentMode = getDefaultMode();
+        if (currentMode !== 'off') {
+          try { setMode(currentMode); } catch (_) { /* ignore */ }
+        }
+      }
+      if (currentMode && currentMode !== 'off') {
+        const header = (defaultNotice ? defaultNotice + '\n\n' : '') + (modeSwitched
+          ? 'LOUPE MODE CHANGED — level: ' + currentMode + '\n\n'
+          : '');
+        writeHookOutput('UserPromptSubmit', currentMode, header + getLoupeInstructions(currentMode));
+      } else if (defaultNotice) {
+        writeHookOutput('UserPromptSubmit', currentMode, defaultNotice);
+      }
+    }
+  } catch (_) { /* silent fail */ }
+}
+
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => { input += chunk; });
+process.stdin.on('end', () => { finish(); process.exit(0); });
+process.stdin.on('error', () => { finish(); process.exit(0); });
+setTimeout(() => { finish(); process.exit(0); }, 1000);
