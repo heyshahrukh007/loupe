@@ -281,9 +281,7 @@ function selectFiles(files, req, root, reads, inventory) {
         return topicMatches(fileText(root, f, reads, inventory), target);
       });
     }
-    const selected = new Set(seeds);
-    if (!seeds.length && files.includes('src/index.js') && req.command !== 'loupe-flow') selected.add('src/index.js');
-    return [...selected];
+    return [...new Set(seeds)];
   }
   const selected = new Set();
   for (const f of files) {
@@ -451,6 +449,14 @@ function evaluate(root, request, options) {
   }
 
   let selected = selectFiles(files, req, root, reads, inventory);
+  if (req.depth === 'focused' && req.target && req.mode !== 'proposed' && selected.length === 0) {
+    return {
+      request: req,
+      clarification: `I couldn't identify "${req.target}" as a file, component, service, or event in this repository. Which repository path or related component should I inspect?`,
+      inspectedFiles: [],
+      reads: [...reads],
+    };
+  }
   if (req.depth === 'focused') selected = expandFocused(root, files, selected, reads, inventory);
 
   const inspected = [];

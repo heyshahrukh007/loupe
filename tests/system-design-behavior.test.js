@@ -193,13 +193,24 @@ describe('System Design behavioral evaluation', () => {
     assert.equal(d.mode, 'existing');
   });
 
-  it('asks for clarification instead of guessing an ambiguous request', () => {
+  it('asks for clarification instead of guessing an ambiguous or missing focused target', () => {
     const result = evaluate(fixture('modular-monolith'), '/loupe-design');
     assert.match(result.clarification, /one concise question/i);
     assert.deepEqual(result.inspectedFiles, []);
-    const focused = evaluate(fixture('narrow-api'), '/loupe-design existing focused summary');
-    assert.match(focused.clarification, /one concise question/i);
-    assert.deepEqual(focused.inspectedFiles, []);
+
+    const ambiguous = evaluate(fixture('narrow-api'), '/loupe-design existing focused summary');
+    assert.match(ambiguous.clarification, /one concise question/i);
+    assert.deepEqual(ambiguous.inspectedFiles, []);
+
+    const missingDesignTarget = evaluate(fixture('narrow-api'), '/loupe-design existing focused ghost-component');
+    assert.match(missingDesignTarget.clarification, /couldn't identify "ghost-component"/i);
+    assert.deepEqual(missingDesignTarget.inspectedFiles, []);
+    assert.equal(missingDesignTarget.reads.includes('src/index.js'), false);
+
+    const missingFlowTarget = evaluate(fixture('narrow-api'), '/loupe-flow ghost-event');
+    assert.match(missingFlowTarget.clarification, /couldn't identify "ghost-event"/i);
+    assert.deepEqual(missingFlowTarget.inspectedFiles, []);
+    assert.equal(missingFlowTarget.reads.includes('src/index.js'), false);
   });
 
   it('does not invent a proposal in existing mode or an implementation in proposed mode', () => {

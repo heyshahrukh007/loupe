@@ -21,7 +21,7 @@ Mode, analysis depth, and report level are independent. Mixed arguments are vali
 - If `/loupe-design` has ambiguous mode or scope, ask one concise question. Do not guess.
 
 **Analysis depth** — default **standard**. Depth changes inspection scope. It is not a mode and not a report level.
-- **focused** — start from the named API, component, module, service, or flow. Inspect only that path and directly relevant dependencies. Skip unrelated infrastructure, docs, and modules. Expand only when a dependency is required for a correct conclusion. Disclose uninspected dependencies.
+- **focused** — start from the named API, component, module, service, or flow. Inspect only that path and directly relevant dependencies. Skip unrelated infrastructure, docs, and modules. Expand only when a dependency is required for a correct conclusion. If the target cannot be identified as a path, component, service, or matching event, stop and ask one concise clarification; never fall back to a generic entrypoint or widen scope. Disclose uninspected dependencies.
 - **standard** — discover major components, map relevant service boundaries and data ownership, trace important flows, and inspect relevant infrastructure and integrations that exist for the asked system. Produce a balanced assessment.
 - **deep** — comprehensive relevant discovery, including infrastructure, deployment, observability, distributed systems, reliability, and operations. Identify bottlenecks and failure boundaries, evaluate alternatives and migration implications, and provide a validation strategy.
 
