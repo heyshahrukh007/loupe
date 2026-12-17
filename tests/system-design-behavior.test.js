@@ -161,7 +161,7 @@ describe('System Design behavioral evaluation', () => {
     assert.equal(namedEvent.reads.includes('src/index.js'), false);
     for (const [rel, count] of readCounts) assert.equal(count, 1, rel + ' read ' + count + ' times');
 
-    const partialEvent = evaluate(fixture('event-opaque'), '/loupe-flow Order');
+    const partialEvent = evaluate(fixture('event-opaque'), '/loupe-flow Placed');
     assert.ok(partialEvent.flows[0].steps.includes('src/api/orders.js'));
     assert.ok(partialEvent.flows[0].steps.includes('src/workers/runner.js'));
     assert.ok(partialEvent.flows[0].steps.includes('src/workers/sidecar.js'));

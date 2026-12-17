@@ -258,10 +258,10 @@ function filesForTopics(index, topics, direction) {
 
 // Only scan event-capable source paths when path-based discovery cannot establish a hop.
 // Complete this bounded direction scan so fan-out includes every matching publisher/consumer.
-function indexMissingTopics(root, files, reads, inventory, topics, direction) {
+function indexMissingTopics(root, files, reads, inventory, topics, direction, complete = false) {
   const index = topicIndexOf(inventory);
   const missing = [...topics].filter((topic) => !hasIndexedTopic(index, direction, topic));
-  if (!missing.length) return index;
+  if (!complete && !missing.length) return index;
   for (const rel of files) {
     if (!isEventCandidate(rel) || index.scanned.has(rel)) continue;
     const low = rel.toLowerCase();
@@ -270,6 +270,7 @@ function indexMissingTopics(root, files, reads, inventory, topics, direction) {
       : /(^|\/)(api|routes|services)\//.test(low);
     if (!useful) continue;
     rememberTopics(inventory, rel, fileText(root, rel, reads, inventory));
+    if (!complete && missing.every((topic) => hasIndexedTopic(index, direction, topic))) break;
   }
   return index;
 }
@@ -297,20 +298,20 @@ function selectFiles(files, req, root, reads, inventory) {
       return Boolean(target) && (low.includes(target) || low.includes(target.replace(/^\//, '').replace(/\s+/g, '-')));
     };
     let seeds = files.filter(pathHit);
+    if (!seeds.length && target && root && req.command === 'loupe-flow') {
+      // A direct event-name lookup scans the bounded candidate sets completely to retain all fan-out paths.
+      indexMissingTopics(root, files, reads, inventory, [target], 'publish', true);
+      indexMissingTopics(root, files, reads, inventory, [target], 'subscribe', true);
+      seeds = [
+        ...filesForTopics(topicIndexOf(inventory), [target], 'publish'),
+        ...filesForTopics(topicIndexOf(inventory), [target], 'subscribe'),
+      ];
+    }
     if (!seeds.length && target && root) {
       seeds = files.filter((f) => {
         if (!isEventCandidate(f) || !pathLikelyForTopics(f, [target], target)) return false;
         return topicMatches(fileText(root, f, reads, inventory), target);
       });
-    }
-    if (!seeds.length && target && root && req.command === 'loupe-flow') {
-      // For opaque event names, index only event-capable paths and retain every matching fan-out path.
-      indexMissingTopics(root, files, reads, inventory, [target], 'publish');
-      indexMissingTopics(root, files, reads, inventory, [target], 'subscribe');
-      seeds = [
-        ...filesForTopics(topicIndexOf(inventory), [target], 'publish'),
-        ...filesForTopics(topicIndexOf(inventory), [target], 'subscribe'),
-      ];
     }
     return [...new Set(seeds)];
   }
