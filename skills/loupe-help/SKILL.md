@@ -2,7 +2,7 @@
 name: loupe-help
 description: >
   Loupe + Ponytail umbrella reference: install, commands, when to use which
-  review. Use for /loupe-help, "how does loupe work".
+  review or architecture analysis. Use for /loupe-help, "how does loupe work".
 license: MIT
 ---
 
@@ -25,6 +25,10 @@ Installs **Ponytail hooks (default full)** + **Loupe skills**. No Loupe session 
 | `/ponytail-review` / `/ponytail-audit` | Ponytail — quality only |
 | `/loupe-review` / `/loupe-audit` | One-shot full review/audit (Ponytail quality + Loupe security) |
 | `/loupe-pr` | PR lifecycle (default **review-only**); add `drive` to fix/re-review/approve |
+| `/loupe-design existing\|proposed\|compare` | Analyze current architecture, evaluate a proposal, or compare both |
+| `/loupe-design focused\|standard\|deep` | Analysis depth, independent of mode; default standard |
+| `/loupe-architecture` | Generate architecture maps (default depth standard) |
+| `/loupe-flow` | Trace a critical system flow (default depth focused) |
 | `/loupe-help` | This page |
 
 ### `/loupe-pr` quick use
@@ -38,6 +42,12 @@ Installs **Ponytail hooks (default full)** + **Loupe skills**. No Loupe session 
 Default posts a **status loader** comment while reviewing (`scripts/pr-status.js`), then **one GitHub review** (summary + all inline comments). Does not change code unless you pass `drive`.
 
 Brand: [docs/brand.md](../../docs/brand.md) — Trace the path. Post only real issues.
+
+## System Design
+
+Read `skills/loupe-system-design/SKILL.md`. Slash skills `loupe-design`, `loupe-architecture`, and `loupe-flow` load that skill so `/loupe-design`, `/loupe-architecture`, and `/loupe-flow` work after skills install. This capability is read-only by default, supports source repositories and supplied design artifacts, and classifies evidence as verified/inferred/assumed/unknown. Mode, depth, and report level are independent; default depth and report are standard. It reuses `db-a-plus` for detailed database checks.
+
+Examples: `/loupe-design existing focused summary`, `/loupe-design existing standard`, `/loupe-design existing deep detailed`, `/loupe-design proposed standard`, `/loupe-design compare deep detailed`, `/loupe-architecture`, `/loupe-flow orders`. See `docs/system-design/output-examples.md`.
 
 ## Domain skills
 

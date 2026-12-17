@@ -1,7 +1,7 @@
 {
   "name": "loupe",
   "version": "1.0.0",
-  "description": "Security review skills on top of Ponytail. Install Ponytail for always-on lean mode; Loupe adds /loupe-review and domain packs.",
+  "description": "Security and system design skills on top of Ponytail. Includes /loupe-review and /loupe-design architecture analysis.",
   "author": {
     "name": "Loupe"
   }

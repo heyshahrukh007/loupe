@@ -3,7 +3,7 @@
 | Layer | Location |
 |-------|----------|
 | Always-on lean coding | Vendored Ponytail (`vendor/ponytail`) via `scripts/install.js` |
-| Security review skills | `skills/` (Loupe) |
+| Security and system design skills | `skills/` (Loupe) |
 | Compact Loupe text | `content/ruleset.md` → synced `AGENTS.md` / thin rules (`alwaysApply: false` for Cursor) |
 
 | Host | Path |

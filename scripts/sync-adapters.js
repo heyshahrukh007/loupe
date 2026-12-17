@@ -12,7 +12,7 @@ const TARGETS = [
   {
     file: path.join('.cursor', 'rules', 'loupe.mdc'),
     wrap: (body) =>
-      '---\ndescription: Loupe security review companion (Ponytail owns always-on; use /loupe-review)\nalwaysApply: false\n---\n\n' +
+      '---\ndescription: Loupe engineering review companion (Ponytail owns always-on; use /loupe-review or /loupe-design)\nalwaysApply: false\n---\n\n' +
       body.trimEnd() + '\n',
   },
   {

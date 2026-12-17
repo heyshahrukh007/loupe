@@ -1,0 +1,5 @@
+services:
+  api:
+    image: api
+  billing:
+    image: billing

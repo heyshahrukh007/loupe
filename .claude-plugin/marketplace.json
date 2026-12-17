@@ -7,7 +7,7 @@
     {
       "name": "loupe",
       "source": "./",
-      "description": "Evidence-based security code review for AI agents."
+      "description": "Evidence-led code quality, security review and system design analysis for AI agents."
     }
   ]
 }

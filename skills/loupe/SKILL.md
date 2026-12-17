@@ -2,7 +2,7 @@
 name: loupe
 description: >
   Loupe umbrella (Ponytail underneath). Use for "/loupe", full review/audit
-  (Ponytail quality + Loupe security), or choosing loupe-review vs ponytail-review.
+  (Ponytail quality + Loupe security), choosing review skills, or system design analysis.
   Not a session mode — Ponytail owns /ponytail levels.
 argument-hint: "[help]"
 license: MIT
@@ -10,14 +10,24 @@ license: MIT
 
 # Loupe
 
-Loupe installs **Ponytail (full)** for always-on lean coding, then adds **security** skills. Loupe review commands run **both**.
+Loupe installs **Ponytail (full)** for always-on lean coding, then adds **security** and **system design** skills. Loupe review commands run **both**.
 
 - Coding / YAGNI / session level → **Ponytail** (`/ponytail`, prefer **full**)
 - Quality only → **`ponytail-review`** / **`ponytail-audit`**
 - One-shot full review (quality + security) → **`loupe-review`** / **`loupe-audit`** (+ domain `review-*` / `db-a-plus`)
+- System architecture analysis → **`loupe-system-design`** via `/loupe-design`
 - PR lifecycle → **`loupe-pr`** (default review-only; **`drive`** to fix until clean)
 
 `loupe-review` / `loupe-audit` / **`loupe-pr`** are read-only by default. **`loupe-pr drive`** may fix, push, reply, and approve; still no merge unless asked. Fixes follow Ponytail.
+
+## System Design modes
+
+- `/loupe-design existing` — reconstruct and evaluate current implementation.
+- `/loupe-design proposed` — evaluate a proposed architecture.
+- `/loupe-design compare` — compare design intent with implementation.
+- Depth `focused|standard|deep` is independent of mode. Default depth is standard. `/loupe-flow` defaults to focused.
+
+System Design is read-only by default and does not replace security or Ponytail quality reviews.
 
 ## Review depth (on Loupe review commands)
 

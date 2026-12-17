@@ -40,7 +40,7 @@ function main() {
     console.log('Kept Ponytail hooks (--keep-ponytail).');
   }
 
-  console.log('Skills are not auto-removed. To drop Loupe skills: npx skills remove loupe loupe-review loupe-audit loupe-help');
+  console.log('Skills are not auto-removed. To drop Loupe skills: npx skills remove loupe loupe-review loupe-audit loupe-help loupe-pr loupe-system-design loupe-design loupe-architecture loupe-flow');
 }
 
 if (require.main === module) main();
