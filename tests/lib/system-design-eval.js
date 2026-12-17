@@ -387,16 +387,25 @@ function expandFocused(root, files, selected, reads, inventory) {
     grew = false;
     const publishedTopics = new Set();
     const subscribedTopics = new Set();
+    const publishedTopicNames = new Map();
+    const subscribedTopicNames = new Map();
     for (const rel of seen) {
       const text = fileText(root, rel, reads, inventory);
-      for (const topic of topicsOf(text, 'publish|produce|emit')) publishedTopics.add(topic.toLowerCase());
-      for (const topic of topicsOf(text, 'subscribe|consume')) subscribedTopics.add(topic.toLowerCase());
+      for (const topic of topicsOf(text, 'publish|produce|emit')) {
+        publishedTopics.add(topic.toLowerCase());
+        publishedTopicNames.set(topic.toLowerCase(), topic);
+      }
+      for (const topic of topicsOf(text, 'subscribe|consume')) {
+        subscribedTopics.add(topic.toLowerCase());
+        subscribedTopicNames.set(topic.toLowerCase(), topic);
+      }
     }
     const httpHosts = new Set();
     for (const rel of seen) {
       for (const host of httpTargets(fileText(root, rel, reads, inventory))) httpHosts.add(host.toLowerCase());
     }
-    const topics = [...publishedTopics, ...subscribedTopics];
+    // Preserve original casing here so camel-case event names still split into filename tokens.
+    const topics = [...publishedTopicNames.values(), ...subscribedTopicNames.values()];
     const extra = [];
     for (const rel of files) {
       if (seen.includes(rel)) continue;
