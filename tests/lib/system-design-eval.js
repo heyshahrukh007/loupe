@@ -139,7 +139,16 @@ function schemaTables(text) {
 
 function resolveImport(fromFile, spec, files) {
   const base = posix(path.posix.join(path.posix.dirname(fromFile), spec));
-  const candidates = [base, base + '.js', base + '.json', base + '/index.js'];
+  const candidates = [
+    base,
+    base + '.js',
+    base + '.ts',
+    base + '.mjs',
+    base + '.cjs',
+    base + '.json',
+    base + '/index.js',
+    base + '/index.ts',
+  ];
   return candidates.find((c) => files.includes(c)) || null;
 }
 
@@ -161,6 +170,30 @@ function topicMatches(text, target) {
   const low = target.toLowerCase();
   return [...topicsOf(text, 'publish|produce|emit'), ...topicsOf(text, 'subscribe|consume')]
     .some((topic) => topic.toLowerCase() === low || topic.toLowerCase().includes(low));
+}
+
+function topicTokens(...names) {
+  const out = new Set();
+  for (const name of names) {
+    if (!name) continue;
+    String(name)
+      .split(/[^A-Za-z0-9]+|(?=[A-Z])/)
+      .map((part) => part.toLowerCase())
+      .filter((part) => part.length >= 4)
+      .forEach((part) => out.add(part));
+  }
+  return [...out];
+}
+
+function pathLikelyForTopics(rel, topics, target) {
+  const low = rel.toLowerCase();
+  const compact = low.replace(/[^a-z0-9]/g, '');
+  if (target) {
+    const needle = String(target).toLowerCase();
+    const compactNeedle = needle.replace(/[^a-z0-9]/g, '');
+    if (low.includes(needle) || (compactNeedle && compact.includes(compactNeedle))) return true;
+  }
+  return topicTokens(...topics, target).some((token) => low.includes(token) || compact.includes(token));
 }
 
 function isSourceFile(rel) {
@@ -187,7 +220,10 @@ function selectFiles(files, req, root, reads, inventory) {
     };
     let seeds = files.filter(pathHit);
     if (!seeds.length && target && root) {
-      seeds = files.filter((f) => isEventCandidate(f) && topicMatches(fileText(root, f, reads, inventory), target));
+      seeds = files.filter((f) => {
+        if (!isEventCandidate(f) || !pathLikelyForTopics(f, [target], target)) return false;
+        return topicMatches(fileText(root, f, reads, inventory), target);
+      });
     }
     const selected = new Set(seeds);
     if (!seeds.length && files.includes('src/index.js') && req.command !== 'loupe-flow') selected.add('src/index.js');
@@ -248,19 +284,20 @@ function expandFocused(root, files, selected, reads, inventory) {
     for (const rel of seen) {
       for (const host of httpTargets(fileText(root, rel, reads, inventory))) httpHosts.add(host.toLowerCase());
     }
+    const topics = [...publishedTopics, ...subscribedTopics];
     const extra = [];
     for (const rel of files) {
       if (seen.includes(rel)) continue;
       const low = rel.toLowerCase();
-      const httpHit = [...httpHosts].some((host) => low === host || low.startsWith(host + '/') || low === 'src/' + host + '.js');
+      const httpHit = [...httpHosts].some((host) => low === host || low.startsWith(host + '/') || low === 'src/' + host + '.js' || low === 'src/' + host + '.ts');
       if (httpHit) {
         extra.push(rel);
         continue;
       }
       const eventHop = (publishedTopics.size && /(^|\/)(workers?|jobs?|consumers?)\//.test(low))
         || (subscribedTopics.size && /(^|\/)(api|routes|services)\//.test(low))
-        || [...publishedTopics, ...subscribedTopics].some((topic) => low.includes(String(topic).toLowerCase()));
-      if (!isSourceFile(rel) || !eventHop) continue;
+        || topics.some((topic) => low.includes(String(topic).toLowerCase()));
+      if (!isSourceFile(rel) || !eventHop || !pathLikelyForTopics(rel, topics, null)) continue;
       const text = fileText(root, rel, reads, inventory);
       const sub = topicsOf(text, 'subscribe|consume');
       const pub = topicsOf(text, 'publish|produce|emit');
@@ -282,7 +319,7 @@ function namedFlowSteps(root, files, inspected, req, reads, inventory) {
     return inventoryHas(inventory, f) && topicMatches(inventoryText(inventory, f), target);
   });
   const pathFiles = expandFocused(root, files, seeds, reads, inventory).filter((f) => inspected.includes(f));
-  return pathFiles.filter((f) => /\.js$/.test(f));
+  return pathFiles.filter((f) => isSourceFile(f));
 }
 
 function flowClassification(steps, inventory) {
@@ -428,7 +465,7 @@ function evaluate(root, request, options) {
       classification: flowClassification(flowFiles, inventory),
     });
   } else if (req.depth !== 'focused') {
-    const steps = inspected.filter((f) => /\.js$/.test(f));
+    const steps = inspected.filter((f) => isSourceFile(f));
     flows.push({
       name: 'entrypoint-flow',
       steps,

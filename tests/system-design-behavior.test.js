@@ -56,35 +56,60 @@ describe('System Design behavioral evaluation', () => {
     assert.equal(requestFlow.flows[0].classification, 'verified');
 
     const eventFlow = evaluate(fixture('event-driven'), { command: 'loupe-flow', mode: 'existing', depth: 'focused', target: 'fulfillment', report: 'standard' });
-    assert.ok(eventFlow.dependencies.some((d) => d.kind === 'event' && d.to === 'src/workers/fulfillment.js'));
+    assert.ok(eventFlow.dependencies.some((d) => d.kind === 'event' && d.to === 'src/workers/order-fulfillment.js'));
     assert.ok(eventFlow.dataOwnership.some((row) => row.table === 'shipments'));
     assert.ok(eventFlow.inspectedFiles.includes('src/api/orders.js'));
     assert.ok(eventFlow.flows[0].steps.includes('src/api/orders.js'));
-    assert.equal(eventFlow.inspectedFiles.includes('src/workers/billing.js'), false);
-    assert.equal(eventFlow.flows[0].steps.includes('src/workers/billing.js'), false);
+    assert.equal(eventFlow.inspectedFiles.includes('src/workers/invoice-created.js'), false);
+    assert.equal(eventFlow.flows[0].steps.includes('src/workers/invoice-created.js'), false);
     const produced = evaluate(fixture('event-driven'), '/loupe-design existing standard');
     assert.ok(produced.dependencies.some((d) => d.kind === 'event' && d.from === 'src/api/orders.js'));
 
     const ordersFlow = evaluate(fixture('event-driven'), '/loupe-flow orders');
-    assert.ok(ordersFlow.inspectedFiles.includes('src/workers/fulfillment.js'));
-    assert.ok(ordersFlow.flows[0].steps.includes('src/workers/fulfillment.js'));
-    assert.equal(ordersFlow.inspectedFiles.includes('src/workers/billing.js'), false);
-    assert.equal(ordersFlow.flows[0].steps.includes('src/workers/billing.js'), false);
+    assert.ok(ordersFlow.inspectedFiles.includes('src/workers/order-fulfillment.js'));
+    assert.ok(ordersFlow.flows[0].steps.includes('src/workers/order-fulfillment.js'));
+    assert.equal(ordersFlow.inspectedFiles.includes('src/workers/invoice-created.js'), false);
+    assert.equal(ordersFlow.flows[0].steps.includes('src/workers/invoice-created.js'), false);
     assert.equal(ordersFlow.flows[0].classification, 'verified');
+    for (let i = 1; i <= 8; i++) {
+      const noise = 'src/workers/noise-' + i + '.js';
+      assert.equal(ordersFlow.inspectedFiles.includes(noise), false, noise);
+      assert.equal(ordersFlow.reads.includes(noise), false, noise);
+    }
 
-    const billingOnly = evaluate(fixture('event-driven'), '/loupe-flow billing');
-    assert.ok(billingOnly.flows[0].steps.includes('src/workers/billing.js'));
+    const billingOnly = evaluate(fixture('event-driven'), '/loupe-flow invoice');
+    assert.ok(billingOnly.flows[0].steps.includes('src/workers/invoice-created.js'));
     assert.equal(billingOnly.flows[0].classification, 'unknown');
 
     const invoiceFlow = evaluate(fixture('event-driven'), '/loupe-flow InvoiceCreated');
-    assert.ok(invoiceFlow.inspectedFiles.includes('src/workers/billing.js'));
-    assert.ok(invoiceFlow.flows[0].steps.includes('src/workers/billing.js'));
-    assert.equal(invoiceFlow.inspectedFiles.includes('src/workers/fulfillment.js'), false);
+    assert.ok(invoiceFlow.inspectedFiles.includes('src/workers/invoice-created.js'));
+    assert.ok(invoiceFlow.flows[0].steps.includes('src/workers/invoice-created.js'));
+    assert.equal(invoiceFlow.inspectedFiles.includes('src/workers/order-fulfillment.js'), false);
     assert.equal(invoiceFlow.flows[0].classification, 'unknown');
+    for (let i = 1; i <= 8; i++) {
+      const noise = 'src/workers/noise-' + i + '.js';
+      assert.equal(invoiceFlow.reads.includes(noise), false, noise);
+    }
 
     const architecture = evaluate(fixture('event-driven'), '/loupe-architecture');
     assert.ok(architecture.flows[0].steps.includes('src/api/orders.js'));
     assert.equal(parseRequest('/loupe-design existing orders').depth, 'focused');
+  });
+
+  it('keeps TypeScript request and event flows in reported steps', () => {
+    const requestFlow = evaluate(fixture('ts-flow'), '/loupe-flow orders');
+    assert.ok(requestFlow.flows[0].steps.includes('src/routes/orders.ts'));
+    assert.ok(requestFlow.flows[0].steps.includes('src/services/orders.ts'));
+    assert.ok(requestFlow.flows[0].steps.includes('src/db/orders.ts'));
+    assert.ok(requestFlow.flows[0].steps.includes('src/workers/order-fulfillment.ts'));
+    assert.equal(requestFlow.flows[0].classification, 'verified');
+    assert.equal(requestFlow.reads.includes('src/workers/noise-1.ts'), false);
+    assert.equal(requestFlow.reads.includes('src/workers/noise-2.ts'), false);
+
+    const eventFlow = evaluate(fixture('ts-flow'), '/loupe-flow fulfillment');
+    assert.ok(eventFlow.flows[0].steps.includes('src/workers/order-fulfillment.ts'));
+    assert.ok(eventFlow.flows[0].steps.includes('src/services/orders.ts'));
+    assert.equal(eventFlow.flows[0].classification, 'verified');
   });
 
   it('treats missing infrastructure docs as unknown, not Kubernetes', () => {
