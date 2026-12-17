@@ -295,7 +295,13 @@ function selectFiles(files, req, root, reads, inventory) {
     const target = (req.target || '').toLowerCase();
     const pathHit = (f) => {
       const low = f.toLowerCase();
-      return Boolean(target) && (low.includes(target) || low.includes(target.replace(/^\//, '').replace(/\s+/g, '-')));
+      const compactPath = low.replace(/[^a-z0-9]/g, '');
+      const compactTarget = target.replace(/[^a-z0-9]/g, '');
+      return Boolean(target) && (
+        low.includes(target)
+        || low.includes(target.replace(/^\//, '').replace(/\s+/g, '-'))
+        || (compactTarget && compactPath.includes(compactTarget))
+      );
     };
     let seeds = files.filter(pathHit);
     if (!seeds.length && target && root && req.command === 'loupe-flow') {
