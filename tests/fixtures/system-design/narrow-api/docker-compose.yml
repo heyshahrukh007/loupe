@@ -1,0 +1,5 @@
+services:
+  shop:
+    build: .
+  postgres:
+    image: postgres:16

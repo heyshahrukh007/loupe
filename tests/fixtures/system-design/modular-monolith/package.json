@@ -1,0 +1,5 @@
+{
+  "name": "shop-monolith",
+  "main": "src/index.js",
+  "scripts": { "start": "node src/index.js" }
+}

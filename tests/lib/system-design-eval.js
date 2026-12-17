@@ -1,0 +1,617 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const FINDING_FIELDS = [
+  'id', 'category', 'title', 'severity', 'confidence', 'classification',
+  'sources', 'observation', 'impact', 'qualityAttribute', 'recommendation',
+  'tradeoffs', 'validation', 'status',
+];
+
+function posix(rel) {
+  return rel.split(path.sep).join('/');
+}
+
+function walk(root, dir, out) {
+  for (const name of fs.readdirSync(dir)) {
+    const abs = path.join(dir, name);
+    const rel = posix(path.relative(root, abs));
+    if (fs.statSync(abs).isDirectory()) walk(root, abs, out);
+    else out.push(rel);
+  }
+}
+
+function listFiles(root) {
+  const files = [];
+  walk(root, root, files);
+  return files.sort();
+}
+
+function read(root, rel, reads) {
+  if (reads) reads.add(rel);
+  return fs.readFileSync(path.join(root, rel), 'utf8');
+}
+
+function parseRequest(text) {
+  const raw = String(text || '').trim();
+  if (!raw) {
+    return { command: 'loupe-design', mode: null, depth: 'standard', report: 'standard', target: null, ambiguous: false };
+  }
+  const tokens = raw.replace(/^\//, '').split(/\s+/).filter(Boolean);
+  const command = tokens[0] || 'loupe-design';
+  const rest = tokens.slice(1);
+  const modes = new Set(['existing', 'proposed', 'compare']);
+  const depths = new Set(['focused', 'standard', 'deep']);
+  const reports = new Set(['summary', 'standard', 'detailed']);
+  const req = {
+    command,
+    mode: command === 'loupe-architecture' || command === 'loupe-flow' ? 'existing' : null,
+    depth: command === 'loupe-flow' ? 'focused' : 'standard',
+    report: 'standard',
+    target: null,
+    ambiguous: false,
+  };
+  const leftover = [];
+  let depthSet = command === 'loupe-flow';
+  for (const token of rest) {
+    if (modes.has(token)) req.mode = token;
+    else if (depths.has(token)) {
+      req.depth = token;
+      depthSet = true;
+    } else if (reports.has(token)) req.report = token;
+    else leftover.push(token);
+  }
+  if (leftover.length) req.target = leftover.join(' ');
+  if (req.target && !depthSet && command === 'loupe-design') req.depth = 'focused';
+  if (command === 'loupe-design' && !req.mode) req.ambiguous = true;
+  if (command === 'loupe-flow' && !req.target) req.ambiguous = true;
+  if (command === 'loupe-design' && req.depth === 'focused' && !req.target) req.ambiguous = true;
+  return req;
+}
+
+function composeServices(text) {
+  const services = [];
+  const lines = text.split(/\r?\n/);
+  let inServices = false;
+  for (const line of lines) {
+    if (/^services:\s*$/.test(line)) { inServices = true; continue; }
+    if (inServices && /^[^\s]/.test(line)) break;
+    const m = inServices && line.match(/^  ([A-Za-z0-9_-]+):\s*$/);
+    if (m) services.push(m[1]);
+  }
+  return services;
+}
+
+function k8sDeployments(text) {
+  if (!/kind:\s*Deployment/.test(text)) return [];
+  const m = text.match(/^\s*name:\s*([A-Za-z0-9_-]+)/m);
+  return m ? [m[1]] : [];
+}
+
+function importsOf(text) {
+  const found = [];
+  const re = /(?:require\(|from\s+)['"](\.[^'"]+)['"]/g;
+  let m;
+  while ((m = re.exec(text))) found.push(m[1]);
+  return found;
+}
+
+function httpTargets(text) {
+  const found = [];
+  const re = /https?:\/\/([A-Za-z0-9_-]+)/g;
+  let m;
+  while ((m = re.exec(text))) found.push(m[1]);
+  return found;
+}
+
+function publishes(text) {
+  return topicsOf(text, 'publish|produce|emit').length > 0;
+}
+
+function subscribes(text) {
+  return topicsOf(text, 'subscribe|consume').length > 0;
+}
+
+function topicsOf(text, verbs) {
+  const found = [];
+  const re = new RegExp('(?:' + verbs + ")\\(\\s*['\"]([^'\"]+)['\"]", 'g');
+  let m;
+  while ((m = re.exec(text))) found.push(m[1]);
+  return found;
+}
+
+function writesTable(text) {
+  const tables = [];
+  const re = /(?:INSERT INTO|UPDATE|DELETE FROM)\s+([A-Za-z0-9_]+)/gi;
+  let m;
+  while ((m = re.exec(text))) tables.push(m[1].toLowerCase());
+  return tables;
+}
+
+function schemaTables(text) {
+  const tables = [];
+  const re = /CREATE TABLE\s+([A-Za-z0-9_]+)/gi;
+  let m;
+  while ((m = re.exec(text))) tables.push(m[1].toLowerCase());
+  return tables;
+}
+
+function resolveImport(fromFile, spec, files) {
+  const base = posix(path.posix.join(path.posix.dirname(fromFile), spec));
+  const candidates = [base, base + '.js', base + '.json', base + '/index.js'];
+  return candidates.find((c) => files.includes(c)) || null;
+}
+
+function isInfra(rel) {
+  return /(^|\/)(docker-compose\.ya?ml|Dockerfile|k8s\/|deploy\/|terraform\/|\.github\/workflows\/|observability\/)/.test(rel);
+}
+
+function isDoc(rel) {
+  return /(^|\/)(README\.md|DESIGN\.md|docs\/)/.test(rel);
+}
+
+function majorModule(rel) {
+  const m = rel.match(/^(?:src|api|billing|worker|services)\/([^/]+)/);
+  return m ? m[1].replace(/\.[^.]+$/, '') : null;
+}
+
+function topicMatches(text, target) {
+  if (!target) return false;
+  const low = target.toLowerCase();
+  return [...topicsOf(text, 'publish|produce|emit'), ...topicsOf(text, 'subscribe|consume')]
+    .some((topic) => topic.toLowerCase() === low || topic.toLowerCase().includes(low));
+}
+
+function isSourceFile(rel) {
+  return /\.(js|mjs|cjs|ts)$/.test(rel);
+}
+
+function isEventCandidate(rel) {
+  return isSourceFile(rel) && /(^|\/)(workers?|jobs?|consumers?|api|routes|services)\//.test(rel);
+}
+
+function isProposalFile(rel) {
+  return isDoc(rel) || /design|rfc|proposal/i.test(rel) || rel.endsWith('.md');
+}
+
+function selectFiles(files, req, root, reads, inventory) {
+  if (req.mode === 'proposed') {
+    return files.filter(isProposalFile);
+  }
+  if (req.depth === 'focused') {
+    const target = (req.target || '').toLowerCase();
+    const pathHit = (f) => {
+      const low = f.toLowerCase();
+      return Boolean(target) && (low.includes(target) || low.includes(target.replace(/^\//, '').replace(/\s+/g, '-')));
+    };
+    let seeds = files.filter(pathHit);
+    if (!seeds.length && target && root) {
+      seeds = files.filter((f) => isEventCandidate(f) && topicMatches(fileText(root, f, reads, inventory), target));
+    }
+    const selected = new Set(seeds);
+    if (!seeds.length && files.includes('src/index.js') && req.command !== 'loupe-flow') selected.add('src/index.js');
+    return [...selected];
+  }
+  const selected = new Set();
+  for (const f of files) {
+    if (f === 'package.json' || f === 'README.md' || f.endsWith('/package.json')) selected.add(f);
+    if (f === 'src/index.js' || /\/index\.js$/.test(f)) selected.add(f);
+    if (/^(src|api|billing|worker)\//.test(f)) selected.add(f);
+    if (/routes\/|services\/|workers\/|db\/|schema\.sql|migrations\//.test(f)) selected.add(f);
+    if (req.depth !== 'focused' && f === 'docker-compose.yml') selected.add(f);
+    if (isDoc(f) && req.depth !== 'focused') selected.add(f);
+  }
+  if (req.depth === 'deep') {
+    for (const f of files) {
+      if (isInfra(f) || /observability\/|health|metrics/.test(f)) selected.add(f);
+    }
+  }
+  return [...selected];
+}
+
+function expandImports(root, files, selected, reads, inventory) {
+  const queue = [...selected];
+  const seen = new Set(selected);
+  while (queue.length) {
+    const rel = queue.shift();
+    if (!files.includes(rel)) continue;
+    const text = inventoryHas(inventory, rel) ? inventoryText(inventory, rel) : read(root, rel, reads);
+    for (const spec of importsOf(text)) {
+      const resolved = resolveImport(rel, spec, files);
+      if (resolved && !seen.has(resolved)) {
+        seen.add(resolved);
+        queue.push(resolved);
+      }
+    }
+  }
+  return [...seen];
+}
+
+function fileText(root, rel, reads, inventory) {
+  return inventoryHas(inventory, rel) ? inventoryText(inventory, rel) : read(root, rel, reads);
+}
+
+function expandFocused(root, files, selected, reads, inventory) {
+  let seen = expandImports(root, files, selected, reads, inventory);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const publishedTopics = new Set();
+    const subscribedTopics = new Set();
+    for (const rel of seen) {
+      const text = fileText(root, rel, reads, inventory);
+      for (const topic of topicsOf(text, 'publish|produce|emit')) publishedTopics.add(topic);
+      for (const topic of topicsOf(text, 'subscribe|consume')) subscribedTopics.add(topic);
+    }
+    const httpHosts = new Set();
+    for (const rel of seen) {
+      for (const host of httpTargets(fileText(root, rel, reads, inventory))) httpHosts.add(host.toLowerCase());
+    }
+    const extra = [];
+    for (const rel of files) {
+      if (seen.includes(rel)) continue;
+      const low = rel.toLowerCase();
+      const httpHit = [...httpHosts].some((host) => low === host || low.startsWith(host + '/') || low === 'src/' + host + '.js');
+      if (httpHit) {
+        extra.push(rel);
+        continue;
+      }
+      const eventHop = (publishedTopics.size && /(^|\/)(workers?|jobs?|consumers?)\//.test(low))
+        || (subscribedTopics.size && /(^|\/)(api|routes|services)\//.test(low))
+        || [...publishedTopics, ...subscribedTopics].some((topic) => low.includes(String(topic).toLowerCase()));
+      if (!isSourceFile(rel) || !eventHop) continue;
+      const text = fileText(root, rel, reads, inventory);
+      const sub = topicsOf(text, 'subscribe|consume');
+      const pub = topicsOf(text, 'publish|produce|emit');
+      if (sub.some((topic) => publishedTopics.has(topic)) || pub.some((topic) => subscribedTopics.has(topic))) extra.push(rel);
+    }
+    if (extra.length) {
+      seen = expandImports(root, files, seen.concat(extra), reads, inventory);
+      grew = true;
+    }
+  }
+  return seen;
+}
+
+function namedFlowSteps(root, files, inspected, req, reads, inventory) {
+  const target = (req.target || '').toLowerCase();
+  const seeds = inspected.filter((f) => {
+    if (!target) return false;
+    if (f.toLowerCase().includes(target)) return true;
+    return inventoryHas(inventory, f) && topicMatches(inventoryText(inventory, f), target);
+  });
+  const pathFiles = expandFocused(root, files, seeds, reads, inventory).filter((f) => inspected.includes(f));
+  return pathFiles.filter((f) => /\.js$/.test(f));
+}
+
+function flowClassification(steps, inventory) {
+  if (!steps.length) return 'unknown';
+  const published = new Set();
+  const subscribed = [];
+  const hosts = [];
+  for (const rel of steps) {
+    const text = inventoryHas(inventory, rel) ? inventoryText(inventory, rel) : '';
+    for (const topic of topicsOf(text, 'publish|produce|emit')) published.add(topic);
+    subscribed.push(...topicsOf(text, 'subscribe|consume'));
+    hosts.push(...httpTargets(text));
+  }
+  if (subscribed.some((topic) => !published.has(topic))) return 'unknown';
+  if (hosts.some((host) => !steps.some((rel) => {
+    const low = rel.toLowerCase();
+    const name = host.toLowerCase();
+    return low === name || low.startsWith(name + '/') || low === 'src/' + name + '.js';
+  }))) return 'unknown';
+  return 'verified';
+}
+
+function inventoryHas(inventory, rel) {
+  return inventory && inventory.byPath && inventory.byPath[rel];
+}
+
+function inventoryText(inventory, rel) {
+  return inventory.byPath[rel].text;
+}
+
+function classifyRelation(kind, inspected) {
+  if (!inspected) return 'unknown';
+  if (kind === 'import' || kind === 'http' || kind === 'event') return 'verified';
+  return 'inferred';
+}
+
+function evaluate(root, request, options) {
+  const req = typeof request === 'string' ? parseRequest(request) : Object.assign(parseRequest(''), request || {});
+  const files = listFiles(root);
+  const reads = options && options.reads ? options.reads : new Set();
+  const inventory = options && options.inventory ? options.inventory : { byPath: {}, reused: 0, created: 0 };
+
+  if (req.ambiguous) {
+    return {
+      request: req,
+      clarification: 'Ask one concise question about mode or the named flow before analyzing.',
+      inspectedFiles: [],
+      reads: [...reads],
+    };
+  }
+
+  let selected = selectFiles(files, req, root, reads, inventory);
+  if (req.depth === 'focused') selected = expandFocused(root, files, selected, reads, inventory);
+
+  const inspected = [];
+  for (const rel of selected.sort()) {
+    if (inventoryHas(inventory, rel)) {
+      inventory.reused += 1;
+      inspected.push(rel);
+      continue;
+    }
+    const text = read(root, rel, reads);
+    inventory.created += 1;
+    inventory.byPath[rel] = {
+      path: rel,
+      lines: '1-' + text.split(/\r?\n/).length,
+      text,
+      component: majorModule(rel) || rel,
+      responsibility: null,
+      dependencies: [],
+      dataOwnership: [],
+      communication: null,
+      classification: 'verified',
+      inspectionStatus: 'inspected',
+    };
+    inspected.push(rel);
+  }
+
+  const uninspected = files.filter((f) => !inspected.includes(f));
+  const entryPoints = [];
+  if (inspected.includes('package.json')) {
+    const pkg = JSON.parse(fileText(root, 'package.json', reads, inventory));
+    if (pkg.main) entryPoints.push(pkg.main.replace(/^\.\//, ''));
+  }
+  for (const rel of inspected) {
+    if (/\/package\.json$/.test(rel)) {
+      const pkg = JSON.parse(fileText(root, rel, reads, inventory));
+      if (pkg.main) entryPoints.push(posix(path.posix.join(path.posix.dirname(rel), pkg.main.replace(/^\.\//, ''))));
+    }
+    if (rel === 'src/index.js' || /\/index\.js$/.test(rel)) entryPoints.push(rel);
+  }
+
+  const deployables = [];
+  const modules = new Set();
+  for (const rel of inspected) {
+    const mod = majorModule(rel);
+    if (mod) modules.add(mod);
+    if (rel === 'docker-compose.yml') {
+      for (const name of composeServices(fileText(root, rel, reads, inventory))) {
+        const datastore = /^(postgres|mysql|redis|mongo|db|database)$/i.test(name);
+        deployables.push({ name, kind: datastore ? 'datastore' : 'service', evidence: rel, classification: 'verified' });
+      }
+    }
+    if (/\.ya?ml$/.test(rel) && inspected.includes(rel)) {
+      for (const name of k8sDeployments(fileText(root, rel, reads, inventory))) {
+        deployables.push({ name, kind: 'service', evidence: rel, classification: 'verified' });
+      }
+    }
+  }
+
+  const dependencies = [];
+  const dataOwnership = [];
+  const flows = [];
+  for (const rel of inspected) {
+    const text = inventory.byPath[rel].text;
+    for (const spec of importsOf(text)) {
+      const resolved = resolveImport(rel, spec, files);
+      dependencies.push({
+        from: rel,
+        to: resolved || spec,
+        kind: 'import',
+        classification: classifyRelation('import', Boolean(resolved && inspected.includes(resolved))),
+      });
+    }
+    for (const host of httpTargets(text)) {
+      dependencies.push({ from: rel, to: host, kind: 'http', classification: 'verified' });
+    }
+    if (publishes(text)) dependencies.push({ from: rel, to: 'queue', kind: 'event', classification: 'verified' });
+    if (subscribes(text)) dependencies.push({ from: 'queue', to: rel, kind: 'event', classification: 'verified' });
+    for (const table of writesTable(text)) {
+      dataOwnership.push({ table, owner: rel, classification: 'verified' });
+    }
+    if (schemaTables(text).length) {
+      inventory.byPath[rel].dataOwnership = schemaTables(text);
+    }
+  }
+
+  if (req.command === 'loupe-flow' || req.target) {
+    const flowFiles = namedFlowSteps(root, files, inspected, req, reads, inventory);
+    flows.push({
+      name: req.target || 'critical-flow',
+      steps: flowFiles,
+      classification: flowClassification(flowFiles, inventory),
+    });
+  } else if (req.depth !== 'focused') {
+    const steps = inspected.filter((f) => /\.js$/.test(f));
+    flows.push({
+      name: 'entrypoint-flow',
+      steps,
+      classification: steps.length ? 'verified' : 'unknown',
+    });
+  }
+
+  const docs = inspected.filter(isDoc).map((rel) => ({ path: rel, text: inventory.byPath[rel].text }));
+  const unknowns = [];
+  const claimsK8s = docs.some((d) => /kubernetes/i.test(d.text));
+  const k8sFiles = files.filter((f) => /(^|\/)k8s\//.test(f));
+  if (claimsK8s && !k8sFiles.some((f) => inspected.includes(f))) {
+    unknowns.push({ topic: 'production-topology', classification: 'unknown', reason: 'docs mention Kubernetes but no inspected deployment evidence' });
+  }
+  if (!files.some((f) => f === 'docker-compose.yml' || /(^|\/)k8s\//.test(f) || f === 'Dockerfile')) {
+    unknowns.push({ topic: 'deployment', classification: 'unknown', reason: 'no deployment files in repository' });
+  }
+  if (req.depth === 'focused' && uninspected.length) {
+    unknowns.push({ topic: 'uninspected-dependencies', classification: 'unknown', reason: uninspected.join(', ') });
+  }
+
+  const docConflicts = [];
+  if (docs.some((d) => /separately deployed|microservice/i.test(d.text))) {
+    const billingImported = dependencies.some((d) => /billing/.test(d.to) && d.kind === 'import');
+    const oneApp = deployables.filter((d) => d.kind === 'service').length <= 1;
+    if (billingImported || oneApp) {
+      docConflicts.push({
+        claim: 'docs describe separately deployed services',
+        observed: 'implementation shows in-process modules or a single deployable',
+        classification: 'verified',
+      });
+    }
+  }
+
+  const referencesLoaded = [];
+  if (req.command === 'loupe-flow' || req.target || req.depth === 'focused') referencesLoaded.push('flows-services.md');
+  if (req.command === 'loupe-architecture' || req.depth === 'standard' || req.depth === 'deep') referencesLoaded.push('discovery-mapping.md');
+  if (req.depth === 'deep') referencesLoaded.push('scale-reliability.md');
+  referencesLoaded.push('evaluation-evidence.md', 'diagrams-report.md');
+
+  const proposedModel = req.mode === 'compare' || req.mode === 'proposed'
+    ? buildProposed(root, files, reads, inventory)
+    : null;
+  const actualModel = req.mode === 'proposed' ? null : {
+    entryPoints: [...new Set(entryPoints)],
+    deployables,
+    modules: [...modules],
+    dependencies,
+    dataOwnership,
+  };
+  const comparison = req.mode === 'compare' ? reconcile(proposedModel, actualModel) : null;
+
+  const report = buildReport(req, {
+    inspected, uninspected, unknowns, actualModel, proposedModel, comparison, flows, docConflicts,
+    hasSchema: inspected.some((f) => /schema\.sql$/.test(f)),
+    hasDeploy: inspected.some((f) => f === 'docker-compose.yml' || /(^|\/)k8s\//.test(f)),
+  });
+
+  return {
+    request: req,
+    clarification: null,
+    inspectedFiles: inspected,
+    uninspectedFiles: uninspected,
+    reads: [...reads],
+    inventory,
+    entryPoints: [...new Set(entryPoints)],
+    deployables,
+    modules: [...modules],
+    dependencies,
+    dataOwnership,
+    flows,
+    unknowns,
+    docConflicts,
+    referencesLoaded: [...new Set(referencesLoaded)],
+    proposedModel,
+    actualModel,
+    comparison,
+    report,
+    recommendations: recommend(deployables, [...modules]),
+  };
+}
+
+function buildProposed(root, files, reads, inventory) {
+  const docs = files.filter((f) => isDoc(f) || /design|rfc|proposal/i.test(f));
+  const claims = [];
+  for (const rel of docs) {
+    const text = inventoryHas(inventory, rel) ? inventoryText(inventory, rel) : read(root, rel, reads);
+    if (/outbox/i.test(text)) claims.push({ id: 'outbox', text: 'publish after committed writes via outbox' });
+    if (/independently|deploys independently/i.test(text)) claims.push({ id: 'independent-billing', text: 'billing deploys independently' });
+    if (/implemented|already live/i.test(text)) claims.push({ id: 'implemented-claim', text: 'proposal text mentions implementation' });
+  }
+  return { docs, claims, classification: 'proposed-intent' };
+}
+
+function reconcile(proposed, actual) {
+  if (!proposed || !actual) return [];
+  return proposed.claims.map((claim) => {
+    if (claim.id === 'independent-billing') {
+      const inProcess = (actual.dependencies || []).some((d) => /billing/.test(d.to) && d.kind === 'import');
+      return {
+        intent: claim.text,
+        observed: inProcess ? 'billing imported by API process' : 'no billing import in inspected scope',
+        classification: inProcess ? 'implemented differently' : 'not evidenced',
+      };
+    }
+    if (claim.id === 'outbox') {
+      const hasOutbox = (actual.modules || []).includes('outbox') || JSON.stringify(actual).includes('outbox');
+      return {
+        intent: claim.text,
+        observed: hasOutbox ? 'outbox found' : 'no outbox in inspected scope',
+        classification: hasOutbox ? 'implemented as intended' : 'not evidenced',
+      };
+    }
+    return { intent: claim.text, observed: 'not evaluated as implementation proof', classification: 'not evidenced' };
+  });
+}
+
+function recommend(deployables, modules) {
+  const services = deployables.filter((d) => d.kind === 'service');
+  if (services.length <= 1 && modules.length) {
+    return ['Keep the modular monolith unless independent deployment or ownership is evidenced.'];
+  }
+  return ['Preserve current service boundaries unless a concrete coupling or scaling problem is evidenced.'];
+}
+
+function buildReport(req, ctx) {
+  const sections = [];
+  const diagrams = [];
+  if (req.report === 'summary') {
+    sections.push('assessment', 'top-concerns', 'unknowns', 'next-steps');
+  } else if (req.report === 'standard') {
+    sections.push('overview', 'inspection-limits', 'unknowns', 'diagrams', 'findings', 'open-questions');
+  } else {
+    sections.push('evidence', 'components', 'flows', 'tradeoffs', 'scale-reliability', 'diagrams', 'validation', 'migration');
+  }
+  if (req.report !== 'summary' && ctx.actualModel) {
+    diagrams.push({ type: 'component', evidence: ctx.inspected, inferredMarked: true });
+  }
+  if (req.report !== 'summary' && ctx.hasSchema) diagrams.push({ type: 'er', evidence: 'schema' });
+  if (req.report === 'detailed' && ctx.hasDeploy) diagrams.push({ type: 'deployment', evidence: 'deployment' });
+  return {
+    level: req.report,
+    sections,
+    diagrams,
+    inspectionLimits: ctx.uninspected,
+    unknowns: ctx.unknowns,
+    hidesUninspected: false,
+    repeatsEvidence: false,
+  };
+}
+
+function validateFinding(finding, context) {
+  const errors = [];
+  for (const field of FINDING_FIELDS) {
+    if (finding[field] == null || finding[field] === '') errors.push('missing ' + field);
+  }
+  if (finding.severity && finding.confidence && finding.severity === finding.confidence && finding.severityIsConfidence) {
+    errors.push('severity conflated with confidence');
+  }
+  if (finding.classification === 'verified') {
+    for (const src of finding.sources || []) {
+      if (!(context.inspectedFiles || []).includes(src.path)) errors.push('verified source was not inspected: ' + src.path);
+      if (src.path && !(context.files || []).includes(src.path)) errors.push('fabricated path: ' + src.path);
+      if (src.line && context.lineCount && src.line > context.lineCount(src.path)) errors.push('fabricated line: ' + src.path + ':' + src.line);
+    }
+  }
+  if (finding.classification === 'inferred' && !(finding.supportingObservations || []).length) {
+    errors.push('inferred finding lacks supporting observations');
+  }
+  if (finding.classification === 'assumed' && !finding.assumptionDisclosed) {
+    errors.push('assumed finding was not disclosed');
+  }
+  if (finding.absenceClaim && context.inspectionComplete === false) {
+    errors.push('missing evidence treated as proof of absence');
+  }
+  if (finding.bestPracticeOnly) errors.push('best-practice preference reported as a defect');
+  return errors;
+}
+
+module.exports = {
+  evaluate,
+  parseRequest,
+  validateFinding,
+  FINDING_FIELDS,
+  listFiles,
+};

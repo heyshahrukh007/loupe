@@ -12,16 +12,16 @@
 [![CI](https://github.com/heyshahrukh007/loupe/actions/workflows/ci.yml/badge.svg)](https://github.com/heyshahrukh007/loupe/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-Evidence-led code review and security audit for AI agents. **Signal over noise** — quality + security.
+Evidence-led engineering review for AI agents: code quality, security and system design. **Signal over noise**.
 
-**Install Loupe → get Ponytail (full) + security review skills.**
+**Install Loupe → get Ponytail (full) + Loupe review and architecture skills.**
 
-Loupe vendors [Ponytail](https://github.com/DietrichGebert/ponytail) for lean always-on coding, then adds evidence-based security review: source→sink, domain packs, severity, short GitHub inline comments.
+Loupe vendors [Ponytail](https://github.com/DietrichGebert/ponytail) for lean always-on coding, then adds evidence-based security review and system design analysis.
 
 | | Ponytail | Loupe |
 |---|----------|-------|
 | Job | Always-on lean coding; quality-only review | Full review/audit = Ponytail quality + Loupe security |
-| Commands | `/ponytail`, `/ponytail-review`, `/ponytail-audit` | `/loupe-review`, `/loupe-audit`, `/loupe-pr`, `/loupe-help` |
+| Commands | `/ponytail`, `/ponytail-review`, `/ponytail-audit` | `/loupe-review`, `/loupe-audit`, `/loupe-pr`, `/loupe-design`, `/loupe-help` |
 
 Primary install is **git clone with submodules** (not npm). The umbrella installer needs `vendor/ponytail`.
 
@@ -53,19 +53,27 @@ git submodule update --init --recursive
 | `/ponytail-review`, `/ponytail-audit` | Ponytail | Quality only |
 | `/loupe-review`, `/loupe-audit` | Loupe | One-shot full: Ponytail quality + Loupe security |
 | `/loupe-pr` | Loupe | PR lifecycle (default review-only; `drive` to fix/re-review/approve) |
+| `/loupe-design existing\|proposed\|compare` | Loupe | Analyze implemented architecture, evaluate a proposal, or compare both |
+| `/loupe-design focused\|standard\|deep` | Loupe | Analysis depth, independent of mode; default `standard` |
+| `/loupe-architecture` | Loupe | Generate evidence-backed architecture maps (default depth standard) |
+| `/loupe-flow` | Loupe | Trace a critical request, event or background flow (default depth focused) |
 | `/loupe-help` | Loupe | Reference |
 
 ## Skills
 
-- `loupe`, `loupe-review`, `loupe-audit`, `loupe-help`, `loupe-pr`
+- `loupe`, `loupe-review`, `loupe-audit`, `loupe-help`, `loupe-pr`, `loupe-system-design`, `loupe-design`, `loupe-architecture`, `loupe-flow`
 - Domain: `review-*`, `db-a-plus`
 
 Skills-only (no hooks): `npx skills add heyshahrukh007/loupe -g`
+
+System Design is read-only by default and emits evidence-backed findings and Mermaid/Markdown documentation. Default depth and report are standard. It does not run load tests or inspect live cloud environments. Invocation examples live in [output examples](./docs/system-design/output-examples.md).
 
 ## Docs
 
 - [INSTALL.md](./INSTALL.md) — hosts and advanced options
 - [CHANGELOG.md](./CHANGELOG.md)
+- [System Design methodology](./docs/system-design/methodology.md)
+- [System Design output examples](./docs/system-design/output-examples.md)
 - [docs/brand.md](./docs/brand.md) — identity, colors, PR status voice
 - PR loader: `node scripts/pr-status.js start|stage|complete|fail <pr>`
 - [docs/vendor-ponytail.md](./docs/vendor-ponytail.md) — submodule bump

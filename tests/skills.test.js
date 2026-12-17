@@ -10,7 +10,7 @@ describe('skills frontmatter', () => {
     fs.statSync(path.join(skillsRoot, name)).isDirectory());
 
   it('has expected core skills', () => {
-    for (const name of ['loupe', 'loupe-review', 'loupe-audit', 'loupe-help', 'loupe-pr']) {
+    for (const name of ['loupe', 'loupe-review', 'loupe-audit', 'loupe-help', 'loupe-pr', 'loupe-system-design', 'loupe-design', 'loupe-architecture', 'loupe-flow']) {
       assert.ok(dirs.includes(name), name);
     }
   });

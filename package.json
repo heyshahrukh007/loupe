@@ -1,7 +1,7 @@
 {
   "name": "loupe",
   "version": "1.0.0",
-  "description": "Security review pack that installs Ponytail (full) underneath. Trace the path. Post only real issues.",
+  "description": "Evidence-led engineering review: code quality, security and system design for AI agents.",
   "license": "MIT",
   "author": {
     "name": "heyshahrukh007",
@@ -19,6 +19,8 @@
     "skills",
     "code-review",
     "security",
+    "system-design",
+    "architecture-review",
     "ponytail",
     "cursor",
     "claude-code",
@@ -27,6 +29,7 @@
   "files": [
     "AGENTS.md",
     "assets/",
+    "commands/",
     "content/",
     "hooks/",
     "skills/",

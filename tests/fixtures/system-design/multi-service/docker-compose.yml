@@ -1,0 +1,9 @@
+services:
+  api:
+    build: ./api
+  billing:
+    build: ./billing
+  worker:
+    build: ./worker
+  postgres:
+    image: postgres:16

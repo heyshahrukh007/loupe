@@ -84,7 +84,8 @@ function main() {
 
   console.log('\nLoupe install complete.');
   console.log('- Ponytail always-on at default level full (/ponytail lite|full|ultra)');
-  console.log('- Loupe security skills: /loupe-review /loupe-audit');
+  console.log('- Loupe review skills: /loupe-review /loupe-audit');
+  console.log('- Loupe System Design: /loupe-design /loupe-architecture /loupe-flow');
   console.log('Open a new chat to activate Ponytail hooks.');
 }
 

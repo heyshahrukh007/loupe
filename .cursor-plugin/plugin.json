@@ -1,6 +1,6 @@
 {
   "name": "loupe",
-  "description": "Evidence-based security code review. Trace the path. Post only real issues.",
+  "description": "Evidence-led code quality, security review and system design analysis for AI agents.",
   "version": "1.0.0",
   "author": {
     "name": "Loupe"

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- System Design: `loupe-system-design` plus slash skills `loupe-design`, `loupe-architecture`, `loupe-flow`
+- `/loupe-design existing|proposed|compare`, `/loupe-architecture`, `/loupe-flow`
+- Generated design notes stay under ignored `.loupe/system-design/`
+- System Design analysis depth `focused|standard|deep` (default standard), independent of mode; staged discovery, in-session evidence reuse, and summary/standard/detailed reports
+- Default standard reports list inspection limits and important unknowns so skipped surfaces are not treated as a complete picture
+- Compare reconciliation runs only in compare mode
+- System Design fixture evaluator covers inspection scope, evidence classification, modes, depths, and report levels without an LLM or external service
+
+
 ## 1.0.0
 
 - Umbrella install: vendors Ponytail; `node scripts/install.js` installs Ponytail hooks with `defaultMode: full` + Loupe skills

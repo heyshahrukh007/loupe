@@ -22,7 +22,7 @@ Do **not** edit files under `vendor/ponytail`. Bump the submodule instead — se
 
 ## Scope
 
-- Loupe owns security skills (`/loupe-review`, `/loupe-audit`, `review-*`, `db-a-plus`) and the umbrella install that vendors Ponytail.
+- Loupe owns security skills (`/loupe-review`, `/loupe-audit`, `review-*`, `db-a-plus`), system design skills (`/loupe-design`, `/loupe-architecture`, `/loupe-flow`), and the umbrella install that vendors Ponytail.
 - Ponytail owns always-on lean coding. Upstream changes belong in [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail).
 
 ## License
