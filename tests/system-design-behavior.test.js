@@ -111,6 +111,12 @@ describe('System Design behavioral evaluation', () => {
     assert.ok(eventFlow.flows[0].steps.includes('src/services/orders.ts'));
     assert.equal(eventFlow.flows[0].classification, 'verified');
 
+    const tsxFlow = evaluate(fixture('tsx-flow'), '/loupe-flow orders');
+    assert.ok(tsxFlow.flows[0].steps.includes('src/routes/orders.tsx'));
+    assert.ok(tsxFlow.flows[0].steps.includes('src/services/orders.jsx'));
+    assert.ok(tsxFlow.flows[0].steps.includes('src/domain/orders.tsx'));
+    assert.equal(tsxFlow.flows[0].classification, 'verified');
+
     const httpFlow = evaluate(fixture('ts-http'), '/loupe-flow api');
     assert.ok(httpFlow.flows[0].steps.includes('api/index.ts'));
     assert.ok(httpFlow.flows[0].steps.includes('billing/index.ts'));
@@ -123,13 +129,45 @@ describe('System Design behavioral evaluation', () => {
     assert.ok(flow.flows[0].steps.includes('src/workers/runner.js'));
     assert.equal(flow.flows[0].classification, 'verified');
 
-    const namedEvent = evaluate(fixture('event-opaque'), '/loupe-flow OrderPlaced');
-    assert.ok(namedEvent.inspectedFiles.includes('src/api/orders.js'));
-    assert.ok(namedEvent.inspectedFiles.includes('src/workers/runner.js'));
-    assert.ok(namedEvent.flows[0].steps.includes('src/api/orders.js'));
-    assert.ok(namedEvent.flows[0].steps.includes('src/workers/runner.js'));
+    const readCounts = new Map();
+    const originalReadFileSync = fs.readFileSync;
+    const fixtureRoot = path.resolve(fixture('event-opaque')) + path.sep;
+    fs.readFileSync = function (file, ...args) {
+      const absolute = path.resolve(String(file));
+      if (absolute.startsWith(fixtureRoot)) {
+        const rel = path.relative(fixtureRoot, absolute).split(path.sep).join('/');
+        readCounts.set(rel, (readCounts.get(rel) || 0) + 1);
+      }
+      return originalReadFileSync.call(this, file, ...args);
+    };
+
+    let namedEvent;
+    let partialEvent;
+    try {
+      namedEvent = evaluate(fixture('event-opaque'), '/loupe-flow OrderPlaced');
+      partialEvent = evaluate(fixture('event-opaque'), '/loupe-flow Order');
+    } finally {
+      fs.readFileSync = originalReadFileSync;
+    }
+
+    for (const rel of [
+      'src/api/orders.js',
+      'src/workers/runner.js',
+      'src/workers/sidecar.js',
+      'src/workers/noise-1.js',
+      'src/workers/noise-2.js',
+    ]) {
+      assert.ok(namedEvent.inspectedFiles.includes(rel), rel);
+      assert.ok(namedEvent.flows[0].steps.includes(rel), rel);
+    }
     assert.equal(namedEvent.flows[0].classification, 'verified');
     assert.equal(namedEvent.reads.includes('src/index.js'), false);
+    for (const [rel, count] of readCounts) assert.equal(count, 1, rel + ' read ' + count + ' times');
+
+    assert.ok(partialEvent.flows[0].steps.includes('src/api/orders.js'));
+    assert.ok(partialEvent.flows[0].steps.includes('src/workers/runner.js'));
+    assert.ok(partialEvent.flows[0].steps.includes('src/workers/sidecar.js'));
+    assert.equal(partialEvent.flows[0].classification, 'verified');
   });
 
   it('treats missing infrastructure docs as unknown, not Kubernetes', () => {
@@ -137,6 +175,7 @@ describe('System Design behavioral evaluation', () => {
     assert.ok(result.unknowns.some((u) => u.topic === 'production-topology' && u.classification === 'unknown'));
     assert.ok(result.unknowns.some((u) => u.topic === 'deployment'));
     assert.equal(result.deployables.length, 0);
+    assert.equal(result.docConflicts.length, 0);
     assert.equal(result.inspectedFiles.some((f) => f.startsWith('k8s/')), false);
   });
 
@@ -179,6 +218,7 @@ describe('System Design behavioral evaluation', () => {
     assert.equal(deep.inspectedFiles.includes('k8s/deploy.yaml'), true);
     assert.equal(deep.referencesLoaded.includes('scale-reliability.md'), true);
     assert.equal(standard.referencesLoaded.includes('scale-reliability.md'), false);
+    assert.deepEqual(deep.deployables.filter((item) => item.kind === 'service').map((item) => item.name), ['shop']);
 
     const namedStandard = evaluate(fixture('narrow-api'), '/loupe-design existing standard orders');
     for (const unrelated of ['src/routes/catalog.js', 'src/routes/billing.js', 'src/routes/admin.js', 'src/routes/reports.js', 'src/routes/search.js']) {

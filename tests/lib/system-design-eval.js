@@ -9,6 +9,8 @@ const FINDING_FIELDS = [
   'tradeoffs', 'validation', 'status',
 ];
 
+const FILE_TEXT_CACHE = new WeakMap();
+
 function posix(rel) {
   return rel.split(path.sep).join('/');
 }
@@ -84,9 +86,13 @@ function composeServices(text) {
 }
 
 function k8sDeployments(text) {
-  if (!/kind:\s*Deployment/.test(text)) return [];
-  const m = text.match(/^\s*name:\s*([A-Za-z0-9_-]+)/m);
-  return m ? [m[1]] : [];
+  const names = [];
+  for (const document of text.split(/^---\s*$/m)) {
+    if (!/^kind:\s*Deployment\s*$/m.test(document)) continue;
+    const metadata = document.match(/^metadata:\s*\r?\n  name:\s*([A-Za-z0-9_-]+)/m);
+    if (metadata && !names.includes(metadata[1])) names.push(metadata[1]);
+  }
+  return names;
 }
 
 function importsOf(text) {
@@ -142,12 +148,16 @@ function resolveImport(fromFile, spec, files) {
   const candidates = [
     base,
     base + '.js',
+    base + '.jsx',
     base + '.ts',
+    base + '.tsx',
     base + '.mjs',
     base + '.cjs',
     base + '.json',
     base + '/index.js',
+    base + '/index.jsx',
     base + '/index.ts',
+    base + '/index.tsx',
   ];
   return candidates.find((c) => files.includes(c)) || null;
 }
@@ -165,11 +175,16 @@ function majorModule(rel) {
   return m ? m[1].replace(/\.[^.]+$/, '') : null;
 }
 
-function topicMatches(text, target) {
+function topicMatchesQuery(topic, target) {
   if (!target) return false;
-  const low = target.toLowerCase();
+  const value = String(topic).toLowerCase();
+  const needle = String(target).toLowerCase();
+  return value === needle || value.includes(needle);
+}
+
+function topicMatches(text, target) {
   return [...topicsOf(text, 'publish|produce|emit'), ...topicsOf(text, 'subscribe|consume')]
-    .some((topic) => topic.toLowerCase() === low || topic.toLowerCase().includes(low));
+    .some((topic) => topicMatchesQuery(topic, target));
 }
 
 function topicTokens(...names) {
@@ -200,7 +215,7 @@ function matchesHttpHost(rel, host) {
   const low = rel.toLowerCase();
   const name = String(host).toLowerCase();
   if (low === name || low.startsWith(name + '/')) return true;
-  return /^src\/[^/]+\.(js|mjs|cjs|ts)$/.test(low) && low.startsWith('src/' + name + '.');
+  return /^src\/[^/]+\.(js|jsx|mjs|cjs|ts|tsx)$/.test(low) && low.startsWith('src/' + name + '.');
 }
 
 function topicIndexOf(inventory) {
@@ -226,20 +241,26 @@ function rememberTopics(inventory, rel, text) {
   }
 }
 
+function hasIndexedTopic(index, direction, topic) {
+  return [...index[direction].keys()].some((key) => topicMatchesQuery(key, topic));
+}
+
 function filesForTopics(index, topics, direction) {
   const out = [];
-  for (const topic of topics) {
-    for (const rel of index[direction].get(String(topic).toLowerCase()) || []) {
+  for (const [key, matches] of index[direction]) {
+    if (!topics.some((topic) => topicMatchesQuery(key, topic))) continue;
+    for (const rel of matches) {
       if (!out.includes(rel)) out.push(rel);
     }
   }
   return out;
 }
 
-// shortcut: path/topic tokens first; one-pass topic index only for hops still missing, upgrade if opaque names dominate.
+// Only scan event-capable source paths when path-based discovery cannot establish a hop.
+// Complete this bounded direction scan so fan-out includes every matching publisher/consumer.
 function indexMissingTopics(root, files, reads, inventory, topics, direction) {
   const index = topicIndexOf(inventory);
-  const missing = [...topics].filter((topic) => !index[direction].has(String(topic).toLowerCase()));
+  const missing = [...topics].filter((topic) => !hasIndexedTopic(index, direction, topic));
   if (!missing.length) return index;
   for (const rel of files) {
     if (!isEventCandidate(rel) || index.scanned.has(rel)) continue;
@@ -249,13 +270,12 @@ function indexMissingTopics(root, files, reads, inventory, topics, direction) {
       : /(^|\/)(api|routes|services)\//.test(low);
     if (!useful) continue;
     rememberTopics(inventory, rel, fileText(root, rel, reads, inventory));
-    if (missing.every((topic) => index[direction].has(String(topic).toLowerCase()))) break;
   }
   return index;
 }
 
 function isSourceFile(rel) {
-  return /\.(js|mjs|cjs|ts)$/.test(rel);
+  return /\.(js|jsx|mjs|cjs|ts|tsx)$/.test(rel);
 }
 
 function isEventCandidate(rel) {
@@ -284,7 +304,7 @@ function selectFiles(files, req, root, reads, inventory) {
       });
     }
     if (!seeds.length && target && root && req.command === 'loupe-flow') {
-      // For opaque event names, index only event-capable paths, stopping each direction once the topic is found.
+      // For opaque event names, index only event-capable paths and retain every matching fan-out path.
       indexMissingTopics(root, files, reads, inventory, [target], 'publish');
       indexMissingTopics(root, files, reads, inventory, [target], 'subscribe');
       seeds = [
@@ -335,7 +355,20 @@ function fileText(root, rel, reads, inventory) {
     rememberTopics(inventory, rel, cached);
     return cached;
   }
+
+  let cache = FILE_TEXT_CACHE.get(inventory);
+  if (!cache) {
+    cache = new Map();
+    FILE_TEXT_CACHE.set(inventory, cache);
+  }
+  if (cache.has(rel)) {
+    const cached = cache.get(rel);
+    rememberTopics(inventory, rel, cached);
+    return cached;
+  }
+
   const text = read(root, rel, reads);
+  cache.set(rel, text);
   rememberTopics(inventory, rel, text);
   return text;
 }
@@ -349,8 +382,8 @@ function expandFocused(root, files, selected, reads, inventory) {
     const subscribedTopics = new Set();
     for (const rel of seen) {
       const text = fileText(root, rel, reads, inventory);
-      for (const topic of topicsOf(text, 'publish|produce|emit')) publishedTopics.add(topic);
-      for (const topic of topicsOf(text, 'subscribe|consume')) subscribedTopics.add(topic);
+      for (const topic of topicsOf(text, 'publish|produce|emit')) publishedTopics.add(topic.toLowerCase());
+      for (const topic of topicsOf(text, 'subscribe|consume')) subscribedTopics.add(topic.toLowerCase());
     }
     const httpHosts = new Set();
     for (const rel of seen) {
@@ -370,16 +403,16 @@ function expandFocused(root, files, selected, reads, inventory) {
         || topics.some((topic) => low.includes(String(topic).toLowerCase()));
       if (!isSourceFile(rel) || !eventHop || !pathLikelyForTopics(rel, topics, null)) continue;
       const text = fileText(root, rel, reads, inventory);
-      const sub = topicsOf(text, 'subscribe|consume');
-      const pub = topicsOf(text, 'publish|produce|emit');
+      const sub = topicsOf(text, 'subscribe|consume').map((topic) => topic.toLowerCase());
+      const pub = topicsOf(text, 'publish|produce|emit').map((topic) => topic.toLowerCase());
       if (sub.some((topic) => publishedTopics.has(topic)) || pub.some((topic) => subscribedTopics.has(topic))) extra.push(rel);
     }
     const coveredSubs = new Set();
     const coveredPubs = new Set();
     for (const rel of seen.concat(extra)) {
       const text = fileText(root, rel, reads, inventory);
-      for (const topic of topicsOf(text, 'subscribe|consume')) coveredSubs.add(topic);
-      for (const topic of topicsOf(text, 'publish|produce|emit')) coveredPubs.add(topic);
+      for (const topic of topicsOf(text, 'subscribe|consume')) coveredSubs.add(topic.toLowerCase());
+      for (const topic of topicsOf(text, 'publish|produce|emit')) coveredPubs.add(topic.toLowerCase());
     }
     const missingSubs = [...publishedTopics].filter((topic) => !coveredSubs.has(topic));
     const missingPubs = [...subscribedTopics].filter((topic) => !coveredPubs.has(topic));
@@ -421,8 +454,8 @@ function flowClassification(steps, inventory) {
   const hosts = [];
   for (const rel of steps) {
     const text = inventoryHas(inventory, rel) ? inventoryText(inventory, rel) : '';
-    for (const topic of topicsOf(text, 'publish|produce|emit')) published.add(topic);
-    subscribed.push(...topicsOf(text, 'subscribe|consume'));
+    for (const topic of topicsOf(text, 'publish|produce|emit')) published.add(topic.toLowerCase());
+    subscribed.push(...topicsOf(text, 'subscribe|consume').map((topic) => topic.toLowerCase()));
     hosts.push(...httpTargets(text));
   }
   if (subscribed.some((topic) => !published.has(topic))) return 'unknown';
@@ -451,9 +484,17 @@ function evaluate(root, request, options) {
   const inventory = options && options.inventory ? options.inventory : { byPath: {}, reused: 0, created: 0 };
 
   if (req.ambiguous) {
+    let clarification = 'Ask one concise question about the analysis scope before analyzing.';
+    if (req.command === 'loupe-flow' && !req.target) {
+      clarification = 'Ask one concise question: Which request, event, or background job should I trace?';
+    } else if (req.command === 'loupe-design' && !req.mode) {
+      clarification = 'Ask one concise question: Should I analyze an existing design, a proposed design, or compare the two?';
+    } else if (req.depth === 'focused' && !req.target) {
+      clarification = 'Ask one concise question: Which API, component, module, service, or flow should I inspect?';
+    }
     return {
       request: req,
-      clarification: 'Ask one concise question about mode or the named flow before analyzing.',
+      clarification,
       inspectedFiles: [],
       reads: [...reads],
     };
@@ -477,8 +518,7 @@ function evaluate(root, request, options) {
       inspected.push(rel);
       continue;
     }
-    const text = read(root, rel, reads);
-    rememberTopics(inventory, rel, text);
+    const text = fileText(root, rel, reads, inventory);
     inventory.created += 1;
     inventory.byPath[rel] = {
       path: rel,
@@ -587,7 +627,8 @@ function evaluate(root, request, options) {
   const docConflicts = [];
   if (docs.some((d) => /separately deployed|microservice/i.test(d.text))) {
     const billingImported = dependencies.some((d) => /billing/.test(d.to) && d.kind === 'import');
-    const oneApp = deployables.filter((d) => d.kind === 'service').length <= 1;
+    const serviceDeployables = deployables.filter((d) => d.kind === 'service');
+    const oneApp = serviceDeployables.length === 1;
     if (billingImported || oneApp) {
       docConflicts.push({
         claim: 'docs describe separately deployed services',
@@ -649,7 +690,7 @@ function buildProposed(root, files, reads, inventory) {
   const docs = files.filter((f) => isDoc(f) || /design|rfc|proposal/i.test(f));
   const claims = [];
   for (const rel of docs) {
-    const text = inventoryHas(inventory, rel) ? inventoryText(inventory, rel) : read(root, rel, reads);
+    const text = fileText(root, rel, reads, inventory);
     if (/outbox/i.test(text)) claims.push({ id: 'outbox', text: 'publish after committed writes via outbox' });
     if (/independently|deploys independently/i.test(text)) claims.push({ id: 'independent-billing', text: 'billing deploys independently' });
     if (/implemented|already live/i.test(text)) claims.push({ id: 'implemented-claim', text: 'proposal text mentions implementation' });
