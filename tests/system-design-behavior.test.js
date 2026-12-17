@@ -117,11 +117,19 @@ describe('System Design behavioral evaluation', () => {
     assert.equal(httpFlow.flows[0].classification, 'verified');
   });
 
-  it('finds event subscribers even when filenames omit the topic', () => {
+  it('finds event publishers and subscribers when filenames omit the event name', () => {
     const flow = evaluate(fixture('event-opaque'), '/loupe-flow orders');
     assert.ok(flow.inspectedFiles.includes('src/workers/runner.js'));
     assert.ok(flow.flows[0].steps.includes('src/workers/runner.js'));
     assert.equal(flow.flows[0].classification, 'verified');
+
+    const namedEvent = evaluate(fixture('event-opaque'), '/loupe-flow OrderPlaced');
+    assert.ok(namedEvent.inspectedFiles.includes('src/api/orders.js'));
+    assert.ok(namedEvent.inspectedFiles.includes('src/workers/runner.js'));
+    assert.ok(namedEvent.flows[0].steps.includes('src/api/orders.js'));
+    assert.ok(namedEvent.flows[0].steps.includes('src/workers/runner.js'));
+    assert.equal(namedEvent.flows[0].classification, 'verified');
+    assert.equal(namedEvent.reads.includes('src/index.js'), false);
   });
 
   it('treats missing infrastructure docs as unknown, not Kubernetes', () => {

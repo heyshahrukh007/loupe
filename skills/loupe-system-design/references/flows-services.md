@@ -5,7 +5,7 @@ Load this reference for `/loupe-flow`, a named request/event/job path, or servic
 ## Trace critical flows
 For requests, trace ingress → authn/authz boundary → validation/orchestration → domain operations → state reads/writes → outbound calls/events → response and side effects.
 
-For background/event flows, trace producer → broker/topic/queue → consumer → handler → state change → downstream side effect. Record retry, dead-letter, ordering and idempotency only when evidenced.
+For background/event flows, trace producer → broker/topic/queue → consumer → handler → state change → downstream side effect. When a named event has no filename match, use the bounded topic index over event-capable API/service and worker/consumer paths; stop each direction when the topic is found, and disclose the scan scope if it cannot be found. Record retry, dead-letter, ordering and idempotency only when evidenced.
 
 For each flow capture trigger, ordered components, protocol, sync/async behavior, state read/written, transaction boundaries, failure/retry behavior and evidence gaps. Follow calls until the relevant boundary; do not infer an entire flow from one route. Stop when the requested flow is established or a remaining hop is marked unknown.
 

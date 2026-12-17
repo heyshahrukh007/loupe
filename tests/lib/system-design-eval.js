@@ -215,19 +215,21 @@ function rememberTopics(inventory, rel, text) {
   if (index.scanned.has(rel)) return;
   index.scanned.add(rel);
   for (const topic of topicsOf(text, 'publish|produce|emit')) {
-    if (!index.publish.has(topic)) index.publish.set(topic, []);
-    index.publish.get(topic).push(rel);
+    const key = topic.toLowerCase();
+    if (!index.publish.has(key)) index.publish.set(key, []);
+    index.publish.get(key).push(rel);
   }
   for (const topic of topicsOf(text, 'subscribe|consume')) {
-    if (!index.subscribe.has(topic)) index.subscribe.set(topic, []);
-    index.subscribe.get(topic).push(rel);
+    const key = topic.toLowerCase();
+    if (!index.subscribe.has(key)) index.subscribe.set(key, []);
+    index.subscribe.get(key).push(rel);
   }
 }
 
 function filesForTopics(index, topics, direction) {
   const out = [];
   for (const topic of topics) {
-    for (const rel of index[direction].get(topic) || []) {
+    for (const rel of index[direction].get(String(topic).toLowerCase()) || []) {
       if (!out.includes(rel)) out.push(rel);
     }
   }
@@ -237,7 +239,7 @@ function filesForTopics(index, topics, direction) {
 // shortcut: path/topic tokens first; one-pass topic index only for hops still missing, upgrade if opaque names dominate.
 function indexMissingTopics(root, files, reads, inventory, topics, direction) {
   const index = topicIndexOf(inventory);
-  const missing = [...topics].filter((topic) => !index[direction].has(topic));
+  const missing = [...topics].filter((topic) => !index[direction].has(String(topic).toLowerCase()));
   if (!missing.length) return index;
   for (const rel of files) {
     if (!isEventCandidate(rel) || index.scanned.has(rel)) continue;
@@ -247,7 +249,7 @@ function indexMissingTopics(root, files, reads, inventory, topics, direction) {
       : /(^|\/)(api|routes|services)\//.test(low);
     if (!useful) continue;
     rememberTopics(inventory, rel, fileText(root, rel, reads, inventory));
-    if (missing.every((topic) => index[direction].has(topic))) break;
+    if (missing.every((topic) => index[direction].has(String(topic).toLowerCase()))) break;
   }
   return index;
 }
@@ -280,6 +282,15 @@ function selectFiles(files, req, root, reads, inventory) {
         if (!isEventCandidate(f) || !pathLikelyForTopics(f, [target], target)) return false;
         return topicMatches(fileText(root, f, reads, inventory), target);
       });
+    }
+    if (!seeds.length && target && root && req.command === 'loupe-flow') {
+      // For opaque event names, index only event-capable paths, stopping each direction once the topic is found.
+      indexMissingTopics(root, files, reads, inventory, [target], 'publish');
+      indexMissingTopics(root, files, reads, inventory, [target], 'subscribe');
+      seeds = [
+        ...filesForTopics(topicIndexOf(inventory), [target], 'publish'),
+        ...filesForTopics(topicIndexOf(inventory), [target], 'subscribe'),
+      ];
     }
     return [...new Set(seeds)];
   }
