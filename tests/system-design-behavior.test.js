@@ -110,6 +110,18 @@ describe('System Design behavioral evaluation', () => {
     assert.ok(eventFlow.flows[0].steps.includes('src/workers/order-fulfillment.ts'));
     assert.ok(eventFlow.flows[0].steps.includes('src/services/orders.ts'));
     assert.equal(eventFlow.flows[0].classification, 'verified');
+
+    const httpFlow = evaluate(fixture('ts-http'), '/loupe-flow api');
+    assert.ok(httpFlow.flows[0].steps.includes('api/index.ts'));
+    assert.ok(httpFlow.flows[0].steps.includes('billing/index.ts'));
+    assert.equal(httpFlow.flows[0].classification, 'verified');
+  });
+
+  it('finds event subscribers even when filenames omit the topic', () => {
+    const flow = evaluate(fixture('event-opaque'), '/loupe-flow orders');
+    assert.ok(flow.inspectedFiles.includes('src/workers/runner.js'));
+    assert.ok(flow.flows[0].steps.includes('src/workers/runner.js'));
+    assert.equal(flow.flows[0].classification, 'verified');
   });
 
   it('treats missing infrastructure docs as unknown, not Kubernetes', () => {

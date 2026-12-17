@@ -196,6 +196,62 @@ function pathLikelyForTopics(rel, topics, target) {
   return topicTokens(...topics, target).some((token) => low.includes(token) || compact.includes(token));
 }
 
+function matchesHttpHost(rel, host) {
+  const low = rel.toLowerCase();
+  const name = String(host).toLowerCase();
+  if (low === name || low.startsWith(name + '/')) return true;
+  return /^src\/[^/]+\.(js|mjs|cjs|ts)$/.test(low) && low.startsWith('src/' + name + '.');
+}
+
+function topicIndexOf(inventory) {
+  if (!inventory.topicIndex) {
+    inventory.topicIndex = { publish: new Map(), subscribe: new Map(), scanned: new Set() };
+  }
+  return inventory.topicIndex;
+}
+
+function rememberTopics(inventory, rel, text) {
+  const index = topicIndexOf(inventory);
+  if (index.scanned.has(rel)) return;
+  index.scanned.add(rel);
+  for (const topic of topicsOf(text, 'publish|produce|emit')) {
+    if (!index.publish.has(topic)) index.publish.set(topic, []);
+    index.publish.get(topic).push(rel);
+  }
+  for (const topic of topicsOf(text, 'subscribe|consume')) {
+    if (!index.subscribe.has(topic)) index.subscribe.set(topic, []);
+    index.subscribe.get(topic).push(rel);
+  }
+}
+
+function filesForTopics(index, topics, direction) {
+  const out = [];
+  for (const topic of topics) {
+    for (const rel of index[direction].get(topic) || []) {
+      if (!out.includes(rel)) out.push(rel);
+    }
+  }
+  return out;
+}
+
+// shortcut: path/topic tokens first; one-pass topic index only for hops still missing, upgrade if opaque names dominate.
+function indexMissingTopics(root, files, reads, inventory, topics, direction) {
+  const index = topicIndexOf(inventory);
+  const missing = [...topics].filter((topic) => !index[direction].has(topic));
+  if (!missing.length) return index;
+  for (const rel of files) {
+    if (!isEventCandidate(rel) || index.scanned.has(rel)) continue;
+    const low = rel.toLowerCase();
+    const useful = direction === 'subscribe'
+      ? /(^|\/)(workers?|jobs?|consumers?)\//.test(low)
+      : /(^|\/)(api|routes|services)\//.test(low);
+    if (!useful) continue;
+    rememberTopics(inventory, rel, fileText(root, rel, reads, inventory));
+    if (missing.every((topic) => index[direction].has(topic))) break;
+  }
+  return index;
+}
+
 function isSourceFile(rel) {
   return /\.(js|mjs|cjs|ts)$/.test(rel);
 }
@@ -252,7 +308,7 @@ function expandImports(root, files, selected, reads, inventory) {
   while (queue.length) {
     const rel = queue.shift();
     if (!files.includes(rel)) continue;
-    const text = inventoryHas(inventory, rel) ? inventoryText(inventory, rel) : read(root, rel, reads);
+    const text = fileText(root, rel, reads, inventory);
     for (const spec of importsOf(text)) {
       const resolved = resolveImport(rel, spec, files);
       if (resolved && !seen.has(resolved)) {
@@ -265,7 +321,14 @@ function expandImports(root, files, selected, reads, inventory) {
 }
 
 function fileText(root, rel, reads, inventory) {
-  return inventoryHas(inventory, rel) ? inventoryText(inventory, rel) : read(root, rel, reads);
+  if (inventoryHas(inventory, rel)) {
+    const cached = inventoryText(inventory, rel);
+    rememberTopics(inventory, rel, cached);
+    return cached;
+  }
+  const text = read(root, rel, reads);
+  rememberTopics(inventory, rel, text);
+  return text;
 }
 
 function expandFocused(root, files, selected, reads, inventory) {
@@ -288,12 +351,11 @@ function expandFocused(root, files, selected, reads, inventory) {
     const extra = [];
     for (const rel of files) {
       if (seen.includes(rel)) continue;
-      const low = rel.toLowerCase();
-      const httpHit = [...httpHosts].some((host) => low === host || low.startsWith(host + '/') || low === 'src/' + host + '.js' || low === 'src/' + host + '.ts');
-      if (httpHit) {
+      if ([...httpHosts].some((host) => matchesHttpHost(rel, host))) {
         extra.push(rel);
         continue;
       }
+      const low = rel.toLowerCase();
       const eventHop = (publishedTopics.size && /(^|\/)(workers?|jobs?|consumers?)\//.test(low))
         || (subscribedTopics.size && /(^|\/)(api|routes|services)\//.test(low))
         || topics.some((topic) => low.includes(String(topic).toLowerCase()));
@@ -302,6 +364,27 @@ function expandFocused(root, files, selected, reads, inventory) {
       const sub = topicsOf(text, 'subscribe|consume');
       const pub = topicsOf(text, 'publish|produce|emit');
       if (sub.some((topic) => publishedTopics.has(topic)) || pub.some((topic) => subscribedTopics.has(topic))) extra.push(rel);
+    }
+    const coveredSubs = new Set();
+    const coveredPubs = new Set();
+    for (const rel of seen.concat(extra)) {
+      const text = fileText(root, rel, reads, inventory);
+      for (const topic of topicsOf(text, 'subscribe|consume')) coveredSubs.add(topic);
+      for (const topic of topicsOf(text, 'publish|produce|emit')) coveredPubs.add(topic);
+    }
+    const missingSubs = [...publishedTopics].filter((topic) => !coveredSubs.has(topic));
+    const missingPubs = [...subscribedTopics].filter((topic) => !coveredPubs.has(topic));
+    if (missingSubs.length) {
+      const index = indexMissingTopics(root, files, reads, inventory, missingSubs, 'subscribe');
+      for (const rel of filesForTopics(index, missingSubs, 'subscribe')) {
+        if (!seen.includes(rel) && !extra.includes(rel)) extra.push(rel);
+      }
+    }
+    if (missingPubs.length) {
+      const index = indexMissingTopics(root, files, reads, inventory, missingPubs, 'publish');
+      for (const rel of filesForTopics(index, missingPubs, 'publish')) {
+        if (!seen.includes(rel) && !extra.includes(rel)) extra.push(rel);
+      }
     }
     if (extra.length) {
       seen = expandImports(root, files, seen.concat(extra), reads, inventory);
@@ -334,11 +417,7 @@ function flowClassification(steps, inventory) {
     hosts.push(...httpTargets(text));
   }
   if (subscribed.some((topic) => !published.has(topic))) return 'unknown';
-  if (hosts.some((host) => !steps.some((rel) => {
-    const low = rel.toLowerCase();
-    const name = host.toLowerCase();
-    return low === name || low.startsWith(name + '/') || low === 'src/' + name + '.js';
-  }))) return 'unknown';
+  if (hosts.some((host) => !steps.some((rel) => matchesHttpHost(rel, host)))) return 'unknown';
   return 'verified';
 }
 
@@ -382,6 +461,7 @@ function evaluate(root, request, options) {
       continue;
     }
     const text = read(root, rel, reads);
+    rememberTopics(inventory, rel, text);
     inventory.created += 1;
     inventory.byPath[rel] = {
       path: rel,
