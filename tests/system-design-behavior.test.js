@@ -142,28 +142,26 @@ describe('System Design behavioral evaluation', () => {
     };
 
     let namedEvent;
-    let partialEvent;
     try {
       namedEvent = evaluate(fixture('event-opaque'), '/loupe-flow OrderPlaced');
-      partialEvent = evaluate(fixture('event-opaque'), '/loupe-flow Order');
     } finally {
       fs.readFileSync = originalReadFileSync;
     }
 
-    for (const rel of [
-      'src/api/orders.js',
-      'src/workers/runner.js',
-      'src/workers/sidecar.js',
-      'src/workers/noise-1.js',
-      'src/workers/noise-2.js',
-    ]) {
+    for (const rel of ['src/api/orders.js', 'src/workers/runner.js', 'src/workers/sidecar.js']) {
       assert.ok(namedEvent.inspectedFiles.includes(rel), rel);
       assert.ok(namedEvent.flows[0].steps.includes(rel), rel);
+    }
+    for (const rel of ['src/workers/noise-1.js', 'src/workers/noise-2.js']) {
+      assert.ok(namedEvent.reads.includes(rel), rel);
+      assert.equal(namedEvent.inspectedFiles.includes(rel), false, rel);
+      assert.equal(namedEvent.flows[0].steps.includes(rel), false, rel);
     }
     assert.equal(namedEvent.flows[0].classification, 'verified');
     assert.equal(namedEvent.reads.includes('src/index.js'), false);
     for (const [rel, count] of readCounts) assert.equal(count, 1, rel + ' read ' + count + ' times');
 
+    const partialEvent = evaluate(fixture('event-opaque'), '/loupe-flow Order');
     assert.ok(partialEvent.flows[0].steps.includes('src/api/orders.js'));
     assert.ok(partialEvent.flows[0].steps.includes('src/workers/runner.js'));
     assert.ok(partialEvent.flows[0].steps.includes('src/workers/sidecar.js'));
@@ -218,7 +216,7 @@ describe('System Design behavioral evaluation', () => {
     assert.equal(deep.inspectedFiles.includes('k8s/deploy.yaml'), true);
     assert.equal(deep.referencesLoaded.includes('scale-reliability.md'), true);
     assert.equal(standard.referencesLoaded.includes('scale-reliability.md'), false);
-    assert.deepEqual(deep.deployables.filter((item) => item.kind === 'service').map((item) => item.name), ['shop']);
+    assert.deepEqual(deep.deployables.filter((item) => item.evidence === 'k8s/deploy.yaml').map((item) => item.name), ['shop']);
 
     const namedStandard = evaluate(fixture('narrow-api'), '/loupe-design existing standard orders');
     for (const unrelated of ['src/routes/catalog.js', 'src/routes/billing.js', 'src/routes/admin.js', 'src/routes/reports.js', 'src/routes/search.js']) {
@@ -246,8 +244,10 @@ describe('System Design behavioral evaluation', () => {
     assert.match(result.clarification, /one concise question/i);
     assert.deepEqual(result.inspectedFiles, []);
 
+    assert.match(result.clarification, /existing design, a proposed design, or compare/i);
     const ambiguous = evaluate(fixture('narrow-api'), '/loupe-design existing focused summary');
     assert.match(ambiguous.clarification, /one concise question/i);
+    assert.match(ambiguous.clarification, /which API, component, module, service, or flow/i);
     assert.deepEqual(ambiguous.inspectedFiles, []);
 
     const missingDesignTarget = evaluate(fixture('narrow-api'), '/loupe-design existing focused ghost-component');
