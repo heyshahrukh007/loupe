@@ -6,4 +6,6 @@ metadata:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  labels:
+    app: shop
   name: shop

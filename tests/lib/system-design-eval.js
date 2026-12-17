@@ -88,9 +88,19 @@ function composeServices(text) {
 function k8sDeployments(text) {
   const names = [];
   for (const document of text.split(/^---\s*$/m)) {
-    if (!/^kind:\s*Deployment\s*$/m.test(document)) continue;
-    const metadata = document.match(/^metadata:\s*\r?\n  name:\s*([A-Za-z0-9_-]+)/m);
-    if (metadata && !names.includes(metadata[1])) names.push(metadata[1]);
+    const lines = document.split(/\r?\n/);
+    if (!lines.some((line) => /^kind:\s*Deployment\s*$/.test(line))) continue;
+    const metadataIndex = lines.findIndex((line) => /^metadata:\s*$/.test(line));
+    if (metadataIndex < 0) continue;
+    for (let i = metadataIndex + 1; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (line.trim() && !/^\s/.test(line)) break;
+      const match = line.match(/^  name:\s*['"]?([A-Za-z0-9_-]+)/);
+      if (match) {
+        if (!names.includes(match[1])) names.push(match[1]);
+        break;
+      }
+    }
   }
   return names;
 }
@@ -644,7 +654,7 @@ function evaluate(root, request, options) {
   if (docs.some((d) => /separately deployed|microservice/i.test(d.text))) {
     const billingImported = dependencies.some((d) => /billing/.test(d.to) && d.kind === 'import');
     const serviceDeployables = deployables.filter((d) => d.kind === 'service');
-    const oneApp = serviceDeployables.length === 1;
+    const oneApp = new Set(serviceDeployables.map((d) => d.name)).size === 1;
     if (billingImported || oneApp) {
       docConflicts.push({
         claim: 'docs describe separately deployed services',
@@ -675,7 +685,7 @@ function evaluate(root, request, options) {
   const report = buildReport(req, {
     inspected, uninspected, unknowns, actualModel, proposedModel, comparison, flows, docConflicts,
     hasSchema: inspected.some((f) => /schema\.sql$/.test(f)),
-    hasDeploy: inspected.some((f) => f === 'docker-compose.yml' || /(^|\/)k8s\//.test(f)),
+    hasDeploy: deployables.some((item) => item.kind === 'service'),
   });
 
   return {
