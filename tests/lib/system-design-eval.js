@@ -314,15 +314,35 @@ function greenfieldCorePriority(rel) {
   return 5;
 }
 
-function greenfieldPathMatchesTarget(rel, target) {
-  const normalizedPath = rel.toLowerCase().replace(/[^a-z0-9]+/g, '');
-  const normalizedTarget = String(target || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-  if (!normalizedTarget) return false;
-  if (normalizedPath.includes(normalizedTarget)) return true;
-  const terms = String(target || '').toLowerCase().split(/[^a-z0-9]+/).filter((term) => term.length > 2);
-  return terms.length > 0 && terms.every((term) => normalizedPath.includes(term));
-}
+const GREENFIELD_FOCUSED_DIRECTORIES = new Set([
+  'api', 'apis', 'api-spec', 'api-specs', 'architecture', 'architectures',
+  'capabilities', 'capability', 'contracts', 'design', 'designs', 'domain',
+  'domains', 'feature', 'features', 'module', 'modules', 'requirements',
+  'rfc', 'rfcs', 'services', 'service', 'spec', 'specs', 'specification',
+  'specifications',
+]);
 
+function greenfieldPathMatchesTarget(rel, target) {
+  const targetKey = String(target || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (!targetKey) return false;
+
+  const normalizedPath = posix(rel).replace(/\\/g, '/').toLowerCase();
+  const parts = normalizedPath.split('/').map((part) =>
+    part.replace(/\.[^.]+$/, '').replace(/[^a-z0-9]+/g, ''));
+  const basename = parts[parts.length - 1] || '';
+  const namedSuffixes = [
+    'design', 'architecture', 'spec', 'specification', 'requirements',
+    'rfc', 'adr', 'capability', 'domain', 'contract', 'api', 'overview',
+  ];
+  const explicitlyNamed = basename === targetKey ||
+    namedSuffixes.some((suffix) => basename === targetKey + suffix);
+  if (explicitlyNamed) return true;
+
+  const targetIsPathSegment = parts.slice(0, -1).includes(targetKey);
+  const hasDesignContext = parts.slice(0, -1).some((part) =>
+    GREENFIELD_FOCUSED_DIRECTORIES.has(part));
+  return targetIsPathSegment && hasDesignContext;
+}
 const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
   'adr', 'adrs', 'api', 'apis', 'api-spec', 'api-specs', 'architecture',
   'architectures', 'asyncapi', 'capabilities', 'capability', 'contracts',
@@ -390,8 +410,10 @@ function selectGreenfieldFiles(files, req, root, reads, inventory) {
   const target = String(req.target || '').trim().toLowerCase();
   if (!target) return [];
 
-  const scoped = documents.filter((rel) =>
-    !greenfieldCoreKind(rel) && greenfieldPathMatchesTarget(rel, target));
+  const scoped = files.filter((rel) =>
+    !greenfieldCoreKind(rel) &&
+    (isProposalFile(rel) || isGreenfieldSupportingDocument(rel)) &&
+    greenfieldPathMatchesTarget(rel, target));
 
   // Content matching is intentionally limited to the canonical product brief.
   // Do not read every design document just to discover whether a target matches.
