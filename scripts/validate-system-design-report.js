@@ -170,7 +170,7 @@ function validateReport(report, options = {}) {
           if (!Number.isInteger(line) || line < 1) {
             errors.push(sourceLabel + '.line must be a positive integer');
           } else {
-            const lineCount = fs.readFileSync(resolved.absolute, 'utf8').split(/\r?\n/).length;
+            const lineCount = countPhysicalLines(fs.readFileSync(resolved.absolute, 'utf8'));
             if (line > lineCount) errors.push(sourceLabel + '.line exceeds file length: ' + resolved.normalized + ':' + line);
           }
         } else if (!source.heading && source.page === undefined && !source.node) {
