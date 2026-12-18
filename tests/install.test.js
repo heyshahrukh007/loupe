@@ -11,7 +11,7 @@ const {
   setLoupeManagedDefaultMode,
   restoreLoupeManagedDefaultMode,
 } = require('../scripts/ponytail-config');
-const { PONYTAIL_HOOKS, installSkills } = require('../scripts/install');
+const { PONYTAIL_HOOKS, installSkills, installPonytailAndConfigure } = require('../scripts/install');
 const { completePonytailUninstall } = require('../scripts/uninstall');
 
 describe('Ponytail configuration lifecycle', () => {
@@ -253,6 +253,23 @@ describe('installer reporting', () => {
       restoreLoupeManagedDefaultMode(scope) { calls.push('restore:' + scope); return {}; },
     });
     assert.deepEqual(calls, ['remove:user', 'restore:user']);
+  });
+
+  it('does not remove existing Ponytail hooks when configuration fails during reinstall', () => {
+    let hooksInstalled = true; // Represents the existing, working installation.
+    const calls = [];
+    assert.throws(() => installPonytailAndConfigure('user', {
+      installPonytail(scope) {
+        calls.push('install:' + scope);
+        hooksInstalled = true;
+      },
+      setLoupeManagedDefaultMode(scope) {
+        calls.push('configure:' + scope);
+        throw new Error('simulated config write failure');
+      },
+    }), /left in place to avoid removing a previously working installation/);
+    assert.deepEqual(calls, ['install:user', 'configure:user']);
+    assert.equal(hooksInstalled, true);
   });
 
   it('reports Skills CLI failures as incomplete installation', () => {
