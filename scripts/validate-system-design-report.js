@@ -32,8 +32,8 @@ function normalizeConstraint(repoPath) {
 
 function countPhysicalLines(contents) {
   if (contents.length === 0) return 0;
-  const lines = contents.split(/\\r\\n|\\r|\\n/);
-  if (/(?:\\r\\n|\\r|\\n)$/.test(contents)) lines.pop();
+  const lines = contents.split(/\r\n|\r|\n/);
+  if (/(?:\r\n|\r|\n)$/.test(contents)) lines.pop();
   return lines.length;
 }
 
