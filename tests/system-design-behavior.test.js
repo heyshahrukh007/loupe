@@ -308,6 +308,8 @@ describe('System Design behavioral evaluation', () => {
       fs.mkdirSync(path.join(temporary, 'docs', 'design'), { recursive: true });
       fs.writeFileSync(path.join(temporary, 'docs', 'design', 'payments.md'), '# Payments design\nPayment capability design input.\n');
       fs.writeFileSync(path.join(temporary, 'docs', 'user-guide-payments.md'), '# Payments user guide\nEnd-user support instructions.\n');
+      fs.mkdirSync(path.join(temporary, 'docs', 'user-guide'), { recursive: true });
+      fs.writeFileSync(path.join(temporary, 'docs', 'user-guide', 'payments.md'), '# Payments guide\nEnd-user instructions.\n');
       fs.writeFileSync(path.join(temporary, 'appendix.md'), '# Appendix\nThis unrelated note mentions invoice processing and billing reconciliation.\n');
 
       const scoped = evaluate(temporary, '/loupe-design greenfield focused payments');
@@ -315,6 +317,8 @@ describe('System Design behavioral evaluation', () => {
       assert.ok(scoped.inspectedFiles.includes('docs/design/payments.md'));
       assert.equal(scoped.inspectedFiles.includes('docs/user-guide-payments.md'), false);
       assert.equal(scoped.reads.includes('docs/user-guide-payments.md'), false);
+      assert.equal(scoped.inspectedFiles.includes('docs/user-guide/payments.md'), false);
+      assert.equal(scoped.reads.includes('docs/user-guide/payments.md'), false);
 
       const undiscoverable = evaluate(temporary, '/loupe-design greenfield focused invoice');
       assert.match(undiscoverable.clarification, /couldn't identify "invoice" in the supplied product brief or design documents/i);
