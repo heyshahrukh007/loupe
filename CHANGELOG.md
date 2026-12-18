@@ -2,10 +2,9 @@
 
 ## Unreleased
 
-- Fix Windows Skills CLI install: spawn npx.cmd with shell so install.js does not fail with EINVAL.
-
 ## 1.1.0
 
+- Fix Windows Skills CLI install: spawn npx.cmd with shell so install.js does not fail with EINVAL.
 - System Design: loupe-system-design plus slash skills loupe-design, loupe-architecture, loupe-flow.
 - /loupe-design existing|proposed|compare, /loupe-architecture, /loupe-flow.
 - Generated design notes stay under ignored .loupe/system-design/.
