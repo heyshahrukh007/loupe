@@ -326,9 +326,12 @@ function greenfieldPathMatchesTarget(rel, target) {
   const targetKey = String(target || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   if (!targetKey) return false;
 
-  const normalizedPath = posix(rel).replace(/\\/g, '/').toLowerCase();
-  const parts = normalizedPath.split('/').map((part) =>
-    part.replace(/\.[^.]+$/, '').replace(/[^a-z0-9]+/g, ''));
+  const normalizedPath = posix(rel).toLowerCase();
+  const parts = normalizedPath.split('/').map((part) => {
+    const extension = path.posix.extname(part);
+    const stem = extension ? part.slice(0, -extension.length) : part;
+    return stem.replace(/[^a-z0-9]+/g, '');
+  });
   const basename = parts[parts.length - 1] || '';
   const namedSuffixes = [
     'design', 'architecture', 'spec', 'specification', 'requirements',
