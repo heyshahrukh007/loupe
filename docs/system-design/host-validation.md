@@ -86,7 +86,8 @@ Run:
 
 Expected observations:
 - PRODUCT_BRIEF.md and CONSTRAINTS.md remain core inputs.
-- Both capability documents and any relevant architecture, ADR, RFC, requirements or specification artifacts are inspected.
+- Both capability documents and relevant architecture, ADR, RFC, API/data contract, schema, security, integration, deployment-design or specification artifacts are inspected when supplied in the workspace.
+- Structured specifications and diagrams in those design-oriented paths may be included.
 - Unrelated user guides, operational runbooks, changelogs and working notes are not treated as design evidence.
 - src/index.js remains out of scope and is not listed as inspected.
 
