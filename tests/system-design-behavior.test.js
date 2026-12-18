@@ -375,15 +375,15 @@ describe('System Design behavioral evaluation', () => {
     try {
       fs.cpSync(fixture('greenfield-brief'), temporary, { recursive: true });
       const supportingFiles = [
-        ['ARCHITECTURE.md', '# Architecture\\nProposed system boundaries and component responsibilities.\\n'],
-        ['docs/architecture/system-overview.md', '# System overview\\nProposed components and trust boundaries.\\n'],
-        ['docs/adr/ADR-001-tenant-isolation.md', '# ADR-001\\nChoose organization-scoped data ownership.\\n'],
-        ['docs/rfc/RFC-002-event-delivery.md', '# RFC-002\\nDescribe event delivery alternatives.\\n'],
-        ['docs/user-guide.md', '# User guide\\nEnd-user instructions only.\\n'],
-        ['docs/operations/runbook.md', '# Runbook\\nOperational procedures unrelated to product design.\\n'],
-        ['docs/system-design/host-validation.md', '# Host validation\\nInstructions for testing the design agent.\\n'],
-        ['CHANGELOG.md', '# Changelog\\nRepository release history.\\n'],
-        ['notes.md', '# Notes\\nUnrelated working notes.\\n'],
+        ['ARCHITECTURE.md', '# Architecture\nProposed system boundaries and component responsibilities.\n'],
+        ['docs/architecture/system-overview.md', '# System overview\nProposed components and trust boundaries.\n'],
+        ['docs/adr/ADR-001-tenant-isolation.md', '# ADR-001\nChoose organization-scoped data ownership.\n'],
+        ['docs/rfc/RFC-002-event-delivery.md', '# RFC-002\nDescribe event delivery alternatives.\n'],
+        ['docs/user-guide.md', '# User guide\nEnd-user instructions only.\n'],
+        ['docs/operations/runbook.md', '# Runbook\nOperational procedures unrelated to product design.\n'],
+        ['docs/system-design/host-validation.md', '# Host validation\nInstructions for testing the design agent.\n'],
+        ['CHANGELOG.md', '# Changelog\nRepository release history.\n'],
+        ['notes.md', '# Notes\nUnrelated working notes.\n'],
       ];
       for (const [rel, contents] of supportingFiles) {
         const absolute = path.join(temporary, rel);
