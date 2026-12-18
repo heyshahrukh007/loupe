@@ -349,6 +349,12 @@ function greenfieldPathMatchesTarget(rel, target) {
   const targetIsPathSegment = parentParts.includes(targetKey);
   return targetIsPathSegment && hasDesignContext;
 }
+const GREENFIELD_DESIGN_INPUT_EXTENSIONS = /\\.(md|mdx|rst|adoc|ya?ml|json|mmd|puml|drawio)$/i;
+
+function isGreenfieldDesignInputFile(rel) {
+  return GREENFIELD_DESIGN_INPUT_EXTENSIONS.test(rel);
+}
+
 const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
   'adr', 'adrs', 'api', 'apis', 'api-spec', 'api-specs', 'architecture',
   'architectures', 'asyncapi', 'capabilities', 'capability', 'contracts',
@@ -369,7 +375,7 @@ function isGreenfieldSupportingDocument(rel) {
   }
 
   const basename = path.posix.basename(normalized);
-  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\d+|rfc[-_ ]?\d+|openapi|asyncapi|api[-_ ]?(?:spec|contract)|data[-_ ]?model|database[-_ ]?design|schema|erd|threat[-_ ]?model|security[-_ ]?(?:architecture|design)|deployment[-_ ]?design|infrastructure[-_ ]?design|integration[-_ ]?design|event[-_ ]?(?:model|catalog)|context[-_ ]?diagram|sequence[-_ ]?diagram|availability[-_ ]?design|disaster[-_ ]?recovery[-_ ]?design)(?:[-_ .].*)?\.(?:md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(basename);
+  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\d+|rfc[-_ ]?\d+|openapi|asyncapi|api[-_ ]?(?:spec|contract)|data[-_ ]?model|database[-_ ]?design|schema|erd|threat[-_ ]?model|security[-_ ]?(?:architecture|design)|deployment[-_ ]?design|infrastructure[-_ ]?design|integration[-_ ]?design|event[-_ ]?(?:model|catalog)|context[-_ ]?diagram|sequence[-_ ]?diagram|availability[-_ ]?design|disaster[-_ ]?recovery[-_ ]?design)(?:[-_ .].*)?\.(?:md|mdx|rst|adoc|ya?ml|json|mmd|puml|drawio)$/i.test(basename);
 }
 function selectGreenfieldCoreFiles(documents) {
   const candidates = documents
@@ -418,6 +424,7 @@ function selectGreenfieldFiles(files, req, root, reads, inventory) {
 
   const scoped = files.filter((rel) =>
     !greenfieldCoreKind(rel) &&
+    isGreenfieldDesignInputFile(rel) &&
     (isProposalFile(rel) || isGreenfieldSupportingDocument(rel)) &&
     greenfieldPathMatchesTarget(rel, target));
 
