@@ -12,6 +12,7 @@ function fixture() {
     ['src/services/orders.js', 'module.exports = {};\n'],
     ['src/db/orders.js', 'module.exports = {};\n'],
     ['src/routes/reports.js', 'module.exports = {};\n'],
+    ['requirements/BRIEF.md', '# Product brief\nThe system manages organizations and projects.\n'],
   ]) {
     const file = path.join(root, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -49,7 +50,214 @@ function validReport() {
   };
 }
 
+function validGreenfieldReport() {
+  return {
+    schemaVersion: 1,
+    mode: 'greenfield',
+    depth: 'standard',
+    scope: 'multi-tenant project workspace',
+    inspectedFiles: ['requirements/BRIEF.md'],
+    uninspectedFiles: [],
+    findings: [],
+    unknowns: [],
+    diagrams: [],
+    design: {
+      readiness: 'ready-with-open-decisions',
+      readinessRationale: 'A coherent blueprint exists; one architecture decision remains proposed.',
+      recommendedArchitecture: {
+        chosenOptionId: 'OPT-1',
+        summary: 'A web client uses an application API and project domain module backed by a relational datastore.',
+        components: [
+          { id: 'CMP-WEB', name: 'Web client', responsibility: 'Present project and task workflows to organization members.' },
+          { id: 'CMP-PROJECTS', name: 'Project domain', responsibility: 'Enforce project and task business rules and organization ownership.' },
+          { id: 'CMP-DB', name: 'Relational datastore', responsibility: 'Persist organization, project and task state.' },
+        ],
+        relationships: [
+          { id: 'REL-WEB-API', from: 'CMP-WEB', to: 'CMP-PROJECTS', interaction: 'HTTPS API request', purpose: 'Submit and retrieve project workflows.' },
+          { id: 'REL-PROJECTS-DB', from: 'CMP-PROJECTS', to: 'CMP-DB', interaction: 'SQL transaction', purpose: 'Persist organization-scoped project data.' },
+        ],
+        dataOwnership: [
+          { id: 'DATA-PROJECTS', ownerComponentId: 'CMP-PROJECTS', data: 'Projects, tasks and project membership references.' },
+        ],
+      },
+      requirements: [{
+        id: 'FR-001',
+        statement: 'Organization members can create projects.',
+        priority: 'must',
+        status: 'addressed',
+        coverage: 'Project capability and organization membership boundary are designed.',
+        coveredBy: ['CMP-PROJECTS', 'REL-PROJECTS-DB'],
+        validation: 'Contract and authorization tests cover project creation.',
+        source: { kind: 'file', path: 'requirements/BRIEF.md', heading: 'Product brief' },
+      }],
+      options: [
+        { id: 'OPT-1', name: 'Modular monolith', summary: 'One deployable with explicit domain modules.', tradeoffs: 'Simpler operations; requires module boundaries.' },
+        { id: 'OPT-2', name: 'Independent services', summary: 'Multiple independently deployed services.', tradeoffs: 'Independent scaling; higher distributed-system overhead.' },
+      ],
+      decisions: [{
+        id: 'ADR-001',
+        title: 'Start with a modular monolith',
+        choice: 'One deployable with explicit modules.',
+        rationale: 'The brief does not establish independent deployment needs.',
+        alternativesConsidered: ['Independent services'],
+        requirementIds: ['FR-001'],
+        status: 'proposed',
+      }],
+      assumptions: [],
+      openQuestions: [],
+      validationPlan: [{
+        id: 'VAL-001',
+        area: 'authorization',
+        method: 'Test cross-organization project access attempts.',
+        successCriteria: 'A user cannot access another organization\'s project without membership.',
+      }],
+      implementationSlices: [{
+        id: 'SLICE-001',
+        name: 'Organization and project foundation',
+        outcome: 'Users can create an organization and a project inside it.',
+        acceptanceCriteria: ['Project is scoped to its organization.', 'Unauthorized cross-tenant access is rejected.'],
+        dependsOn: [],
+      }],
+    },
+  };
+}
+
 describe('live-host System Design report contract', () => {
+  it('accepts a greenfield design with traceable requirements, options, decisions and validation', () => {
+    const root = fixture();
+    try {
+      const errors = validateReport(validGreenfieldReport(), { repoRoot: root, mode: 'greenfield', depth: 'standard' });
+      assert.deepEqual(errors, []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a greenfield report without a concrete architecture or selected option', () => {
+    const root = fixture();
+    try {
+      const missingArchitecture = validGreenfieldReport();
+      delete missingArchitecture.design.recommendedArchitecture;
+      assert.ok(validateReport(missingArchitecture, { repoRoot: root }).some((item) =>
+        /recommendedArchitecture object/.test(item)));
+
+      const noSelection = validGreenfieldReport();
+      noSelection.design.recommendedArchitecture.chosenOptionId = 'OPT-MISSING';
+      assert.ok(validateReport(noSelection, { repoRoot: root }).some((item) =>
+        /chosenOptionId must reference an existing option/.test(item)));
+
+      const brokenLink = validGreenfieldReport();
+      brokenLink.design.recommendedArchitecture.relationships[0].to = 'CMP-DOES-NOT-EXIST';
+      assert.ok(validateReport(brokenLink, { repoRoot: root }).some((item) =>
+        /references unknown component/.test(item)));
+
+      const missingRelationships = validGreenfieldReport();
+      missingRelationships.design.recommendedArchitecture.relationships = [];
+      delete missingRelationships.design.recommendedArchitecture.relationshipsRationale;
+      assert.ok(validateReport(missingRelationships, { repoRoot: root }).some((item) =>
+        /relationships must describe interactions between components/.test(item)));
+
+      const missingDataOwnership = validGreenfieldReport();
+      missingDataOwnership.design.recommendedArchitecture.dataOwnership = [];
+      delete missingDataOwnership.design.recommendedArchitecture.dataOwnershipRationale;
+      assert.ok(validateReport(missingDataOwnership, { repoRoot: root }).some((item) =>
+        /dataOwnershipRationale is required/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects duplicate IDs across architecture element types', () => {
+    const root = fixture();
+    try {
+      const duplicateRelationship = validGreenfieldReport();
+      duplicateRelationship.design.recommendedArchitecture.relationships[0].id = 'CMP-WEB';
+      assert.ok(validateReport(duplicateRelationship, { repoRoot: root }).some((item) =>
+        /id "CMP-WEB" duplicates design\.recommendedArchitecture\.components/.test(item)));
+
+      const duplicateDataOwnership = validGreenfieldReport();
+      duplicateDataOwnership.design.recommendedArchitecture.dataOwnership[0].id = 'REL-WEB-API';
+      assert.ok(validateReport(duplicateDataOwnership, { repoRoot: root }).some((item) =>
+        /id "REL-WEB-API" duplicates design\.recommendedArchitecture\.relationships/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects unknown, self-referencing and cyclic implementation-slice dependencies', () => {
+    const root = fixture();
+    try {
+      const unknown = validGreenfieldReport();
+      unknown.design.implementationSlices[0].dependsOn = ['SLICE-999'];
+      assert.ok(validateReport(unknown, { repoRoot: root }).some((item) =>
+        /dependsOn references unknown implementation slice: SLICE-999/.test(item)));
+
+      const self = validGreenfieldReport();
+      self.design.implementationSlices[0].dependsOn = ['SLICE-001'];
+      assert.ok(validateReport(self, { repoRoot: root }).some((item) =>
+        /cannot depend on itself/.test(item)));
+
+      const cycle = validGreenfieldReport();
+      cycle.design.implementationSlices[0].dependsOn = ['SLICE-002'];
+      cycle.design.implementationSlices.push({
+        id: 'SLICE-002',
+        name: 'Project reporting',
+        outcome: 'Members can view a scoped project summary.',
+        acceptanceCriteria: ['Summary contains only data from the selected organization.'],
+        dependsOn: ['SLICE-001'],
+      });
+      assert.ok(validateReport(cycle, { repoRoot: root }).some((item) =>
+        /implementationSlices dependencies contain a cycle/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('requires addressed requirements to link to real architecture elements', () => {
+    const root = fixture();
+    try {
+      const report = validGreenfieldReport();
+      report.design.requirements[0].coveredBy = ['CMP-NOT-DEFINED'];
+      assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+        /coveredBy references unknown architecture element/.test(item)));
+
+      const noCoverage = validGreenfieldReport();
+      noCoverage.design.requirements[0].coveredBy = [];
+      assert.ok(validateReport(noCoverage, { repoRoot: root }).some((item) =>
+        /coveredBy must link an addressed requirement/.test(item)));
+
+      const dataOwnershipCoverage = validGreenfieldReport();
+      dataOwnershipCoverage.design.requirements[0].coveredBy = ['DATA-PROJECTS'];
+      assert.deepEqual(validateReport(dataOwnershipCoverage, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects unsupported greenfield readiness and incomplete design alternatives', () => {
+    const root = fixture();
+    try {
+      const report = validGreenfieldReport();
+      report.design.openQuestions.push({
+        id: 'Q-001',
+        question: 'What is the required data residency region?',
+        whyItMatters: 'This may constrain hosting and storage choices.',
+        blocking: true,
+      });
+      assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+        /readiness must be not-ready/.test(item)));
+
+      const incomplete = validGreenfieldReport();
+      incomplete.design.options = [incomplete.design.options[0]];
+      incomplete.design.readiness = 'ready';
+      incomplete.design.decisions[0].status = 'accepted';
+      assert.ok(validateReport(incomplete, { repoRoot: root }).some((item) =>
+        /at least two architecture options or an optionsRationale/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('counts physical lines without treating a trailing newline as an extra citation line', () => {
     assert.equal(countPhysicalLines('content'), 1);
     assert.equal(countPhysicalLines('content\n'), 1);
