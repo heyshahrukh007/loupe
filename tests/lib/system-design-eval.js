@@ -334,8 +334,8 @@ const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
 ]);
 
 function isGreenfieldSupportingDocument(rel) {
-  const normalized = posix(rel).replace(/\\\\/g, '/');
-  if (!/\\.(md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(normalized)) return false;
+  const normalized = posix(rel).replace(/\\/g, '/');
+  if (!/\.(md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(normalized)) return false;
 
   const directories = path.posix.dirname(normalized).split('/');
   if (directories.some((segment) => GREENFIELD_SUPPORTING_DIRECTORIES.has(segment.toLowerCase()))) {
@@ -343,7 +343,7 @@ function isGreenfieldSupportingDocument(rel) {
   }
 
   const basename = path.posix.basename(normalized);
-  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\\d+|rfc[-_ ]?\\d+|openapi|asyncapi|api[-_ ]?(?:spec|contract)|data[-_ ]?model|database[-_ ]?design|schema|erd|threat[-_ ]?model|security[-_ ]?architecture|deployment[-_ ]?design|infrastructure[-_ ]?design|integration[-_ ]?design|event[-_ ]?(?:model|catalog)|context[-_ ]?diagram|sequence[-_ ]?diagram|availability[-_ ]?design|disaster[-_ ]?recovery[-_ ]?design)(?:[-_ .].*)?\\.(?:md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(basename);
+  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\d+|rfc[-_ ]?\d+|openapi|asyncapi|api[-_ ]?(?:spec|contract)|data[-_ ]?model|database[-_ ]?design|schema|erd|threat[-_ ]?model|security[-_ ]?architecture|deployment[-_ ]?design|infrastructure[-_ ]?design|integration[-_ ]?design|event[-_ ]?(?:model|catalog)|context[-_ ]?diagram|sequence[-_ ]?diagram|availability[-_ ]?design|disaster[-_ ]?recovery[-_ ]?design)(?:[-_ .].*)?\.(?:md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(basename);
 }
 function selectGreenfieldCoreFiles(documents) {
   const candidates = documents
