@@ -7,7 +7,6 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const {
   setLoupeManagedDefaultMode,
-  restoreLoupeManagedDefaultMode,
 } = require('./ponytail-config');
 const { uninstall: uninstallLoupeHooks, installPonytail, uninstallPonytail } = require('./cursor-hooks');
 
@@ -62,7 +61,7 @@ function installPonytailAndConfigure(scope, dependencies = {}) {
   try {
     return configureMode('full', scope);
   } catch (error) {
-    error.message += '\\nPonytail hooks were left in place to avoid removing a previously working installation. ' +
+    error.message += '\nPonytail hooks were left in place to avoid removing a previously working installation. ' +
       'Correct the configuration issue and rerun node scripts/install.js.';
     throw error;
   }
