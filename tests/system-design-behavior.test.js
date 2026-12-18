@@ -370,6 +370,56 @@ describe('System Design behavioral evaluation', () => {
     assert.equal(deep.reads.includes('src/index.js'), false);
   });
 
+  it('limits deep greenfield discovery to design-oriented supporting documents', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-deep-'));
+    try {
+      fs.cpSync(fixture('greenfield-brief'), temporary, { recursive: true });
+      const supportingFiles = [
+        ['ARCHITECTURE.md', '# Architecture\\nProposed system boundaries and component responsibilities.\\n'],
+        ['docs/architecture/system-overview.md', '# System overview\\nProposed components and trust boundaries.\\n'],
+        ['docs/adr/ADR-001-tenant-isolation.md', '# ADR-001\\nChoose organization-scoped data ownership.\\n'],
+        ['docs/rfc/RFC-002-event-delivery.md', '# RFC-002\\nDescribe event delivery alternatives.\\n'],
+        ['docs/user-guide.md', '# User guide\\nEnd-user instructions only.\\n'],
+        ['docs/operations/runbook.md', '# Runbook\\nOperational procedures unrelated to product design.\\n'],
+        ['docs/system-design/host-validation.md', '# Host validation\\nInstructions for testing the design agent.\\n'],
+        ['CHANGELOG.md', '# Changelog\\nRepository release history.\\n'],
+        ['notes.md', '# Notes\\nUnrelated working notes.\\n'],
+      ];
+      for (const [rel, contents] of supportingFiles) {
+        const absolute = path.join(temporary, rel);
+        fs.mkdirSync(path.dirname(absolute), { recursive: true });
+        fs.writeFileSync(absolute, contents);
+      }
+
+      const deep = evaluate(temporary, '/loupe-design greenfield deep');
+      for (const rel of [
+        'PRODUCT_BRIEF.md',
+        'CONSTRAINTS.md',
+        'capabilities/payments.md',
+        'capabilities/reporting.md',
+        'ARCHITECTURE.md',
+        'docs/architecture/system-overview.md',
+        'docs/adr/ADR-001-tenant-isolation.md',
+        'docs/rfc/RFC-002-event-delivery.md',
+      ]) {
+        assert.ok(deep.inspectedFiles.includes(rel), rel + ' should be inspected at deep depth');
+      }
+      for (const rel of [
+        'docs/user-guide.md',
+        'docs/operations/runbook.md',
+        'docs/system-design/host-validation.md',
+        'CHANGELOG.md',
+        'notes.md',
+        'src/index.js',
+      ]) {
+        assert.equal(deep.inspectedFiles.includes(rel), false, rel + ' should remain out of scope');
+        assert.equal(deep.reads.includes(rel), false, rel + ' should not be read');
+      }
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
   it('models compare intent and implementation independently before reconciling', () => {
     const result = evaluate(fixture('compare-billing'), '/loupe-design compare standard');
     assert.ok(result.proposedModel.claims.some((c) => c.id === 'independent-billing'));
