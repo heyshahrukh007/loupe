@@ -30,6 +30,13 @@ function normalizeConstraint(repoPath) {
   return clean.replace(/\/$/, '');
 }
 
+function countPhysicalLines(contents) {
+  if (contents.length === 0) return 0;
+  const lines = contents.split(/\\r\\n|\\r|\\n/);
+  if (/(?:\\r\\n|\\r|\\n)$/.test(contents)) lines.pop();
+  return lines.length;
+}
+
 function resolveRepoFile(repoRoot, repoPath) {
   const clean = normalizeConstraint(repoPath);
   const absolute = path.resolve(repoRoot, ...clean.split('/'));
@@ -247,4 +254,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, parseArgs, normalizeConstraint, resolveRepoFile, validateReport };
+module.exports = { main, parseArgs, normalizeConstraint, countPhysicalLines, resolveRepoFile, validateReport };
