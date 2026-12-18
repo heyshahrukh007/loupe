@@ -52,6 +52,22 @@ function installSkills(spawn = spawnSync) {
   return false;
 }
 
+function installPonytailAndConfigure(scope, dependencies = {}) {
+  const addHooks = dependencies.installPonytail || installPonytail;
+  const configureMode = dependencies.setLoupeManagedDefaultMode || setLoupeManagedDefaultMode;
+
+  // Do not roll back an existing scope if configuration fails during a reinstall.
+  // Leaving the hooks in place is non-destructive and a subsequent install is idempotent.
+  addHooks(scope);
+  try {
+    return configureMode('full', scope);
+  } catch (error) {
+    error.message += '\\nPonytail hooks were left in place to avoid removing a previously working installation. ' +
+      'Correct the configuration issue and rerun node scripts/install.js.';
+    throw error;
+  }
+}
+
 function main() {
   const args = process.argv.slice(2);
   const project = args.includes('--project');
@@ -103,4 +119,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ensureVendor, installSkills, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };
+module.exports = { ensureVendor, installSkills, installPonytailAndConfigure, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };
