@@ -349,7 +349,7 @@ function greenfieldPathMatchesTarget(rel, target) {
   const targetIsPathSegment = parentParts.includes(targetKey);
   return targetIsPathSegment && hasDesignContext;
 }
-const GREENFIELD_DESIGN_INPUT_EXTENSIONS = /\\.(md|mdx|rst|adoc|ya?ml|json|mmd|puml|drawio)$/i;
+const GREENFIELD_DESIGN_INPUT_EXTENSIONS = /\.(md|mdx|rst|adoc|ya?ml|json|mmd|puml|drawio)$/i;
 
 function isGreenfieldDesignInputFile(rel) {
   return GREENFIELD_DESIGN_INPUT_EXTENSIONS.test(rel);
@@ -367,7 +367,7 @@ const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
 
 function isGreenfieldSupportingDocument(rel) {
   const normalized = posix(rel).replace(/\\/g, '/');
-  if (!/\.(md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(normalized)) return false;
+  if (!isGreenfieldDesignInputFile(normalized)) return false;
 
   const directories = path.posix.dirname(normalized).split('/');
   if (directories.some((segment) => GREENFIELD_SUPPORTING_DIRECTORIES.has(segment.toLowerCase()))) {
