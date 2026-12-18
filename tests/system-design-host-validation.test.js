@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { validateReport } = require('../scripts/validate-system-design-report');
+const { validateReport, countPhysicalLines } = require('../scripts/validate-system-design-report');
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-host-report-'));
@@ -50,6 +50,27 @@ function validReport() {
 }
 
 describe('live-host System Design report contract', () => {
+  it('counts physical lines without treating a trailing newline as an extra citation line', () => {
+    assert.equal(countPhysicalLines('content'), 1);
+    assert.equal(countPhysicalLines('content\\n'), 1);
+    assert.equal(countPhysicalLines('first\\nsecond\\n'), 2);
+    assert.equal(countPhysicalLines('first\\r\\nsecond\\r\\n'), 2);
+    assert.equal(countPhysicalLines(''), 0);
+  });
+
+  it('rejects a citation on the phantom line after a trailing newline', () => {
+    const root = fixture();
+    try {
+      fs.writeFileSync(path.join(root, 'src/routes/orders.js'), 'module.exports = {};\\n');
+      const report = validReport();
+      report.findings[0].sources = [{ path: 'src/routes/orders.js', line: 2 }];
+      const errors = validateReport(report, { repoRoot: root });
+      assert.ok(errors.some((item) => /line exceeds file length/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('accepts a focused evidence manifest and validates required/excluded scope', () => {
     const root = fixture();
     try {
