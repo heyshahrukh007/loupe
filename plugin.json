@@ -1,6 +1,6 @@
 {
   "name": "loupe",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Evidence-led code quality, security review and system design analysis for AI agents.",
   "author": {
     "name": "Loupe"

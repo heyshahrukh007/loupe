@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.1.0
+
 - System Design: loupe-system-design plus slash skills loupe-design, loupe-architecture, loupe-flow.
 - /loupe-design existing|proposed|compare, /loupe-architecture, /loupe-flow.
 - Generated design notes stay under ignored .loupe/system-design/.
@@ -15,6 +17,8 @@
 - Report Skills CLI installation failures as partial installs with a non-zero exit status.
 - Add a report evidence-manifest validator and a primary-host System Design integration runbook for focused, proposed and compare scenarios.
 - System Design host validation remains an explicit Cursor/release check; fixture CI does not claim to run an LLM.
+- Use physical line counts for source citations; validate physical line bounds.
+- Preserve installs on configuration failure during reinstall.
 
 ## 1.0.0
 

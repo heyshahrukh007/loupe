@@ -1,6 +1,6 @@
 {
   "name": "loupe",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Security and system design skills on top of Ponytail. Includes /loupe-review and /loupe-design architecture analysis.",
   "author": {
     "name": "Loupe"
