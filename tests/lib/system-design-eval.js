@@ -327,10 +327,10 @@ const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
   'adr', 'adrs', 'api', 'apis', 'api-spec', 'api-specs', 'architecture',
   'architectures', 'asyncapi', 'capabilities', 'capability', 'contracts',
   'data', 'data-model', 'data-models', 'database', 'databases', 'design',
-  'designs', 'domain', 'domains', 'integration-design', 'integrations',
+  'designs', 'domain', 'domains', 'event-design', 'integration-design', 'integrations',
   'infrastructure-design', 'openapi', 'requirement', 'requirements',
   'rfc', 'rfcs', 'schemas', 'spec', 'specs', 'specification',
-  'specifications', 'threat-model', 'threat-models',
+  'security-design', 'security-architecture', 'specifications', 'threat-model', 'threat-models',
 ]);
 
 function isGreenfieldSupportingDocument(rel) {
@@ -343,7 +343,7 @@ function isGreenfieldSupportingDocument(rel) {
   }
 
   const basename = path.posix.basename(normalized);
-  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\d+|rfc[-_ ]?\d+|openapi|asyncapi|api[-_ ]?(?:spec|contract)|data[-_ ]?model|database[-_ ]?design|schema|erd|threat[-_ ]?model|security[-_ ]?architecture|deployment[-_ ]?design|infrastructure[-_ ]?design|integration[-_ ]?design|event[-_ ]?(?:model|catalog)|context[-_ ]?diagram|sequence[-_ ]?diagram|availability[-_ ]?design|disaster[-_ ]?recovery[-_ ]?design)(?:[-_ .].*)?\.(?:md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(basename);
+  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\d+|rfc[-_ ]?\d+|openapi|asyncapi|api[-_ ]?(?:spec|contract)|data[-_ ]?model|database[-_ ]?design|schema|erd|threat[-_ ]?model|security[-_ ]?(?:architecture|design)|deployment[-_ ]?design|infrastructure[-_ ]?design|integration[-_ ]?design|event[-_ ]?(?:model|catalog)|context[-_ ]?diagram|sequence[-_ ]?diagram|availability[-_ ]?design|disaster[-_ ]?recovery[-_ ]?design)(?:[-_ .].*)?\.(?:md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(basename);
 }
 function selectGreenfieldCoreFiles(documents) {
   const candidates = documents
