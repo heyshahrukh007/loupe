@@ -1,25 +1,26 @@
 #!/usr/bin/env node
 // Loupe umbrella install: Ponytail hooks (defaultMode full) + Loupe skills.
-// Does not install Loupe session hooks (strips them if present).
-//
-//   node scripts/install.js [--project] [--skip-skills]
+// Hook configuration is updated atomically under a local lock.
 
-const fs = require('fs');
-const path = require('path');
-const { spawnSync } = require('child_process');
-const { setPonytailDefaultMode } = require('./ponytail-config');
-const loupeHooks = require('./cursor-hooks');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const {
+  setLoupeManagedDefaultMode,
+} = require('./ponytail-config');
+const { uninstall: uninstallLoupeHooks, installPonytail, uninstallPonytail } = require('./cursor-hooks');
 
 const ROOT = path.join(__dirname, '..');
 const PONYTAIL_HOOKS = path.join(ROOT, 'vendor', 'ponytail', 'scripts', 'cursor-hooks.js');
+const PONYTAIL_TEMPLATE = path.join(ROOT, 'vendor', 'ponytail', 'hooks', 'cursor-hooks.json');
 
-function fail(msg) {
-  console.error(msg);
+function fail(message) {
+  console.error(message);
   process.exit(1);
 }
 
 function ensureVendor() {
-  if (!fs.existsSync(PONYTAIL_HOOKS)) {
+  if (!fs.existsSync(PONYTAIL_HOOKS) || !fs.existsSync(PONYTAIL_TEMPLATE)) {
     fail(
       'vendor/ponytail is missing. From the Loupe repo root run:\n' +
         '  git submodule update --init --recursive\n' +
@@ -28,32 +29,41 @@ function ensureVendor() {
   }
 }
 
-function runNode(script, args) {
-  const result = spawnSync(process.execPath, [script, ...args], {
-    stdio: 'inherit',
-    cwd: path.dirname(script) === path.join(ROOT, 'vendor', 'ponytail', 'scripts')
-      ? path.join(ROOT, 'vendor', 'ponytail')
-      : ROOT,
-  });
-  if (result.status !== 0) {
-    fail('Command failed: node ' + script + ' ' + args.join(' '));
-  }
-}
-
-function installSkills() {
-  const abs = ROOT.replace(/\\/g, '/');
+function installSkills(spawn = spawnSync) {
+  const absoluteRoot = ROOT.replace(/\\/g, '/');
   console.log('Installing Loupe skills (Cursor, global)…');
   const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  const result = spawnSync(
+  const result = spawn(
     npx,
-    ['--yes', 'skills', 'add', abs, '-a', 'cursor', '-g', '-y'],
+    ['--yes', 'skills', 'add', absoluteRoot, '-a', 'cursor', '-g', '-y'],
     { stdio: 'inherit', cwd: ROOT, env: process.env },
   );
-  if (result.status !== 0) {
-    console.warn(
-      'skills CLI failed. Install manually:\n' +
-        '  npx skills add "' + abs + '" -a cursor -g -y',
-    );
+
+  if (result && result.status === 0 && !result.error) return true;
+
+  const reason = result && result.error
+    ? result.error.message
+    : 'skills CLI exited with status ' + (result ? result.status : 'unknown');
+  console.warn(
+    'Loupe skills were not installed (' + reason + '). Install manually:\n' +
+      '  npx skills add "' + absoluteRoot + '" -a cursor -g -y',
+  );
+  return false;
+}
+
+function installPonytailAndConfigure(scope, dependencies = {}) {
+  const addHooks = dependencies.installPonytail || installPonytail;
+  const configureMode = dependencies.setLoupeManagedDefaultMode || setLoupeManagedDefaultMode;
+
+  // Do not roll back an existing scope if configuration fails during a reinstall.
+  // Leaving the hooks in place is non-destructive and a subsequent install is idempotent.
+  addHooks(scope);
+  try {
+    return configureMode('full', scope);
+  } catch (error) {
+    error.message += '\nPonytail hooks were left in place to avoid removing a previously working installation. ' +
+      'Correct the configuration issue and rerun node scripts/install.js.';
+    throw error;
   }
 }
 
@@ -61,34 +71,51 @@ function main() {
   const args = process.argv.slice(2);
   const project = args.includes('--project');
   const skipSkills = args.includes('--skip-skills');
-  const scopeArgs = project ? ['--project'] : [];
+  const scope = project ? 'project:' + process.cwd() : 'user';
 
   ensureVendor();
 
   console.log('Removing Loupe session hooks (if any) so Ponytail owns always-on…');
-  try {
-    const file = loupeHooks.uninstall(project ? 'project' : 'user');
-    console.log(file ? 'Removed Loupe hooks from ' + file : 'No Loupe hooks to remove.');
-  } catch (e) {
-    console.warn('Loupe hook uninstall skipped: ' + e.message);
-  }
+  uninstallLoupeHooks(scope);
 
   console.log('Installing Ponytail Cursor hooks…');
-  runNode(PONYTAIL_HOOKS, ['install', ...scopeArgs]);
+  installPonytail(scope);
 
-  console.log('Setting Ponytail defaultMode=full…');
-  const cfg = setPonytailDefaultMode('full');
-  console.log('Wrote ' + cfg);
+  console.log('Setting Loupe-managed Ponytail defaultMode=full…');
+  try {
+    const configPath = setLoupeManagedDefaultMode('full', scope);
+    console.log('Wrote ' + configPath);
+  } catch (error) {
+    try { uninstallPonytail(scope); } catch (rollbackError) {
+      error.message += '\nPonytail hook rollback also failed: ' + rollbackError.message;
+    }
+    try { restoreLoupeManagedDefaultMode(scope); } catch (restoreError) {
+      error.message += '\nLoupe config-state cleanup also failed: ' + restoreError.message;
+    }
+    throw error;
+  }
 
-  if (!skipSkills) installSkills();
-
-  console.log('\nLoupe install complete.');
-  console.log('- Ponytail always-on at default level full (/ponytail lite|full|ultra)');
-  console.log('- Loupe review skills: /loupe-review /loupe-audit');
-  console.log('- Loupe System Design: /loupe-design /loupe-architecture /loupe-flow');
-  console.log('Open a new chat to activate Ponytail hooks.');
+  if (skipSkills) {
+    console.log('\nPonytail hooks and default mode configured. Loupe Skills CLI was intentionally skipped (--skip-skills).');
+  } else if (!installSkills()) {
+    console.error('\nLoupe partially installed: Ponytail hooks and default mode are configured, but Loupe skills are missing.');
+    console.error('Fix the Skills CLI issue, then rerun node scripts/install.js. Do not treat this as a complete install.');
+    process.exitCode = 1;
+  } else {
+    console.log('\nLoupe installation complete.');
+    console.log('- Ponytail always-on at default level full (/ponytail lite|full|ultra)');
+    console.log('- Loupe review skills: /loupe-review /loupe-audit');
+    console.log('- Loupe System Design: /loupe-design /loupe-architecture /loupe-flow');
+    console.log('Open a new chat to activate Ponytail hooks.');
+  }
 }
 
-if (require.main === module) main();
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    fail(error.message || String(error));
+  }
+}
 
-module.exports = { ensureVendor, PONYTAIL_HOOKS };
+module.exports = { ensureVendor, installSkills, installPonytailAndConfigure, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };
