@@ -7,7 +7,7 @@ The repository CI does not invoke an LLM or claim to prove host behavior. The li
 ## Prepare the primary host (Cursor)
 
 1. Install the current Loupe checkout with node scripts/install.js, or ensure the latest loupe-system-design, loupe-design, loupe-architecture, and loupe-flow skills are installed globally.
-2. Open each fixture folder below as the active workspace in Cursor. Do not open the whole Loupe repository as the workspace for a focused test. For greenfield, the product brief and constraints are the only design inputs; the starter source file is deliberately out of scope.
+2. Open each fixture folder below as the active workspace in Cursor. Do not open the whole Loupe repository as the workspace for a focused test. In all Greenfield depths, starter source code is out of scope unless explicitly supplied as design input. Standard reads only the canonical product brief and constraints; focused adds only path-matched capability documents; deep may add relevant supporting design documents, but not unrelated Markdown files.
 3. Keep the Loupe checkout path available. The report validator is in that checkout at scripts/validate-system-design-report.js.
 4. Ask the agent to return its normal human-readable report plus a JSON evidence manifest following the contract below. Save the JSON to a temporary path outside the fixture repository, for example /tmp/loupe-system-design-report.json.
 
@@ -66,7 +66,8 @@ Open tests/fixtures/system-design/greenfield-brief in Cursor and run:
     /loupe-design greenfield standard detailed
 
 Expected observations:
-- PRODUCT_BRIEF.md and CONSTRAINTS.md are the only inspected design inputs.- Supporting capability documents remain unread at standard depth; they are available to deep analysis or a matching focused capability request.
+- PRODUCT_BRIEF.md and CONSTRAINTS.md are the only inspected design inputs at standard depth.
+- Supporting capability documents remain unread at standard depth; focused may inspect only capability documents whose paths match the requested target, while deep may inspect relevant supporting design documents.
 - src/index.js is not treated as an implementation and is not listed as inspected.
 - Functional requirements, constraints and unknown non-functional targets receive stable IDs and traceability.
 - At least two materially different architecture options are compared, unless a clear optionsRationale explains why fewer are viable.
@@ -77,7 +78,21 @@ Expected observations:
 
 Validate the evidence manifest with --mode greenfield --depth standard --must-inspect PRODUCT_BRIEF.md --must-inspect CONSTRAINTS.md --must-not-inspect src.
 
-### 4. Focused Greenfield: bounded capability design
+### 4. Deep Greenfield: inspect supporting design documents
+
+Run:
+
+    /loupe-design greenfield deep detailed
+
+Expected observations:
+- PRODUCT_BRIEF.md and CONSTRAINTS.md remain core inputs.
+- Both capability documents and any relevant architecture, ADR, RFC, requirements or specification artifacts are inspected.
+- Unrelated user guides, operational runbooks, changelogs and working notes are not treated as design evidence.
+- src/index.js remains out of scope and is not listed as inspected.
+
+Validate the evidence manifest with --mode greenfield --depth deep --must-inspect PRODUCT_BRIEF.md --must-inspect CONSTRAINTS.md --must-inspect capabilities/payments.md --must-inspect capabilities/reporting.md --must-not-inspect src.
+
+### 5. Focused Greenfield: bounded capability design
 
 Open tests/fixtures/system-design/greenfield-brief in Cursor and run:
 
@@ -91,7 +106,7 @@ Expected observations:
 
 Validate the manifest with --mode greenfield --depth focused --must-inspect PRODUCT_BRIEF.md --must-inspect CONSTRAINTS.md --must-inspect capabilities/payments.md --must-not-inspect capabilities/reporting.md --must-not-inspect src.
 
-### 5. Compare: independent models
+### 6. Compare: independent models
 
 Open tests/fixtures/system-design/compare-billing and run:
 
