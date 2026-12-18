@@ -379,6 +379,9 @@ describe('System Design behavioral evaluation', () => {
         ['docs/architecture/system-overview.md', '# System overview\nProposed components and trust boundaries.\n'],
         ['docs/adr/ADR-001-tenant-isolation.md', '# ADR-001\nChoose organization-scoped data ownership.\n'],
         ['docs/rfc/RFC-002-event-delivery.md', '# RFC-002\nDescribe event delivery alternatives.\n'],
+        ['docs/contracts/openapi.yaml', 'openapi: 3.1.0\ninfo:\n  title: Proposed API\n'],
+        ['docs/data-models/entities.json', '{ "entities": ["Organization", "Project"] }\n'],
+        ['THREAT_MODEL.md', '# Threat model\nTrust boundaries and abuse cases.\n'],
         ['docs/user-guide.md', '# User guide\nEnd-user instructions only.\n'],
         ['docs/operations/runbook.md', '# Runbook\nOperational procedures unrelated to product design.\n'],
         ['docs/system-design/host-validation.md', '# Host validation\nInstructions for testing the design agent.\n'],
@@ -401,6 +404,9 @@ describe('System Design behavioral evaluation', () => {
         'docs/architecture/system-overview.md',
         'docs/adr/ADR-001-tenant-isolation.md',
         'docs/rfc/RFC-002-event-delivery.md',
+        'docs/contracts/openapi.yaml',
+        'docs/data-models/entities.json',
+        'THREAT_MODEL.md',
       ]) {
         assert.ok(deep.inspectedFiles.includes(rel), rel + ' should be inspected at deep depth');
       }
