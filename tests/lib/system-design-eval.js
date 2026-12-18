@@ -340,7 +340,7 @@ function isGreenfieldSupportingDocument(rel) {
   }
 
   const basename = path.posix.basename(normalized);
-  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\d+|rfc[-_ ]?\d+)(?:[-_ .].*)?\\.(?:md|mdx|rst|adoc)$/i.test(basename);
+  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\d+|rfc[-_ ]?\d+)(?:[-_ .].*)?\.(?:md|mdx|rst|adoc)$/i.test(basename);
 }
 
 function selectGreenfieldCoreFiles(documents) {
