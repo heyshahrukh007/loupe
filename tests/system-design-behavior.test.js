@@ -306,9 +306,9 @@ describe('System Design behavioral evaluation', () => {
     try {
       fs.cpSync(fixture('greenfield-brief'), temporary, { recursive: true });
       fs.mkdirSync(path.join(temporary, 'docs', 'design'), { recursive: true });
-      fs.writeFileSync(path.join(temporary, 'docs', 'design', 'payments.md'), '# Payments design\\nPayment capability design input.\\n');
-      fs.writeFileSync(path.join(temporary, 'docs', 'user-guide-payments.md'), '# Payments user guide\\nEnd-user support instructions.\\n');
-      fs.writeFileSync(path.join(temporary, 'appendix.md'), '# Appendix\\nThis unrelated note mentions invoice processing and billing reconciliation.\\n');
+      fs.writeFileSync(path.join(temporary, 'docs', 'design', 'payments.md'), '# Payments design\nPayment capability design input.\n');
+      fs.writeFileSync(path.join(temporary, 'docs', 'user-guide-payments.md'), '# Payments user guide\nEnd-user support instructions.\n');
+      fs.writeFileSync(path.join(temporary, 'appendix.md'), '# Appendix\nThis unrelated note mentions invoice processing and billing reconciliation.\n');
 
       const scoped = evaluate(temporary, '/loupe-design greenfield focused payments');
       assert.ok(scoped.inspectedFiles.includes('capabilities/payments.md'));
@@ -337,7 +337,7 @@ describe('System Design behavioral evaluation', () => {
       );
       fs.writeFileSync(
         path.join(temporary, 'README.md'),
-        '# Repository README\\nGeneric repository overview without product requirements.\\n',
+        '# Repository README\nGeneric repository overview without product requirements.\n',
       );
 
       const result = evaluate(temporary, '/loupe-design greenfield focused payments');
