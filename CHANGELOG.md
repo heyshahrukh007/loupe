@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add /loupe-design greenfield to create new architecture proposals from product briefs and constraints, including requirement traceability, architecture options, decision records, assumptions, readiness, validation and implementation planning.
+- Extend System Design host validation and report-manifest validation for greenfield designs; CI fixtures do not invoke an LLM or claim to prove design correctness.
+
 ## 1.1.0
 
 - Fix Windows Skills CLI install: spawn npx.cmd with shell so install.js does not fail with EINVAL.

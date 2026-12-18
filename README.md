@@ -53,7 +53,7 @@ git submodule update --init --recursive
 | `/ponytail-review`, `/ponytail-audit` | Ponytail | Quality only |
 | `/loupe-review`, `/loupe-audit` | Loupe | One-shot full: Ponytail quality + Loupe security |
 | `/loupe-pr` | Loupe | PR lifecycle (default review-only; `drive` to fix/re-review/approve) |
-| `/loupe-design existing\|proposed\|compare` | Loupe | Analyze implemented architecture, evaluate a proposal, or compare both |
+| `/loupe-design existing\|proposed\|greenfield\|compare` | Loupe | Analyze implementation, evaluate a proposal, create a new architecture, or compare intent with implementation |
 | `/loupe-design focused\|standard\|deep` | Loupe | Analysis depth, independent of mode; default `standard` |
 | `/loupe-architecture` | Loupe | Generate evidence-backed architecture maps (default depth standard) |
 | `/loupe-flow` | Loupe | Trace a critical request, event or background flow (default depth focused) |
@@ -66,7 +66,7 @@ git submodule update --init --recursive
 
 Skills-only (no hooks): `npx skills add heyshahrukh007/loupe -g`
 
-System Design is read-only by default and emits evidence-backed findings and Mermaid/Markdown documentation. Default depth and report are standard. It does not run load tests or inspect live cloud environments. Invocation examples live in [output examples](./docs/system-design/output-examples.md).
+System Design is read-only by default and emits evidence-backed findings or explicitly proposed architecture designs and Mermaid/Markdown documentation. Modes: existing, proposed, greenfield and compare. Default depth and report are standard. Greenfield design creates a new architecture from requirements, compares options, records decisions and assumptions, checks readiness, and provides a validation/implementation plan. It does not run load tests or inspect live cloud environments. Invocation examples live in [output examples](./docs/system-design/output-examples.md).
 
 ## Docs
 

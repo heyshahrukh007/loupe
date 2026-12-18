@@ -43,7 +43,7 @@ function parseRequest(text) {
   const tokens = raw.replace(/^\//, '').split(/\s+/).filter(Boolean);
   const command = tokens[0] || 'loupe-design';
   const rest = tokens.slice(1);
-  const modes = new Set(['existing', 'proposed', 'compare']);
+  const modes = new Set(['existing', 'proposed', 'greenfield', 'compare']);
   const depths = new Set(['focused', 'standard', 'deep']);
   const reports = new Set(['summary', 'standard', 'detailed']);
   const req = {
@@ -297,7 +297,90 @@ function isProposalFile(rel) {
   return isDoc(rel) || /design|rfc|proposal/i.test(rel) || rel.endsWith('.md');
 }
 
+function greenfieldCoreKind(rel) {
+  const name = path.posix.basename(rel);
+  if (/^(constraints?|non[-_ ]?functional[-_ ]?requirements?)([-_ ].*)?\.md$/i.test(name)) return 'constraints';
+  if (/^(product[-_ ]?brief|prd|brief|requirements?|readme|overview)([-_ ].*)?\.md$/i.test(name)) return 'brief';
+  return null;
+}
+
+function greenfieldCorePriority(rel) {
+  const name = path.posix.basename(rel).toLowerCase();
+  if (/^product[-_ ]?brief/.test(name)) return 0;
+  if (/^prd/.test(name)) return 1;
+  if (/^brief/.test(name)) return 2;
+  if (/^requirements?/.test(name)) return 3;
+  if (/^readme/.test(name)) return 4;
+  return 5;
+}
+
+function greenfieldPathMatchesTarget(rel, target) {
+  const normalizedPath = rel.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const normalizedTarget = String(target || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (!normalizedTarget) return false;
+  if (normalizedPath.includes(normalizedTarget)) return true;
+  const terms = String(target || '').toLowerCase().split(/[^a-z0-9]+/).filter((term) => term.length > 2);
+  return terms.length > 0 && terms.every((term) => normalizedPath.includes(term));
+}
+
+function selectGreenfieldCoreFiles(documents) {
+  const candidates = documents
+    .map((rel) => ({ rel, kind: greenfieldCoreKind(rel) }))
+    .filter((item) => item.kind);
+  const selected = [];
+  for (const kind of ['brief', 'constraints']) {
+    const group = candidates.filter((item) => item.kind === kind);
+    if (!group.length) continue;
+    group.sort((a, b) => {
+      // Prefer an explicitly named product brief/PRD over a generic README,
+      // even when the explicit source lives deeper in the documentation tree.
+      const priority = greenfieldCorePriority(a.rel) - greenfieldCorePriority(b.rel);
+      const depth = a.rel.split('/').length - b.rel.split('/').length;
+      return priority || depth || a.rel.localeCompare(b.rel);
+    });
+    // Use one canonical brief and one canonical constraints document. This prevents
+    // a large repository from pulling every README/PRD into a focused capability run.
+    selected.push(group[0].rel);
+  }
+  return selected;
+}
+
+function targetMatchesText(text, target) {
+  const terms = String(target || '').toLowerCase().split(/[^a-z0-9]+/).filter((term) => term.length > 2);
+  if (!terms.length) return false;
+  const normalized = String(text || '').toLowerCase();
+  return terms.every((term) => normalized.includes(term));
+}
+
+function selectGreenfieldFiles(files, req, root, reads, inventory) {
+  const documents = files.filter(isProposalFile);
+  const core = selectGreenfieldCoreFiles(documents);
+
+  // Standard is the documented product-level design pass: use only the
+  // canonical brief and constraints. Deep may include supporting design docs.
+  if (req.depth === 'standard') return core;
+  if (req.depth === 'deep') return documents;
+
+  const target = String(req.target || '').trim().toLowerCase();
+  if (!target) return [];
+
+  const scoped = documents.filter((rel) =>
+    !greenfieldCoreKind(rel) && greenfieldPathMatchesTarget(rel, target));
+
+  // Content matching is intentionally limited to the canonical product brief.
+  // Do not read every design document just to discover whether a target matches.
+  const brief = core.find((rel) => greenfieldCoreKind(rel) === 'brief');
+  const targetInBrief = brief
+    ? targetMatchesText(fileText(root, brief, reads, inventory), target)
+    : false;
+
+  if (!scoped.length && !targetInBrief) return [];
+  return [...new Set(core.concat(scoped))];
+}
 function selectFiles(files, req, root, reads, inventory) {
+  if (req.mode === 'greenfield') {
+    return selectGreenfieldFiles(files, req, root, reads, inventory);
+  }
   if (req.mode === 'proposed') {
     return files.filter(isProposalFile);
   }
@@ -514,7 +597,7 @@ function evaluate(root, request, options) {
     if (req.command === 'loupe-flow' && !req.target) {
       clarification = 'Ask one concise question: Which request, event, or background job should I trace?';
     } else if (req.command === 'loupe-design' && !req.mode) {
-      clarification = 'Ask one concise question: Should I analyze an existing design, a proposed design, or compare the two?';
+      clarification = 'Ask one concise question: Should I analyze an existing design, evaluate a proposed design, create a greenfield design, or compare design intent with implementation?';
     } else if (req.depth === 'focused' && !req.target) {
       clarification = 'Ask one concise question: Which API, component, module, service, or flow should I inspect?';
     }
@@ -527,7 +610,15 @@ function evaluate(root, request, options) {
   }
 
   let selected = selectFiles(files, req, root, reads, inventory);
-  if (req.depth === 'focused' && req.target && req.mode !== 'proposed' && selected.length === 0) {
+  if (req.depth === 'focused' && req.target && req.mode === 'greenfield' && selected.length === 0) {
+    return {
+      request: req,
+      clarification: `I couldn't identify "${req.target}" in the supplied product brief or design documents. Which brief section or capability document should I use?`,
+      inspectedFiles: [],
+      reads: [...reads],
+    };
+  }
+  if (req.depth === 'focused' && req.target && !['proposed', 'greenfield'].includes(req.mode) && selected.length === 0) {
     return {
       request: req,
       clarification: `I couldn't identify "${req.target}" as a file, component, service, or event in this repository. Which repository path or related component should I inspect?`,
@@ -665,6 +756,7 @@ function evaluate(root, request, options) {
   }
 
   const referencesLoaded = [];
+  if (req.mode === 'greenfield') referencesLoaded.push('greenfield-design.md');
   if (req.command === 'loupe-flow' || req.target || req.depth === 'focused') referencesLoaded.push('flows-services.md');
   if (req.command === 'loupe-architecture' || req.depth === 'standard' || req.depth === 'deep') referencesLoaded.push('discovery-mapping.md');
   if (req.depth === 'deep') referencesLoaded.push('scale-reliability.md');
@@ -673,7 +765,7 @@ function evaluate(root, request, options) {
   const proposedModel = req.mode === 'compare' || req.mode === 'proposed'
     ? buildProposed(root, files, reads, inventory)
     : null;
-  const actualModel = req.mode === 'proposed' ? null : {
+  const actualModel = ['proposed', 'greenfield'].includes(req.mode) ? null : {
     entryPoints: [...new Set(entryPoints)],
     deployables,
     modules: [...modules],
@@ -681,9 +773,16 @@ function evaluate(root, request, options) {
     dataOwnership,
   };
   const comparison = req.mode === 'compare' ? reconcile(proposedModel, actualModel) : null;
+  const greenfieldModel = req.mode === 'greenfield' ? {
+    docs: inspected.filter(isProposalFile),
+    classification: 'greenfield-requirement-inputs',
+    actualModel: null,
+    architectureGenerationRequired: true,
+    readinessMustBeAssessed: true,
+  } : null;
 
   const report = buildReport(req, {
-    inspected, uninspected, unknowns, actualModel, proposedModel, comparison, flows, docConflicts,
+    inspected, uninspected, unknowns, actualModel, proposedModel, comparison, flows, docConflicts, greenfieldModel,
     hasSchema: inspected.some((f) => /schema\.sql$/.test(f)),
     hasDeploy: deployables.some((item) => item.kind === 'service'),
   });
@@ -707,6 +806,7 @@ function evaluate(root, request, options) {
     proposedModel,
     actualModel,
     comparison,
+    greenfieldModel,
     report,
     recommendations: recommend(deployables, [...modules]),
   };
@@ -758,6 +858,27 @@ function recommend(deployables, modules) {
 function buildReport(req, ctx) {
   const sections = [];
   const diagrams = [];
+  if (req.mode === 'greenfield') {
+    if (req.report === 'summary') {
+      sections.push('readiness', 'requirements-coverage', 'recommended-architecture', 'blocking-unknowns', 'next-steps');
+    } else if (req.report === 'standard') {
+      sections.push('business-context', 'requirements', 'quality-attributes', 'architecture-options', 'recommended-architecture', 'decisions', 'assumptions-and-open-questions', 'validation-plan', 'implementation-roadmap');
+    } else {
+      sections.push('requirements-traceability', 'architecture-options', 'architecture-decisions', 'component-design', 'data-design', 'api-and-event-contracts', 'security-and-trust-boundaries', 'scalability-and-reliability', 'deployment-and-operations', 'cost-drivers', 'validation-plan', 'implementation-roadmap', 'readiness');
+    }
+    return {
+      level: req.report,
+      sections,
+      diagrams,
+      inspectionLimits: ctx.uninspected,
+      unknowns: ctx.unknowns,
+      hidesUninspected: false,
+      repeatsEvidence: false,
+      labelsArchitectureAsProposed: true,
+      readinessMustBeAssessed: true,
+      productionReadinessClaimed: false,
+    };
+  }
   if (req.report === 'summary') {
     sections.push('assessment', 'top-concerns', 'unknowns', 'next-steps');
   } else if (req.report === 'standard') {

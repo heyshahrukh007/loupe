@@ -2,8 +2,8 @@
 name: loupe-system-design
 description: >
   Evidence-led system design and architecture analysis. Use for /loupe-design,
-  /loupe-architecture, /loupe-flow, architecture mapping, proposed-design
-  evaluation, or tracing a named system flow. Read-only by default.
+  /loupe-architecture, /loupe-flow, greenfield design generation, architecture
+  mapping, proposed-design evaluation, or tracing a named system flow. Read-only by default.
 license: MIT
 ---
 
@@ -16,9 +16,10 @@ Mode, analysis depth, and report level are independent. Mixed arguments are vali
 
 **Mode**
 - **existing** — reconstruct and evaluate architecture implemented in the supplied repository. Do not invent a proposed design.
-- **proposed** — evaluate a design from requirements, RFCs, documents, diagrams or a brief. Do not claim that design is implemented.
+- **proposed** — evaluate or critique an architecture that already exists in requirements, RFCs, documents, diagrams or a brief. Do not claim that design is implemented or silently replace its intent with a new design.
+- **greenfield** — create a new architecture from a product brief, requirements and constraints when no existing implementation or selected architecture is the subject. Follow [greenfield-design](references/greenfield-design.md). Do not claim the proposed design is implemented.
 - **compare** — build proposed and actual models independently, then reconcile them.
-- If `/loupe-design` has ambiguous mode or scope, ask one concise question. Do not guess.
+- If `/loupe-design` has ambiguous mode or scope, ask one concise question. For greenfield, ask for the product brief or core product goal only when it is missing from both the conversation and supplied artifacts. Do not guess.
 
 **Analysis depth** — default **standard**. Depth changes inspection scope. It is not a mode and not a report level.
 - **focused** — start from the named API, component, module, service, or flow. Inspect only that path and directly relevant dependencies. Skip unrelated infrastructure, docs, and modules. Expand only when a dependency is required for a correct conclusion. If the target cannot be identified as a path, component, service, or matching event, stop and ask one concise clarification; never fall back to a generic entrypoint or widen scope. Disclose uninspected dependencies.
@@ -54,15 +55,26 @@ Defaults that the user can override:
 - Stop when the asked question is evidence-backed. Expand when a dependency changes the conclusion, a critical flow cannot be established, a trust or failure boundary is unclear, or a finding lacks inspection.
 - Never drop material risk, uncertainty, or required inspection to save tokens. Do not invent token budgets or claim unmeasured savings.
 
+## Greenfield guardrails
+- Greenfield creates a design proposal; it does not certify an implementation or promise a perfect/production-proven architecture.
+- Requirements are the source of truth. Separate explicit requirements, derived requirements, assumptions, recommendations and unknowns.
+- Do not invent numeric workloads, latency targets, availability SLOs, RTO/RPO, compliance obligations, budgets or team capabilities. Ask for material missing inputs or label a bounded assumption when the user asks to proceed.
+- Compare viable architecture options before recommending one. Usually provide at least two materially different options; if only one is viable, explain why alternatives are unsuitable.
+- Trace every requirement to a proposed capability, design decision or explicit gap. Do not call a requirement covered merely because a component name appears in a diagram.
+- In focused Greenfield runs, inspect only the canonical product brief, the canonical constraints document and files whose paths identify the requested capability. Do not read every design document to search its contents for the target. If the capability cannot be located from those bounded inputs, ask for the relevant document or path.
+- Record architecture decisions with rationale, alternatives considered, trade-offs and affected requirements.
+- Mark all unaccepted decisions as proposed. A generated data model, API contract, deployment topology or Mermaid diagram is a proposal, not verified implementation evidence.
+- Calculate design readiness separately from production readiness. Production readiness requires implementation, security review, performance/failure testing and operational evidence.
+
 ## Evidence inventory
 Keep one in-session inventory. For each inspected item record: source path and line ranges; component or service; responsibility; dependencies; data ownership; communication method; evidence classification; inspection status. Reuse it for mapping, flow tracing, evaluation, compare, and the report. Compare mode reuses inspected implementation evidence instead of rediscovering the repository. This inventory is working notes, not a persisted cache.
 
 ## Workflow
 1. **Intake** — Identify purpose, actors, capabilities, mode, depth, report level, repositories/documents, requirements, constraints, and out-of-scope areas. Record critical unknowns.
-2. **Discover** — Use staged discovery in [discovery-mapping](references/discovery-mapping.md) for mapping, `/loupe-architecture`, standard, or deep work. For focused or `/loupe-flow` work, start from the named path and use that reference only if mapping is still needed. Proposed mode starts from supplied artifacts and inspects a repository only if one is in scope. Distinguish source configuration from proven production topology. Do not reproduce secrets.
+2. **Discover** — Use staged discovery in [discovery-mapping](references/discovery-mapping.md) for mapping, `/loupe-architecture`, standard, or deep work. For focused or `/loupe-flow` work, start from the named path and use that reference only if mapping is still needed. Proposed and greenfield modes start from supplied artifacts and inspect a repository only if one is in scope. Greenfield must not treat absent source code as implementation evidence. Distinguish source configuration from proven production topology. Do not reproduce secrets.
 3. **Trace** — Follow only relevant execution paths and dependencies. Load [flows-services](references/flows-services.md) for flow, service, or API-contract questions. Do not rediscover the whole repository.
-4. **Evaluate** — Select applicable domains only. Load [evaluation-evidence](references/evaluation-evidence.md) for findings and trade-offs. Load [scale-reliability](references/scale-reliability.md) only for scale, reliability, or failure questions, or for deep analysis. Load `db-a-plus` only for detailed schema/query review.
-5. **Compare** — Only in compare mode: independently model proposed intent, then reconcile against the existing inventory. Classify each element as implemented as intended, partially implemented, implemented differently, not evidenced, or not implemented only when inspected scope is demonstrably complete. Do not assume every deviation is a defect. Skip this step in existing, proposed, architecture, and flow runs.
+4. **Evaluate** — Select applicable domains only. Load [evaluation-evidence](references/evaluation-evidence.md) for findings and trade-offs. Load [greenfield-design](references/greenfield-design.md) only for greenfield mode. Load [scale-reliability](references/scale-reliability.md) only for scale, reliability, or failure questions, or for deep analysis. Load `db-a-plus` only for detailed schema/query review.
+5. **Compare** — Only in compare mode: independently model proposed intent, then reconcile against the existing inventory. Classify each element as implemented as intended, partially implemented, implemented differently, not evidenced, or not implemented only when inspected scope is demonstrably complete. Do not assume every deviation is a defect. Skip this step in existing, proposed, greenfield, architecture, and flow runs.
 6. **Report** — Load [diagrams-report](references/diagrams-report.md) when emitting a report or diagrams. Generate only diagrams that explain the asked architecture.
 
 ## Output safety
@@ -70,6 +82,7 @@ Default output is in chat. If files are requested, write under `.loupe/system-de
 
 ## References
 Load only the references this request needs. Do not load all of them automatically.
+- [Greenfield design](references/greenfield-design.md)
 - [Discovery and mapping](references/discovery-mapping.md)
 - [Flow and service design](references/flows-services.md)
 - [Scale and reliability](references/scale-reliability.md)
