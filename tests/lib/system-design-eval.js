@@ -324,15 +324,18 @@ function greenfieldPathMatchesTarget(rel, target) {
 }
 
 const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
-  'adr', 'adrs', 'architecture', 'architectures', 'capabilities',
-  'capability', 'contracts', 'design', 'designs', 'domain', 'domains',
-  'requirement', 'requirements', 'rfc', 'rfcs', 'spec', 'specs',
-  'specification', 'specifications',
+  'adr', 'adrs', 'api', 'apis', 'api-spec', 'api-specs', 'architecture',
+  'architectures', 'asyncapi', 'capabilities', 'capability', 'contracts',
+  'data', 'data-model', 'data-models', 'database', 'databases', 'design',
+  'designs', 'domain', 'domains', 'integration-design', 'integrations',
+  'infrastructure-design', 'openapi', 'requirement', 'requirements',
+  'rfc', 'rfcs', 'schemas', 'spec', 'specs', 'specification',
+  'specifications', 'threat-model', 'threat-models',
 ]);
 
 function isGreenfieldSupportingDocument(rel) {
-  const normalized = posix(rel).replace(/\\/g, '/');
-  if (!/\.(md|mdx|rst|adoc)$/i.test(normalized)) return false;
+  const normalized = posix(rel).replace(/\\\\/g, '/');
+  if (!/\\.(md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(normalized)) return false;
 
   const directories = path.posix.dirname(normalized).split('/');
   if (directories.some((segment) => GREENFIELD_SUPPORTING_DIRECTORIES.has(segment.toLowerCase()))) {
@@ -340,9 +343,8 @@ function isGreenfieldSupportingDocument(rel) {
   }
 
   const basename = path.posix.basename(normalized);
-  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\d+|rfc[-_ ]?\d+)(?:[-_ .].*)?\.(?:md|mdx|rst|adoc)$/i.test(basename);
+  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\\d+|rfc[-_ ]?\\d+|openapi|asyncapi|api[-_ ]?(?:spec|contract)|data[-_ ]?model|database[-_ ]?design|schema|erd|threat[-_ ]?model|security[-_ ]?architecture|deployment[-_ ]?design|infrastructure[-_ ]?design|integration[-_ ]?design|event[-_ ]?(?:model|catalog)|context[-_ ]?diagram|sequence[-_ ]?diagram|availability[-_ ]?design|disaster[-_ ]?recovery[-_ ]?design)(?:[-_ .].*)?\\.(?:md|mdx|rst|adoc|ya?ml|json|mmd|puml)$/i.test(basename);
 }
-
 function selectGreenfieldCoreFiles(documents) {
   const candidates = documents
     .map((rel) => ({ rel, kind: greenfieldCoreKind(rel) }))
