@@ -337,13 +337,16 @@ function greenfieldPathMatchesTarget(rel, target) {
     'design', 'architecture', 'spec', 'specification', 'requirements',
     'rfc', 'adr', 'capability', 'domain', 'contract', 'api', 'overview',
   ];
+  const parentParts = parts.slice(0, -1);
+  const hasDesignContext = parentParts.some((part) =>
+    GREENFIELD_FOCUSED_DIRECTORIES.has(part));
+  const isDirectWorkspaceDocument = parentParts.length === 0 ||
+    (parentParts.length === 1 && parentParts[0] === 'docs');
   const explicitlyNamed = basename === targetKey ||
     namedSuffixes.some((suffix) => basename === targetKey + suffix);
-  if (explicitlyNamed) return true;
+  if (explicitlyNamed && (hasDesignContext || isDirectWorkspaceDocument)) return true;
 
-  const targetIsPathSegment = parts.slice(0, -1).includes(targetKey);
-  const hasDesignContext = parts.slice(0, -1).some((part) =>
-    GREENFIELD_FOCUSED_DIRECTORIES.has(part));
+  const targetIsPathSegment = parentParts.includes(targetKey);
   return targetIsPathSegment && hasDesignContext;
 }
 const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
