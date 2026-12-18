@@ -276,4 +276,19 @@ describe('installer reporting', () => {
     assert.equal(installSkills(() => ({ status: 1, error: null })), false);
     assert.equal(installSkills(() => ({ status: 0, error: null })), true);
   });
+
+  it('spawns Skills CLI with a shell on Windows so npx.cmd does not EINVAL', () => {
+    let seen;
+    assert.equal(installSkills((cmd, args, options) => {
+      seen = { cmd, args, options };
+      return { status: 0, error: null };
+    }), true);
+    assert.equal(seen.options.shell, process.platform === 'win32');
+    if (process.platform === 'win32') {
+      assert.equal(seen.cmd, 'npx.cmd');
+    } else {
+      assert.equal(seen.cmd, 'npx');
+    }
+    assert.deepEqual(seen.args.slice(0, 2), ['--yes', 'skills']);
+  });
 });

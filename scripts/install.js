@@ -33,10 +33,11 @@ function installSkills(spawn = spawnSync) {
   const absoluteRoot = ROOT.replace(/\\/g, '/');
   console.log('Installing Loupe skills (Cursor, global)…');
   const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  // On Windows, .cmd must go through cmd.exe; spawn without shell returns EINVAL.
   const result = spawn(
     npx,
     ['--yes', 'skills', 'add', absoluteRoot, '-a', 'cursor', '-g', '-y'],
-    { stdio: 'inherit', cwd: ROOT, env: process.env },
+    { stdio: 'inherit', cwd: ROOT, env: process.env, shell: process.platform === 'win32' },
   );
 
   if (result && result.status === 0 && !result.error) return true;
