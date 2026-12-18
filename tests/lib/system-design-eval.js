@@ -323,6 +323,26 @@ function greenfieldPathMatchesTarget(rel, target) {
   return terms.length > 0 && terms.every((term) => normalizedPath.includes(term));
 }
 
+const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
+  'adr', 'adrs', 'architecture', 'architectures', 'capabilities',
+  'capability', 'contracts', 'design', 'designs', 'domain', 'domains',
+  'requirement', 'requirements', 'rfc', 'rfcs', 'spec', 'specs',
+  'specification', 'specifications',
+]);
+
+function isGreenfieldSupportingDocument(rel) {
+  const normalized = posix(rel).replace(/\\/g, '/');
+  if (!/\\.(md|mdx|rst|adoc)$/i.test(normalized)) return false;
+
+  const directories = path.posix.dirname(normalized).split('/');
+  if (directories.some((segment) => GREENFIELD_SUPPORTING_DIRECTORIES.has(segment.toLowerCase()))) {
+    return true;
+  }
+
+  const basename = path.posix.basename(normalized);
+  return /^(?:architecture|system[-_ ]?architecture|system[-_ ]?design|design|solution[-_ ]?design|technical[-_ ]?(?:design|spec(?:ification)?)|tech[-_ ]?spec(?:ification)?|spec(?:ification)?|requirements?|functional[-_ ]requirements?|non[-_ ]?functional[-_ ]requirements?|constraints?|nfr|adr[-_ ]?\\d+|rfc[-_ ]?\\d+)(?:[-_ .].*)?\\.(?:md|mdx|rst|adoc)$/i.test(basename);
+}
+
 function selectGreenfieldCoreFiles(documents) {
   const candidates = documents
     .map((rel) => ({ rel, kind: greenfieldCoreKind(rel) }))
@@ -356,10 +376,14 @@ function selectGreenfieldFiles(files, req, root, reads, inventory) {
   const documents = files.filter(isProposalFile);
   const core = selectGreenfieldCoreFiles(documents);
 
-  // Standard is the documented product-level design pass: use only the
-  // canonical brief and constraints. Deep may include supporting design docs.
+  // Standard is the product-level pass: use only the canonical brief and
+  // constraints. Deep adds explicitly design-oriented supporting artifacts;
+  // a Markdown extension alone does not make a file an architecture input.
   if (req.depth === 'standard') return core;
-  if (req.depth === 'deep') return documents;
+  if (req.depth === 'deep') {
+    const supporting = files.filter(isGreenfieldSupportingDocument);
+    return [...new Set(core.concat(supporting))];
+  }
 
   const target = String(req.target || '').trim().toLowerCase();
   if (!target) return [];
