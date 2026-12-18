@@ -263,12 +263,12 @@ describe('installer reporting', () => {
         calls.push('install:' + scope);
         hooksInstalled = true;
       },
-      setLoupeManagedDefaultMode(scope) {
-        calls.push('configure:' + scope);
+      setLoupeManagedDefaultMode(mode, scope) {
+        calls.push('configure:' + mode + ':' + scope);
         throw new Error('simulated config write failure');
       },
     }), /left in place to avoid removing a previously working installation/);
-    assert.deepEqual(calls, ['install:user', 'configure:user']);
+    assert.deepEqual(calls, ['install:user', 'configure:full:user']);
     assert.equal(hooksInstalled, true);
   });
 
