@@ -89,6 +89,7 @@ function toSarif(doc, version) {
           ...(finding.condition ? { condition: finding.condition } : {}),
           ...(finding.invariants ? { invariants: finding.invariants } : {}),
           ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
+          ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
           attackPath: finding.attackPath,
           fix: finding.fix,
         },

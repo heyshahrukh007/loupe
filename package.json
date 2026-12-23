@@ -48,6 +48,7 @@
     "validate:findings": "node scripts/validate-findings.js",
     "findings:sarif": "node scripts/findings-to-sarif.js",
     "baseline": "node scripts/baseline.js",
-    "security-model": "node scripts/security-model.js"
+    "security-model": "node scripts/security-model.js",
+    "entry-points": "node scripts/entry-points.js"
   }
 }

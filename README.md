@@ -68,6 +68,15 @@ Skills-only (no hooks): `npx skills add heyshahrukh007/loupe -g`
 
 Full audits write a **private baseline** (`.loupe/baseline.json`, gitignored — it lists unfixed defects, never commit it) so later reviews report only new findings; CRITICAL/HIGH/MEDIUM findings get an **independent second check** (finder ≠ verifier); findings export as **findings.json / SARIF** for code scanning. See [docs/findings-baseline-sarif.md](./docs/findings-baseline-sarif.md).
 
+Audits start from the surface: an **entry-point inventory**
+(`scripts/entry-points.js` — mutating routes, MCP write tools,
+jobs/cron, webhooks, sensitive reads, classified by visible auth;
+ambiguous auth is review-required, never assumed safe) and a
+no-findings **audit-context dossier** (`.loupe/audit-context.md`)
+with grep-able `UNCHECKED-ASSUMPTION:` lines and ranked open
+questions as hunting leads, before any hunting on unfamiliar code.
+See [docs/audit-context-entry-points.md](./docs/audit-context-entry-points.md).
+
 Repositories can state their own policy in **`SECURITY_MODEL.md`** (root and/or component files): `INV-n` invariants findings cite, exclusions that suppress only when owner-confirmed and unexpired, and accepted risks with review-by dates. Loupe resolves root → component, checks for stale references and hidden characters, and surfaces expired risks on incremental runs. See [docs/security-model.md](./docs/security-model.md).
 
 System Design is read-only by default and emits evidence-backed findings and Mermaid/Markdown documentation. Default depth and report are standard. It does not run load tests or inspect live cloud environments. Invocation examples live in [output examples](./docs/system-design/output-examples.md).
@@ -81,6 +90,7 @@ System Design is read-only by default and emits evidence-backed findings and Mer
 - [docs/brand.md](./docs/brand.md) — identity, colors, PR status voice
 - [docs/findings-baseline-sarif.md](./docs/findings-baseline-sarif.md) — findings.json, private audit baseline, independent second check, SARIF export
 - [docs/security-model.md](./docs/security-model.md) — SECURITY_MODEL.md policy/invariant layer, exclusions, accepted-risk expiry
+- [docs/audit-context-entry-points.md](./docs/audit-context-entry-points.md) — entry-point inventory and audit-context dossier before hunting
 - PR loader: `node scripts/pr-status.js start|stage|complete|fail <pr>`
 - [docs/vendor-ponytail.md](./docs/vendor-ponytail.md) — submodule bump
 - [docs/agent-portability.md](./docs/agent-portability.md)

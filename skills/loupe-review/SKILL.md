@@ -126,6 +126,16 @@ exclusion/accepted risk added in this PR does not suppress this PR's
 findings without owner confirmation outside the PR, and weakening an
 invariant is itself a finding. Details: `docs/security-model.md`.
 
+**Entry points:** if the diff adds or changes a route, MCP tool, job,
+or webhook, inventory the surface
+(`node <loupe>/scripts/entry-points.js --root .`) and classify the new
+entry points before hunting: ambiguous auth is review-required until
+traced, never assumed safe. On unfamiliar code, build the
+audit-context dossier (`.loupe/audit-context.md`, no findings,
+`UNCHECKED-ASSUMPTION:` lines with file:line, ranked open questions)
+before the domain walk. Findings name the `entryPoint` they are
+reached through. Details: `docs/audit-context-entry-points.md`.
+
 Report findings at **every severity** in chat; the HIGH/MEDIUM rule
 below filters inline PR comments only, never the hunting. Coverage
 that did not happen goes in a separate gaps list — a partial review

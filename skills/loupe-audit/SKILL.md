@@ -35,12 +35,28 @@ Skip Ponytail only if the user explicitly asks for **security-only**.
    break is reported, never written into the model as an accepted
    risk. No model = a named coverage gap, not a clean bill — do not
    invent invariants. Details: `docs/security-model.md`.
-1. `review-audit-process` (scope, architecture, threat model, coverage, report sections)
-2. Applicable domains one at a time:
+1. **Entry-point inventory + audit-context dossier (hard gate on
+   unfamiliar code):** run
+   `node <loupe>/scripts/entry-points.js --root . --out .loupe/entry-points.json`
+   (mutating routes, MCP write tools, jobs/cron, webhooks, sensitive
+   reads; classified unauthenticated/authenticated/owner-scoped/admin/
+   internal/review-required — ambiguous auth is review-required, never
+   assumed safe; exit 10 = incomplete, a gap, not clean). Then write
+   the no-findings context dossier `.loupe/audit-context.md` before
+   hunting: entry points with the `INV-n` invariants each must uphold,
+   assumptions & guarantees scoped to entry points/money/auth (no
+   per-function fan-out), every unverified assumption as a grep-able
+   `UNCHECKED-ASSUMPTION:` line with file:line, and open questions
+   ranked as hunting leads. Delegated context gathering returns fixed
+   fields (entry points, assumptions, guarantees, unchecked lines,
+   open questions), not prose. Format and rules:
+   `docs/audit-context-entry-points.md`.
+2. `review-audit-process` (scope, architecture, threat model, coverage, report sections)
+3. Applicable domains one at a time:
 
 `review-authz` → `db-a-plus` → `review-business-logic` → `review-injection` → `review-api-surface` → `review-supply-config` → `review-integrations` → `review-frontend` → `review-transport` → `review-dos` → `review-privacy-ops` → `review-advanced` → `review-assurance`
 
-3. Finalize via `review-audit-process` report sections.
+4. Finalize via `review-audit-process` report sections.
 
 Same Loupe evidence bar (source→sink, confidence, severity). Prefer structured audit report over GitHub spam unless asked for PR comments. Report **Ponytail quality** and **Loupe security** as separate sections.
 
@@ -66,8 +82,10 @@ After the domain walk, before finalizing (details:
    separate section with reasons. If no independent verifier can be
    spawned, say the check was not independent.
 2. **findings.json:** write the run's findings under `.loupe/` (private, like the baseline) in the machine-readable
-   schema — including `invariants` citations and per-finding
-   `evidenceLevel` (`source|build|runtime`), plus a separate top-level
+   schema — including `invariants` citations, the `entryPoint` label
+   from the inventory (the surface an attacker reaches it through),
+   and per-finding `evidenceLevel` (`source|build|runtime`), plus a
+   separate top-level
    `gaps` array for coverage that did not happen (never merged into
    findings; a run with gaps is partial, never "no issues found") —
    and validate: `node <loupe>/scripts/validate-findings.js .loupe/findings.json`
@@ -92,5 +110,8 @@ After the domain walk, before finalizing (details:
   inspected is incomplete, not clean; record the gap.
 - "We accepted that risk" — show the accepted-risk entry with owner
   and unexpired review-by date, or report the finding.
+- "No auth middleware on that route, so it's public" (or "so it's
+  fine") — ambiguous auth is review-required until traced; global
+  middleware elsewhere proves nothing either way from one file.
 - "Only look for HIGH and above" — never pre-filter hunting by
   severity; report all severities, filter only at presentation.

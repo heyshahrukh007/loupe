@@ -28,6 +28,7 @@ One document per audit/review run:
       "lineEnd": 48,
       "sink": "invoice lookup by id",
       "invariants": ["INV-1"],
+      "entryPoint": "GET /invoices/:id",
       "evidenceLevel": "source",
       "attackPath": "GET /invoices/:id without ownership check",
       "impact": "Cross-tenant invoice disclosure",
@@ -47,6 +48,7 @@ One document per audit/review run:
 | `lineStart` / `lineEnd` | Physical lines; `lineEnd` optional, must be ≥ `lineStart` |
 | `sink` | Optional stable sink name; wins over `title` in the fingerprint |
 | `invariants` | Optional array of `INV-n` ids from `SECURITY_MODEL.md` that this finding breaks (see [security-model.md](./security-model.md)) |
+| `entryPoint` | Optional label of the surface an attacker reaches the finding through, from the entry-point inventory (e.g. `POST /transfer`, an MCP tool name); label only, not part of fingerprint identity (see [audit-context-entry-points.md](./audit-context-entry-points.md)) |
 | `evidenceLevel` | Optional: how far the evidence went — `source` (code read), `build` (built/harness run locally), `runtime` (observed deployed). A pass claim names its level; source evidence never proves runtime behaviour |
 | `id` `category` `title` `attackPath` `impact` `fix` | Required non-empty strings |
 | `verdict` | Second-check result `confirmed`/`unclear`/`conditional`/`refuted`; required at MEDIUM+, LOW/INFO may omit (treated as `unchecked`) |

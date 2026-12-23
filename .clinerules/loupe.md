@@ -69,6 +69,7 @@ Report everything found, at every severity — never pre-filter hunting by sever
 Confidence: CONFIRMED | LIKELY | POSSIBLE | Evidence level: source | build | runtime
 Verdict (second check, CRITICAL/HIGH/MEDIUM): confirmed | unclear | conditional (state condition) | refuted (state reason)
 Invariant: INV-n from SECURITY_MODEL.md, when one is broken
+Entry point: the route/tool/job/webhook an attacker reaches it through
 Category | Component | Files | Functions
 Preconditions | Attacker input | Attack path
 Boundary/invariant violated | Root cause | Evidence
@@ -107,3 +108,19 @@ output: `findings.json` (findings + separate coverage `gaps`) +
 Checker exit codes: 0 clean · 1 findings/gate · 10 incomplete (gaps, zero
 items inspected, overdue policy review) · 64 invalid. Details:
 `docs/findings-baseline-sarif.md`.
+
+## Audit context and entry points
+
+Before hunting on unfamiliar code: inventory the entry points
+(`scripts/entry-points.js --root . --out .loupe/entry-points.json` —
+mutating routes, MCP write tools, jobs/cron, webhooks, sensitive
+reads, classified unauthenticated/authenticated/owner-scoped/admin/
+internal/review-required; ambiguous auth is review-required, never
+assumed safe; zero inspected is incomplete, exit 10), then write the
+no-findings context dossier `.loupe/audit-context.md` as a hard gate:
+entry points with the `INV-n` invariants each must uphold, assumptions
+& guarantees scoped to entry points/money/auth (no per-function
+fan-out), unverified assumptions as grep-able `UNCHECKED-ASSUMPTION:`
+lines with file:line, open questions ranked as hunting leads.
+Delegated context gathering returns fixed fields, not prose. Findings
+name their `entryPoint`. Details: `docs/audit-context-entry-points.md`.

@@ -86,7 +86,13 @@ it existed (a prior security fix, a CVE, an incident) before accepting
 its removal; a removal with no replacement control is a finding until
 proven otherwise. New external calls, new entry points, and missing
 tests for changed security behaviour each elevate the risk rating and
-the review depth. If the repo has `SECURITY_MODEL.md`, resolve the
+the review depth. A PR that adds an entry point (route, MCP tool,
+job, webhook) gets it inventoried and classified
+(`node <loupe>/scripts/entry-points.js --root .`): ambiguous auth on a
+new state-changing entry point is review-required until traced, and a
+new entry point with no dossier/invariant coverage is itself a
+coverage gap to name. See `docs/audit-context-entry-points.md`.
+If the repo has `SECURITY_MODEL.md`, resolve the
 models governing changed paths (root → component) before reviewing,
 cite broken `INV-n` invariants, and treat model edits in the PR as
 policy changes: an exclusion or accepted risk added in this PR does

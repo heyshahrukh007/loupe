@@ -24,6 +24,9 @@ wording are original.
 Review-standards ideas (rationalizations tables, zero-item checker
 failure with --self-test, findings-vs-gaps and evidence levels,
 exit-code contract, verifier claim restatement, differential-review
-risk classification) were adapted in Loupe's own words from Trail of
+risk classification) and audit-context / entry-point-inventory ideas
+(no-findings context dossier before hunting, unchecked-assumption
+token, state-changing entry-point classification with ambiguous auth
+as review-required) were adapted in Loupe's own words from Trail of
 Bits' skills (https://github.com/trailofbits/skills), CC-BY-SA-4.0.
 No text was copied; only the underlying ideas were reimplemented.
