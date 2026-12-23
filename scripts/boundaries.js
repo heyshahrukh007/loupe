@@ -1,0 +1,1539 @@
+#!/usr/bin/env node
+'use strict';
+
+// Boundary / cycle checker: the deterministic half of system-design
+// review. Parses import / export-from / require / dynamic-import
+// specifiers in JS/TS sources, builds the module graph, detects import
+// cycles (strongly connected components), checks declared boundary
+// rules from .loupe/boundaries.json, and reports coupling metrics
+// (Ca / Ce / Instability per top-level module). Violations and cycles
+// are kind:"design" findings (see scripts/design-findings.js) with
+// verdict "confirmed": they are observed in the import graph, not
+// inferred by a model, so no verifier judgment is needed to establish
+// that the crossing exists — only to decide what to do about it.
+//
+//   node scripts/boundaries.js [--root <repo>]
+//        [--config .loupe/boundaries.json] [--out <report.json>]
+//        [--findings-out <findings.json>] [--sarif-out <file.sarif>]
+//        [--dependency-cruiser-out <.dependency-cruiser.js>] [--force]
+//        [--now <ISO date>]
+//   node scripts/boundaries.js --self-test
+//
+// Config (.loupe/boundaries.json) is policy, like SECURITY_MODEL.md:
+// commit it, review changes to it as policy changes, and never let a
+// change under review loosen its own rules to suppress its findings.
+//   {
+//     "version": 1,
+//     "include": ["src/**"],            // optional glob allowlist
+//     "exclude": ["**/*.generated.ts"], // optional glob denylist
+//     "cycles": { "severity": "major" },// or false to disable
+//     "rules": [
+//       { "id": "domain-no-infra", "from": "src/domain/**",
+//         "to": "src/infrastructure/**", "severity": "major" },
+//       { "id": "games-peer-isolation", "from": "games/*/**",
+//         "to": "games/*/**", "peer": true }
+//     ],
+//     "allowlist": [
+//       { "rule": "domain-no-infra", "from": "src/domain/legacy.js",
+//         "to": "src/infrastructure/db.js",
+//         "reason": "migration tracked in ADR-0007",
+//         "expires": "2026-12-31" }
+//     ],
+//     "modules": [{ "name": "domain", "pattern": "src/domain/**" }]
+//   }
+// Patterns are glob-ish: * stays within a path segment, ** crosses
+// segments, ? is one non-separator character, {a,b} alternates. A
+// pattern also matches everything under it ("src/domain" covers
+// "src/domain/x.js"), and a pattern with no slash matches that segment
+// anywhere ("domain" covers "src/domain/x.js"). A peer rule forbids
+// crossing between different values of the first * capture, so
+// games/*/** with peer:true lets a game import itself but no sibling.
+// Allowlist exceptions require a reason and an expiry; an expired
+// exception stops suppressing and the violation returns — acceptance
+// never silently renews. rule:"cycle" allowlists one import cycle.
+//
+// Exit codes (shared Loupe checker contract): 0 clean (zone-of-pain
+// guidance may still be present; it never blocks), 1 confirmed
+// boundary/cycle findings, 10 incomplete (zero files/modules
+// inspected, or coverage gaps: caps hit, symlinks not followed,
+// unresolved or non-literal dynamic specifiers), 64 invalid
+// usage/input. A confirmed finding outranks incompleteness: 1 is
+// reported even when gaps also exist, and the gaps stay in the report.
+//
+// Honest limits: this is a specifier scanner, not a compiler. It does
+// not evaluate re-export barrels beyond the edges they declare,
+// bundler aliases beyond tsconfig/jsconfig paths + baseUrl, package
+// "exports" maps, or non-literal dynamic specifiers (those are named
+// gaps, never silently dropped). Type-only imports are boundary
+// edges but are excluded from cycle detection (they are erased).
+// Abstractness/Distance are deliberately not computed: in TS,
+// structural interfaces make abstractness ill-defined, and a distance
+// threshold would be a numeric scorecard gate. Zone-of-pain guidance
+// (many dependents, low instability) is a minor needs-evidence design
+// finding for a human to judge, never auto-blocking.
+//
+// dependency-cruiser (MIT) is the model for this check, not a
+// dependency: Loupe stays zero-dependency and implements the subset
+// above itself. --dependency-cruiser-out generates a config for repos
+// that want the full external tool. See docs/boundaries.md and NOTICE.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { isIsoDate, DESIGN_SEVERITIES } = require('./design-findings');
+const { validateFindings, isRepoRelativePath } = require('./findings');
+const { toSarif } = require('./findings-to-sarif');
+const { writeFileAtomic } = require('./atomic-file');
+
+const SKIP_DIRS = new Set([
+  '.git', 'node_modules', '.loupe', 'dist', 'build', '.next', 'coverage',
+  '.turbo', 'vendor', '__mocks__', 'fixtures',
+]);
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
+const DECL_FILE = /\.d\.(ts|mts|cts)$/i;
+const SECRET_NAME = /^(\.env($|\.)|.*\.env$|\.envrc$|\.npmrc$|\.netrc$|\.git-credentials$|auth\.json$|id_(rsa|ed25519|ecdsa|dsa)|credentials(\..*)?|secrets?(\..*)?|service-account.*|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars))$/i;
+const ASSET_EXT = /\.(json|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf|eot|md|txt|wasm|node)$/i;
+const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const MAX_FILES = 20000;
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+const MAX_EDGES = 200000;
+const MAX_CONFIG_BYTES = 1024 * 1024;
+const RULE_ID = /^[a-z][a-z0-9-]{2,80}$/;
+const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/;
+
+function relPosix(root, absolute) {
+  return path.relative(root, absolute).split(path.sep).join('/');
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Paths and specifiers come from the audited repo; control/bidi
+// characters in them must not break (or spoof) the findings envelope.
+function cleanText(value) {
+  return String(value).replace(
+    /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,
+    '\ufffd');
+}
+
+function locationOf(file, line) {
+  return isRepoRelativePath(file) ? { file, lineStart: line } : null;
+}
+
+// --- Glob-ish patterns ---
+
+const patternCache = new Map();
+
+function globToRegexSource(pattern) {
+  let source = '';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const char = pattern[i];
+    if (char === '*') {
+      if (pattern[i + 1] === '*') {
+        // ** crosses segments; **/ also matches zero segments.
+        if (pattern[i + 2] === '/') { source += '(?:(.*)/)?'; i += 2; }
+        else { source += '(.*)'; i += 1; }
+      } else source += '([^/]*)';
+    } else if (char === '?') source += '([^/])';
+    else if (char === '{') {
+      const end = pattern.indexOf('}', i);
+      if (end === -1) { source += '\\{'; continue; }
+      const alternatives = pattern.slice(i + 1, end).split(',')
+        .map((part) => globToRegexSource(part));
+      source += '(?:' + alternatives.join('|') + ')';
+      i = end;
+    } else source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return source;
+}
+
+function compilePattern(pattern) {
+  if (!patternCache.has(pattern)) {
+    patternCache.set(pattern,
+      new RegExp('^' + globToRegexSource(pattern) + '$'));
+  }
+  return patternCache.get(pattern);
+}
+
+// Returns the capture array on match, null otherwise. A pattern also
+// matches everything under it, and a slash-free pattern matches that
+// segment anywhere in the path.
+function matchPattern(pattern, candidate) {
+  const variants = [pattern];
+  if (!pattern.endsWith('/**')) variants.push(pattern + '/**');
+  if (!pattern.includes('/')) {
+    variants.push('**/' + pattern, '**/' + pattern + '/**');
+  }
+  for (const variant of variants) {
+    const match = compilePattern(variant).exec(candidate);
+    if (match) return match.slice(1);
+  }
+  return null;
+}
+
+function validPattern(value) {
+  return typeof value === 'string' && value.trim() && value.length <= 500 &&
+    !CONTROL_OR_BIDI.test(value) && !value.startsWith('/') &&
+    !value.includes('\\') &&
+    !value.split('/').some((part) => part === '..') &&
+    // Bound regex complexity from a hostile config: few ** and {a,b}.
+    (value.match(/\*\*/g) || []).length <= 4 &&
+    (value.match(/\{/g) || []).length <= 4 &&
+    !/\{[^}]*\{/.test(value);
+}
+
+// --- Config ---
+
+function validateConfig(config) {
+  const errors = [];
+  if (!isPlainObject(config)) return ['boundaries config must be a JSON object'];
+  if (config.version !== 1) errors.push('boundaries config version must be 1');
+  // A typo'd key ("rule" for "rules") must not silently check nothing.
+  const knownKeys = new Set(['version', 'include', 'exclude', 'cycles',
+    'rules', 'allowlist', 'modules', 'metrics']);
+  for (const key of Object.keys(config)) {
+    if (!knownKeys.has(key)) {
+      errors.push('unknown config key "' + cleanText(key) + '"');
+    }
+  }
+  for (const field of ['include', 'exclude']) {
+    if (config[field] !== undefined &&
+        (!Array.isArray(config[field]) || config[field].length > 200 ||
+         config[field].some((pattern) => !validPattern(pattern)))) {
+      errors.push(field + ' must be an array of at most 200 glob patterns');
+    }
+  }
+  if (config.cycles !== undefined && config.cycles !== false &&
+      config.cycles !== true) {
+    if (!isPlainObject(config.cycles) ||
+        (config.cycles.severity !== undefined &&
+         !DESIGN_SEVERITIES.has(config.cycles.severity)) ||
+        (config.cycles.enabled !== undefined &&
+         typeof config.cycles.enabled !== 'boolean')) {
+      errors.push('cycles must be false, true, or {enabled?, severity?} ' +
+        'with severity blocker|major|minor|note');
+    }
+  }
+  const rules = config.rules === undefined ? [] : config.rules;
+  if (!Array.isArray(rules) || rules.length > 500) {
+    errors.push('rules must be an array of at most 500 rules');
+  } else {
+    const seen = new Set();
+    rules.forEach((rule, index) => {
+      const label = 'rules[' + index + ']';
+      if (!isPlainObject(rule)) { errors.push(label + ' must be an object'); return; }
+      for (const key of Object.keys(rule)) {
+        if (!['id', 'from', 'to', 'severity', 'peer', 'message'].includes(key)) {
+          errors.push(label + ': unknown key "' + cleanText(key) + '"');
+        }
+      }
+      if (typeof rule.id !== 'string' || !RULE_ID.test(rule.id)) {
+        errors.push(label + ': id must be a lowercase slug');
+      } else if (seen.has(rule.id)) errors.push(label + ': duplicate id ' + rule.id);
+      else seen.add(rule.id);
+      for (const field of ['from', 'to']) {
+        if (!validPattern(rule[field])) {
+          errors.push(label + ': ' + field + ' must be a glob pattern');
+        }
+      }
+      if (rule.severity !== undefined && !DESIGN_SEVERITIES.has(rule.severity)) {
+        errors.push(label + ': severity must be blocker|major|minor|note');
+      }
+      if (rule.peer !== undefined && typeof rule.peer !== 'boolean') {
+        errors.push(label + ': peer must be a boolean');
+      }
+      if (rule.peer === true &&
+          (!String(rule.from).includes('*') || !String(rule.to).includes('*'))) {
+        errors.push(label + ': peer rules need a * capture in both from and to');
+      }
+      if (rule.message !== undefined &&
+          (typeof rule.message !== 'string' || !rule.message.trim() ||
+           rule.message.length > 1000 || CONTROL_OR_BIDI.test(rule.message))) {
+        errors.push(label + ': message must be a non-empty string when present');
+      }
+    });
+  }
+  const allowlist = config.allowlist === undefined ? [] : config.allowlist;
+  if (!Array.isArray(allowlist) || allowlist.length > 1000) {
+    errors.push('allowlist must be an array of at most 1000 entries');
+  } else {
+    allowlist.forEach((entry, index) => {
+      const label = 'allowlist[' + index + ']';
+      if (!isPlainObject(entry)) { errors.push(label + ' must be an object'); return; }
+      for (const key of Object.keys(entry)) {
+        if (!['rule', 'from', 'to', 'reason', 'expires'].includes(key)) {
+          errors.push(label + ': unknown key "' + cleanText(key) + '"');
+        }
+      }
+      if (entry.rule !== undefined &&
+          (typeof entry.rule !== 'string' ||
+           (entry.rule !== '*' && entry.rule !== 'cycle' &&
+            !RULE_ID.test(entry.rule)))) {
+        errors.push(label + ': rule must be a rule id, "cycle", or "*"');
+      }
+      for (const field of ['from', 'to']) {
+        if (!validPattern(entry[field])) {
+          errors.push(label + ': ' + field + ' must be a glob pattern');
+        }
+      }
+      if (typeof entry.reason !== 'string' || !entry.reason.trim() ||
+          entry.reason.length > 1000 || CONTROL_OR_BIDI.test(entry.reason)) {
+        errors.push(label + ': reason is required (an exception without a ' +
+          'reason is suppression)');
+      }
+      if (!isIsoDate(entry.expires)) {
+        errors.push(label + ': expires must be an ISO date (an exception ' +
+          'without an expiry never gets re-decided)');
+      }
+    });
+  }
+  if (config.modules !== undefined) {
+    if (!Array.isArray(config.modules) || config.modules.length > 200 ||
+        config.modules.some((mod) => !isPlainObject(mod) ||
+          typeof mod.name !== 'string' || !mod.name.trim() ||
+          mod.name.length > 200 || CONTROL_OR_BIDI.test(mod.name) ||
+          !validPattern(mod.pattern))) {
+      errors.push('modules must be [{name, pattern}] with glob patterns');
+    }
+  }
+  if (config.metrics !== undefined) {
+    const zone = isPlainObject(config.metrics) ? config.metrics.zoneOfPain : undefined;
+    if (!isPlainObject(config.metrics) ||
+        (zone !== undefined && (!isPlainObject(zone) ||
+          (zone.minCa !== undefined &&
+            (!Number.isInteger(zone.minCa) || zone.minCa < 1)) ||
+          (zone.maxInstability !== undefined &&
+            (typeof zone.maxInstability !== 'number' ||
+             zone.maxInstability < 0 || zone.maxInstability > 1))))) {
+      errors.push('metrics.zoneOfPain must be {minCa?: positive integer, ' +
+        'maxInstability?: 0..1}');
+    }
+  }
+  return errors;
+}
+
+function loadConfigFile(root, configPath, explicit) {
+  const absolute = path.resolve(root, configPath);
+  const relative = relPosix(root, absolute);
+  if (relative.startsWith('../') || relative === '..' || path.isAbsolute(relative)) {
+    throw new Error('--config must stay inside --root');
+  }
+  // Policy must not be redirectable by a committed symlink.
+  let current = root;
+  for (const part of relative.split('/')) {
+    current = path.join(current, part);
+    let stat;
+    try { stat = fs.lstatSync(current); } catch (error) {
+      if (error.code === 'ENOENT') {
+        if (explicit) throw new Error('config not found: ' + configPath);
+        return { config: null, configPath: null };
+      }
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error('config path contains a symlink (' + part +
+        '); boundary policy must not be redirectable');
+    }
+  }
+  const stat = fs.lstatSync(absolute);
+  if (!stat.isFile()) throw new Error('config is not a regular file: ' + configPath);
+  if (stat.size > MAX_CONFIG_BYTES) throw new Error('config exceeds size cap');
+  let config;
+  try {
+    config = JSON.parse(fs.readFileSync(absolute, 'utf8'));
+  } catch (error) {
+    throw new Error(configPath + ': ' + error.message);
+  }
+  const errors = validateConfig(config);
+  if (errors.length) {
+    throw new Error(configPath + ': ' + errors.slice(0, 10).join('; '));
+  }
+  return { config, configPath: relative };
+}
+
+// --- Specifier scanning ---
+
+// Mask comments, regex literals, and string/template contents so
+// specifier-shaped text inside them is never mistaken for an edge.
+// Each string literal becomes \u0001<index>\u0002 in the masked text;
+// the literal values ride alongside. Newlines are preserved so line
+// numbers stay exact.
+function maskSource(text) {
+  const strings = [];
+  let masked = '';
+  let prevSignificant = '';
+  let wordBuffer = '';
+  let i = text.startsWith('#!') ? text.indexOf('\n') : 0;
+  if (i === -1) i = text.length;
+  masked += ' '.repeat(i);
+  const blank = (chunk) => chunk.replace(/[^\n]/g, ' ');
+  while (i < text.length) {
+    const char = text[i];
+    const next = text[i + 1] || '';
+    if (char === '/' && next === '/') {
+      let end = text.indexOf('\n', i);
+      if (end === -1) end = text.length;
+      masked += blank(text.slice(i, end));
+      i = end;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      let end = text.indexOf('*/', i + 2);
+      end = end === -1 ? text.length : end + 2;
+      masked += blank(text.slice(i, end));
+      i = end;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      let j = i + 1;
+      let value = '';
+      while (j < text.length && text[j] !== char && text[j] !== '\n') {
+        if (text[j] === '\\' && j + 1 < text.length) {
+          value += text[j + 1];
+          j += 2;
+        } else { value += text[j]; j += 1; }
+      }
+      const closed = text[j] === char;
+      strings.push({ value, dynamic: false });
+      masked += '\u0001' + (strings.length - 1) + '\u0002';
+      i = closed ? j + 1 : j;
+      prevSignificant = char;
+      wordBuffer = '';
+      continue;
+    }
+    if (char === '`') {
+      let j = i + 1;
+      let value = '';
+      let dynamic = false;
+      let depth = 0;
+      while (j < text.length) {
+        if (text[j] === '\\') {
+          if (depth === 0) value += text[j + 1] || '';
+          j += 2;
+          continue;
+        }
+        if (depth === 0 && text[j] === '`') break;
+        if (text[j] === '$' && text[j + 1] === '{') { dynamic = true; depth += 1; j += 2; continue; }
+        if (depth > 0 && text[j] === '{') depth += 1;
+        else if (depth > 0 && text[j] === '}') depth -= 1;
+        else if (depth === 0) value += text[j];
+        j += 1;
+      }
+      const chunk = text.slice(i, Math.min(j + 1, text.length));
+      strings.push({ value, dynamic });
+      masked += '\u0001' + (strings.length - 1) + '\u0002' +
+        '\n'.repeat((chunk.match(/\n/g) || []).length);
+      i = Math.min(j + 1, text.length);
+      prevSignificant = '`';
+      wordBuffer = '';
+      continue;
+    }
+    if (char === '/' && next !== '=' &&
+        (prevSignificant === '' || '(,=:[!&|?{};+-*%<>^~'.includes(prevSignificant))) {
+      // Regex literal: consume to the closing slash outside a class.
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < text.length && text[j] !== '\n') {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '[') inClass = true;
+        else if (text[j] === ']') inClass = false;
+        else if (text[j] === '/' && !inClass) { closed = true; break; }
+        j += 1;
+      }
+      if (closed) {
+        let end = j + 1;
+        while (end < text.length && /[a-z]/i.test(text[end])) end += 1;
+        masked += blank(text.slice(i, end));
+        i = end;
+        prevSignificant = '/';
+        wordBuffer = '';
+        continue;
+      }
+    }
+    masked += char;
+    if (/[\w$]/.test(char)) {
+      // Track the trailing word so `return /re/` masks as a regex.
+      // Bounded buffer only: slicing the growing masked string here
+      // would make masking quadratic on large files.
+      wordBuffer = (wordBuffer + char).slice(-8);
+      prevSignificant = ['return', 'typeof', 'case', 'delete', 'void',
+        'yield', 'await', 'new', 'in', 'of'].includes(wordBuffer)
+        ? '(' : char;
+    } else if (!/\s/.test(char)) {
+      wordBuffer = '';
+      prevSignificant = char;
+    }
+    i += 1;
+  }
+  return { masked, strings };
+}
+
+function makeLineAt(masked) {
+  const starts = [0];
+  for (let i = 0; i < masked.length; i += 1) {
+    if (masked[i] === '\n') starts.push(i + 1);
+  }
+  return (index) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (starts[mid] <= index) lo = mid; else hi = mid - 1;
+    }
+    return lo + 1;
+  };
+}
+
+// Returns { specifiers: [{specifier, kind, line, typeOnly}],
+//           dynamic: [{kind, line}] } — non-literal dynamic specifiers
+// are reported, never silently dropped.
+function parseSpecifiers(text) {
+  const { masked, strings } = maskSource(text);
+  const lineAt = makeLineAt(masked);
+  const specifiers = [];
+  const dynamic = [];
+  const seen = new Set();
+  const add = (index, kind, at, typeOnly) => {
+    const entry = strings[Number(index)];
+    if (!entry) return;
+    if (entry.dynamic) { dynamic.push({ kind, line: lineAt(at) }); return; }
+    const line = lineAt(at);
+    const key = [kind, entry.value, line].join('|');
+    if (seen.has(key)) return;
+    seen.add(key);
+    specifiers.push({
+      specifier: entry.value, kind, line, typeOnly: Boolean(typeOnly),
+    });
+  };
+  let match;
+  const fromPattern =
+    /(?:^|[;{}])\s*(import|export)\b([\w\s{},*]{0,1000}?)\bfrom\s*\u0001(\d+)\u0002/gm;
+  while ((match = fromPattern.exec(masked)) !== null) {
+    const segment = match[2].trim();
+    const typeOnly = /^type\b/.test(segment) && !/^type\s*=/.test(segment);
+    // match.index is the statement anchor (often the previous line's
+    // end); the keyword offset gives the import's own line.
+    add(match[3], match[1] === 'import' ? 'import' : 'export-from',
+      match.index + match[0].search(/\b(?:import|export)\b/), typeOnly);
+  }
+  const sideEffect = /\bimport\s*\u0001(\d+)\u0002/g;
+  while ((match = sideEffect.exec(masked)) !== null) {
+    add(match[1], 'import', match.index, false);
+  }
+  const requirePattern =
+    /(?<![\w$.])require(?:\s*\.\s*resolve)?\s*\(\s*\u0001(\d+)\u0002/g;
+  while ((match = requirePattern.exec(masked)) !== null) {
+    add(match[1], 'require', match.index, false);
+  }
+  const dynamicLiteral = /\bimport\s*\(\s*\u0001(\d+)\u0002/g;
+  while ((match = dynamicLiteral.exec(masked)) !== null) {
+    add(match[1], 'dynamic-import', match.index, false);
+  }
+  // Non-literal dynamic specifiers: import(expr), require(expr).
+  const dynamicCall = /\bimport\s*\(|(?<![\w$.])require(?:\s*\.\s*resolve)?\s*\(/g;
+  while ((match = dynamicCall.exec(masked)) !== null) {
+    const rest = masked.slice(match.index + match[0].length);
+    if (!/^\s*\u0001\d+\u0002/.test(rest) && !/^\s*\)/.test(rest)) {
+      dynamic.push({
+        kind: match[0].startsWith('import') ? 'dynamic-import' : 'require',
+        line: lineAt(match.index),
+      });
+    }
+  }
+  specifiers.sort((a, b) => a.line - b.line);
+  return { specifiers, dynamic };
+}
+
+// --- tsconfig / jsconfig paths (simple subset) ---
+
+function stripJsonComments(text) {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inString) {
+      out += char;
+      if (char === '\\') { out += text[i + 1] || ''; i += 1; }
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') { inString = true; out += char; continue; }
+    if (char === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (char === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
+        if (text[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    out += char;
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function loadTsConfig(root, gaps) {
+  for (const name of ['tsconfig.json', 'jsconfig.json']) {
+    const absolute = path.join(root, name);
+    let stat;
+    try { stat = fs.lstatSync(absolute); } catch (_) { continue; }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      gaps.push({ scope: name, reason: 'symlinked or non-regular config not read; path aliases unresolved' });
+      return null;
+    }
+    const merged = { baseUrl: null, paths: Object.create(null) };
+    const visit = (file, depth) => {
+      if (depth > 5) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(stripJsonComments(fs.readFileSync(file, 'utf8')));
+      } catch (error) {
+        gaps.push({ scope: relPosix(root, file), reason: 'unparseable config (' + error.message + '); path aliases from it unresolved' });
+        return;
+      }
+      if (parsed.extends !== undefined) {
+        if (typeof parsed.extends === 'string' &&
+            (parsed.extends.startsWith('./') || parsed.extends.startsWith('../'))) {
+          let parent = path.resolve(path.dirname(file), parsed.extends);
+          if (!parent.endsWith('.json')) parent += '.json';
+          if (parent.startsWith(root + path.sep)) visit(parent, depth + 1);
+          else gaps.push({ scope: relPosix(root, file), reason: 'tsconfig extends escapes the repository; aliases from it unresolved' });
+        } else {
+          gaps.push({ scope: relPosix(root, file), reason: 'tsconfig extends is not a relative path; aliases from the parent config unresolved' });
+        }
+      }
+      const options = isPlainObject(parsed.compilerOptions)
+        ? parsed.compilerOptions : {};
+      if (typeof options.baseUrl === 'string') {
+        merged.baseUrl = relPosix(root,
+          path.resolve(path.dirname(file), options.baseUrl)) || '.';
+      }
+      if (isPlainObject(options.paths)) {
+        for (const [pattern, targets] of Object.entries(options.paths)) {
+          if (Array.isArray(targets) &&
+              targets.every((target) => typeof target === 'string')) {
+            merged.paths[pattern] = targets;
+          }
+        }
+      }
+    };
+    visit(absolute, 0);
+    return merged;
+  }
+  return null;
+}
+
+// --- File collection ---
+
+function collectFiles(root, config, gaps) {
+  const files = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      gaps.push({ scope: relPosix(root, dir) || '.', reason: 'unreadable directory: ' + error.message });
+      return;
+    }
+    for (const entry of entries) {
+      const absolute = path.join(dir, entry.name);
+      const relative = relPosix(root, absolute);
+      if (entry.isSymbolicLink()) {
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) {
+          gaps.push({ scope: relative, reason: 'symlink not followed; modules behind it are not inspected' });
+        }
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+      } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
+          !DECL_FILE.test(entry.name) && !SECRET_NAME.test(entry.name)) {
+        files.push(relative);
+      }
+    }
+  };
+  walk(root);
+  files.sort();
+  const include = config && config.include;
+  const exclude = (config && config.exclude) || [];
+  return files.filter((file) =>
+    (!include || include.some((pattern) => matchPattern(pattern, file))) &&
+    !exclude.some((pattern) => matchPattern(pattern, file)));
+}
+
+// --- Resolution ---
+
+function probeCandidates(base) {
+  const candidates = [base];
+  for (const ext of RESOLVE_EXTS) candidates.push(base + ext);
+  // TypeScript ESM style: ./foo.js names ./foo.ts on disk.
+  const swap = { '.js': ['.ts', '.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'], '.jsx': ['.tsx'] };
+  for (const [from, tos] of Object.entries(swap)) {
+    if (base.endsWith(from)) {
+      for (const to of tos) candidates.push(base.slice(0, -from.length) + to);
+    }
+  }
+  for (const ext of RESOLVE_EXTS) candidates.push(base + '/index' + ext);
+  return candidates;
+}
+
+function makeResolver(root, fileSet, tsConfig) {
+  const existsOnDisk = (relative) => {
+    if (relative.startsWith('../') || relative === '..') return false;
+    try {
+      const stat = fs.lstatSync(path.join(root, relative));
+      return stat.isFile() && !stat.isSymbolicLink();
+    } catch (_) { return false; }
+  };
+  const probe = (base) => {
+    const normalized = path.posix.normalize(base);
+    if (normalized.startsWith('../') || normalized === '..') {
+      return { kind: 'unresolved', reason: 'resolves outside the repository root' };
+    }
+    for (const candidate of probeCandidates(normalized)) {
+      if (fileSet.has(candidate)) return { kind: 'internal', target: candidate };
+    }
+    for (const candidate of probeCandidates(normalized)) {
+      if (existsOnDisk(candidate)) {
+        return { kind: 'excluded', target: candidate };
+      }
+    }
+    // Directory with package.json main/module (simple subset).
+    const manifest = normalized + '/package.json';
+    if (existsOnDisk(manifest)) {
+      try {
+        const parsed = JSON.parse(
+          fs.readFileSync(path.join(root, manifest), 'utf8'));
+        const entry = parsed.module || parsed.main;
+        if (typeof entry === 'string') {
+          return probe(path.posix.join(normalized, entry));
+        }
+      } catch (_) { /* fall through to unresolved */ }
+    }
+    return { kind: 'unresolved', reason: 'no matching file' };
+  };
+  return function resolve(rawSpecifier, fromFile) {
+    const specifier = rawSpecifier.split(/[?#]/)[0];
+    if (!specifier || ASSET_EXT.test(specifier)) return { kind: 'leaf' };
+    if (specifier.startsWith('./') || specifier.startsWith('../') ||
+        specifier === '.' || specifier === '..') {
+      return probe(path.posix.join(path.posix.dirname(fromFile), specifier));
+    }
+    if (specifier.startsWith('/')) {
+      return { kind: 'unresolved', reason: 'absolute specifier not resolved' };
+    }
+    if (tsConfig) {
+      let best = null;
+      for (const [pattern, targets] of Object.entries(tsConfig.paths)) {
+        const star = pattern.indexOf('*');
+        let captured = null;
+        if (star === -1) {
+          if (pattern === specifier) captured = '';
+        } else if (specifier.startsWith(pattern.slice(0, star)) &&
+            specifier.endsWith(pattern.slice(star + 1))) {
+          captured = specifier.slice(star,
+            specifier.length - (pattern.length - star - 1));
+        }
+        if (captured !== null &&
+            (!best || pattern.length > best.pattern.length)) {
+          best = { pattern, targets, captured };
+        }
+      }
+      if (best) {
+        for (const target of best.targets) {
+          const substituted = target.replace('*', best.captured);
+          const base = tsConfig.baseUrl && tsConfig.baseUrl !== '.'
+            ? path.posix.join(tsConfig.baseUrl, substituted)
+            : substituted;
+          const resolved = probe(base);
+          if (resolved.kind !== 'unresolved') return resolved;
+        }
+        return { kind: 'unresolved', reason: 'tsconfig paths target not found' };
+      }
+      if (tsConfig.baseUrl) {
+        const resolved = probe(path.posix.join(tsConfig.baseUrl, specifier));
+        if (resolved.kind !== 'unresolved') return resolved;
+      }
+    }
+    const name = specifier.startsWith('@')
+      ? specifier.split('/').slice(0, 2).join('/')
+      : specifier.split('/')[0];
+    return { kind: 'external', name };
+  };
+}
+
+// --- Graph ---
+
+// Iterative Tarjan SCC (recursion would cap graph size by stack).
+function stronglyConnectedComponents(nodes, adjacency) {
+  const index = new Map();
+  const lowlink = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const components = [];
+  let counter = 0;
+  for (const start of nodes) {
+    if (index.has(start)) continue;
+    const work = [[start, 0]];
+    while (work.length) {
+      const frame = work[work.length - 1];
+      const [node, childAt] = frame;
+      if (childAt === 0) {
+        index.set(node, counter);
+        lowlink.set(node, counter);
+        counter += 1;
+        stack.push(node);
+        onStack.add(node);
+      }
+      const neighbours = adjacency.get(node) || [];
+      if (childAt < neighbours.length) {
+        frame[1] += 1;
+        const next = neighbours[childAt];
+        if (!index.has(next)) work.push([next, 0]);
+        else if (onStack.has(next)) {
+          lowlink.set(node, Math.min(lowlink.get(node), index.get(next)));
+        }
+      } else {
+        work.pop();
+        if (work.length) {
+          const parent = work[work.length - 1][0];
+          lowlink.set(parent, Math.min(lowlink.get(parent), lowlink.get(node)));
+        }
+        if (lowlink.get(node) === index.get(node)) {
+          const component = [];
+          let member;
+          do {
+            member = stack.pop();
+            onStack.delete(member);
+            component.push(member);
+          } while (member !== node);
+          components.push(component.sort());
+        }
+      }
+    }
+  }
+  return components;
+}
+
+// One concrete cycle path inside an SCC, for evidence.
+function cyclePath(members, adjacency) {
+  const memberSet = new Set(members);
+  const start = members[0];
+  const visited = new Set([start]);
+  const pathSoFar = [start];
+  const dfs = (node) => {
+    for (const next of adjacency.get(node) || []) {
+      if (!memberSet.has(next)) continue;
+      if (next === start) return [...pathSoFar, start];
+      if (!visited.has(next)) {
+        visited.add(next);
+        pathSoFar.push(next);
+        const found = dfs(next);
+        if (found) return found;
+        pathSoFar.pop();
+      }
+    }
+    return null;
+  };
+  return dfs(start) || members;
+}
+
+function moduleOf(file, config) {
+  if (config && Array.isArray(config.modules)) {
+    for (const mod of config.modules) {
+      if (matchPattern(mod.pattern, file)) return mod.name;
+    }
+  }
+  const parts = file.split('/');
+  if (parts.length === 1) return '(root)';
+  if (parts[0] === 'src' && parts.length > 2) return 'src/' + parts[1];
+  return parts[0];
+}
+
+function designFinding(fields) {
+  return {
+    kind: 'design',
+    axis: 'boundaries-ownership',
+    confidence: 'CONFIRMED',
+    evidenceKind: { state: 'implemented', source: 'code', strength: 'observed' },
+    flow: 'module dependencies',
+    reversibility: 'reversible',
+    blastRadius: 'component',
+    status: 'open',
+    verdict: 'confirmed',
+    ...fields,
+  };
+}
+
+// --- Main check ---
+
+function checkBoundaries(root, options = {}) {
+  const now = options.now || new Date();
+  const gaps = [];
+  let config = options.config || null;
+  let configPath = options.configPath || null;
+  if (!config && !options.config) {
+    const loaded = loadConfigFile(root,
+      options.configFile || '.loupe/boundaries.json',
+      Boolean(options.configFile));
+    config = loaded.config;
+    configPath = loaded.configPath;
+  }
+  if (config) {
+    const errors = validateConfig(config);
+    if (errors.length) throw new Error('boundaries config: ' + errors.join('; '));
+  }
+  const rules = (config && config.rules) || [];
+  const allowlist = ((config && config.allowlist) || []).map((entry) => ({
+    ...entry,
+    rule: entry.rule || '*',
+    expired: Date.parse(entry.expires.length === 10
+      ? entry.expires + 'T00:00:00Z' : entry.expires) <= now.getTime(),
+    matched: false,
+  }));
+  const cyclesEnabled = !config || config.cycles === undefined ||
+    config.cycles === true ||
+    (isPlainObject(config.cycles) && config.cycles.enabled !== false);
+  const cycleSeverity = config && isPlainObject(config.cycles) &&
+    config.cycles.severity ? config.cycles.severity : 'major';
+
+  const files = collectFiles(root, config, gaps);
+  const fileSet = new Set(files);
+  const tsConfig = loadTsConfig(root, gaps);
+  const resolve = makeResolver(root, fileSet, tsConfig);
+
+  const edges = [];
+  const external = new Set();
+  let filesInspected = 0;
+  let totalBytes = 0;
+  let excludedEdges = 0;
+  let leafEdges = 0;
+  for (const file of files) {
+    if (filesInspected >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES ||
+        edges.length >= MAX_EDGES) {
+      gaps.push({ scope: file, reason: 'scan cap reached; remaining files not inspected' });
+      break;
+    }
+    let text;
+    try {
+      const stat = fs.lstatSync(path.join(root, file));
+      if (!stat.isFile()) continue;
+      if (stat.size > MAX_FILE_BYTES) {
+        gaps.push({ scope: file, reason: 'file exceeds ' + MAX_FILE_BYTES + ' bytes; not inspected' });
+        continue;
+      }
+      text = fs.readFileSync(path.join(root, file), 'utf8');
+      totalBytes += stat.size;
+    } catch (error) {
+      gaps.push({ scope: file, reason: 'unreadable: ' + error.message });
+      continue;
+    }
+    filesInspected += 1;
+    const { specifiers, dynamic } = parseSpecifiers(text);
+    for (const entry of dynamic) {
+      gaps.push({
+        scope: cleanText(file) + ':' + entry.line,
+        reason: 'non-literal ' + entry.kind + ' specifier; target not ' +
+          'resolved, so this edge is not checked',
+      });
+    }
+    for (const spec of specifiers) {
+      if (edges.length >= MAX_EDGES) {
+        gaps.push({ scope: cleanText(file), reason: 'edge cap reached; remaining specifiers not checked' });
+        break;
+      }
+      const resolved = resolve(spec.specifier, file);
+      if (resolved.kind === 'internal') {
+        edges.push({
+          from: file, to: resolved.target, specifier: spec.specifier,
+          kind: spec.kind, line: spec.line, typeOnly: spec.typeOnly,
+        });
+      } else if (resolved.kind === 'external') {
+        external.add(resolved.name);
+      } else if (resolved.kind === 'excluded') {
+        excludedEdges += 1;
+      } else if (resolved.kind === 'leaf') {
+        leafEdges += 1;
+      } else {
+        gaps.push({
+          scope: cleanText(file) + ':' + spec.line,
+          reason: 'unresolved specifier "' +
+            cleanText(spec.specifier).slice(0, 200) + '" (' +
+            resolved.reason + '); edge not checked',
+        });
+      }
+    }
+  }
+  // One edge per (from, to, typeOnly): importing the same forbidden
+  // module twice is one crossing, not two findings with one identity.
+  const dedupedEdges = [];
+  const edgeKeys = new Set();
+  for (const edge of edges) {
+    const key = [edge.from, edge.to, edge.typeOnly].join('\n');
+    if (edgeKeys.has(key)) continue;
+    edgeKeys.add(key);
+    dedupedEdges.push(edge);
+  }
+  edges.length = 0;
+  edges.push(...dedupedEdges);
+  if (filesInspected === 0) {
+    gaps.push({ scope: '.', reason: 'zero source files inspected; boundary check is incomplete, not clean' });
+  }
+
+  // Allowlist application. Expired entries match for reporting but
+  // suppress nothing.
+  const allowed = [];
+  const applyAllowlist = (ruleId, from, to, describe) => {
+    for (const entry of allowlist) {
+      if ((entry.rule === '*' || entry.rule === ruleId) &&
+          matchPattern(entry.from, from) && matchPattern(entry.to, to)) {
+        entry.matched = true;
+        if (!entry.expired) {
+          allowed.push({
+            rule: ruleId, from, to, reason: entry.reason,
+            expires: entry.expires, ...(describe ? { detail: describe } : {}),
+          });
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const findings = [];
+  // Boundary rules, with a work budget so a hostile config/graph
+  // cannot make the checker quadratic without bound.
+  let ruleChecks = 0;
+  let ruleBudgetHit = false;
+  for (const edge of edges) {
+    for (const rule of rules) {
+      ruleChecks += 1;
+      if (ruleChecks > 5000000) { ruleBudgetHit = true; break; }
+      const fromCaptures = matchPattern(rule.from, edge.from);
+      if (!fromCaptures) continue;
+      const toCaptures = matchPattern(rule.to, edge.to);
+      if (!toCaptures) continue;
+      if (rule.peer && fromCaptures[0] === toCaptures[0]) continue;
+      if (applyAllowlist(rule.id, edge.from, edge.to)) continue;
+      findings.push(designFinding({
+        id: 'pending',
+        ruleId: 'boundary-' + rule.id,
+        severity: rule.severity || 'major',
+        title: 'Boundary crossing: ' + cleanText(edge.from) + ' imports ' +
+          cleanText(edge.to) + ' (rule ' + rule.id + ')',
+        component: cleanText(edge.from),
+        invariant: cleanText(edge.from) + ' must not depend on ' +
+          cleanText(edge.to) +
+          ' (' + rule.from + ' must not depend on ' + rule.to +
+          (rule.peer ? ', peer isolation' : '') + '; rule ' + rule.id + ')',
+        consequence: rule.message ||
+          'The declared boundary is crossed, so the two sides can no ' +
+          'longer change independently; every later crossing gets cheaper.',
+        smallestFix: 'Remove the import, move the shared piece to a ' +
+          'module both sides may depend on, or record a reasoned, ' +
+          'expiring allowlist exception in .loupe/boundaries.json.',
+        ...(locationOf(edge.from, edge.line)
+          ? { location: locationOf(edge.from, edge.line) } : {}),
+      }));
+    }
+    if (ruleBudgetHit) break;
+  }
+  if (ruleBudgetHit) {
+    gaps.push({ scope: '.', reason: 'rule-check budget reached; remaining boundary rules not checked' });
+  }
+
+  // Cycles over runtime edges (type-only edges are erased).
+  const adjacency = new Map(files.map((file) => [file, []]));
+  const edgeByPair = new Map();
+  for (const edge of edges) {
+    if (edge.typeOnly) continue;
+    adjacency.get(edge.from).push(edge.to);
+    const key = edge.from + '\n' + edge.to;
+    if (!edgeByPair.has(key)) edgeByPair.set(key, edge);
+  }
+  for (const neighbours of adjacency.values()) {
+    neighbours.sort();
+    for (let i = neighbours.length - 1; i > 0; i -= 1) {
+      if (neighbours[i] === neighbours[i - 1]) neighbours.splice(i, 1);
+    }
+  }
+  const cycles = [];
+  if (cyclesEnabled && filesInspected > 0) {
+    for (const component of stronglyConnectedComponents(files, adjacency)) {
+      const selfLoop = component.length === 1 &&
+        (adjacency.get(component[0]) || []).includes(component[0]);
+      if (component.length < 2 && !selfLoop) continue;
+      const cycle = cyclePath(component, adjacency);
+      cycles.push(component);
+      let suppressed = false;
+      for (const from of component) {
+        for (const to of component) {
+          if (from === to && component.length > 1) continue;
+          if (applyAllowlist('cycle', from, to,
+              cycle.map(cleanText).join(' -> '))) {
+            suppressed = true;
+            break;
+          }
+        }
+        if (suppressed) break;
+      }
+      if (suppressed) continue;
+      const firstEdge = edgeByPair.get(cycle[0] + '\n' + cycle[1]);
+      const cycleDisplay = cycle.length > 21
+        ? cycle.slice(0, 20).map(cleanText).join(' -> ') +
+          ' -> ... (' + (cycle.length - 20) + ' more) -> ' +
+          cleanText(cycle[0])
+        : cycle.map(cleanText).join(' -> ');
+      findings.push(designFinding({
+        id: 'pending',
+        ruleId: 'import-cycle',
+        severity: cycleSeverity,
+        title: 'Import cycle: ' + cycleDisplay,
+        component: cleanText(component[0]),
+        invariant: 'no import cycles; cycle ' + cycleDisplay,
+        consequence: 'Cyclic modules cannot be understood, tested, or ' +
+          'extracted independently, and load order becomes implicit ' +
+          'shared state.',
+        smallestFix: 'Break the cycle at its weakest edge: extract the ' +
+          'shared piece, invert one dependency, or merge modules that ' +
+          'are really one.',
+        ...(firstEdge && locationOf(firstEdge.from, firstEdge.line)
+          ? { location: locationOf(firstEdge.from, firstEdge.line) }
+          : {}),
+      }));
+    }
+  }
+
+  // Coupling metrics per top-level module (trend-ready). Ca = modules
+  // that depend on this one, Ce = modules this one depends on,
+  // Instability = Ce / (Ca + Ce). No Abstractness/Distance (see header).
+  const moduleFiles = new Map();
+  for (const file of files) {
+    const mod = moduleOf(file, config);
+    if (!moduleFiles.has(mod)) moduleFiles.set(mod, []);
+    moduleFiles.get(mod).push(file);
+  }
+  const caSets = new Map([...moduleFiles.keys()].map((mod) => [mod, new Set()]));
+  const ceSets = new Map([...moduleFiles.keys()].map((mod) => [mod, new Set()]));
+  const moduleCache = new Map();
+  const cachedModuleOf = (file) => {
+    if (!moduleCache.has(file)) moduleCache.set(file, moduleOf(file, config));
+    return moduleCache.get(file);
+  };
+  for (const edge of edges) {
+    const fromModule = cachedModuleOf(edge.from);
+    const toModule = cachedModuleOf(edge.to);
+    if (fromModule === toModule) continue;
+    ceSets.get(fromModule).add(toModule);
+    caSets.get(toModule).add(fromModule);
+  }
+  const zoneConfig = (config && config.metrics && config.metrics.zoneOfPain) || {};
+  const minCa = zoneConfig.minCa || 3;
+  const maxInstability = zoneConfig.maxInstability === undefined
+    ? 0.2 : zoneConfig.maxInstability;
+  const modules = [...moduleFiles.keys()].sort().map((mod) => {
+    const ca = caSets.get(mod).size;
+    const ce = ceSets.get(mod).size;
+    const instability = ca + ce === 0 ? 0
+      : Math.round((ce / (ca + ce)) * 10000) / 10000;
+    return {
+      module: mod,
+      files: moduleFiles.get(mod).length,
+      ca, ce, instability,
+      dependsOn: [...ceSets.get(mod)].sort(),
+      dependedOnBy: [...caSets.get(mod)].sort(),
+      zoneOfPain: ca >= minCa && instability <= maxInstability,
+    };
+  });
+  // Zone of pain is guidance for a human, never a gate: minor,
+  // needs-evidence, excluded from the exit code and from SARIF.
+  for (const mod of modules) {
+    if (!mod.zoneOfPain) continue;
+    findings.push(designFinding({
+      id: 'pending',
+      ruleId: 'coupling-zone-of-pain',
+      severity: 'minor',
+      confidence: 'POSSIBLE',
+      verdict: 'needs-evidence',
+      status: 'needs-evidence',
+      title: 'Zone-of-pain candidate: ' + mod.module + ' (Ca=' + mod.ca +
+        ', Ce=' + mod.ce + ', instability=' + mod.instability + ')',
+      component: mod.module,
+      invariant: 'stable modules with many dependents stay easy to ' +
+        'change or are deliberately frozen; ' + mod.module +
+        ' has Ca=' + mod.ca + ' and instability=' + mod.instability,
+      consequence: 'If this module is concrete and still changing, ' +
+        'every change ripples to its dependents. If it is a stable ' +
+        'abstraction or frozen, this is fine — the metric cannot tell.',
+      smallestFix: 'Judge it: extract an interface dependents can ' +
+        'rely on, split the changing parts out, or record it as a ' +
+        'deliberately stable module. Guidance only; never blocking.',
+    }));
+  }
+
+  findings.sort((a, b) =>
+    a.ruleId.localeCompare(b.ruleId) ||
+    a.component.localeCompare(b.component) ||
+    a.invariant.localeCompare(b.invariant));
+  if (findings.length > 10000) {
+    gaps.push({ scope: '.', reason: 'findings capped at 10000 of ' +
+      findings.length + '; fix the first crossings and re-run' });
+    findings.length = 10000;
+  }
+  findings.forEach((finding, index) => {
+    finding.id = 'BND-' + String(index + 1).padStart(3, '0');
+  });
+  allowed.sort((a, b) => a.rule.localeCompare(b.rule) ||
+    a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
+  gaps.sort((a, b) => a.scope.localeCompare(b.scope) ||
+    a.reason.localeCompare(b.reason));
+  if (gaps.length > 1000) {
+    const total = gaps.length;
+    gaps.length = 999;
+    gaps.push({ scope: '.', reason: 'gaps capped at 1000 of ' + total +
+      '; the run is partial regardless' });
+  }
+  if (allowed.length > 10000) allowed.length = 10000;
+
+  const confirmed = findings.filter((finding) =>
+    finding.verdict === 'confirmed');
+  const exitCode = confirmed.length ? 1 : gaps.length ? 10 : 0;
+  const report = {
+    version: 1,
+    kind: 'boundary-report',
+    generatedAt: now.toISOString(),
+    config: configPath,
+    configured: Boolean(config),
+    ...(config ? {
+      configHash: crypto.createHash('sha256')
+        .update(JSON.stringify(config)).digest('hex').slice(0, 16),
+    } : {}),
+    limits: [
+      'Specifier scanner, not a compiler: re-export barrels contribute ' +
+        'only the edges they declare; bundler aliases beyond ' +
+        'tsconfig/jsconfig paths + baseUrl and package "exports" maps ' +
+        'are not resolved (monorepo aliases may read as external).',
+      'Non-literal dynamic specifiers and unresolved specifiers are ' +
+        'named gaps; their edges are not checked.',
+      'Type-only imports count as boundary edges but are excluded ' +
+        'from cycle detection (erased at runtime).',
+      'node_modules, vendored, build output, fixtures, symlinks, ' +
+        'declaration files, and secret-named files are not inspected.',
+      'Zone-of-pain findings are needs-evidence guidance and never ' +
+        'affect the exit code; no Abstractness/Distance is computed.',
+      ...(config ? [] : ['No .loupe/boundaries.json found: only import ' +
+        'cycles and coupling metrics were checked, no declared rules.']),
+    ],
+    filesInspected,
+    modulesInspected: filesInspected,
+    edges: edges.length,
+    excludedEdges,
+    leafEdges,
+    externalDependencies: [...external].map(cleanText).sort().slice(0, 1000),
+    summary: {
+      rules: rules.length,
+      cycles: cycles.length,
+      boundaryViolations: confirmed.filter((finding) =>
+        finding.ruleId.startsWith('boundary-')).length,
+      cycleFindings: confirmed.filter((finding) =>
+        finding.ruleId === 'import-cycle').length,
+      zoneOfPain: findings.length - confirmed.length,
+      allowed: allowed.length,
+      gaps: gaps.length,
+    },
+    findings,
+    gaps,
+    allowed,
+    expiredAllowlist: allowlist.filter((entry) => entry.expired)
+      .map((entry) => ({
+        rule: entry.rule, from: entry.from, to: entry.to,
+        reason: entry.reason, expires: entry.expires,
+        matched: entry.matched,
+      })),
+    unusedAllowlist: allowlist.filter((entry) => !entry.expired && !entry.matched)
+      .map((entry) => ({
+        rule: entry.rule, from: entry.from, to: entry.to,
+        reason: entry.reason, expires: entry.expires,
+      })),
+    metrics: { modules },
+    exitCode,
+  };
+  // The report is findings.json-compatible; prove it before returning.
+  const errors = validateFindings({
+    version: 1, generatedAt: report.generatedAt,
+    findings: report.findings, gaps: report.gaps,
+  });
+  if (errors.length) {
+    throw new Error('internal: boundary findings failed validation: ' +
+      errors.slice(0, 5).join('; '));
+  }
+  return report;
+}
+
+// Optional generator for repos that want the full external tool.
+// dependency-cruiser is MIT and is NOT bundled or required by Loupe.
+function anchoredGlob(pattern) {
+  const suffix = pattern.endsWith('/**') ? '' : '(?:/.*)?';
+  return '^' + globToRegexSource(pattern) + suffix + '$';
+}
+
+function generateDependencyCruiser(config) {
+  const rules = ((config && config.rules) || [])
+    .filter((rule) => !rule.peer)
+    .map((rule) => ({
+      name: rule.id,
+      severity: rule.severity === 'blocker' || rule.severity === 'major'
+        ? 'error' : 'warn',
+      comment: rule.message ||
+        rule.from + ' must not depend on ' + rule.to,
+      from: { path: anchoredGlob(rule.from) },
+      to: { path: anchoredGlob(rule.to) },
+    }));
+  const peerRules = ((config && config.rules) || []).filter((rule) => rule.peer);
+  const lines = [
+    '/**',
+    ' * Generated by Loupe scripts/boundaries.js from .loupe/boundaries.json.',
+    ' * For the optional external dependency-cruiser tool (MIT); Loupe',
+    ' * itself does not bundle or require it. Regenerate after rule changes.',
+    ...(peerRules.length
+      ? [' * Peer-isolation rules are not translated (capture comparison',
+        ' * is Loupe-side): ' + peerRules.map((rule) => rule.id).join(', ') + '.']
+      : []),
+    ' * Allowlist exceptions are not translated; express them with',
+    ' * from.pathNot / to.pathNot here if you adopt the tool.',
+    ' */',
+    'module.exports = {',
+    '  forbidden: [',
+    "    { name: 'no-circular', severity: 'error',",
+    "      comment: 'no import cycles', from: {}, to: { circular: true } },",
+    ...rules.map((rule) => '    ' + JSON.stringify(rule) + ','),
+    '  ],',
+    '  options: { doNotFollow: { path: \'node_modules\' } },',
+    '};',
+    '',
+  ];
+  return lines.join('\n');
+}
+
+function selfTest() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-boundaries-'));
+  try {
+    const write = (relative, text) => {
+      fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
+      fs.writeFileSync(path.join(root, relative), text);
+    };
+    write('src/domain/order.js',
+      "import { db } from '../infrastructure/db.js';\n" +
+      "import { helper } from './helper.js';\nexport const order = db;\n");
+    write('src/domain/helper.js',
+      "import { order } from './order.js';\nexport const helper = order;\n");
+    write('src/infrastructure/db.js', 'export const db = {};\n');
+    write('games/blocks/main.js',
+      "import { rail } from '../lanternrail/main.js';\nexport const b = rail;\n");
+    write('games/lanternrail/main.js', 'export const rail = 1;\n');
+    write('src/app.js',
+      'const name = process.argv[2];\n' +
+      'export const load = () => import(name);\n');
+    const config = {
+      version: 1,
+      rules: [
+        { id: 'domain-no-infra', from: 'src/domain/**', to: 'src/infrastructure/**' },
+        { id: 'games-peer-isolation', from: 'games/*/**', to: 'games/*/**', peer: true },
+      ],
+    };
+    const report = checkBoundaries(root, { config });
+    const ruleIds = report.findings.map((finding) => finding.ruleId);
+    const allowedReport = checkBoundaries(root, {
+      config: {
+        ...config,
+        allowlist: [{
+          rule: 'domain-no-infra', from: 'src/domain/order.js',
+          to: 'src/infrastructure/db.js', reason: 'tracked migration',
+          expires: '2999-01-01',
+        }],
+      },
+    });
+    const expiredReport = checkBoundaries(root, {
+      config: {
+        ...config,
+        allowlist: [{
+          rule: 'domain-no-infra', from: 'src/domain/order.js',
+          to: 'src/infrastructure/db.js', reason: 'tracked migration',
+          expires: '2020-01-01',
+        }],
+      },
+      now: new Date('2026-01-01T00:00:00Z'),
+    });
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-boundaries-empty-'));
+    let emptyExit;
+    try {
+      emptyExit = checkBoundaries(empty, { config: { version: 1 } }).exitCode;
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+    const checks = [
+      ['boundary violation is a confirmed design finding',
+        ruleIds.includes('boundary-domain-no-infra') &&
+        report.findings.every((finding) => finding.kind === 'design')],
+      ['peer isolation crossing detected',
+        ruleIds.includes('boundary-games-peer-isolation')],
+      ['import cycle detected via SCC', ruleIds.includes('import-cycle')],
+      ['dynamic non-literal specifier is a named gap',
+        report.gaps.some((gap) => gap.reason.includes('non-literal'))],
+      ['confirmed findings exit 1', report.exitCode === 1],
+      ['unexpired allowlist suppresses with reason recorded',
+        !allowedReport.findings.some((finding) =>
+          finding.ruleId === 'boundary-domain-no-infra') &&
+        allowedReport.allowed.length === 1],
+      ['expired allowlist stops suppressing',
+        expiredReport.findings.some((finding) =>
+          finding.ruleId === 'boundary-domain-no-infra') &&
+        expiredReport.expiredAllowlist.length === 1],
+      ['zero inspected is incomplete (10)', emptyExit === 10],
+      ['metrics carry Ca/Ce/instability',
+        report.metrics.modules.every((mod) =>
+          Number.isInteger(mod.ca) && Number.isInteger(mod.ce) &&
+          typeof mod.instability === 'number')],
+      ['findings validate against the envelope',
+        validateFindings({ version: 1, findings: report.findings }).length === 0],
+    ];
+    const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+    if (failed.length) {
+      console.error('boundaries self-test FAILED: ' + failed.join('; '));
+      return 1;
+    }
+    console.log('boundaries self-test: ok (' + checks.length + ' checks)');
+    return 0;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const valueFlags = new Set(['root', 'config', 'out', 'findings-out',
+    'sarif-out', 'dependency-cruiser-out', 'now']);
+  const args = {};
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    const eq = arg.indexOf('=');
+    const key = arg.startsWith('--') ? (eq === -1 ? arg.slice(2) : arg.slice(2, eq)) : null;
+    if (!key || (!valueFlags.has(key) && key !== 'force') ||
+        Object.hasOwn(args, key)) {
+      console.error('usage: node scripts/boundaries.js [--root <repo>] ' +
+        '[--config .loupe/boundaries.json] [--out <report.json>] ' +
+        '[--findings-out <findings.json>] [--sarif-out <file.sarif>] ' +
+        '[--dependency-cruiser-out <.dependency-cruiser.js>] [--force] ' +
+        '[--now <ISO date>]');
+      return 64;
+    }
+    if (key === 'force') {
+      if (eq !== -1) { console.error('--force takes no value'); return 64; }
+      args.force = true;
+      continue;
+    }
+    const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+    if (!value || value.startsWith('--')) {
+      console.error('--' + key + ' needs a value');
+      return 64;
+    }
+    args[key] = value;
+  }
+  const root = path.resolve(args.root || '.');
+  try {
+    if (!fs.statSync(root).isDirectory()) {
+      throw new Error('--root is not a directory: ' + root);
+    }
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+  let now = new Date();
+  if (args.now) {
+    if (!isIsoDate(args.now)) {
+      console.error('--now must be an ISO date or date-time');
+      return 64;
+    }
+    now = new Date(args.now.length === 10 ? args.now + 'T00:00:00Z' : args.now);
+  }
+  let report;
+  try {
+    report = checkBoundaries(root, {
+      configFile: args.config, now,
+    });
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+  const writeOut = (file, text) => {
+    const absolute = path.resolve(file);
+    try {
+      if (fs.lstatSync(absolute).isSymbolicLink()) {
+        throw new Error('refusing to write through a symlink: ' + file);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    fs.mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileAtomic(absolute, text);
+  };
+  try {
+    if (args['dependency-cruiser-out']) {
+      const target = path.resolve(args['dependency-cruiser-out']);
+      if (fs.existsSync(target) && !args.force) {
+        console.error(args['dependency-cruiser-out'] +
+          ' already exists (pass --force to overwrite)');
+        return 64;
+      }
+      const loaded = loadConfigFile(root,
+        args.config || '.loupe/boundaries.json', Boolean(args.config));
+      writeOut(target, generateDependencyCruiser(loaded.config));
+    }
+    if (args['findings-out']) {
+      writeOut(args['findings-out'], JSON.stringify({
+        version: 1, generatedAt: report.generatedAt,
+        findings: report.findings, gaps: report.gaps,
+      }, null, 2) + '\n');
+    }
+    if (args['sarif-out']) {
+      let version;
+      try { version = require('../package.json').version; } catch (_) { version = undefined; }
+      writeOut(args['sarif-out'], JSON.stringify(toSarif({
+        version: 1, generatedAt: report.generatedAt,
+        findings: report.findings, gaps: report.gaps,
+      }, version), null, 2) + '\n');
+    }
+    if (args.out) writeOut(args.out, JSON.stringify(report, null, 2) + '\n');
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+  const anyOut = args.out || args['findings-out'] || args['sarif-out'] ||
+    args['dependency-cruiser-out'];
+  if (anyOut) {
+    console.error('boundaries: ' + report.filesInspected + ' files, ' +
+      report.edges + ' edges, ' + report.summary.boundaryViolations +
+      ' boundary violation(s), ' + report.summary.cycleFindings +
+      ' cycle(s), ' + report.summary.allowed + ' allowed, ' +
+      report.gaps.length + ' gap(s), exit ' + report.exitCode);
+  } else {
+    process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+  }
+  return report.exitCode;
+}
+
+if (require.main === module) process.exitCode = main(process.argv);
+
+module.exports = {
+  checkBoundaries, validateConfig, parseSpecifiers, matchPattern,
+  generateDependencyCruiser, main,
+};

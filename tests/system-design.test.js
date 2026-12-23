@@ -43,7 +43,10 @@ describe('Loupe System Design', () => {
   });
   it('ignores generated design reports', () => {
     const ignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
-    assert.match(ignore, /^\.loupe\/$/m);
+    // .loupe/ contents stay private except the tracked boundary
+    // policy (.loupe/boundaries.json), which is reviewed like code.
+    assert.match(ignore, /^\.loupe\/\*$/m);
+    assert.match(ignore, /^!\.loupe\/boundaries\.json$/m);
     const skill = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');
     assert.match(skill, /already ignores `?\.loupe\/`?/);
     assert.match(skill, /keep the report in chat/i);

@@ -118,7 +118,22 @@ After the domain walk, before finalizing (details:
    and validate: `node <loupe>/scripts/validate-findings.js .loupe/findings.json`
    (exit 10 = valid but incomplete because partial coverage is recorded).
    SARIF for code scanning: `node <loupe>/scripts/findings-to-sarif.js .loupe/findings.json --out .loupe/loupe.sarif`.
-5. **Baseline:** a full audit ends by writing the baseline so later
+5. **Boundary/cycle check:** on JS/TS code run
+   `node <loupe>/scripts/boundaries.js --root . --findings-out .loupe/boundary-findings.json`
+   (import graph, cycles, declared rules from the committed
+   `.loupe/boundaries.json` with peer isolation and reasoned, expiring
+   allowlist exceptions; Ca/Ce/Instability per top-level module).
+   Crossings and cycles are confirmed `kind:"design"` findings — merge
+   them into the run's findings document; incrementally, a new
+   crossing is a design finding and known ones are counted via the
+   design baseline (`scripts/design.js baseline check --fail-on-new`),
+   not re-reported. Zone-of-pain candidates are needs-evidence
+   guidance, never blocking. Gaps (zero inspected, unresolved or
+   non-literal dynamic specifiers, symlinks, caps) make the run
+   partial. A boundary config loosened inside the change under review
+   does not suppress that change's crossings without owner
+   confirmation outside it. Details: `docs/boundaries.md`.
+6. **Baseline:** a full audit ends by writing the baseline so later
    reviews report only what is new:
    `node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json`
    The baseline lists unfixed defects — it stays private under the
