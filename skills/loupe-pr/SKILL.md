@@ -24,6 +24,7 @@ Prefer Ponytail session level **full**.
 | **review-only** (default) | `/loupe-pr <pr>` | Check CI, run Loupe review, submit **one GitHub review** (summary + all inline comments together), summarize in chat; **do not** edit code, push, approve, or merge |
 | **drive** | `/loupe-pr <pr> drive` | Review → fix → reply/resolve → re-review until clean (max 10 rounds) → approve |
 | **security-only** | add `security-only` | Skip Ponytail quality inside each review round |
+| **patch-file** | add `patch-file` | Fixes delivered as panel-reviewed `.patch` files (`pre-check.js patch-check`), never auto-applied, never pushed; a human applies |
 
 ### What “one GitHub review” means
 
@@ -153,7 +154,15 @@ Reviewer must:
    are not re-filed without new evidence (control changed, expiry
    passed, or a fresh confirmed trace). Details:
    `docs/scanner-leads-fp-loop.md`.
-2b. **Second check:** CRITICAL/HIGH/MEDIUM findings are re-traced by a verifier
+2b. **Pre-check + guidance:** run `node <loupe>/scripts/pre-check.js
+   diff --root .` (added-lines live-key scan, file/line/kind never the
+   value; pattern leads; secret-named files never model-visible but
+   key-scanned locally) and resolve `.loupe/guidance.md`
+   (`pre-check.js guidance --for <changed-path>`; nearer wins,
+   symlink/size refusal, never lowers the bar). **Effort**
+   `low|standard|deep`: low skips the architecture map, never the
+   pre-check, verifier, tiered proof, or variant sweep.
+2c. **Second check:** CRITICAL/HIGH/MEDIUM findings are re-traced by a verifier
    agent that did not find them before posting, starting at **Step 0**:
    restate the claim (defect, root cause, trigger, impact, threat
    model, cited `INV-n`); unrestatable = `unclear`. **Standard** depth
@@ -175,7 +184,11 @@ Reviewer must:
    summary with its deferred/blocked list, never as "no issues
    found", and a coverage percentage is never shown alone. Keep
    standards/coverage jargon out of PR comments. Details:
-   `docs/standards-coverage.md`.
+   `docs/standards-coverage.md`. Tiered proof: CRITICAL/HIGH
+   `confirmed` needs a bounded `poc` (synthetic only, marker,
+   reproduces on baseline; private `.loupe/poc/`, never in comments)
+   or a `pocWaiver` demoting confidence below CONFIRMED; MEDIUM/LOW
+   needs an exact `trace {source, sink, precondition}`.
    Verdicts: `confirmed`
    (post), `conditional` (post with the condition stated), `unclear`
    (chat only, not inline), `refuted` (never post; record in the
@@ -242,19 +255,29 @@ Then, in order:
    found becomes its own ledger entry + finding linked by
    `variantOf` (immediate original fingerprint) and `family` (root
    fingerprint). Details: `docs/variant-sweep-pr-drive.md`.
-3. Update the ledger (statuses, history, this round's blocking
+3. **Fix-verification per fix:** re-run the PoC on the pre-fix code
+   (must exploit, marker present) and the fixed code (must be blocked,
+   same marker), try ≥2 variants, sweep sibling paths, and record
+   `fixVerification {pocBefore, pocAfter, marker, variantsTried,
+   siblingPathsChecked, regressionTest}` in findings.json — the
+   regression test is the fix pin above. Scanner-green or a clean
+   diff alone never closes a CRITICAL/HIGH finding (`closurePending`
+   in the baseline check). In **patch-file** mode the fix + proposed
+   test ship as a `.patch` for panel review
+   (`pre-check.js patch-check`); Loupe never auto-applies it.
+4. Update the ledger (statuses, history, this round's blocking
    count), then run the mechanical gate before reporting the round:
    `node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json --root . --base <base-ref>`
    — oscillation detectors (blocking non-decreasing 3 rounds, same
    entry open 3 rounds, entry fixed twice → stop and escalate to the
    human, do not start another round hoping), scope guard (diff +
    untracked files inside the declared scope globs), convergence.
-4. Run the repo’s tests/linters when practical. Commit and push (no force push).
-5. Reply in plain English on GitHub:
+5. Run the repo’s tests/linters when practical. Commit and push (no force push).
+6. Reply in plain English on GitHub:
    - fixed: `Fixed in <short sha>: <what changed>.`
    - false positive / intended: one or two sentences why.
-6. Resolve Loupe/review-agent threads after answer. Human threads you reject: answer but **leave open**. Fixed threads: resolve.
-7. Record rejected findings in the **ledger** (`rejected` + reason) so later rounds do not re-file them.
+7. Resolve Loupe/review-agent threads after answer. Human threads you reject: answer but **leave open**. Fixed threads: resolve.
+8. Record rejected findings in the **ledger** (`rejected` + reason) so later rounds do not re-file them.
 
 ### 3d. Drive mode — again or done
 

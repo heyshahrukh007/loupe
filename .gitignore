@@ -5,3 +5,4 @@ node_modules/
 .loupe/*
 !.loupe/boundaries.json
 !.loupe/controls.json
+!.loupe/guidance.md

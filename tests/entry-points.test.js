@@ -374,6 +374,12 @@ describe('findings entryPoint field', () => {
     file: 'src/routes.js', lineStart: 3, entryPoint: 'POST /transfer',
     attackPath: 'POST /transfer with another user id',
     impact: 'Funds moved from another account', fix: 'Check ownership server-side',
+    poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+      usesLiveCredentials: false, usesRealData: false,
+      marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
+    trace: { source: 'GET /invoices/:id id parameter',
+      sink: 'invoice query without owner scope',
+      precondition: 'attacker holds any valid account' },
   };
 
   it('validates and rides into SARIF properties', () => {

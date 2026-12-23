@@ -48,6 +48,12 @@ function finding(overrides = {}) {
     file: 'src/api/invoices.js', lineStart: 1, invariants: ['INV-1'],
     evidenceLevel: 'source', attackPath: 'GET /invoices/:id',
     impact: 'Cross-tenant disclosure', fix: 'Check ownership server-side',
+    poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+      usesLiveCredentials: false, usesRealData: false,
+      marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
+    trace: { source: 'GET /invoices/:id id parameter',
+      sink: 'invoice query without owner scope',
+      precondition: 'attacker holds any valid account' },
     ...overrides,
   };
 }
@@ -359,7 +365,7 @@ describe('checker self-tests and standards prose', () => {
   it('every checker --self-test passes', () => {
     for (const script of ['validate-findings.js', 'findings-to-sarif.js',
       'baseline.js', 'security-model.js',
-      'validate-system-design-report.js']) {
+      'validate-system-design-report.js', 'pre-check.js']) {
       const result = runCli(script, ['--self-test']);
       assert.equal(result.status, 0, script + ': ' + result.stderr);
       assert.match(result.stdout, /self-test: ok/);

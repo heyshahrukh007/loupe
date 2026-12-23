@@ -30,6 +30,12 @@ function finding(overrides = {}) {
     impact: 'Cross-tenant invoice disclosure',
     fix: 'Check ownership on the server before returning the invoice',
     standards: { cwe: 'CWE-862', owaspTop10: 'A01:2025', apiTop10: 'API1:2023' },
+    poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+      usesLiveCredentials: false, usesRealData: false,
+      marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
+    trace: { source: 'GET /invoices/:id id parameter',
+      sink: 'invoice query without owner scope',
+      precondition: 'attacker holds any valid account' },
     ...overrides,
   };
 }

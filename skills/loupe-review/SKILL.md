@@ -59,6 +59,19 @@ Status comments are conversation-only (allowed in review-only). Marker: `<!-- lo
 
 Collect: `changedFiles` count; paths grouped (auth, api, UI, db, middleware, CI).
 
+**Pre-check + guidance (model-free, before hunting):** run
+`node <loupe>/scripts/pre-check.js diff --root .` (added-lines live-key
+scan — file/line/kind, never the value — plus dangerous-pattern leads;
+secret-named files are never sent to a model but are key-scanned
+locally; skipped input is incomplete, exit 10) and
+`pre-check.js guidance --root . --for <changed-path>` (`.loupe/guidance.md`
+root → component, nearer wins, size-budgeted, symlink refusal;
+guidance never lowers the evidence bar). A live-key hit in added
+lines is reported first, before any other finding. **Effort**
+(`low|standard|deep`, default standard): `low` skips the architecture
+map/dossier on familiar code; pre-check, verifier, tiered proof, and
+variant sweep never skip. Details: `docs/poc-fix-verification.md`.
+
 ## 2. Ponytail quality (required)
 
 1. Load and follow vendored `ponytail-review` (`vendor/ponytail/skills/ponytail-review/SKILL.md`, or the installed `ponytail-review` skill).
@@ -212,6 +225,19 @@ Before posting (details: `docs/findings-baseline-sarif.md`):
   baseline's rejected list, which re-raises only if the control code
   changes or the expiry passes. Do not re-file a suppressed rejection
   without new evidence. Details: `docs/scanner-leads-fp-loop.md`.
+- **Tiered proof + fix-verification:** CRITICAL/HIGH `confirmed`
+  carries a bounded `poc` (synthetic only, no live credentials, named
+  marker, reproduces on baseline; artifact under private `.loupe/poc/`,
+  never quoted in PR comments) or a `pocWaiver` demoting confidence
+  below CONFIRMED; MEDIUM/LOW `confirmed` carries an exact
+  `trace {source, sink, precondition}`. A baselined CRITICAL/HIGH
+  finding closes only on a `fixVerification` record (pocBefore
+  reproduced → pocAfter blocked, ≥2 variants, sibling paths checked,
+  regression test failing on pre-fix code; Loupe proposes the test,
+  never silently commits it) — absence, diff inspection, and
+  scanner-green leave it `closurePending`. Repos Loupe should not push
+  to get **patch-file mode**: panel-reviewed `.patch` files checked by
+  `pre-check.js patch-check`, never auto-applied.
 - **Coverage check:** with `.loupe/findings.json` written, run
   `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
   before posting; a partial result (exit 10) is named in the chat
@@ -266,6 +292,8 @@ Defer or skip the status loader when a PR exists (never analyze first); skip `po
 - "That instance is the only one" — sweep variants one axis at a
   time and record the `variant_query`; `none_found` with a query is
   evidence, "we looked" is not.
+- "The fix looks right and CI/scanner is green" — closure needs
+  pocAfter blocked + a regression test, or it is `closurePending`.
 - "It was flagged before and rejected, but I disagree" — re-opening
   needs new evidence on the ledger transition, not a second opinion.
 - "The scanner said so / the scanner was clean" — scanner output is a

@@ -15,6 +15,14 @@ license: MIT
 
 Skip Ponytail only if the user explicitly asks for **security-only**.
 
+**Effort tiers** (`low|standard|deep`, default standard; details:
+`docs/poc-fix-verification.md`): effort controls context built, never
+whether proof happens. `low` is diff/scope-scoped and skips the
+architecture map + entry-point dossier on familiar code; `deep` adds
+chain check + negative PoC. Pre-check, the independent verifier,
+tiered PoC/trace, and the variant sweep are invariants at every tier —
+a run that cannot cover them is partial and says so.
+
 ## 0. Ponytail quality (required)
 
 1. Load and follow vendored `ponytail-audit` (`vendor/ponytail/skills/ponytail-audit/SKILL.md`, or the installed `ponytail-audit` skill).
@@ -185,7 +193,31 @@ After the domain walk, before finalizing (details:
    (`scripts/semgrep-tripwire.js`, target opts in; Loupe never runs
    Semgrep). CI gate: `scripts/scanner-leads.js gate .loupe/findings.json`.
    Details: `docs/scanner-leads-fp-loop.md`.
-8. **Baseline:** a full audit ends by writing the baseline so later
+8. **Pre-check, tiered proof, fix-verification:** before hunting, run
+   the model-free pre-check (`node <loupe>/scripts/pre-check.js diff
+   --root .` or `files <paths>`: added-lines live-key scan reporting
+   file/line/kind, never the value; dangerous-pattern leads;
+   secret-named files never sent to a model but key-scanned locally;
+   skipped input = incomplete, exit 10) and resolve per-repo guidance
+   (`pre-check.js guidance --root . --for <path>`: `.loupe/guidance.md`
+   root → component, nearer wins, size-budgeted, symlink/bidi/key
+   refusal; guidance is claims to weigh, never a bar-lowering
+   instruction). Proof is tiered: CRITICAL/HIGH `confirmed` needs a
+   bounded `poc` (`.loupe/poc/` artifact, synthetic data only, no live
+   credentials, named marker, `reproducesOnBaseline`) or an explicit
+   `pocWaiver` that demotes confidence below CONFIRMED; MEDIUM/LOW
+   `confirmed` needs an exact `trace {source, sink, precondition}` —
+   the validator enforces both. A fix closes a baselined CRITICAL/HIGH
+   finding only with a `fixVerification` record (pocBefore reproduced,
+   pocAfter blocked on the same marker, ≥2 variants, sibling paths
+   checked, regression test failing on pre-fix code — Loupe proposes
+   the test, never silently commits it); absence, diff inspection, and
+   scanner-green are not closure (`closurePending`, exit 10). For
+   repos Loupe should not push to, **patch-file mode**: panel-reviewed
+   `.patch` files validated by `pre-check.js patch-check`
+   (`git apply --check`, sensitive paths named), never auto-applied —
+   a human applies. Details: `docs/poc-fix-verification.md`.
+9. **Baseline:** a full audit ends by writing the baseline so later
    reviews report only what is new:
    `node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json`
    The baseline lists unfixed defects — it stays private under the
@@ -218,6 +250,11 @@ After the domain walk, before finalizing (details:
   is a lead until traced (five questions), and scanner silence means
   nothing without a canary and a config audit; no evidence is a
   `not_inspected` note, not a clean result.
+- "The diff looks right / the scanner went green, so it's fixed" —
+  closure is pocBefore reproduced + pocAfter blocked + regression
+  test, or it stays `closurePending`.
+- "No time for a PoC on this HIGH" — then it carries a `pocWaiver`
+  and LIKELY confidence, or it is conditional; CONFIRMED is earned.
 - "It's a false positive" — name the outcome precisely
   (`false-positive` ≠ `accepted-risk` ≠ `mitigated` ≠ `used-in-tests`)
   and cite the control at file:line with an expiry, or it stays open.

@@ -18,6 +18,15 @@
 // false-positive share per category so a category that is mostly
 // refutations gets its hunting rules fixed, not just its findings.
 //
+// Closure is evidence, not absence: a baselined CRITICAL/HIGH finding
+// missing from a fresh document closes only when a fixVerification
+// record (top-level in the document, or embedded on a re-filed finding)
+// shows the PoC reproduced on the baseline, is blocked after the fix,
+// variants/siblings were swept, and a regression test fails on pre-fix
+// code (docs/poc-fix-verification.md). Absence alone, a diff that
+// "looks right", or a scanner going green leaves it in closurePending
+// (incomplete, exit 10). MEDIUM and below still close on absence.
+//
 // check without --findings is files-only mode (what to re-review).
 // The baseline lists unfixed defects: keep it private (gitignore .loupe/),
 // and only trust a baseline from a private store — never one supplied by
@@ -37,6 +46,7 @@ const {
   loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete, SEVERITIES,
   CONTROL_OR_BIDI, INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
   isRepoRelativePath, validCalendarDate,
+  validatePocFields, fixVerificationGaps,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage');
@@ -237,6 +247,11 @@ function createBaseline(root, doc, options = {}) {
         ...(finding.standards ? { standards: finding.standards } : {}),
         ...(finding.scannerEvidence
           ? { scannerEvidence: finding.scannerEvidence } : {}),
+        ...(finding.poc ? { poc: finding.poc } : {}),
+        ...(finding.pocWaiver ? { pocWaiver: finding.pocWaiver } : {}),
+        ...(finding.trace ? { trace: finding.trace } : {}),
+        ...(finding.fixVerification
+          ? { fixVerification: finding.fixVerification } : {}),
         ...(finding.outcome ? {
           outcome: finding.outcome,
           outcomeReason: finding.outcomeReason,
@@ -376,6 +391,10 @@ function validateBaseline(baseline) {
           'not the finding itself');
       }
       errors.push(...validateStandards(finding.standards, label));
+      // Tiered proof rides in the baseline too: a crafted record must
+      // not store a CRITICAL/HIGH known finding with neither PoC nor
+      // waiver, nor a waiver at CONFIRMED confidence.
+      errors.push(...validatePocFields(finding, label, finding.verdict));
       if (finding.outcome !== undefined &&
           (!['false-positive', 'accepted-risk', 'mitigated', 'used-in-tests']
             .includes(finding.outcome) ||
@@ -508,6 +527,8 @@ function compareBaseline(root, baseline, doc, options = {}) {
     rejectedSuppressed: [],
     rejectedReraise: [],
     expiredOutcomes: [],
+    closurePending: [],
+    unknownFixVerifications: [],
     falsePositiveShare: falsePositiveShare(baseline),
   };
   // FP loop: a rejected finding stays suppressed only while its cited
@@ -571,6 +592,42 @@ function compareBaseline(root, baseline, doc, options = {}) {
     .map((finding) => fingerprint(finding));
   const presentIds = new Set(
     securityFindings.map((finding) => fingerprint(finding)));
+  // Closure evidence by fingerprint: top-level fixVerifications, plus
+  // an embedded fixVerification on a re-filed finding (the fixer kept
+  // the finding in the document to show the before/after). Either way
+  // the record, not the absence, is what closes.
+  const closureEvidence = new Map();
+  for (const fv of (doc.fixVerifications || [])) {
+    closureEvidence.set(fv.finding, fv);
+  }
+  for (const finding of securityFindings) {
+    if (finding.fixVerification &&
+        !closureEvidence.has(fingerprint(finding))) {
+      closureEvidence.set(fingerprint(finding), finding.fixVerification);
+    }
+  }
+  // Closure evidence naming no baselined finding is a typo or a stale
+  // record: surface it, never silently drop it (the intended finding
+  // would otherwise pend with a misleading absence reason).
+  const baselinedIds = new Set(baseline.findings.map((f) => f.id));
+  result.unknownFixVerifications = (doc.fixVerifications || [])
+    .map((fv) => fv.finding)
+    .filter((id) => !baselinedIds.has(id));
+  // Marker continuity: closure evidence must judge the same PoC the
+  // baseline recorded, on the same marker — a different marker is a
+  // different (possibly gaming) proof.
+  const closureGaps = (prior, fv) => {
+    const gaps = fixVerificationGaps(fv);
+    if (prior.poc && fv && fv.marker !== prior.poc.marker) {
+      gaps.push('marker does not match the baselined poc.marker');
+    }
+    return gaps;
+  };
+  const closedIds = new Set();
+  for (const prior of baseline.findings) {
+    const fv = closureEvidence.get(prior.id);
+    if (fv && closureGaps(prior, fv).length === 0) closedIds.add(prior.id);
+  }
   const touchedDirs = new Set([...touched].map((file) => path.posix.dirname(file)));
   for (const finding of current) {
     const id = fingerprint(finding);
@@ -596,15 +653,46 @@ function compareBaseline(root, baseline, doc, options = {}) {
       // changing or dropping a recorded family reclassifies the defect.
       (prior.family !== undefined &&
         (finding.family !== prior.family ||
-         finding.variantOf !== prior.variantOf)));
+         finding.variantOf !== prior.variantOf)) ||
+      // Evidence weakened: a baselined PoC replaced by a waiver (or
+      // dropped) un-knows the finding even though confidence fell.
+      (prior.poc !== undefined && finding.poc === undefined));
     const unhashed = !Object.hasOwn(baseline.files, finding.file);
     const nearbyChange = touchedDirs.has(path.posix.dirname(finding.file));
-    if (prior && !escalated && !unhashed && !nearbyChange) result.known.push(id);
+    if (prior && closedIds.has(id)) {
+      // Re-filed with complete fix-verification: closed, not known/new.
+    } else if (prior && !escalated && !unhashed && !nearbyChange) result.known.push(id);
     else result.new.push(finding);
   }
-  result.resolved = baseline.findings
-    .filter((finding) => !presentIds.has(finding.id))
-    .map((finding) => finding.id);
+  for (const prior of baseline.findings) {
+    if (closedIds.has(prior.id)) {
+      result.resolved.push(prior.id);
+      continue;
+    }
+    if (presentIds.has(prior.id)) continue;
+    // Absent from the fresh document. CRITICAL/HIGH absence is a claim,
+    // not proof: without complete fix-verification it stays open as
+    // closurePending. A supplied-but-incomplete record pends at any
+    // severity (the evidence contradicts closure). MEDIUM and below
+    // with no record close on absence, as before.
+    const fv = closureEvidence.get(prior.id);
+    if (fv) {
+      result.closurePending.push({
+        id: prior.id, severity: prior.severity,
+        reasons: closureGaps(prior, fv),
+      });
+    } else if (['CRITICAL', 'HIGH'].includes(prior.severity)) {
+      result.closurePending.push({
+        id: prior.id, severity: prior.severity,
+        reasons: ['absent from findings with no fixVerification ' +
+          '(pocBefore reproduced, pocAfter blocked, variants, sibling ' +
+          'paths, regression test) — absence, diff inspection, and ' +
+          'scanner-green are not closure evidence'],
+      });
+    } else {
+      result.resolved.push(prior.id);
+    }
+  }
   return result;
 }
 
@@ -698,6 +786,9 @@ function selfTest() {
       category: 'authz', title: 'Record readable by any user id',
       file: 'src/a.js', lineStart: 1, invariants: ['INV-1'],
       attackPath: 'GET /records/:id', impact: 'disclosure', fix: 'check owner',
+      poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+        usesLiveCredentials: false, usesRealData: false,
+        marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
     }] };
     fs.writeFileSync(path.join(root, 'src', 'guard.js'),
       'export function requireOwner() { return true; }\n');
@@ -728,6 +819,17 @@ function selfTest() {
         reraise.rejectedReraise.length === 1],
       ['false-positive share is reported per category',
         result.falsePositiveShare.byCategory.authz.share === 0.5],
+      ['HIGH absence without fix-verification pends, never resolves',
+        compareBaseline(root, baseline, { version: 1, findings: [] })
+          .closurePending.length === 1],
+      ['complete fix-verification closes the HIGH finding',
+        compareBaseline(root, baseline, { version: 1, findings: [],
+          fixVerifications: [{ finding: baseline.findings[0].id,
+            pocBefore: 'reproduced', pocAfter: 'blocked',
+            marker: 'LOUPE-POC-F1', variantsTried: 2,
+            siblingPathsChecked: true,
+            regressionTest: { file: 'tests/records.test.js',
+              failsOnPreFix: true } }] }).resolved.length === 1],
     ];
     const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
     if (failed.length) {
@@ -903,6 +1005,8 @@ function main(argv) {
       ...(doc && coverageOf(doc) ? { coverage: summarizeCoverage(doc) } : {}),
       ...(securityModel ? { securityModel } : {}),
       resolved: result.resolved,
+      closurePending: result.closurePending,
+      unknownFixVerifications: result.unknownFixVerifications,
       unclear: result.unclear,
       refuted: result.refuted,
       expiredOutcomes: result.expiredOutcomes,
@@ -919,7 +1023,9 @@ function main(argv) {
     // --fail-on-new it gates like a new finding (the suppression that
     // kept it quiet no longer holds).
     if (args['fail-on-new'] && result.rejectedReraise.length) return 1;
-    if (result.rejectedReraise.length || result.expiredOutcomes.length ||
+    if (result.closurePending.length ||
+        result.unknownFixVerifications.length ||
+        result.rejectedReraise.length || result.expiredOutcomes.length ||
         (doc && isIncomplete(doc)) ||
         (securityModel && (securityModel.expiredAcceptedRisks.length ||
           securityModel.problems.length ||

@@ -49,6 +49,15 @@ const OUTCOMES = new Set([
 // Outcomes that reject the claim: verdict must be refuted.
 const REJECTING_OUTCOMES = new Set(['false-positive', 'used-in-tests']);
 const CWE_ID = /^CWE-[1-9]\d{0,4}$/;
+// Tiered proof (docs/poc-fix-verification.md): a CRITICAL/HIGH confirmed
+// finding carries a bounded proof-of-concept artifact or an explicit
+// waiver that demotes confidence; MEDIUM/LOW confirmed carries an exact
+// source->sink trace plus its precondition. A PoC never uses live
+// credentials or real data, must reproduce on the pre-fix baseline, and
+// emits a named marker so a later run can tell exploit from noise.
+const POC_BEFORE = new Set(['reproduced', 'not-reproduced', 'not-run']);
+const POC_AFTER = new Set(['blocked', 'still-reproduces', 'not-run']);
+const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|spec|fixtures?|e2e)(?:\/|$)|\.(?:test|spec)\./;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_GAPS = 1000;
 const MAX_FINDINGS = 10000;
@@ -301,6 +310,189 @@ function validateOutcomeFields(finding, label, verdict) {
   return errors;
 }
 
+// One fix-verification record, embedded on a finding (fix attempt in
+// progress) or top-level in doc.fixVerifications (closure evidence for
+// a baselined finding, keyed by fingerprint). Anti-gaming: "blocked
+// after" is meaningless unless the same PoC reproduced before — a PoC
+// that never exploited proves nothing when it stops. Scanner-green is
+// not a field here on purpose: it is not evidence of a fix.
+function validateFixVerification(fv, label) {
+  const errors = [];
+  if (!isPlainObject(fv)) {
+    return [label + ' must be an object {pocBefore, pocAfter, ' +
+      'variantsTried, siblingPathsChecked, regressionTest}'];
+  }
+  if (!POC_BEFORE.has(fv.pocBefore)) {
+    errors.push(label + ': pocBefore must be one of ' + [...POC_BEFORE].join(', ') +
+      ' (the PoC re-run on the pre-fix baseline)');
+  }
+  if (!POC_AFTER.has(fv.pocAfter)) {
+    errors.push(label + ': pocAfter must be one of ' + [...POC_AFTER].join(', ') +
+      ' (the same PoC re-run on the fixed build)');
+  }
+  if (fv.pocAfter === 'blocked' && fv.pocBefore !== 'reproduced') {
+    errors.push(label + ': pocAfter "blocked" requires pocBefore ' +
+      '"reproduced" — a PoC that never exploited the baseline proves ' +
+      'nothing by failing after the fix');
+  }
+  if (typeof fv.marker !== 'string' || !fv.marker.trim() ||
+      fv.marker.length > 200 || CONTROL_OR_BIDI.test(fv.marker)) {
+    errors.push(label + ': marker must name the exact output marker the ' +
+      'PoC emits when it exploits (<=200 chars), so before/after runs ' +
+      'are judged on the marker, not on exit-code vibes');
+  }
+  if (!Number.isInteger(fv.variantsTried) || fv.variantsTried < 0 ||
+      fv.variantsTried > 50) {
+    errors.push(label + ': variantsTried must be an integer 0-50 ' +
+      '(payload/route/auth-state variants of the same root cause)');
+  }
+  if (typeof fv.siblingPathsChecked !== 'boolean') {
+    errors.push(label + ': siblingPathsChecked must be a boolean ' +
+      '(the variant sweep over sibling paths ran, or it did not)');
+  }
+  const test = fv.regressionTest;
+  if (test !== undefined && test !== null) {
+    if (!isPlainObject(test) || !isRepoRelativePath(test.file) ||
+        /^(?:\.loupe|\.git)\//.test(test.file) ||
+        !TEST_PATH.test(test.file)) {
+      errors.push(label + ': regressionTest.file must be a canonical ' +
+        'repository-relative test path (the durable asset is a test, ' +
+        'not a diff inspection)');
+    } else if (test.failsOnPreFix !== true) {
+      errors.push(label + ': regressionTest.failsOnPreFix must be true ' +
+        '(a test that has only ever passed pins nothing)');
+    }
+    if (isPlainObject(test) && test.name !== undefined &&
+        (typeof test.name !== 'string' || !test.name.trim() ||
+         test.name.length > 500 || CONTROL_OR_BIDI.test(test.name))) {
+      errors.push(label + ': regressionTest.name must be a non-empty string <=500 chars');
+    }
+  }
+  return errors;
+}
+
+// Closure is a conjunction, never a vibe: PoC reproduced on baseline,
+// blocked after, at least two variants tried, sibling paths swept, and
+// a regression test that fails on pre-fix code. Returns the missing
+// pieces so the baseline can say exactly why a finding stays open.
+function fixVerificationGaps(fv) {
+  if (!isPlainObject(fv)) return ['no fixVerification recorded'];
+  const gaps = [];
+  if (fv.pocBefore !== 'reproduced') gaps.push('pocBefore is not "reproduced"');
+  if (fv.pocAfter !== 'blocked') gaps.push('pocAfter is not "blocked"');
+  if (!Number.isInteger(fv.variantsTried) || fv.variantsTried < 2) {
+    gaps.push('fewer than 2 variants tried');
+  }
+  if (fv.siblingPathsChecked !== true) gaps.push('sibling paths not checked');
+  if (!isPlainObject(fv.regressionTest) ||
+      fv.regressionTest.failsOnPreFix !== true) {
+    gaps.push('no regression test that fails on pre-fix code');
+  }
+  return gaps;
+}
+
+function validatePocFields(finding, label, verdict) {
+  const errors = [];
+  const poc = finding.poc;
+  if (poc !== undefined) {
+    if (!isPlainObject(poc)) {
+      errors.push(label + ': poc must be an object {artifact, bounded, ' +
+        'usesLiveCredentials, usesRealData, marker, reproducesOnBaseline}');
+    } else {
+      if (!isRepoRelativePath(poc.artifact) ||
+          /(?:^|\/)(?:\.env[^/]*|[^/]*\.(?:pem|key|p12|pfx))$/.test(poc.artifact)) {
+        errors.push(label + ': poc.artifact must be a canonical ' +
+          'repository-relative path (e.g. .loupe/poc/<id>.js), never a ' +
+          'secret-named file');
+      }
+      if (poc.bounded !== true) {
+        errors.push(label + ': poc.bounded must be true (the PoC stops ' +
+          'at proof: one record, one marker, no exfiltration, no ' +
+          'persistence, no lateral movement)');
+      }
+      if (poc.usesLiveCredentials !== false) {
+        errors.push(label + ': poc.usesLiveCredentials must be false ' +
+          '(synthetic accounts/tokens only; a PoC needing a real ' +
+          'credential is a waiver, not a PoC)');
+      }
+      if (poc.usesRealData !== false) {
+        errors.push(label + ': poc.usesRealData must be false ' +
+          '(seeded/synthetic data only)');
+      }
+      if (typeof poc.marker !== 'string' || !poc.marker.trim() ||
+          poc.marker.length > 200 || CONTROL_OR_BIDI.test(poc.marker)) {
+        errors.push(label + ': poc.marker must name the exact output ' +
+          'marker emitted on exploitation (<=200 chars)');
+      }
+      if (typeof poc.reproducesOnBaseline !== 'boolean') {
+        errors.push(label + ': poc.reproducesOnBaseline must be a boolean ' +
+          '(the PoC was run against the pre-fix baseline)');
+      } else if (verdict === 'confirmed' && poc.reproducesOnBaseline !== true) {
+        errors.push(label + ': a confirmed finding\'s poc must ' +
+          'reproducesOnBaseline — an unrun or non-reproducing PoC is a ' +
+          'sketch, and the finding is conditional at best');
+      }
+    }
+  }
+  const waiver = finding.pocWaiver;
+  if (waiver !== undefined) {
+    if (!isPlainObject(waiver) || typeof waiver.reason !== 'string' ||
+        !waiver.reason.trim() || waiver.reason.length > 1000 ||
+        CONTROL_OR_BIDI.test(waiver.reason)) {
+      errors.push(label + ': pocWaiver must be {reason} with a non-empty ' +
+        'reason <=1000 chars (why no bounded PoC is possible)');
+    }
+    if (poc !== undefined) {
+      errors.push(label + ': poc and pocWaiver are alternatives; ' +
+        'record the artifact or the waiver, not both');
+    }
+    if (finding.confidence === 'CONFIRMED') {
+      errors.push(label + ': pocWaiver demotes confidence — a waived ' +
+        'CRITICAL/HIGH finding is LIKELY at best, never CONFIRMED ' +
+        'without a reproducing PoC');
+    }
+  }
+  // The tier rule itself.
+  if (verdict === 'confirmed' &&
+      ['CRITICAL', 'HIGH'].includes(finding.severity) &&
+      poc === undefined && waiver === undefined) {
+    errors.push(label + ': ' + finding.severity + ' confirmed requires ' +
+      'a bounded poc artifact or an explicit pocWaiver (which demotes ' +
+      'confidence below CONFIRMED)');
+  }
+  const trace = finding.trace;
+  if (trace !== undefined) {
+    if (!isPlainObject(trace)) {
+      errors.push(label + ': trace must be an object {source, sink, precondition}');
+    } else {
+      for (const field of ['source', 'sink', 'precondition']) {
+        if (typeof trace[field] !== 'string' || !trace[field].trim() ||
+            trace[field].length > 1000 || CONTROL_OR_BIDI.test(trace[field])) {
+          errors.push(label + ': trace.' + field +
+            ' must be a non-empty string <=1000 chars');
+        }
+      }
+    }
+  }
+  if (verdict === 'confirmed' &&
+      ['MEDIUM', 'LOW'].includes(finding.severity) && trace === undefined) {
+    errors.push(label + ': ' + finding.severity + ' confirmed requires ' +
+      'an exact trace {source, sink, precondition} (no PoC needed at ' +
+      'this tier, but the path and its precondition are named exactly)');
+  }
+  if (finding.fixVerification !== undefined) {
+    errors.push(...validateFixVerification(
+      finding.fixVerification, label + '.fixVerification'));
+    if (isPlainObject(finding.fixVerification) && isPlainObject(poc) &&
+        typeof poc.marker === 'string' &&
+        finding.fixVerification.marker !== poc.marker) {
+      errors.push(label + ': fixVerification.marker must match poc.marker ' +
+        '(the same PoC, judged on the same marker, before and after)');
+    }
+  }
+  return errors;
+}
+
 function validateFinding(finding, index) {
   const label = 'findings[' + index + ']';
   if (!isPlainObject(finding)) return [label + ' must be an object'];
@@ -379,6 +571,7 @@ function validateFinding(finding, index) {
   // existed, strict when present. See docs/standards-coverage.md.
   errors.push(...validateStandards(finding.standards, label));
   errors.push(...validateOutcomeFields(finding, label, verdict));
+  errors.push(...validatePocFields(finding, label, verdict));
   return errors;
 }
 
@@ -427,6 +620,33 @@ function validateFindings(doc) {
   // class) + not_inspected. Optional for older documents; when present
   // the covered-evidence rule is enforced. See scripts/coverage.js.
   errors.push(...validateCoverage(doc.coverage));
+  // Closure evidence for baselined findings: one fixVerification per
+  // fingerprint. The finding itself may be absent from this document
+  // (that is the point — it was fixed); the record is what lets the
+  // baseline close it. Absence alone never closes CRITICAL/HIGH.
+  if (doc.fixVerifications !== undefined) {
+    if (!Array.isArray(doc.fixVerifications) ||
+        doc.fixVerifications.length > MAX_FINDINGS) {
+      errors.push('fixVerifications must be an array of at most ' +
+        MAX_FINDINGS + ' entries');
+    } else {
+      const seenFv = new Set();
+      doc.fixVerifications.forEach((fv, index) => {
+        const label = 'fixVerifications[' + index + ']';
+        if (!isPlainObject(fv) || typeof fv.finding !== 'string' ||
+            !FINGERPRINT_ID.test(fv.finding)) {
+          errors.push(label + ': finding must be a loupe-<16 hex> ' +
+            'fingerprint of the baselined finding being closed');
+          return;
+        }
+        if (seenFv.has(fv.finding)) {
+          errors.push(label + ': duplicate fixVerification for ' + fv.finding);
+        }
+        seenFv.add(fv.finding);
+        errors.push(...validateFixVerification(fv, label));
+      });
+    }
+  }
   if (!Array.isArray(doc.findings)) {
     errors.push('findings must be an array');
     return errors;
@@ -591,6 +811,9 @@ module.exports = {
   VARIANT_AXES,
   MAX_VARIANT_FILES,
   validateVariantFields,
+  validatePocFields,
+  validateFixVerification,
+  fixVerificationGaps,
   isRepoRelativePath,
   normalizeForFingerprint,
   validateFindings,
