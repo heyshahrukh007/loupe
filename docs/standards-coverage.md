@@ -1,0 +1,228 @@
+# Standards tagging and coverage honesty
+
+Two honesty mechanisms on top of the findings machinery in
+[findings-baseline-sarif.md](./findings-baseline-sarif.md): every finding
+can say which standard category it belongs to, and every run can say
+what it did **not** look at. Tagging without coverage is how "A01
+clean" gets claimed for a surface nobody opened; coverage without
+tagging cannot name the attack classes it covered. They ship together.
+
+Only identifiers and short category names are used, in Loupe's own
+words. No OWASP or CWE descriptive text is reproduced: OWASP material
+is CC BY-SA, so verbatim or closely adapted text would have to be
+fenced in a marked CC BY-SA file and could not be relicensed MIT.
+Loupe instead keeps IDs + short names + its own paraphrases, with
+attribution in [NOTICE](../NOTICE). If you add quoted standards text,
+fence it the same way — never fold it into MIT files.
+
+## Standards tagging
+
+A finding may carry a `standards` block. New audit/review runs must
+tag every finding; the validator keeps the block optional so documents
+written before tagging existed stay valid, but when the block is
+present it must be complete and strict:
+
+```json
+"standards": {
+  "cwe": "CWE-862",
+  "cweSecondary": ["CWE-863"],
+  "owaspTop10": "A01:2025",
+  "apiTop10": "API1:2023"
+}
+```
+
+| Field | Rule |
+|-------|------|
+| `cwe` | Required in the block: one primary `CWE-<n>` id, or `"not_applicable"` |
+| `cweSecondary` | Optional, at most 5 unique `CWE-<n>` ids, different from the primary |
+| `owaspTop10` | Required in the block: one edition-pinned `A01:2025`–`A10:2025` id, or `"not_applicable"` |
+| `apiTop10` | Optional; for API surfaces: `API1:2023`–`API10:2023`, or `"not_applicable"` |
+| `llmTop10` | Optional; only when recon found an LLM/agent surface: `LLM01:2025`–`LLM10:2025`, or `"not_applicable"` |
+
+Rules that keep tags honest:
+
+- **Pin the edition in every tag.** Categories renumber between
+  editions (Injection was A03 in 2021, A05 in 2025; SSRF folded into
+  A01 in 2025), so a bare `A03` is ambiguous and the validator rejects
+  it, as it rejects ids from other editions. Do not silently switch
+  editions mid-ledger; a new edition is a deliberate migration.
+- **`not_applicable` is a decision; a missing tag is an omission.**
+  A finding with no sensible CWE or Top 10 home says so explicitly
+  instead of leaving the field blank or forcing a wrong category.
+- **One primary CWE.** The primary is the weakness that, fixed, kills
+  the finding; secondaries are related weaknesses, not a tag cloud.
+  Any well-formed `CWE-<n>` validates; Loupe carries a curated
+  short-name table (~45 ids in `scripts/standards.js`) for reports and
+  SARIF taxa and deliberately does not vendor the full dictionary.
+- **Tagging is classification, not evidence.** A tag never upgrades
+  severity or confidence, and a category with no findings says nothing
+  without coverage evidence (below).
+- Unknown fields inside `standards` are rejected: a typo would
+  otherwise silently drop the tag.
+
+Category ids (short names are Loupe's wording for the label):
+
+- OWASP Top 10:2025 — `A01:2025` broken access control ·
+  `A02:2025` security misconfiguration · `A03:2025` software supply
+  chain failures · `A04:2025` cryptographic failures · `A05:2025`
+  injection · `A06:2025` insecure design · `A07:2025` authentication
+  failures · `A08:2025` software or data integrity failures ·
+  `A09:2025` security logging and alerting failures · `A10:2025`
+  mishandling of exceptional conditions.
+- OWASP API Security Top 10:2023 — `API1:2023` broken object level
+  authorization · `API2:2023` broken authentication · `API3:2023`
+  broken object property level authorization · `API4:2023`
+  unrestricted resource consumption · `API5:2023` broken function
+  level authorization · `API6:2023` unrestricted access to sensitive
+  business flows · `API7:2023` server side request forgery ·
+  `API8:2023` security misconfiguration · `API9:2023` improper
+  inventory management · `API10:2023` unsafe consumption of APIs.
+- OWASP Top 10 for LLM Applications 2025 (conditional, LLM/agent
+  surfaces only) — `LLM01:2025` prompt injection · `LLM02:2025`
+  sensitive information disclosure · `LLM03:2025` supply chain ·
+  `LLM04:2025` data and model poisoning · `LLM05:2025` improper
+  output handling · `LLM06:2025` excessive agency · `LLM07:2025`
+  system prompt leakage · `LLM08:2025` vector and embedding
+  weaknesses · `LLM09:2025` misinformation · `LLM10:2025` unbounded
+  consumption.
+
+### SARIF: two layers
+
+`scripts/findings-to-sarif.js` emits both layers because consumers
+read different ones:
+
+- **Spec layer:** `run.taxonomies[]` declares the CWE taxonomy (only
+  the CWEs the run cites, with short names) and each rule carries
+  `relationships[]` into it (`kinds: ["relevant"]`).
+- **GitHub layer:** GitHub code scanning ignores taxonomies, so rules
+  also carry `properties.tags` — `security`, `external/cwe/cwe-862`
+  (renders the CWE chip), plus `owasp-top10/a01-2025`-style tags —
+  `security-severity`, and `precision` mapped from Loupe confidence
+  (`CONFIRMED`→high, `LIKELY`→medium, `POSSIBLE`→low).
+
+GitHub reads security-severity, precision, and tags from the **rule**,
+while Loupe severity/confidence/tags are per finding, so rules are
+minted per category × severity × confidence × standards signature
+with stable ruleIds (e.g. `loupe/authz-29ba2f/high-confirmed`, plus a
+short signature hash when tagged). A rule never mixes findings whose
+exported values would differ. `partialFingerprints` are unchanged:
+tagging does not change a finding's fingerprint identity.
+
+## Coverage ledger-lite
+
+The findings document may carry a top-level `coverage` block (the
+block uses snake_case field names):
+
+```json
+"coverage": {
+  "not_inspected": [
+    { "scope": "worker/", "reason": "scanner absent; generated code not read" }
+  ],
+  "units": [
+    {
+      "id": "get-invoices-id/tenant/a01-2025",
+      "surface": "GET /invoices/:id",
+      "trust_boundary": "tenant",
+      "attack_class": "A01:2025",
+      "status": "covered",
+      "reviewed_paths": ["src/invoices.js"],
+      "checks": [
+        { "invariant": "invoice reads are owner-only",
+          "method": "source trace route to query",
+          "result": "finding_raised" }
+      ]
+    },
+    {
+      "id": "post-transfer/owner/api6-2023",
+      "surface": "POST /transfer",
+      "trust_boundary": "owner",
+      "attack_class": "API6:2023",
+      "status": "deferred",
+      "reason": "business-flow abuse pass scheduled next run"
+    }
+  ]
+}
+```
+
+A **unit** is entry surface × trust boundary × attack class. The
+attack-class axis reuses the edition-pinned OWASP ids above, so
+tagging pays twice. Surfaces come from the entry-point inventory
+([audit-context-entry-points.md](./audit-context-entry-points.md));
+boundaries are the ones the security model names (tenant, owner,
+admin, internal, …). Unit ids are stable slugs derived from the
+triple (`unitId()` in `scripts/coverage.js`) — the same unit keeps its
+id across runs; never renumber, and a duplicate id or duplicate triple
+is rejected.
+
+Statuses: `planned`, `in_progress`, `blocked`, `covered`,
+`candidate`, `deferred`, `out_of_scope`, `not_applicable`.
+
+- **`covered` is an evidence claim.** It requires non-empty
+  `reviewed_paths` (canonical repository-relative paths) and at least
+  one check naming `invariant`, `method`, and `result`
+  (`no_issue_found` | `finding_raised` | `inconclusive`). An
+  inconclusive check cannot support `covered`. The validator enforces
+  all of this — "looked at it, seemed fine" is not coverage.
+- **Decisions carry reasons.** `blocked`, `deferred`, `out_of_scope`,
+  and `not_applicable` require a `reason`.
+- **`not_inspected` is for coverage that did not happen** outside the
+  unit grid: a missing/failed scanner, an unreadable surface, evidence
+  that could not be obtained. A missing scanner is not a clean result.
+  It complements the older top-level `gaps` list; both mean partial.
+- **Partial is a header, not a footnote.** Any `planned` /
+  `in_progress` / `candidate` / `blocked` / `deferred` unit, any
+  `not_inspected` entry, or any recorded gap makes the run partial:
+  the report header says **partial** and lists what is missing. A
+  partial run never says "no issues found".
+- **A coverage percentage is never shown alone** — only next to the
+  deferred/blocked/not-inspected list it excludes. 100% of a trivial
+  ledger is still trivial. `scripts/coverage.js summary` always emits
+  the percentage in the same object as those lists (and `null`, not a
+  fake 100, when no unit is applicable).
+
+### Coverage critic
+
+Before finalizing an audit, a fresh-eyes **coverage critic** (not the
+agent that built the ledger) attacks the ledger itself: which entry
+surfaces from the inventory have no unit, which sibling paths
+(alternate routes, jobs, admin variants) are missing, which
+attack classes were never paired with a boundary they apply to, and
+which `covered` units rest on thin checks. Missing units are added as
+`planned`/`deferred` with reasons — surfacing them makes the run
+honestly partial instead of silently incomplete. If no independent
+critic can be spawned, say the critic step was not independent.
+
+### Checking coverage
+
+```bash
+node <loupe>/scripts/coverage.js validate .loupe/findings.json
+node <loupe>/scripts/coverage.js summary  .loupe/findings.json
+node <loupe>/scripts/coverage.js validate .loupe/findings.json --gate
+```
+
+Exit codes follow the shared checker contract: 0 complete, 1 partial
+under `--gate` (CI gate), 10 partial/incomplete, 64 invalid. A
+document with **no coverage ledger at all** exits 10 here — absence of
+a ledger is not proof of coverage — while remaining a valid findings
+document for older tooling. `validate-findings.js`,
+`findings-to-sarif.js`, and `baseline.js` also exit 10 when a document
+records partial coverage; SARIF carries the summary in
+`run.properties.loupeCoverage`.
+
+## Baseline interplay
+
+Tagging and coverage must not silently un-know baselined findings:
+
+- **Adding tags** to a finding baselined before tagging existed is
+  annotation, not escalation: it stays known. (Otherwise adopting
+  tagging would flood the next review with every known finding.)
+- **Changing the classification signature** of an already-tagged
+  finding — primary CWE or any OWASP id added, changed, or dropped —
+  reclassifies what the defect is, so the finding becomes new again,
+  the same precedent as an invariants-citation change. Secondary-CWE
+  changes are annotation and do not un-know.
+- **Coverage state is run scope, not finding identity:** ledger
+  changes never un-know a finding. But a partial-coverage document
+  cannot create a baseline (exit 10) unless `--allow-incomplete` is
+  passed, for the same reason gaps could not: baselining an incomplete
+  audit would mark uninspected surfaces as known.

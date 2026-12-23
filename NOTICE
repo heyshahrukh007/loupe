@@ -30,3 +30,20 @@ token, state-changing entry-point classification with ambiguous auth
 as review-required) were adapted in Loupe's own words from Trail of
 Bits' skills (https://github.com/trailofbits/skills), CC-BY-SA-4.0.
 No text was copied; only the underlying ideas were reimplemented.
+
+Standards tagging uses identifiers and short category names from the
+OWASP Top 10:2025, OWASP API Security Top 10:2023, and OWASP Top 10
+for LLM Applications 2025 (OWASP Foundation, https://owasp.org/).
+OWASP material is licensed CC BY-SA 4.0; Loupe reproduces no OWASP
+descriptive text — only edition-pinned category identifiers (such as
+A01:2025, API1:2023, LLM01:2025) and short names, with all explanation
+in Loupe's own words, so no ShareAlike material is included in this
+MIT-licensed repository. Any future verbatim OWASP text must be
+fenced in a clearly marked CC BY-SA 4.0 file, never relicensed MIT.
+
+CWE identifiers and short weakness names refer to the Common Weakness
+Enumeration (CWE), Copyright (c) The MITRE Corporation, All Rights
+Reserved, https://cwe.mitre.org/. Loupe carries only a small curated
+id-to-short-name table, not the CWE dictionary. CWE is a trademark of
+The MITRE Corporation. Neither OWASP nor MITRE endorses Loupe;
+no endorsement is implied.

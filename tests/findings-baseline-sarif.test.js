@@ -163,8 +163,10 @@ describe('sarif export', () => {
     const run = sarif.runs[0];
     assert.equal(run.tool.driver.name, 'Loupe');
     assert.equal(run.results.length, 2);
+    // Rule ids encode severity+confidence: GitHub reads precision from
+    // the rule, so a rule must be homogeneous in confidence too.
     assert.deepEqual(run.tool.driver.rules.map((rule) => rule.id).sort(),
-      ['loupe/authz-29ba2f/high', 'loupe/transport-6694ea/medium']);
+      ['loupe/authz-29ba2f/high-confirmed', 'loupe/transport-6694ea/medium-confirmed']);
     // GitHub reads security-severity from the rule, not the result.
     assert.equal(run.tool.driver.rules[0].properties['security-severity'], '8.0');
     const first = run.results[0];

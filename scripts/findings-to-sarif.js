@@ -3,20 +3,30 @@
 
 // Export findings.json as SARIF 2.1.0 for GitHub code scanning / CI gates.
 // Usage: node scripts/findings-to-sarif.js <findings.json> [--out <file.sarif>]
-// Exit codes: 0 exported, 10 exported but document records coverage
-// gaps (incomplete), 64 invalid usage/input or refused output.
+// Exit codes: 0 exported, 10 exported but the document is incomplete
+// (coverage gaps / not_inspected / unfinished ledger units), 64
+// invalid usage/input or refused output.
 // Refuted and unclear findings are excluded: refuted was rejected by the
 // second check, unclear is chat/report-only until evidence is complete.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadFindings, fingerprint, verdictOf, gapsOf } = require('./findings');
+const { loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete } =
+  require('./findings');
+const {
+  cweIdsOf, cweName, standardsSignature,
+  OWASP_TOP10_2025, OWASP_API_TOP10_2023, OWASP_LLM_TOP10_2025,
+} = require('./standards');
+const { summarizeCoverage, coverageOf } = require('./coverage');
 const { writeFileAtomic } = require('./atomic-file');
 const { execFileSync } = require('node:child_process');
 
 // level + GitHub security-severity per Loupe severity. Rules are per
-// category+severity because GitHub reads security-severity from the rule.
+// category+severity+confidence+standards-signature because GitHub reads
+// security-severity, precision, and tags from the rule, while Loupe
+// severity/confidence/tags are per finding: a rule must be homogeneous
+// in all of them or the exported values would lie about some findings.
 const SEVERITY = {
   CRITICAL: { level: 'error', score: '9.5' },
   HIGH: { level: 'error', score: '8.0' },
@@ -25,33 +35,96 @@ const SEVERITY = {
   INFO: { level: 'note', score: '1.0' },
 };
 
-function ruleId(category, severity) {
-  const slug = String(category).toLowerCase()
+// GitHub precision from Loupe confidence (evidence strength).
+const PRECISION = { CONFIRMED: 'high', LIKELY: 'medium', POSSIBLE: 'low' };
+
+function ruleId(finding) {
+  const category = String(finding.category);
+  const slug = category.toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'finding';
-  const hash = crypto.createHash('sha256').update(String(category)).digest('hex').slice(0, 6);
-  return 'loupe/' + slug + '-' + hash + '/' + severity.toLowerCase();
+  const hash = crypto.createHash('sha256').update(category).digest('hex').slice(0, 6);
+  let id = 'loupe/' + slug + '-' + hash + '/' + finding.severity.toLowerCase() +
+    '-' + finding.confidence.toLowerCase();
+  const signature = standardsSignature(finding.standards);
+  if (signature !== null) {
+    // Secondary CWEs ride in tags/relationships; they are part of rule
+    // identity too, or two findings differing only there would share a
+    // rule whose tags describe only one of them.
+    const secondary = [...(finding.standards.cweSecondary || [])].sort().join(',');
+    id += '-s' + crypto.createHash('sha256')
+      .update(signature + '|' + secondary).digest('hex').slice(0, 6);
+  }
+  return id;
+}
+
+// GitHub-practical layer: properties.tags (GitHub renders CWE chips
+// from external/cwe/cwe-<n> and ignores taxonomies).
+function ruleTags(finding) {
+  const tags = ['security', 'loupe'];
+  for (const id of cweIdsOf(finding)) {
+    tags.push('external/cwe/' + id.toLowerCase());
+  }
+  // Only known edition-pinned ids become tags, even if toSarif is
+  // called on a document that skipped validation.
+  const standards = finding.standards || {};
+  const pinnedTags = [
+    ['owasp-top10/', standards.owaspTop10, OWASP_TOP10_2025],
+    ['owasp-api-top10/', standards.apiTop10, OWASP_API_TOP10_2023],
+    ['owasp-llm-top10/', standards.llmTop10, OWASP_LLM_TOP10_2025],
+  ];
+  for (const [prefix, value, table] of pinnedTags) {
+    if (typeof value === 'string' && Object.hasOwn(table, value)) {
+      tags.push(prefix + value.toLowerCase().replace(':', '-'));
+    }
+  }
+  return tags;
 }
 
 function toSarif(doc, version) {
   const included = doc.findings.filter(
     (finding) => !['refuted', 'unclear'].includes(verdictOf(finding)));
   const rules = new Map();
+  const taxa = new Map();
   for (const finding of included) {
-    const id = ruleId(finding.category, finding.severity);
+    for (const id of cweIdsOf(finding)) {
+      if (!taxa.has(id)) {
+        const name = cweName(id);
+        taxa.set(id, {
+          id,
+          name: name || id,
+          shortDescription: { text: name ? id + ': ' + name : id },
+        });
+      }
+    }
+    const id = ruleId(finding);
     if (!rules.has(id)) {
+      const cwes = cweIdsOf(finding);
       rules.set(id, {
         id,
         name: finding.category + ' (' + finding.severity + ')',
         shortDescription: { text: 'Loupe ' + finding.severity + ' finding: ' + finding.category },
         helpUri: 'https://github.com/heyshahrukh007/loupe/blob/main/docs/findings-baseline-sarif.md',
         defaultConfiguration: { level: SEVERITY[finding.severity].level },
+        // Spec layer: relationships into the CWE taxonomy declared in
+        // run.taxonomies (SARIF 2.1.0 section 3.19.3). GitHub ignores
+        // this and reads properties.tags instead; both are emitted.
+        ...(cwes.length ? {
+          relationships: cwes.map((cwe) => ({
+            target: { id: cwe, toolComponent: { name: 'CWE' } },
+            kinds: ['relevant'],
+          })),
+        } : {}),
         properties: {
-          tags: ['security', 'loupe'],
+          tags: ruleTags(finding),
           'security-severity': SEVERITY[finding.severity].score,
+          precision: PRECISION[finding.confidence],
         },
       });
     }
   }
+  const runProperties = {};
+  if (gapsOf(doc).length) runProperties.loupeCoverageGaps = gapsOf(doc);
+  if (coverageOf(doc)) runProperties.loupeCoverage = summarizeCoverage(doc);
   return {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
     version: '2.1.0',
@@ -64,10 +137,21 @@ function toSarif(doc, version) {
           rules: [...rules.values()],
         },
       },
-      ...(gapsOf(doc).length
-        ? { properties: { loupeCoverageGaps: gapsOf(doc) } } : {}),
+      // CWE taxonomy for the relationships above; only the CWEs this
+      // run actually cites, with Loupe's short names (no dictionary
+      // text is vendored).
+      ...(taxa.size ? {
+        taxonomies: [{
+          name: 'CWE',
+          informationUri: 'https://cwe.mitre.org/',
+          taxa: [...taxa.values()].sort((a, b) =>
+            Number(a.id.slice(4)) - Number(b.id.slice(4))),
+        }],
+      } : {}),
+      ...(Object.keys(runProperties).length
+        ? { properties: runProperties } : {}),
       results: included.map((finding) => ({
-        ruleId: ruleId(finding.category, finding.severity),
+        ruleId: ruleId(finding),
         level: SEVERITY[finding.severity].level,
         message: { text: finding.title + ' — ' + finding.impact },
         locations: [{
@@ -90,6 +174,7 @@ function toSarif(doc, version) {
           ...(finding.invariants ? { invariants: finding.invariants } : {}),
           ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
           ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
+          ...(finding.standards ? { standards: finding.standards } : {}),
           attackPath: finding.attackPath,
           fix: finding.fix,
         },
@@ -104,11 +189,24 @@ function selfTest() {
     verdictReason: 'not reachable', category: 'authz', title: 'x',
     file: 'src/a.js', lineStart: 1, attackPath: 'a', impact: 'i', fix: 'f',
   }] }, '0.0.0');
-  if (sarif.runs[0].results.length !== 0) {
-    console.error('findings-to-sarif self-test FAILED: refuted finding exported');
+  const tagged = toSarif({ version: 1, findings: [{
+    id: 'F-2', severity: 'HIGH', confidence: 'CONFIRMED', verdict: 'confirmed',
+    category: 'authz', title: 'x', file: 'src/a.js', lineStart: 1,
+    attackPath: 'a', impact: 'i', fix: 'f',
+    standards: { cwe: 'CWE-862', owaspTop10: 'A01:2025' },
+  }] }, '0.0.0').runs[0];
+  const checks = [
+    sarif.runs[0].results.length === 0,
+    tagged.taxonomies[0].taxa[0].id === 'CWE-862',
+    tagged.tool.driver.rules[0].relationships[0].target.id === 'CWE-862',
+    tagged.tool.driver.rules[0].properties.tags.includes('external/cwe/cwe-862'),
+    tagged.tool.driver.rules[0].properties.precision === 'high',
+  ];
+  if (checks.some((ok) => !ok)) {
+    console.error('findings-to-sarif self-test FAILED');
     return 1;
   }
-  console.log('findings-to-sarif self-test: ok (1 check)');
+  console.log('findings-to-sarif self-test: ok (' + checks.length + ' checks)');
   return 0;
 }
 
@@ -198,8 +296,8 @@ function main(argv) {
     console.error(error.message);
     return 64;
   }
-  // Export succeeded; recorded coverage gaps still mean incomplete.
-  return gapsOf(doc).length ? 10 : 0;
+  // Export succeeded; recorded incompleteness still means partial.
+  return isIncomplete(doc) ? 10 : 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv);

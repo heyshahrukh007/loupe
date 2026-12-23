@@ -49,6 +49,7 @@
     "findings:sarif": "node scripts/findings-to-sarif.js",
     "baseline": "node scripts/baseline.js",
     "security-model": "node scripts/security-model.js",
-    "entry-points": "node scripts/entry-points.js"
+    "entry-points": "node scripts/entry-points.js",
+    "coverage": "node scripts/coverage.js"
   }
 }

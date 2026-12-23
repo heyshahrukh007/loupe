@@ -140,7 +140,18 @@ Report findings at **every severity** in chat; the HIGH/MEDIUM rule
 below filters inline PR comments only, never the hunting. Coverage
 that did not happen goes in a separate gaps list — a partial review
 says so instead of "no issues". Pass claims name their evidence level
-(`source|build|runtime`).
+(`source|build|runtime`). Tag every finding's `standards` block
+(primary `CWE-<n>`, edition-pinned `A01:2025`-style `owaspTop10`,
+`API1:2023`-style `apiTop10` on API surfaces, `LLM01:2025`-style
+`llmTop10` only with an LLM/agent surface; explicit
+`"not_applicable"` instead of a blank or forced tag — bare unpinned
+ids are rejected). Record diff-scoped coverage in the findings
+document's `coverage` ledger (surface × trust boundary × attack
+class; `covered` needs `reviewed_paths` + a check naming invariant/
+method/result) and anything not looked at — missing/failed scanner,
+unreadable surface — in `not_inspected`: a missing scanner is not a
+clean result, and any unfinished unit makes the review partial, never
+"no issues found". Details: `docs/standards-coverage.md`.
 
 ## 5. Second check + baseline (before posting)
 
@@ -164,6 +175,11 @@ Before posting (details: `docs/findings-baseline-sarif.md`):
   Baselined findings are **known**: count them in the summary, do not
   re-report them, and do not let them block the merge. The baseline is
   private (unfixed defects) — never quote it in PR comments.
+- **Coverage check:** with `.loupe/findings.json` written, run
+  `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
+  before posting; a partial result (exit 10) is named in the chat
+  summary with its deferred/blocked/`not_inspected` list — a coverage
+  percentage is never shown alone.
 
 ## 6. Post findings (when PR exists) — final review
 

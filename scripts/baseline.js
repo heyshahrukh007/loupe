@@ -16,17 +16,20 @@
 //
 // Exit codes (shared Loupe checker contract): 0 clean, 1 gate tripped
 // (--fail-on-new/--fail-on-unclear with findings), 10 incomplete
-// (coverage gaps in the findings document, or an accepted risk in
-// SECURITY_MODEL.md past its review-by date), 64 invalid usage/input.
+// (coverage gaps / not_inspected / unfinished ledger units in the
+// findings document, or an accepted risk in SECURITY_MODEL.md past its
+// review-by date), 64 invalid usage/input.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
-  loadFindings, fingerprint, verdictOf, gapsOf, SEVERITIES, CONTROL_OR_BIDI,
-  INVARIANT_ID, EVIDENCE_LEVELS,
+  loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete, SEVERITIES,
+  CONTROL_OR_BIDI, INVARIANT_ID, EVIDENCE_LEVELS,
 } = require('./findings');
+const { validateStandards, standardsSignature } = require('./standards');
+const { summarizeCoverage, coverageOf } = require('./coverage');
 const { checkSecurityModel } = require('./security-model');
 const { writeFileAtomic } = require('./atomic-file');
 
@@ -38,9 +41,9 @@ const CONFIDENCE_RANK = { POSSIBLE: 0, LIKELY: 1, CONFIRMED: 2 };
 const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
 const VERDICT_RANK = { conditional: 1, confirmed: 2 };
 const VALUE_FLAGS = new Set(['root', 'findings', 'out', 'files', 'baseline']);
-const BOOL_FLAGS = new Set(['fail-on-new', 'fail-on-unclear', 'force', 'allow-unignored', 'allow-tracked-baseline', 'allow-gaps']);
+const BOOL_FLAGS = new Set(['fail-on-new', 'fail-on-unclear', 'force', 'allow-unignored', 'allow-tracked-baseline', 'allow-gaps', 'allow-incomplete']);
 const COMMAND_FLAGS = {
-  create: new Set(['root', 'findings', 'out', 'files', 'force', 'allow-unignored', 'allow-gaps']),
+  create: new Set(['root', 'findings', 'out', 'files', 'force', 'allow-unignored', 'allow-gaps', 'allow-incomplete']),
   check: new Set(['root', 'findings', 'baseline', 'fail-on-new', 'fail-on-unclear', 'allow-tracked-baseline']),
 };
 
@@ -160,6 +163,7 @@ function createBaseline(root, doc, options = {}) {
         ...(finding.invariants ? { invariants: finding.invariants } : {}),
         ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
         ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
+        ...(finding.standards ? { standards: finding.standards } : {}),
         status: 'known',
       })),
   };
@@ -240,6 +244,7 @@ function validateBaseline(baseline) {
            finding.entryPoint.length > 500 || CONTROL_OR_BIDI.test(finding.entryPoint))) {
         errors.push(label + ': entryPoint must be a non-empty string <=500 chars');
       }
+      errors.push(...validateStandards(finding.standards, label));
       if (finding.status !== 'known') errors.push(label + ': status must be "known"');
       if (typeof finding.file !== 'string' || !finding.file ||
           finding.file.split('/').some((part) => !part || part === '.' || part === '..')) {
@@ -313,11 +318,21 @@ function compareBaseline(root, baseline, doc, options = {}) {
   for (const finding of current) {
     const id = fingerprint(finding);
     const prior = baselined.get(id);
+    // Standards tagging interplay: adding tags to a finding baselined
+    // before tagging existed is annotation, not escalation — it must
+    // not un-know every baselined finding on rollout. But changing the
+    // classification signature of a tagged finding (primary CWE / OWASP
+    // ids added, changed, or dropped) reclassifies what the defect is,
+    // so it un-knows, like an
+    // invariants-citation change. Secondary CWEs are annotation.
+    const reclassified = prior && prior.standards &&
+      standardsSignature(finding.standards) !== standardsSignature(prior.standards);
     const escalated = prior && (
       SEVERITY_RANK[finding.severity] > SEVERITY_RANK[prior.severity] ||
       VERDICT_RANK[verdictOf(finding)] > VERDICT_RANK[prior.verdict] ||
       CONFIDENCE_RANK[finding.confidence] > CONFIDENCE_RANK[prior.confidence] ||
       (finding.condition || '') !== (prior.condition || '') ||
+      reclassified ||
       JSON.stringify([...(finding.invariants || [])].sort()) !==
         JSON.stringify([...(prior.invariants || [])].sort()));
     const unhashed = !Object.hasOwn(baseline.files, finding.file);
@@ -479,11 +494,12 @@ function main(argv) {
       doc = loaded.doc;
     }
     if (command === 'create') {
-      if (gapsOf(doc).length && !args['allow-gaps']) {
-        console.error('findings document records ' + gapsOf(doc).length +
-          ' coverage gap(s); a baseline from an incomplete audit would mark ' +
-          'uninspected surfaces as known. Finish the audit, or pass ' +
-          '--allow-gaps to baseline anyway (gaps stay visible in the report).');
+      if (isIncomplete(doc) && !args['allow-gaps'] && !args['allow-incomplete']) {
+        console.error('findings document is incomplete (' +
+          summarizeCoverage(doc, { requireLedger: false }).reasons.join(', ') +
+          '); a baseline from an incomplete audit would mark uninspected ' +
+          'surfaces as known. Finish the audit, or pass --allow-incomplete ' +
+          'to baseline anyway (the partial state stays visible in the report).');
         return 10;
       }
       const out = path.resolve(root, args.out || path.join('.loupe', 'baseline.json'));
@@ -529,8 +545,8 @@ function main(argv) {
       if (excluded) {
         console.log(excluded + ' finding(s) not baselined (unclear/unchecked/refuted).');
       }
-      // Baselined despite recorded gaps (--allow-gaps): still incomplete.
-      return gapsOf(doc).length ? 10 : 0;
+      // Baselined despite recorded incompleteness: still incomplete.
+      return isIncomplete(doc) ? 10 : 0;
     }
     const baselineFile = path.resolve(root, args.baseline || path.join('.loupe', 'baseline.json'));
     let baseline;
@@ -591,8 +607,10 @@ function main(argv) {
         ...(finding.invariants ? { invariants: finding.invariants } : {}),
         ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
         ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
+        ...(finding.standards ? { standards: finding.standards } : {}),
       })),
       ...(doc && gapsOf(doc).length ? { gaps: gapsOf(doc) } : {}),
+      ...(doc && coverageOf(doc) ? { coverage: summarizeCoverage(doc) } : {}),
       ...(securityModel ? { securityModel } : {}),
       resolved: result.resolved,
       unclear: result.unclear,
@@ -603,7 +621,7 @@ function main(argv) {
     }, null, 2));
     if (args['fail-on-new'] && result.new.length) return 1;
     if (args['fail-on-unclear'] && result.unclear.length) return 1;
-    if ((doc && gapsOf(doc).length) ||
+    if ((doc && isIncomplete(doc)) ||
         (securityModel && (securityModel.expiredAcceptedRisks.length ||
           securityModel.problems.length ||
           (securityModel.unknownInvariantCitations || []).length))) return 10;
