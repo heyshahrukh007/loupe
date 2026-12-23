@@ -112,6 +112,14 @@ function validateFinding(finding, index) {
         'INV-n ids cited from SECURITY_MODEL.md');
     }
   }
+  // Optional entry-point label from the inventory (scripts/entry-points.js),
+  // e.g. "POST /transfer" or an MCP tool name: ties the finding to the
+  // surface an attacker reaches it through. Label only; not identity.
+  if (finding.entryPoint !== undefined &&
+      (typeof finding.entryPoint !== 'string' || !finding.entryPoint.trim() ||
+       finding.entryPoint.length > 500 || CONTROL_OR_BIDI.test(finding.entryPoint))) {
+    errors.push(label + ': entryPoint must be a non-empty string <=500 chars');
+  }
   if (finding.evidenceLevel !== undefined && !EVIDENCE_LEVELS.has(finding.evidenceLevel)) {
     errors.push(label + ': evidenceLevel must be one of ' + [...EVIDENCE_LEVELS].join(', '));
   }

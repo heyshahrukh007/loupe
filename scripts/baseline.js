@@ -159,6 +159,7 @@ function createBaseline(root, doc, options = {}) {
         ...(finding.condition ? { condition: finding.condition } : {}),
         ...(finding.invariants ? { invariants: finding.invariants } : {}),
         ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
+        ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
         status: 'known',
       })),
   };
@@ -233,6 +234,11 @@ function validateBaseline(baseline) {
       if (finding.evidenceLevel !== undefined &&
           !EVIDENCE_LEVELS.has(finding.evidenceLevel)) {
         errors.push(label + ': bad evidenceLevel');
+      }
+      if (finding.entryPoint !== undefined &&
+          (typeof finding.entryPoint !== 'string' || !finding.entryPoint.trim() ||
+           finding.entryPoint.length > 500 || CONTROL_OR_BIDI.test(finding.entryPoint))) {
+        errors.push(label + ': entryPoint must be a non-empty string <=500 chars');
       }
       if (finding.status !== 'known') errors.push(label + ': status must be "known"');
       if (typeof finding.file !== 'string' || !finding.file ||
@@ -584,6 +590,7 @@ function main(argv) {
         title: finding.title, file: finding.file, verdict: verdictOf(finding),
         ...(finding.invariants ? { invariants: finding.invariants } : {}),
         ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
+        ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
       })),
       ...(doc && gapsOf(doc).length ? { gaps: gapsOf(doc) } : {}),
       ...(securityModel ? { securityModel } : {}),
