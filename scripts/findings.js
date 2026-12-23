@@ -1,0 +1,197 @@
+'use strict';
+
+// Shared findings.json schema, validation, and stable fingerprints.
+// Zero dependencies. Used by validate-findings.js, findings-to-sarif.js,
+// and baseline.js so all three agree on what a finding is.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+
+const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
+const CONFIDENCES = new Set(['CONFIRMED', 'LIKELY', 'POSSIBLE']);
+const VERDICTS = new Set(['confirmed', 'unclear', 'conditional', 'refuted', 'unchecked']);
+const MAX_FINDINGS = 10000;
+const MAX_STRING = 10000;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Canonical repository-relative POSIX path only: no schemes, drive
+// letters, dot segments, duplicate slashes, percent-encoding, or
+// whitespace — one spelling per file, so fingerprints and SARIF URIs match.
+function isRepoRelativePath(value) {
+  if (typeof value !== 'string' || !value || value.length > 1024) return false;
+  if (/[\0-\x20\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\\:%#]/.test(value)) return false;
+  if (value.startsWith('/') || value.endsWith('/')) return false;
+  return value.split('/').every((part) => part && part !== '.' && part !== '..');
+}
+
+function normalizeForFingerprint(value) {
+  return String(value || '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+}
+
+const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
+
+function requireString(errors, finding, field, label, max = MAX_STRING) {
+  const value = finding[field];
+  if (typeof value !== 'string' || !value.trim()) {
+    errors.push(label + ': ' + field + ' must be a non-empty string');
+  } else if (value.length > max) {
+    errors.push(label + ': ' + field + ' exceeds ' + max + ' characters');
+  } else if (CONTROL_OR_BIDI.test(value)) {
+    errors.push(label + ': ' + field + ' must not contain control or bidi characters');
+  }
+}
+
+function validateFinding(finding, index) {
+  const label = 'findings[' + index + ']';
+  if (!isPlainObject(finding)) return [label + ' must be an object'];
+  const errors = [];
+  for (const field of ['id', 'category', 'title', 'attackPath', 'impact', 'fix']) {
+    requireString(errors, finding, field, label, field === 'category' ? 200 : MAX_STRING);
+  }
+  // Identity fields must survive fingerprint normalization, otherwise
+  // distinct findings collide into one fingerprint and hide each other.
+  for (const field of ['category', 'title']) {
+    if (typeof finding[field] === 'string' && finding[field].trim() &&
+        !normalizeForFingerprint(finding[field])) {
+      errors.push(label + ': ' + field + ' must contain letters or digits');
+    }
+  }
+  if (!SEVERITIES.has(finding.severity)) {
+    errors.push(label + ': severity must be one of ' + [...SEVERITIES].join(', '));
+  }
+  if (!CONFIDENCES.has(finding.confidence)) {
+    errors.push(label + ': confidence must be one of ' + [...CONFIDENCES].join(', '));
+  }
+  // Second check is mandatory at MEDIUM and above; LOW/INFO may be
+  // explicitly unchecked instead of claiming a verdict nobody gave.
+  const verdict = finding.verdict === undefined ? 'unchecked' : finding.verdict;
+  if (!VERDICTS.has(verdict)) {
+    errors.push(label + ': verdict must be one of ' + [...VERDICTS].join(', '));
+  } else if (verdict === 'unchecked' && !['LOW', 'INFO'].includes(finding.severity)) {
+    errors.push(label + ': verdict is required for MEDIUM and above (second check)');
+  }
+  if (!isRepoRelativePath(finding.file)) {
+    errors.push(label + ': file must be a canonical repository-relative path');
+  }
+  if (!Number.isInteger(finding.lineStart) || finding.lineStart < 1 || finding.lineStart > 10000000) {
+    errors.push(label + ': lineStart must be a positive integer');
+  }
+  if (finding.lineEnd !== undefined &&
+      (!Number.isInteger(finding.lineEnd) || finding.lineEnd < finding.lineStart ||
+       finding.lineEnd > 10000000)) {
+    errors.push(label + ': lineEnd must be an integer >= lineStart');
+  }
+  if (finding.sink !== undefined &&
+      (typeof finding.sink !== 'string' || finding.sink.length > 1000 ||
+       !normalizeForFingerprint(finding.sink) || CONTROL_OR_BIDI.test(finding.sink))) {
+    errors.push(label + ': sink must be <=1000 chars with letters or digits when present');
+  }
+  if (verdict === 'conditional' || finding.condition !== undefined) {
+    requireString(errors, finding, 'condition', label);
+  }
+  if (verdict === 'refuted' || finding.verdictReason !== undefined) {
+    requireString(errors, finding, 'verdictReason', label);
+  }
+  return errors;
+}
+
+function validCalendarDate(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 &&
+    date.getUTCDate() === d;
+}
+
+function verdictOf(finding) {
+  return finding.verdict === undefined ? 'unchecked' : finding.verdict;
+}
+
+// Returns a list of human-readable errors; empty means valid.
+function validateFindings(doc) {
+  if (!isPlainObject(doc)) return ['findings document must be a JSON object'];
+  const errors = [];
+  if (doc.version !== 1) errors.push('version must be 1');
+  if (doc.generatedAt !== undefined &&
+      (typeof doc.generatedAt !== 'string' || !ISO_DATE.test(doc.generatedAt) ||
+       Number.isNaN(Date.parse(doc.generatedAt)) ||
+       !validCalendarDate(doc.generatedAt.slice(0, 10)))) {
+    errors.push('generatedAt must be an ISO 8601 date-time string when present');
+  }
+  if (!Array.isArray(doc.findings)) {
+    errors.push('findings must be an array');
+    return errors;
+  }
+  if (doc.findings.length > MAX_FINDINGS) {
+    errors.push('findings exceeds ' + MAX_FINDINGS + ' entries');
+  }
+  const seenIds = new Set();
+  const seenFingerprints = new Set();
+  doc.findings.forEach((finding, index) => {
+    errors.push(...validateFinding(finding, index));
+    if (!isPlainObject(finding)) return;
+    if (typeof finding.id === 'string') {
+      if (seenIds.has(finding.id)) errors.push('findings[' + index + ']: duplicate id');
+      seenIds.add(finding.id);
+    }
+    if (typeof finding.category === 'string' && typeof finding.file === 'string' &&
+        typeof finding.title === 'string') {
+      const fp = fingerprint(finding);
+      if (seenFingerprints.has(fp)) {
+        errors.push('findings[' + index + ']: duplicate fingerprint ' + fp +
+          ' (same category, file, and sink/title as an earlier finding)');
+      }
+      seenFingerprints.add(fp);
+    }
+  });
+  return errors;
+}
+
+// Stable across re-runs and line moves: category + file + sink/title only.
+// Rewording the title (or adding a sink later) changes identity by design.
+function fingerprint(finding) {
+  const basis = [
+    normalizeForFingerprint(finding.category),
+    String(finding.file || ''),
+    normalizeForFingerprint(finding.sink || finding.title),
+  ].join('|');
+  return 'loupe-' + crypto.createHash('sha256').update(basis).digest('hex').slice(0, 16);
+}
+
+// Read + parse + validate a findings file. Returns { doc, errors }.
+function loadFindings(file) {
+  let raw;
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile()) return { doc: null, errors: ['not a regular file'] };
+    if (stat.size > MAX_FILE_BYTES) {
+      return { doc: null, errors: ['file exceeds ' + MAX_FILE_BYTES + ' bytes'] };
+    }
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    return { doc: null, errors: [error.message] };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(raw);
+  } catch (error) {
+    return { doc: null, errors: [error.message] };
+  }
+  return { doc, errors: validateFindings(doc) };
+}
+
+module.exports = {
+  SEVERITIES,
+  VERDICTS,
+  isRepoRelativePath,
+  normalizeForFingerprint,
+  validateFindings,
+  verdictOf,
+  fingerprint,
+  loadFindings,
+  CONTROL_OR_BIDI,
+};

@@ -65,6 +65,7 @@ No finding from keywords/scanners alone. Trace source → sink with auth/authz o
 ```text
 ## [SEVERITY] Title
 Confidence: CONFIRMED | LIKELY | POSSIBLE
+Verdict (second check, CRITICAL/HIGH/MEDIUM): confirmed | unclear | conditional (state condition) | refuted (state reason)
 Category | Component | Files | Functions
 Preconditions | Attacker input | Attack path
 Boundary/invariant violated | Root cause | Evidence
@@ -79,3 +80,15 @@ When posting to GitHub: plain English a teammate can skim — what goes wrong + 
 ## Never cut
 
 Validation at trust boundaries, ownership checks, security evidence, accessibility when UI is in scope, anything the user asked for.
+
+## Baseline, second check, SARIF
+
+Full audits write a private `.loupe/baseline.json` (gitignored; it lists
+unfixed defects — never commit or share it). Reviews/PRs treat baselined
+findings as known: counted, not re-reported, never merge-blocking.
+CRITICAL/HIGH/MEDIUM findings get an independent verifier (finder ≠ verifier);
+confirmed findings are posted/reported as issues, conditional with
+their condition, unclear chat-only, refuted never posted. Machine-readable
+output: `findings.json` + `scripts/validate-findings.js` +
+`scripts/findings-to-sarif.js` (SARIF 2.1.0). Details:
+`docs/findings-baseline-sarif.md`.
