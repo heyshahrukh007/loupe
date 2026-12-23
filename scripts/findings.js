@@ -10,6 +10,13 @@ const fs = require('node:fs');
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
 const CONFIDENCES = new Set(['CONFIRMED', 'LIKELY', 'POSSIBLE']);
 const VERDICTS = new Set(['confirmed', 'unclear', 'conditional', 'refuted', 'unchecked']);
+// How far the evidence actually went: reading code, building/running a
+// local harness, or observing the deployed system. A pass claim must
+// name its level; source-only evidence never proves runtime behaviour.
+const EVIDENCE_LEVELS = new Set(['source', 'build', 'runtime']);
+// Invariant ids cited from SECURITY_MODEL.md (see docs/security-model.md).
+const INVARIANT_ID = /^INV-[1-9]\d*$/;
+const MAX_GAPS = 1000;
 const MAX_FINDINGS = 10000;
 const MAX_STRING = 10000;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -97,6 +104,17 @@ function validateFinding(finding, index) {
   if (verdict === 'refuted' || finding.verdictReason !== undefined) {
     requireString(errors, finding, 'verdictReason', label);
   }
+  if (finding.invariants !== undefined) {
+    if (!Array.isArray(finding.invariants) || finding.invariants.length > 20 ||
+        finding.invariants.some((id) => typeof id !== 'string' || !INVARIANT_ID.test(id)) ||
+        new Set(finding.invariants).size !== finding.invariants.length) {
+      errors.push(label + ': invariants must be an array of at most 20 unique ' +
+        'INV-n ids cited from SECURITY_MODEL.md');
+    }
+  }
+  if (finding.evidenceLevel !== undefined && !EVIDENCE_LEVELS.has(finding.evidenceLevel)) {
+    errors.push(label + ': evidenceLevel must be one of ' + [...EVIDENCE_LEVELS].join(', '));
+  }
   return errors;
 }
 
@@ -121,6 +139,25 @@ function validateFindings(doc) {
        Number.isNaN(Date.parse(doc.generatedAt)) ||
        !validCalendarDate(doc.generatedAt.slice(0, 10)))) {
     errors.push('generatedAt must be an ISO 8601 date-time string when present');
+  }
+  // Gaps are coverage that did not happen (scanner failed, surface not
+  // inspected, evidence unavailable) — never findings, and never clean.
+  // A document with gaps is incomplete; CLIs surface that (exit 10).
+  if (doc.gaps !== undefined) {
+    if (!Array.isArray(doc.gaps) || doc.gaps.length > MAX_GAPS) {
+      errors.push('gaps must be an array of at most ' + MAX_GAPS + ' entries');
+    } else {
+      doc.gaps.forEach((gap, index) => {
+        const label = 'gaps[' + index + ']';
+        if (!isPlainObject(gap)) {
+          errors.push(label + ' must be an object with scope and reason');
+          return;
+        }
+        requireString(errors, gap, 'scope', label, 1000);
+        requireString(errors, gap, 'reason', label);
+        if (gap.id !== undefined) requireString(errors, gap, 'id', label, 200);
+      });
+    }
   }
   if (!Array.isArray(doc.findings)) {
     errors.push('findings must be an array');
@@ -184,14 +221,22 @@ function loadFindings(file) {
   return { doc, errors: validateFindings(doc) };
 }
 
+function gapsOf(doc) {
+  return doc && Array.isArray(doc.gaps) ? doc.gaps : [];
+}
+
 module.exports = {
   SEVERITIES,
   VERDICTS,
+  EVIDENCE_LEVELS,
+  INVARIANT_ID,
   isRepoRelativePath,
   normalizeForFingerprint,
   validateFindings,
   verdictOf,
+  gapsOf,
   fingerprint,
   loadFindings,
   CONTROL_OR_BIDI,
+  validCalendarDate,
 };

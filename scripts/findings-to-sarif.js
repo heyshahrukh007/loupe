@@ -3,13 +3,15 @@
 
 // Export findings.json as SARIF 2.1.0 for GitHub code scanning / CI gates.
 // Usage: node scripts/findings-to-sarif.js <findings.json> [--out <file.sarif>]
+// Exit codes: 0 exported, 10 exported but document records coverage
+// gaps (incomplete), 64 invalid usage/input or refused output.
 // Refuted and unclear findings are excluded: refuted was rejected by the
 // second check, unclear is chat/report-only until evidence is complete.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadFindings, fingerprint, verdictOf } = require('./findings');
+const { loadFindings, fingerprint, verdictOf, gapsOf } = require('./findings');
 const { writeFileAtomic } = require('./atomic-file');
 const { execFileSync } = require('node:child_process');
 
@@ -62,6 +64,8 @@ function toSarif(doc, version) {
           rules: [...rules.values()],
         },
       },
+      ...(gapsOf(doc).length
+        ? { properties: { loupeCoverageGaps: gapsOf(doc) } } : {}),
       results: included.map((finding) => ({
         ruleId: ruleId(finding.category, finding.severity),
         level: SEVERITY[finding.severity].level,
@@ -83,6 +87,8 @@ function toSarif(doc, version) {
           confidence: finding.confidence,
           verdict: verdictOf(finding),
           ...(finding.condition ? { condition: finding.condition } : {}),
+          ...(finding.invariants ? { invariants: finding.invariants } : {}),
+          ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
           attackPath: finding.attackPath,
           fix: finding.fix,
         },
@@ -91,7 +97,22 @@ function toSarif(doc, version) {
   };
 }
 
+function selfTest() {
+  const sarif = toSarif({ version: 1, findings: [{
+    id: 'F-1', severity: 'LOW', confidence: 'LIKELY', verdict: 'refuted',
+    verdictReason: 'not reachable', category: 'authz', title: 'x',
+    file: 'src/a.js', lineStart: 1, attackPath: 'a', impact: 'i', fix: 'f',
+  }] }, '0.0.0');
+  if (sarif.runs[0].results.length !== 0) {
+    console.error('findings-to-sarif self-test FAILED: refuted finding exported');
+    return 1;
+  }
+  console.log('findings-to-sarif self-test: ok (1 check)');
+  return 0;
+}
+
 function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
   let file = null;
   let out = null;
   let force = false;
@@ -99,31 +120,31 @@ function main(argv) {
   for (let i = 2; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--out') {
-      if (out !== null) { console.error('duplicate --out'); return 2; }
+      if (out !== null) { console.error('duplicate --out'); return 64; }
       out = argv[++i];
       if (!out || out.startsWith('--')) {
         console.error('--out needs a value');
-        return 2;
+        return 64;
       }
     }
     else if (arg.startsWith('--out=')) {
-      if (out !== null) { console.error('duplicate --out'); return 2; }
+      if (out !== null) { console.error('duplicate --out'); return 64; }
       out = arg.slice('--out='.length);
     } else if (arg === '--force') force = true;
     else if (arg === '--allow-unignored') allowUnignored = true;
     else if (arg.startsWith('--') || file) {
       console.error('usage: node scripts/findings-to-sarif.js <findings.json> [--out <file.sarif>]');
-      return 2;
+      return 64;
     } else file = arg;
   }
   if (!file || out === undefined || out === '') {
     console.error('usage: node scripts/findings-to-sarif.js <findings.json> [--out <file.sarif>]');
-    return 2;
+    return 64;
   }
   const { doc, errors } = loadFindings(file);
   if (errors.length) {
     for (const error of errors.slice(0, 50)) console.error(file + ': ' + error);
-    return 1;
+    return 64;
   }
   let version;
   try { version = require('../package.json').version; } catch (_) { version = undefined; }
@@ -174,9 +195,10 @@ function main(argv) {
     else process.stdout.write(sarif);
   } catch (error) {
     console.error(error.message);
-    return 1;
+    return 64;
   }
-  return 0;
+  // Export succeeded; recorded coverage gaps still mean incomplete.
+  return gapsOf(doc).length ? 10 : 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv);

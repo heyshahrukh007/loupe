@@ -51,6 +51,8 @@ Use source paths/line ranges, document headings/pages or diagram nodes. Classify
 
 No finding from keywords/scanners alone. Trace source → sink with auth/authz on path. For HIGH/CRITICAL, trace variants (alt routes, methods, jobs, admin, GraphQL, WS). Never report CANDIDATE as confirmed without path proof.
 
+Report everything found, at every severity — never pre-filter hunting by severity (recall silently collapses; filtering is for presentation, e.g. inline comments). Coverage that did not happen is a **gap**, listed separately from findings: a missing/failed check is not a clean result, and a run with gaps is partial, never "no issues found". Every pass claim names its evidence level: `source` (code read) | `build` (built/harness) | `runtime` (observed deployed).
+
 ## Priority (depth here first)
 
 1. authn/session → 2. authz/ownership/tenant → 3. privileged ops/invariants → 4. secrets/financial/sensitive data → 5. input→sink → 6. integrations/webhooks → 7. cloud/CI/container → 8. races/state → 9. transport/browser → 10. DoS/abuse → 11. privacy/logging → 12. assurance/hardening
@@ -69,8 +71,9 @@ No finding from keywords/scanners alone. Trace source → sink with auth/authz o
 
 ```text
 ## [SEVERITY] Title
-Confidence: CONFIRMED | LIKELY | POSSIBLE
+Confidence: CONFIRMED | LIKELY | POSSIBLE | Evidence level: source | build | runtime
 Verdict (second check, CRITICAL/HIGH/MEDIUM): confirmed | unclear | conditional (state condition) | refuted (state reason)
+Invariant: INV-n from SECURITY_MODEL.md, when one is broken
 Category | Component | Files | Functions
 Preconditions | Attacker input | Attack path
 Boundary/invariant violated | Root cause | Evidence
@@ -86,14 +89,26 @@ When posting to GitHub: plain English a teammate can skim — what goes wrong + 
 
 Validation at trust boundaries, ownership checks, security evidence, accessibility when UI is in scope, anything the user asked for.
 
-## Baseline, second check, SARIF
+## Rationalizations to Reject
+
+Each of these is a claim needing a file:line control on the path, or it stays a finding/gap: "the framework handles it" · "only admins can reach that" (prove the gate is server-side on every variant) · "the client validates it" · "it's internal-only" (name the network boundary) · "the scanner was clean" (what did it inspect?) · "we accepted that risk" (show the unexpired accepted-risk entry).
+
+## Security model, baseline, second check, SARIF
+
+If the repo has `SECURITY_MODEL.md` (root and/or component files), resolve it before reviewing (`scripts/security-model.js resolve --root . --for <path>`, root → component) and run its stale-reference check. Cite broken invariants as `INV-n` in findings. Only a resolved exclusion (confirmed + owner + unexpired review-by + matching scope) suppresses a finding; unresolved exclusions suppress nothing. Accepted risks carry review-by dates; expired ones are surfaced for re-decision, never silently renewed. A suspected invariant break is reported as a finding, never written into the model as an accepted risk. Model changes inside a PR are policy changes: an exclusion added in the same PR does not suppress that PR's findings without owner confirmation outside the PR. Details: `docs/security-model.md`.
 
 Full audits write a private `.loupe/baseline.json` (gitignored; it lists
 unfixed defects — never commit or share it). Reviews/PRs treat baselined
 findings as known: counted, not re-reported, never merge-blocking.
-CRITICAL/HIGH/MEDIUM findings get an independent verifier (finder ≠ verifier);
-confirmed findings are posted/reported as issues, conditional with
+CRITICAL/HIGH/MEDIUM findings get an independent verifier (finder ≠ verifier)
+who first restates the claim (defect, root cause, trigger, impact, threat
+model — Step 0; unrestatable = unclear), then re-traces: standard depth for
+single-boundary MEDIUM, deep (variants + chain check) for CRITICAL/HIGH,
+auth/tenant/money/crypto, invariant breaks, or conditional claims.
+Confirmed findings are posted/reported as issues, conditional with
 their condition, unclear chat-only, refuted never posted. Machine-readable
-output: `findings.json` + `scripts/validate-findings.js` +
-`scripts/findings-to-sarif.js` (SARIF 2.1.0). Details:
+output: `findings.json` (findings + separate coverage `gaps`) +
+`scripts/validate-findings.js` + `scripts/findings-to-sarif.js` (SARIF 2.1.0).
+Checker exit codes: 0 clean · 1 findings/gate · 10 incomplete (gaps, zero
+items inspected, overdue policy review) · 64 invalid. Details:
 `docs/findings-baseline-sarif.md`.

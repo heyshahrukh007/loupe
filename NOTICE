@@ -13,3 +13,17 @@ Baseline, independent second-check, and SARIF export design ideas were
 adapted from Cloudflare's security-audit-skill
 (https://github.com/cloudflare/security-audit-skill), MIT License.
 No code or text was copied; Loupe's implementation is original.
+
+SECURITY_MODEL.md support (policy/invariant layer: root-to-component
+resolution, INV-n citations, exclusion and accepted-risk expiry rules,
+stale-reference checking) was adapted from the design of Sentry's
+security-model skill (https://github.com/getsentry/skills), Apache
+License 2.0. No code or text was copied; Loupe's implementation and
+wording are original.
+
+Review-standards ideas (rationalizations tables, zero-item checker
+failure with --self-test, findings-vs-gaps and evidence levels,
+exit-code contract, verifier claim restatement, differential-review
+risk classification) were adapted in Loupe's own words from Trail of
+Bits' skills (https://github.com/trailofbits/skills), CC-BY-SA-4.0.
+No text was copied; only the underlying ideas were reimplemented.

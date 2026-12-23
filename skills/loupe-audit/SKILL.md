@@ -23,6 +23,18 @@ Skip Ponytail only if the user explicitly asks for **security-only**.
 
 ## 1. Loupe security walk
 
+0. **Security model first:** if the repo has `SECURITY_MODEL.md` files,
+   resolve them for the audit scope (root → component:
+   `node <loupe>/scripts/security-model.js resolve --root . --for <path>`)
+   and run `check --root .` for stale references, hidden characters,
+   unresolved exclusions, and expired accepted risks. Hunt against the
+   `INV-n` invariants and cite them in findings. Only a resolved
+   exclusion (confirmed + owner + unexpired review-by + matching scope)
+   suppresses a finding; unresolved suppresses nothing. Expired
+   accepted risks are findings for re-decision. A suspected invariant
+   break is reported, never written into the model as an accepted
+   risk. No model = a named coverage gap, not a clean bill — do not
+   invent invariants. Details: `docs/security-model.md`.
 1. `review-audit-process` (scope, architecture, threat model, coverage, report sections)
 2. Applicable domains one at a time:
 
@@ -38,7 +50,15 @@ After the domain walk, before finalizing (details:
 `docs/findings-baseline-sarif.md`):
 
 1. **Independent second check:** every CRITICAL/HIGH/MEDIUM finding is re-traced
-   by a verifier agent that did not find it. Verdict per finding:
+   by a verifier agent that did not find it. The verifier starts at
+   **Step 0**: restate the claim (defect, root cause, trigger, impact,
+   threat model, cited `INV-n`) in its own words — a claim that cannot
+   be restated goes back `unclear` with the missing piece named.
+   **Standard** depth (Step 0 + one re-trace) for single-boundary
+   MEDIUM; **deep** (variants across routes/jobs/admin, negative proof,
+   chain check against other findings) for CRITICAL/HIGH,
+   auth/tenant/money/crypto, invariant breaks, conditional claims, or
+   sub-CONFIRMED confidence. Verdict per finding:
    `confirmed` / `unclear` / `conditional` (name the external fact) /
    `refuted` (give the reason). Only confirmed findings enter the main
    report; conditional keep their condition attached; unclear go in
@@ -46,7 +66,12 @@ After the domain walk, before finalizing (details:
    separate section with reasons. If no independent verifier can be
    spawned, say the check was not independent.
 2. **findings.json:** write the run's findings under `.loupe/` (private, like the baseline) in the machine-readable
-   schema and validate: `node <loupe>/scripts/validate-findings.js .loupe/findings.json`.
+   schema — including `invariants` citations and per-finding
+   `evidenceLevel` (`source|build|runtime`), plus a separate top-level
+   `gaps` array for coverage that did not happen (never merged into
+   findings; a run with gaps is partial, never "no issues found") —
+   and validate: `node <loupe>/scripts/validate-findings.js .loupe/findings.json`
+   (exit 10 = valid but incomplete because gaps are recorded).
    SARIF for code scanning: `node <loupe>/scripts/findings-to-sarif.js .loupe/findings.json --out .loupe/loupe.sarif`.
 3. **Baseline:** a full audit ends by writing the baseline so later
    reviews report only what is new:
@@ -55,3 +80,17 @@ After the domain walk, before finalizing (details:
    gitignored `.loupe/`; never commit or share it.
    Incremental re-audit: `node <loupe>/scripts/baseline.js check --root .` (files-only first)
    and re-review only changed/added files; untouched findings carry over.
+
+## Rationalizations to Reject
+
+- "The framework handles it" — name the control and its file:line on
+  this path, including escape hatches (raw queries, `$where`, custom
+  serializers) that bypass it.
+- "That surface is internal / admin-only" — prove the boundary on
+  every variant (jobs, webhooks, alternate routes), or it is in scope.
+- "The scanner/audit was clean" — what did it inspect? Zero items
+  inspected is incomplete, not clean; record the gap.
+- "We accepted that risk" — show the accepted-risk entry with owner
+  and unexpired review-by date, or report the finding.
+- "Only look for HIGH and above" — never pre-filter hunting by
+  severity; report all severities, filter only at presentation.
