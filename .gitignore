@@ -4,3 +4,4 @@ node_modules/
 .tmp/
 .loupe/*
 !.loupe/boundaries.json
+!.loupe/controls.json

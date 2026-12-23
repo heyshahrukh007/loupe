@@ -100,3 +100,23 @@ revocation, webhook HMAC, indirect XSS, mass assignment, ZIP-slip)
 from the VibeSec skill, Apache License 2.0. No code or text was copied from either; all
 wording and examples are Loupe's own. OWASP-derived material in
 those sources was not reproduced (see the OWASP fencing above).
+
+Scanner-lead ingestion, the false-positive feedback loop, and the
+Semgrep tripwire generator (SARIF results treated as untriaged leads
+deduplicated by weakness and sink, canary verification that a scanner
+can see known-bad code, scanner-config allowlists audited as attack
+surface, five-question lead triage, outcome vocabulary separating
+false positives from accepted risk, rejected findings re-raised only
+when the cited control changes, a known-controls registry, and
+generating an opt-in tripwire rule from a recurring confirmed class)
+were implemented in Loupe's own words from widely used
+scanner-triage and static-analysis practices surveyed in public
+security-review skills and scanner documentation (including
+Anthropic's claude-security and Trail of Bits' static-analysis /
+semgrep-rule-creator skills, CC-BY-SA-4.0, read for ideas only). No
+code, rule corpora, or text was copied. Semgrep, Gitleaks,
+osv-scanner, and zizmor are named only as tools users may run
+themselves; none is bundled, vendored, installed, or required, and
+no endorsement is implied. SARIF is the OASIS Static Analysis Results
+Interchange Format; Loupe reads and writes the format, no SARIF
+material is reproduced.

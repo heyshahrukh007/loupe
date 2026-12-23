@@ -37,6 +37,19 @@ const VARIANT_OUTCOMES = new Set(['variants_found', 'none_found']);
 // One sweep stays narrow enough to triage by hand; a wider hunt is
 // split into further sweeps, each with its own variant_query.
 const MAX_VARIANT_FILES = 40;
+// Outcome vocabulary for a decided finding. These four are NOT synonyms:
+// false-positive = the claim was never true (a control on the path kills
+// it); accepted-risk = the claim is true and an owner accepts it until an
+// expiry; mitigated = a compensating control reduces it (cite it);
+// used-in-tests = the flagged pattern exists only in test code. Mixing
+// them up is how real defects get buried as "false positives".
+const OUTCOMES = new Set([
+  'false-positive', 'accepted-risk', 'mitigated', 'used-in-tests',
+]);
+// Outcomes that reject the claim: verdict must be refuted.
+const REJECTING_OUTCOMES = new Set(['false-positive', 'used-in-tests']);
+const CWE_ID = /^CWE-[1-9]\d{0,4}$/;
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_GAPS = 1000;
 const MAX_FINDINGS = 10000;
 const MAX_STRING = 10000;
@@ -135,6 +148,159 @@ function validateVariantFields(record, label, ownFingerprint) {
   return errors;
 }
 
+// Outcome + control citation + scanner evidence (docs/scanner-leads-fp-loop.md).
+// A false-positive justification must name the control that kills the
+// claim at file:line — "the framework handles it" without a location is
+// a rationalization, not a refutation. Scanner leads attach as
+// scannerEvidence only after a Loupe source->sink trace confirms (or
+// refutes) them: an untriaged lead is never a finding, and scanner
+// output alone never upgrades a verdict.
+function validateOutcomeFields(finding, label, verdict) {
+  const errors = [];
+  if (finding.outcome !== undefined && !OUTCOMES.has(finding.outcome)) {
+    errors.push(label + ': outcome must be one of ' + [...OUTCOMES].join(', ') +
+      ' (false-positive is not accepted-risk is not mitigated is not used-in-tests)');
+  }
+  if (finding.outcome !== undefined || finding.outcomeReason !== undefined) {
+    requireString(errors, finding, 'outcomeReason', label);
+  }
+  if (REJECTING_OUTCOMES.has(finding.outcome) && verdict !== 'refuted') {
+    errors.push(label + ': outcome "' + finding.outcome +
+      '" rejects the claim, so verdict must be "refuted" with verdictReason');
+  }
+  if (finding.outcome === 'mitigated' &&
+      !['refuted', 'conditional'].includes(verdict)) {
+    errors.push(label + ': outcome "mitigated" requires verdict "refuted" ' +
+      '(control fully kills it) or "conditional" (partial mitigation, ' +
+      'state the remaining condition)');
+  }
+  if (finding.outcome === 'accepted-risk' && verdict === 'refuted') {
+    errors.push(label + ': outcome "accepted-risk" means the claim is true; ' +
+      'it cannot be verdict "refuted" (that is how real defects get buried)');
+  }
+  if (finding.outcome === 'accepted-risk' &&
+      !['confirmed', 'conditional'].includes(verdict)) {
+    errors.push(label + ': outcome "accepted-risk" requires a traced ' +
+      'verdict ("confirmed" or "conditional"); an unchecked claim cannot ' +
+      'be accepted, only ignored');
+  }
+  // Expiry: an accepted risk and a recorded false positive both go stale.
+  // The baseline re-raises a rejected finding past its expiry or when the
+  // cited control code changes, so the date is mandatory, not decoration.
+  if (['accepted-risk', 'false-positive', 'used-in-tests', 'mitigated']
+    .includes(finding.outcome) || finding.outcomeExpiresAt !== undefined) {
+    if (typeof finding.outcomeExpiresAt !== 'string' ||
+        !ISO_DAY.test(finding.outcomeExpiresAt) ||
+        !validCalendarDate(finding.outcomeExpiresAt)) {
+      errors.push(label + ': outcomeExpiresAt must be a YYYY-MM-DD date ' +
+        '(accepted risks and recorded rejections expire; they never ' +
+        'suppress forever)');
+    }
+  }
+  if (finding.outcomeScope !== undefined &&
+      (typeof finding.outcomeScope !== 'string' ||
+       !finding.outcomeScope.trim() || finding.outcomeScope.length > 500 ||
+       CONTROL_OR_BIDI.test(finding.outcomeScope))) {
+    errors.push(label + ': outcomeScope must be a non-empty string <=500 chars ' +
+      '(the path/surface the outcome covers; default is the finding file)');
+  }
+  const controlRequired = ['false-positive', 'mitigated', 'used-in-tests']
+    .includes(finding.outcome);
+  if (controlRequired || finding.control !== undefined) {
+    const control = finding.control;
+    if (!isPlainObject(control)) {
+      errors.push(label + ': control must be an object {file, lineStart} ' +
+        'naming the control that justifies the outcome, at file:line');
+    } else {
+      if (!isRepoRelativePath(control.file) ||
+          /^(?:\.loupe|\.git)\//.test(control.file)) {
+        errors.push(label + ': control.file must be a canonical ' +
+          'repository-relative source path (never .loupe/ or .git/: a ' +
+          'private or metadata file is not a control)');
+      }
+      if (finding.outcome === 'used-in-tests' &&
+          isRepoRelativePath(control.file) &&
+          !/(?:^|\/)(?:tests?|__tests__|spec|fixtures?|e2e)(?:\/|$)|\.(?:test|spec)\./
+            .test(control.file)) {
+        errors.push(label + ': outcome "used-in-tests" must cite a test ' +
+          'location as control (test/spec/fixture path), not production code');
+      }
+      if (!Number.isInteger(control.lineStart) || control.lineStart < 1 ||
+          control.lineStart > 10000000) {
+        errors.push(label + ': control.lineStart must be a positive integer');
+      }
+      if (control.lineEnd !== undefined &&
+          (!Number.isInteger(control.lineEnd) ||
+           control.lineEnd < control.lineStart ||
+           control.lineEnd > 10000000 ||
+           control.lineEnd - control.lineStart > 200)) {
+        errors.push(label + ': control.lineEnd must be an integer >= lineStart ' +
+          'spanning at most 200 lines (the baseline hashes exactly these ' +
+          'lines to detect control changes)');
+      }
+      if (control.name !== undefined &&
+          (typeof control.name !== 'string' || !control.name.trim() ||
+           control.name.length > 200 || CONTROL_OR_BIDI.test(control.name))) {
+        errors.push(label + ': control.name must be a non-empty string <=200 chars');
+      }
+    }
+  }
+  if (finding.scannerEvidence !== undefined) {
+    if (!Array.isArray(finding.scannerEvidence) ||
+        !finding.scannerEvidence.length ||
+        finding.scannerEvidence.length > 20) {
+      errors.push(label + ': scannerEvidence must be an array of 1-20 leads ' +
+        'that a Loupe trace confirmed or refuted');
+    } else {
+      if (!['confirmed', 'conditional', 'refuted'].includes(verdict)) {
+        errors.push(label + ': scannerEvidence attaches only after a Loupe ' +
+          'trace confirms, conditions, or refutes the lead (verdict is "' +
+          verdict + '"); an untriaged scanner lead is not a finding');
+      }
+      const seen = new Set();
+      finding.scannerEvidence.forEach((lead, leadIndex) => {
+        const leadLabel = label + '.scannerEvidence[' + leadIndex + ']';
+        if (!isPlainObject(lead)) {
+          errors.push(leadLabel + ' must be an object {tool, ruleId, file, lineStart}');
+          return;
+        }
+        for (const field of ['tool', 'ruleId']) {
+          if (typeof lead[field] !== 'string' || !lead[field].trim() ||
+              lead[field].length > 200 || CONTROL_OR_BIDI.test(lead[field])) {
+            errors.push(leadLabel + ': ' + field +
+              ' must be a non-empty string <=200 chars');
+          }
+        }
+        if (lead.cwe !== undefined &&
+            (typeof lead.cwe !== 'string' || !CWE_ID.test(lead.cwe))) {
+          errors.push(leadLabel + ': cwe must be a CWE-<n> id when present');
+        }
+        if (!isRepoRelativePath(lead.file)) {
+          errors.push(leadLabel + ': file must be a canonical ' +
+            'repository-relative path');
+        } else if (lead.file !== finding.file) {
+          errors.push(leadLabel + ': file must match the finding file ' +
+            '(a lead about another file is a different finding)');
+        }
+        if (!Number.isInteger(lead.lineStart) || lead.lineStart < 1 ||
+            lead.lineStart > 10000000) {
+          errors.push(leadLabel + ': lineStart must be a positive integer');
+        }
+        if (lead.leadId !== undefined &&
+            (typeof lead.leadId !== 'string' ||
+             !/^lead-[0-9a-f]{16}$/.test(lead.leadId))) {
+          errors.push(leadLabel + ': leadId must be a lead-<16 hex> id from ' +
+            'scripts/scanner-leads.js when present');
+        }
+        const key = [lead.tool, lead.ruleId, lead.file, lead.lineStart].join('|');
+        if (seen.has(key)) errors.push(leadLabel + ': duplicate scanner lead');
+        seen.add(key);
+      });
+    }
+  }
+  return errors;
+}
+
 function validateFinding(finding, index) {
   const label = 'findings[' + index + ']';
   if (!isPlainObject(finding)) return [label + ' must be an object'];
@@ -212,6 +378,7 @@ function validateFinding(finding, index) {
   // not_applicable): optional for documents written before tagging
   // existed, strict when present. See docs/standards-coverage.md.
   errors.push(...validateStandards(finding.standards, label));
+  errors.push(...validateOutcomeFields(finding, label, verdict));
   return errors;
 }
 
@@ -393,6 +560,14 @@ function isIncomplete(doc, now = new Date()) {
   // A design hypothesis still waiting on evidence, or an acceptance
   // that expired and returned to open, is unfinished business: the run
   // is partial, never a clean design verdict.
+  // An outcome past its expiry (accepted risk, recorded false positive)
+  // is overdue for a fresh decision: partial, never silently renewed.
+  const today = now.toISOString().slice(0, 10);
+  if (Boolean(doc) && Array.isArray(doc.findings) &&
+      doc.findings.some((finding) => isPlainObject(finding) &&
+        finding.kind !== 'design' &&
+        typeof finding.outcomeExpiresAt === 'string' &&
+        finding.outcomeExpiresAt < today)) return true;
   return Boolean(doc) && Array.isArray(doc.findings) &&
     doc.findings.some((finding) => isPlainObject(finding) &&
       finding.kind === 'design' &&
@@ -405,6 +580,11 @@ function isIncomplete(doc, now = new Date()) {
 module.exports = {
   SEVERITIES,
   VERDICTS,
+  OUTCOMES,
+  REJECTING_OUTCOMES,
+  CWE_ID,
+  ISO_DAY,
+  MAX_FILE_BYTES,
   EVIDENCE_LEVELS,
   INVARIANT_ID,
   FINGERPRINT_ID,

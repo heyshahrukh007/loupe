@@ -194,6 +194,24 @@ Before posting (details: `docs/findings-baseline-sarif.md`):
   asked for, each fix needs a **fix pin** (regression test failing on
   the pre-fix code) and the sweep runs again after the fix.
   Details: `docs/variant-sweep-pr-drive.md`.
+- **Scanner leads + FP loop:** if the repo/CI supplies scanner SARIF
+  (`scanner-evidence/*.sarif`), ingest it as leads
+  (`node <loupe>/scripts/scanner-leads.js ingest --root .` — deduped
+  CWE+sink; Loupe never installs/runs a scanner, never live-verifies a
+  secret). No SARIF is a `not_inspected` note, never a blocker and
+  never clean; scanner silence is trusted only after a canary check,
+  and scanner-config changes in the diff are policy changes (a broad
+  allowlist added in this PR does not suppress this PR's leads —
+  `config-audit`). Triage leads with the five questions (reachable →
+  attacker-controlled source → security decision → control on the path,
+  consulting `.loupe/controls.json` and citing file:line →
+  scope/variants). Confirmed leads attach as `scannerEvidence` after
+  the trace; refuted leads carry an `outcome`
+  (`false-positive`/`used-in-tests`/`mitigated`/`accepted-risk`, not
+  synonyms) + refutation + expiry + control citation into the
+  baseline's rejected list, which re-raises only if the control code
+  changes or the expiry passes. Do not re-file a suppressed rejection
+  without new evidence. Details: `docs/scanner-leads-fp-loop.md`.
 - **Coverage check:** with `.loupe/findings.json` written, run
   `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
   before posting; a partial result (exit 10) is named in the chat
@@ -250,3 +268,7 @@ Defer or skip the status loader when a PR exists (never analyze first); skip `po
   evidence, "we looked" is not.
 - "It was flagged before and rejected, but I disagree" — re-opening
   needs new evidence on the ledger transition, not a second opinion.
+- "The scanner said so / the scanner was clean" — scanner output is a
+  lead until traced; silence without a canary + config audit is a
+  coverage note, not proof. An allowlist added in this PR suppresses
+  nothing in this PR.

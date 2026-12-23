@@ -160,7 +160,32 @@ After the domain walk, before finalizing (details:
    post-fix and the fix carries a **fix pin** (regression test
    failing on the pre-fix code). Details:
    `docs/variant-sweep-pr-drive.md`.
-7. **Baseline:** a full audit ends by writing the baseline so later
+7. **Scanner leads + FP loop:** ingest user-supplied scanner SARIF
+   (`scanner-evidence/*.sarif` or `--sarif`) as **leads, never findings**:
+   `node <loupe>/scripts/scanner-leads.js ingest --root . --out .loupe/scanner-leads.json`
+   (deduped CWE+sink; Loupe never bundles/installs/runs a scanner, never
+   live-verifies a secret, no DAST default). No SARIF = a coverage
+   `not_inspected` note (exit 10), never a blocker, never clean. Before
+   trusting a clean scanner run, canary it (`canary-fixture` +
+   `canary --expect-file .loupe/canary/canary.js`; silence = broken, not
+   clean), and audit scanner configs as attack surface
+   (`config-audit`: broad allowlists trip; a config change in the change
+   under review does not suppress its leads). Triage every lead with the
+   **five questions** — reachable? attacker-controlled source? security
+   decision? control on the path (consult `.loupe/controls.json` via
+   `controls validate`, cite the control at file:line)? scope/variants?
+   Confirmed leads attach as `scannerEvidence` only after the trace;
+   refuted leads are recorded with an `outcome`
+   (`false-positive`/`used-in-tests`/`mitigated`/`accepted-risk` — not
+   synonyms), refutation, scope, expiry, and the control citation, so
+   the baseline's rejected list suppresses them only while the control
+   code is unchanged and unexpired. Report the baseline's
+   `falsePositiveShare` per category. A confirmed class that recurs
+   (≥2 in a category) gets a Semgrep tripwire
+   (`scripts/semgrep-tripwire.js`, target opts in; Loupe never runs
+   Semgrep). CI gate: `scripts/scanner-leads.js gate .loupe/findings.json`.
+   Details: `docs/scanner-leads-fp-loop.md`.
+8. **Baseline:** a full audit ends by writing the baseline so later
    reviews report only what is new:
    `node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json`
    The baseline lists unfixed defects — it stays private under the
@@ -189,3 +214,10 @@ After the domain walk, before finalizing (details:
 - "One instance means one finding" — sweep the family; variants
   linked by fingerprint are the difference between fixing a line and
   fixing a root cause.
+- "The scanner flagged it / the scanner was clean" — a scanner result
+  is a lead until traced (five questions), and scanner silence means
+  nothing without a canary and a config audit; no evidence is a
+  `not_inspected` note, not a clean result.
+- "It's a false positive" — name the outcome precisely
+  (`false-positive` ≠ `accepted-risk` ≠ `mitigated` ≠ `used-in-tests`)
+  and cite the control at file:line with an expiry, or it stays open.

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "controls": [
+    {
+      "id": "repo-relative-path",
+      "name": "isRepoRelativePath",
+      "kind": "validator",
+      "file": "scripts/findings.js",
+      "lineStart": 66,
+      "protects": [
+        "CWE-22",
+        "path-traversal"
+      ],
+      "scope": "finding/control/lead file paths in findings.json and scanner leads"
+    },
+    {
+      "id": "outcome-control-citation",
+      "name": "validateOutcomeFields",
+      "kind": "validator",
+      "file": "scripts/findings.js",
+      "lineStart": 158,
+      "protects": [
+        "false-positive-suppression"
+      ],
+      "scope": "outcome/control/scannerEvidence validation in findings.json"
+    },
+    {
+      "id": "scanner-text-sanitize",
+      "name": "sanitizeText",
+      "kind": "sanitizer",
+      "file": "scripts/scanner-leads.js",
+      "lineStart": 72,
+      "protects": [
+        "CWE-200",
+        "CWE-79"
+      ],
+      "scope": "untrusted scanner SARIF text before printing or storage"
+    }
+  ]
+}
