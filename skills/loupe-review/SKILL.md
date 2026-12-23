@@ -91,6 +91,7 @@ Skip this step only if the user explicitly asks for **security-only**.
 | csrf, cors, cookie, webhook, graphql, mass assign | `review-api-surface` |
 | payment, refund, workflow, race, idempot | `review-business-logic` |
 | secret, env, docker, ci, iam, lockfile, crypto | `review-supply-config` |
+| insecure default, env fallback, debug flag, TLS verify off, default role/scope | `review-insecure-defaults` |
 | redirect, csp, postMessage, frontend, localStorage | `review-frontend` |
 | smuggling, host header, cache poison | `review-transport` |
 | dos, rate limit, regex, pagination | `review-dos` |

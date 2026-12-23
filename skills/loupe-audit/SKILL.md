@@ -54,7 +54,17 @@ Skip Ponytail only if the user explicitly asks for **security-only**.
 2. `review-audit-process` (scope, architecture, threat model, coverage, report sections)
 3. Applicable domains one at a time:
 
-`review-authz` → `db-a-plus` → `review-business-logic` → `review-injection` → `review-api-surface` → `review-supply-config` → `review-integrations` → `review-frontend` → `review-transport` → `review-dos` → `review-privacy-ops` → `review-advanced` → `review-assurance`
+`review-authz` → `db-a-plus` → `review-business-logic` → `review-injection` → `review-api-surface` → `review-supply-config` → `review-insecure-defaults` → `review-integrations` → `review-frontend` → `review-transport` → `review-dos` → `review-privacy-ops` → `review-advanced` → `review-assurance`
+
+   The `review-insecure-defaults` leg is a corpus sweep: validate the
+   corpus (`scripts/corpus-check.js validate`; unreadable = abort with
+   a gap, never guess categories), derive stack patterns from the
+   target's config shapes (empty derived list = named coverage gap),
+   collect candidates unclassified (`corpus-check.js scan`), then run
+   the refuting-verifier protocol — starts refuted, killing steps in
+   order, incomplete trace refuted, "deployment supplies the var"
+   lowers severity and never refutes. Details:
+   `docs/insecure-defaults-corpus.md`.
 
 4. Finalize via `review-audit-process` report sections.
 

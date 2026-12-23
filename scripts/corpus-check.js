@@ -1,0 +1,766 @@
+#!/usr/bin/env node
+'use strict';
+
+// Insecure-defaults corpus checker. The corpus is three artifacts that
+// must agree, category for category, so prompts, seed patterns, and
+// references cannot drift apart:
+//   skills/review-insecure-defaults/SKILL.md        (workflow rows)
+//   skills/review-insecure-defaults/seed-patterns.json
+//   skills/review-insecure-defaults/references/<category>.md
+// Each reference carries Report-when / Skip-when plus a vulnerable and a
+// secure example; validation proves the vulnerable example matches at
+// least one of the category's seed patterns and the secure example
+// matches none of them.
+//
+//   node scripts/corpus-check.js validate [--skill-dir <dir>]
+//   node scripts/corpus-check.js scan --root <repo> [--skill-dir <dir>]
+//        [--derived <derived-patterns.json>] [--out <file.json>]
+//   node scripts/corpus-check.js --self-test
+//
+// `scan` collects candidates WITHOUT classifying them: a candidate is a
+// seed/derived pattern hit at category:file:line, never a finding. The
+// refuting-verifier protocol in the skill decides what survives. Raw
+// matched text is never emitted (a hit may sit on a secret literal);
+// candidates carry pattern ids and locations only.
+//
+// Derived stack patterns are required: the auditor derives patterns for
+// the target's actual stack (framework config objects, env schema, MCP
+// tool registration, ORM schema defaults) and passes them with
+// --derived as {"patterns":[{"category","regex","flags"?,"note"}]}.
+// Missing or empty derived patterns are a named coverage gap, never a
+// clean result. An unreadable or invalid corpus aborts the scan —
+// categories are never guessed from memory.
+//
+// Exit codes (shared Loupe checker contract):
+//   0 validate: corpus agrees · scan: complete, no candidates
+//   1 validate: drift between the three artifacts
+//     scan: complete, unclassified candidates collected
+//   10 incomplete (corpus unreadable/aborted, derived patterns missing
+//      or empty, zero files inspected, scan gaps)
+//   64 invalid usage/input
+//
+// Corpus architecture and refuting-verifier ideas adapted in Loupe's
+// own words from Trail of Bits' skills (CC-BY-SA-4.0; ideas only, no
+// text or corpus copied). See docs/insecure-defaults-corpus.md, NOTICE.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const DEFAULT_SKILL_DIR = path.join(
+  __dirname, '..', 'skills', 'review-insecure-defaults');
+
+const SKIP_DIRS = new Set([
+  '.git', 'node_modules', '.loupe', 'dist', 'build', '.next', 'coverage',
+  '.turbo', 'vendor', 'out', '.cache',
+]);
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|json|ya?ml|toml)$/i;
+const DECL_FILE = /\.d\.ts$/i;
+const SECRET_NAME = /^(\.env($|\.)|.*\.env$|\.envrc$|\.npmrc$|\.netrc$|\.git-credentials$|auth\.json$|id_(rsa|ed25519|ecdsa|dsa)|credentials|secrets?\.|service-account|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars))$/i;
+const TEST_OR_EXAMPLE = /(^|\/)(__tests__|__mocks__|tests?|spec|fixtures?|examples?|samples?|docs?)(\/|$)|\.(test|spec)\.[^.]+$/i;
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_FILES = 20000;
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+const MAX_LINE_CHARS = 20000;
+
+class InvalidInput extends Error {}
+
+function readText(file) {
+  return fs.readFileSync(file, 'utf8');
+}
+
+// First fenced code block after a `## <heading>` line, or null.
+function fencedBlockAfter(markdown, heading) {
+  const lines = markdown.split(/\r?\n/);
+  let inSection = false;
+  let inFence = false;
+  const block = [];
+  for (const line of lines) {
+    if (!inSection) {
+      if (line.trim() === '## ' + heading) inSection = true;
+      continue;
+    }
+    if (!inFence && /^##\s/.test(line)) return null;
+    if (/^```/.test(line)) {
+      if (inFence) return block.join('\n');
+      inFence = true;
+      continue;
+    }
+    if (inFence) block.push(line);
+  }
+  return null;
+}
+
+function compilePattern(entry, errors, where) {
+  if (!entry || typeof entry !== 'object') {
+    errors.push(where + ': pattern must be an object');
+    return null;
+  }
+  if (typeof entry.id !== 'string' || !SLUG.test(entry.id)) {
+    errors.push(where + ': pattern id must be a slug');
+  }
+  if (typeof entry.regex !== 'string' || entry.regex.length === 0) {
+    errors.push(where + ': pattern regex must be a non-empty string');
+    return null;
+  }
+  const flags = entry.flags === undefined ? '' : entry.flags;
+  if (typeof flags !== 'string' || !/^[ims]*$/.test(flags) ||
+      new Set(flags).size !== flags.length) {
+    errors.push(where + ': flags must be a subset of "ims" without repeats ' +
+      '(stateful g/y flags are not allowed)');
+    return null;
+  }
+  if (typeof entry.note !== 'string' || entry.note.trim().length === 0) {
+    errors.push(where + ': pattern note is required (why this is a candidate)');
+  }
+  try {
+    return new RegExp(entry.regex, flags);
+  } catch (error) {
+    errors.push(where + ': regex does not compile: ' + error.message);
+    return null;
+  }
+}
+
+// Load and triple-check the corpus. Returns
+// { ok, unreadable, errors, categories, exitCode } where categories is
+// [{ id, cwe, patterns: [{ id, regex, flags, note, compiled }] }].
+function validateCorpus(skillDir) {
+  const errors = [];
+  const result = (unreadable, categories) => ({
+    ok: errors.length === 0 && !unreadable,
+    unreadable,
+    errors,
+    categories,
+    exitCode: unreadable ? 10 : (errors.length > 0 ? 1 : 0),
+  });
+
+  let skillMd;
+  let seedRaw;
+  let referenceFiles;
+  try {
+    skillMd = readText(path.join(skillDir, 'SKILL.md'));
+    seedRaw = readText(path.join(skillDir, 'seed-patterns.json'));
+    referenceFiles = fs.readdirSync(path.join(skillDir, 'references'))
+      .filter((name) => name.endsWith('.md')).sort();
+  } catch (error) {
+    errors.push('corpus unreadable: ' + error.message);
+    return result(true, []);
+  }
+
+  // Workflow rows: | `category-id` | ... | references/category-id.md |
+  const workflowIds = [];
+  for (const line of skillMd.split(/\r?\n/)) {
+    const match = line.match(
+      /^\|\s*`([a-z0-9-]+)`\s*\|.*\|\s*references\/([a-z0-9-]+)\.md\s*\|\s*$/);
+    if (!match) continue;
+    if (match[1] !== match[2]) {
+      errors.push('workflow row `' + match[1] + '` points at references/' +
+        match[2] + '.md; row id and reference must be the same category');
+    }
+    if (workflowIds.includes(match[1])) {
+      errors.push('workflow row `' + match[1] + '` is duplicated');
+    }
+    workflowIds.push(match[1]);
+  }
+  if (workflowIds.length === 0) {
+    errors.push('SKILL.md has no workflow category rows; zero categories ' +
+      'inspected is incomplete, not clean');
+    return result(true, []);
+  }
+
+  let seed;
+  try {
+    seed = JSON.parse(seedRaw);
+  } catch (error) {
+    errors.push('seed-patterns.json is not valid JSON: ' + error.message);
+    return result(true, []);
+  }
+  if (!seed || typeof seed !== 'object' || !Array.isArray(seed.categories)) {
+    errors.push('seed-patterns.json must be an object with a categories array');
+    return result(true, []);
+  }
+
+  const categories = [];
+  const seedIds = [];
+  const patternIds = new Set();
+  for (const entry of seed.categories) {
+    const where = 'seed category ' + JSON.stringify(entry && entry.id);
+    if (!entry || typeof entry !== 'object' ||
+        typeof entry.id !== 'string' || !SLUG.test(entry.id)) {
+      errors.push(where + ': id must be a slug');
+      continue;
+    }
+    if (seedIds.includes(entry.id)) {
+      errors.push(where + ': duplicated category id');
+    }
+    seedIds.push(entry.id);
+    if (typeof entry.cwe !== 'string' || !/^CWE-\d+$/.test(entry.cwe)) {
+      errors.push(where + ': cwe must look like CWE-<n>');
+    }
+    if (!Array.isArray(entry.patterns) || entry.patterns.length === 0) {
+      errors.push(where + ': patterns must be a non-empty array');
+      categories.push({ id: entry.id, cwe: entry.cwe, patterns: [] });
+      continue;
+    }
+    const patterns = [];
+    for (const pattern of entry.patterns) {
+      const compiled = compilePattern(
+        pattern, errors, where + ' pattern ' + JSON.stringify(pattern && pattern.id));
+      if (pattern && typeof pattern.id === 'string') {
+        if (patternIds.has(pattern.id)) {
+          errors.push(where + ': pattern id `' + pattern.id + '` is duplicated');
+        }
+        patternIds.add(pattern.id);
+      }
+      if (compiled) {
+        patterns.push({
+          id: pattern.id, regex: pattern.regex,
+          flags: pattern.flags || '', note: pattern.note, compiled,
+        });
+      }
+    }
+    categories.push({ id: entry.id, cwe: entry.cwe, patterns });
+  }
+
+  const referenceIds = referenceFiles.map((name) => name.slice(0, -3));
+  const sets = [
+    ['workflow rows', workflowIds],
+    ['seed categories', seedIds],
+    ['reference files', referenceIds],
+  ];
+  for (const [nameA, idsA] of sets) {
+    for (const [nameB, idsB] of sets) {
+      if (nameA === nameB) continue;
+      for (const id of idsA) {
+        if (!idsB.includes(id)) {
+          errors.push('category `' + id + '` is in ' + nameA +
+            ' but missing from ' + nameB);
+        }
+      }
+    }
+  }
+
+  for (const category of categories) {
+    if (!referenceIds.includes(category.id)) continue;
+    let reference;
+    try {
+      reference = readText(
+        path.join(skillDir, 'references', category.id + '.md'));
+    } catch (error) {
+      errors.push('reference ' + category.id + '.md unreadable: ' + error.message);
+      continue;
+    }
+    if (!reference.includes('`' + category.id + '`')) {
+      errors.push('reference ' + category.id + '.md never names its category id');
+    }
+    for (const heading of ['Report when', 'Skip when', 'Vulnerable', 'Secure']) {
+      if (!new RegExp('^## ' + heading + '\\s*$', 'm').test(reference)) {
+        errors.push('reference ' + category.id + '.md is missing "## ' +
+          heading + '"');
+      }
+    }
+    const vulnerable = fencedBlockAfter(reference, 'Vulnerable');
+    const secure = fencedBlockAfter(reference, 'Secure');
+    if (vulnerable === null || vulnerable.trim().length === 0) {
+      errors.push('reference ' + category.id +
+        '.md has no vulnerable example code block');
+    } else if (category.patterns.length > 0 &&
+        !category.patterns.some((p) => p.compiled.test(vulnerable))) {
+      errors.push('reference ' + category.id +
+        '.md vulnerable example matches none of its seed patterns; ' +
+        'seeds and reference have drifted');
+    }
+    if (secure === null || secure.trim().length === 0) {
+      errors.push('reference ' + category.id +
+        '.md has no secure example code block');
+    } else {
+      for (const pattern of category.patterns) {
+        if (pattern.compiled.test(secure)) {
+          errors.push('reference ' + category.id +
+            '.md secure example matches seed pattern `' + pattern.id +
+            '`; the seed is too broad or the example is not secure');
+        }
+      }
+    }
+  }
+
+  return result(false, categories);
+}
+
+// Derived stack patterns supplied by the auditor for one target.
+// Accepts {"patterns":[...]} or a bare array. Throws InvalidInput on a
+// malformed file; an empty list is the caller's named coverage gap.
+function parseDerived(raw, knownCategoryIds) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new InvalidInput('derived patterns file is not valid JSON: ' + error.message);
+  }
+  const list = Array.isArray(parsed) ? parsed : parsed && parsed.patterns;
+  if (!Array.isArray(list)) {
+    throw new InvalidInput(
+      'derived patterns must be {"patterns":[...]} or an array');
+  }
+  const errors = [];
+  const patterns = [];
+  const seenIds = new Set();
+  list.forEach((entry, index) => {
+    const where = 'derived pattern #' + (index + 1);
+    if (!entry || typeof entry !== 'object') {
+      errors.push(where + ': must be an object');
+      return;
+    }
+    if (typeof entry.category !== 'string' ||
+        !knownCategoryIds.includes(entry.category)) {
+      errors.push(where + ': category must be one of the corpus categories (' +
+        knownCategoryIds.join(', ') + ')');
+      return;
+    }
+    const withId = Object.assign({ id: 'derived-' + (index + 1) }, entry);
+    if (seenIds.has(withId.id)) {
+      errors.push(where + ': pattern id `' + withId.id + '` is duplicated');
+      return;
+    }
+    seenIds.add(withId.id);
+    const compiled = compilePattern(withId, errors, where);
+    if (compiled) {
+      patterns.push({
+        id: withId.id, category: entry.category, regex: entry.regex,
+        flags: entry.flags || '', note: entry.note, compiled,
+      });
+    }
+  });
+  if (errors.length > 0) throw new InvalidInput(errors.join('; '));
+  return patterns;
+}
+
+function relPosix(root, absolute) {
+  return path.relative(root, absolute).split(path.sep).join('/');
+}
+
+function collectFiles(root, excludeAbsolute) {
+  const files = [];
+  const gaps = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      gaps.push({
+        scope: relPosix(root, dir) || '.',
+        reason: 'unreadable directory: ' + error.message,
+      });
+      return;
+    }
+    for (const entry of entries) {
+      const absolute = path.join(dir, entry.name);
+      const relative = relPosix(root, absolute);
+      if (entry.isSymbolicLink()) {
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) {
+          gaps.push({
+            scope: relative,
+            reason: 'symlink not followed; defaults under it were not inspected',
+          });
+        }
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+      } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
+          !DECL_FILE.test(entry.name) && !SECRET_NAME.test(entry.name) &&
+          entry.name !== 'seed-patterns.json' &&
+          !excludeAbsolute.has(path.resolve(absolute))) {
+        files.push(relative);
+      }
+    }
+  };
+  walk(root);
+  files.sort();
+  return { files, gaps };
+}
+
+// Collect unclassified candidates. options: { skillDir, derivedPath,
+// outPath }. Throws InvalidInput for a malformed derived file.
+function scanDefaults(root, options) {
+  const opts = options || {};
+  const skillDir = opts.skillDir || DEFAULT_SKILL_DIR;
+  const corpus = validateCorpus(skillDir);
+  const report = {
+    tool: 'loupe-corpus-check',
+    mode: 'scan',
+    rootName: path.basename(root) || root,
+    classification: 'unclassified-candidates',
+    note: 'Candidates are pattern hits, not findings. Each one starts ' +
+      'refuted and survives only through the refuting-verifier protocol ' +
+      'in skills/review-insecure-defaults/SKILL.md.',
+    corpus: {
+      categories: corpus.categories.length,
+      patterns: corpus.categories.reduce((n, c) => n + c.patterns.length, 0),
+    },
+    derived: { supplied: Boolean(opts.derivedPath), patterns: 0 },
+    inspectedFiles: 0,
+    candidates: [],
+    gaps: [],
+    summary: { candidates: 0, byCategory: {} },
+    exitCode: 0,
+  };
+
+  if (!corpus.ok) {
+    report.aborted = true;
+    report.gaps.push({
+      scope: 'corpus',
+      reason: 'insecure-defaults corpus is ' +
+        (corpus.unreadable ? 'unreadable' : 'invalid') +
+        '; sweep aborted, categories not guessed: ' + corpus.errors.join('; '),
+    });
+    report.exitCode = 10;
+    return report;
+  }
+
+  const knownIds = corpus.categories.map((c) => c.id);
+  let derivedPatterns = [];
+  if (opts.derivedPath) {
+    let raw;
+    try {
+      raw = readText(opts.derivedPath);
+    } catch (error) {
+      throw new InvalidInput('cannot read --derived file: ' + error.message);
+    }
+    derivedPatterns = parseDerived(raw, knownIds);
+    report.derived.patterns = derivedPatterns.length;
+  }
+  if (derivedPatterns.length === 0) {
+    report.gaps.push({
+      scope: 'derived-stack-patterns',
+      reason: 'no derived stack patterns supplied; seed patterns alone ' +
+        'do not cover this stack\'s own config shapes. Derive patterns ' +
+        'from the target (framework config, env schema, MCP tool ' +
+        'registration, ORM defaults) and pass --derived; until then ' +
+        'this sweep is a named coverage gap, not a clean result',
+    });
+  }
+
+  const excludeAbsolute = new Set();
+  for (const file of [opts.derivedPath, opts.outPath]) {
+    if (!file) continue;
+    excludeAbsolute.add(path.resolve(file));
+    try { excludeAbsolute.add(fs.realpathSync(file)); } catch (_) { /* new file */ }
+  }
+  const { files, gaps } = collectFiles(root, excludeAbsolute);
+  report.gaps.push(...gaps);
+
+  const matchers = [];
+  for (const category of corpus.categories) {
+    for (const pattern of category.patterns) {
+      matchers.push({
+        category: category.id, patternId: pattern.id,
+        compiled: pattern.compiled, source: 'seed',
+      });
+    }
+  }
+  for (const pattern of derivedPatterns) {
+    matchers.push({
+      category: pattern.category, patternId: pattern.id,
+      compiled: pattern.compiled, source: 'derived',
+    });
+  }
+
+  const byKey = new Map();
+  let truncatedLines = 0;
+  let totalBytes = 0;
+  let capped = false;
+  for (const relative of files) {
+    if (report.inspectedFiles >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) {
+      capped = true;
+      break;
+    }
+    const absolute = path.join(root, relative);
+    if (excludeAbsolute.size > 0) {
+      try {
+        if (excludeAbsolute.has(fs.realpathSync(absolute))) continue;
+      } catch (_) { /* unreadable: handled below */ }
+    }
+    let stat;
+    try {
+      stat = fs.statSync(absolute);
+    } catch (error) {
+      report.gaps.push({ scope: relative, reason: 'unreadable: ' + error.message });
+      continue;
+    }
+    if (stat.size > MAX_FILE_BYTES) {
+      report.gaps.push({
+        scope: relative,
+        reason: 'file exceeds ' + MAX_FILE_BYTES + ' bytes; not inspected',
+      });
+      continue;
+    }
+    let text;
+    try {
+      text = readText(absolute);
+    } catch (error) {
+      report.gaps.push({ scope: relative, reason: 'unreadable: ' + error.message });
+      continue;
+    }
+    totalBytes += stat.size;
+    report.inspectedFiles += 1;
+    const scope = TEST_OR_EXAMPLE.test(relative)
+      ? 'test-or-example' : 'production';
+    const lines = text.split(/\r?\n/);
+    lines.forEach((line, index) => {
+      if (line.length > MAX_LINE_CHARS) truncatedLines += 1;
+      const probe = line.length > MAX_LINE_CHARS
+        ? line.slice(0, MAX_LINE_CHARS) : line;
+      for (const matcher of matchers) {
+        if (!matcher.compiled.test(probe)) continue;
+        const key = matcher.category + ':' + relative + ':' + (index + 1);
+        let candidate = byKey.get(key);
+        if (!candidate) {
+          candidate = {
+            key, category: matcher.category, file: relative,
+            line: index + 1, scope, patternIds: [], sources: [],
+          };
+          byKey.set(key, candidate);
+        }
+        if (!candidate.patternIds.includes(matcher.patternId)) {
+          candidate.patternIds.push(matcher.patternId);
+        }
+        if (!candidate.sources.includes(matcher.source)) {
+          candidate.sources.push(matcher.source);
+        }
+      }
+    });
+  }
+  if (truncatedLines > 0) {
+    report.gaps.push({
+      scope: '.',
+      reason: truncatedLines + ' line(s) exceeded ' + MAX_LINE_CHARS +
+        ' characters and were only probed up to that point; a default ' +
+        'past the cut was not inspected',
+    });
+  }
+  if (capped) {
+    report.gaps.push({
+      scope: '.',
+      reason: 'scan cap reached (' + MAX_FILES + ' files / ' +
+        MAX_TOTAL_BYTES + ' bytes); remaining files not inspected',
+    });
+  }
+  if (report.inspectedFiles === 0) {
+    report.gaps.push({
+      scope: '.',
+      reason: 'zero files inspected; an empty sweep is incomplete, not clean',
+    });
+  }
+
+  report.candidates = [...byKey.values()].sort((a, b) =>
+    a.file < b.file ? -1 : a.file > b.file ? 1
+      : (a.line - b.line) ||
+        (a.category < b.category ? -1 : a.category > b.category ? 1 : 0));
+  report.summary.candidates = report.candidates.length;
+  for (const candidate of report.candidates) {
+    report.summary.byCategory[candidate.category] =
+      (report.summary.byCategory[candidate.category] || 0) + 1;
+  }
+  report.exitCode = report.gaps.length > 0
+    ? 10
+    : (report.candidates.length > 0 ? 1 : 0);
+  return report;
+}
+
+function writeReport(report, outPath, summaryLine) {
+  const json = JSON.stringify(report, null, 2) + '\n';
+  if (outPath) {
+    try {
+      fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+      fs.writeFileSync(outPath, json, 'utf8');
+    } catch (error) {
+      console.error('cannot write --out: ' + error.message);
+      return 64;
+    }
+    console.error(summaryLine + ' -> ' + outPath);
+  } else {
+    process.stdout.write(json);
+  }
+  return report.exitCode;
+}
+
+function selfTest() {
+  const failures = [];
+  const check = (name, condition) => {
+    if (!condition) failures.push(name);
+  };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-corpus-'));
+  try {
+    // Shipped corpus must triple-agree.
+    const shipped = validateCorpus(DEFAULT_SKILL_DIR);
+    check('shipped corpus validates: ' + shipped.errors.join('; '), shipped.ok);
+    check('shipped corpus has categories', shipped.categories.length >= 8);
+
+    // Planted target: one env-secret fallback, one clean control file.
+    const target = path.join(tmp, 'target');
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, 'config.js'),
+      "const jwtSecret = process.env.JWT_SECRET || 'planted-dev-key';\n" +
+      'module.exports = { jwtSecret };\n');
+    fs.writeFileSync(path.join(target, 'clean.js'),
+      "const jwtSecret = requiredEnv('JWT_SECRET');\n" +
+      'module.exports = { jwtSecret };\n');
+    const derivedPath = path.join(tmp, 'derived.json');
+    fs.writeFileSync(derivedPath, JSON.stringify({
+      patterns: [{
+        category: 'env-fallback-secrets',
+        regex: 'requiredEnv\\s*\\(\\s*[\'"]UNUSED[\'"]',
+        note: 'stack-specific probe that should not hit the clean control',
+      }],
+    }));
+
+    const planted = scanDefaults(target, { derivedPath });
+    check('planted candidate collected', planted.candidates.length === 1);
+    check('planted candidate key is category:file:line',
+      planted.candidates.length === 1 &&
+      planted.candidates[0].key === 'env-fallback-secrets:config.js:1');
+    check('planted scan exits 1', planted.exitCode === 1);
+    check('raw secret literal never emitted',
+      !JSON.stringify(planted).includes('planted-dev-key'));
+
+    const noDerived = scanDefaults(target, {});
+    check('missing derived patterns is a named gap exiting 10',
+      noDerived.exitCode === 10 &&
+      noDerived.gaps.some((g) => g.scope === 'derived-stack-patterns'));
+
+    const emptyDir = path.join(tmp, 'empty');
+    fs.mkdirSync(emptyDir);
+    const empty = scanDefaults(emptyDir, { derivedPath });
+    check('zero inspected files exits 10', empty.exitCode === 10 &&
+      empty.inspectedFiles === 0);
+
+    const aborted = scanDefaults(target, {
+      skillDir: path.join(tmp, 'no-such-corpus'), derivedPath,
+    });
+    check('unreadable corpus aborts with no candidates',
+      aborted.exitCode === 10 && aborted.aborted === true &&
+      aborted.candidates.length === 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  if (failures.length > 0) {
+    console.error('corpus-check self-test FAILED:\n- ' + failures.join('\n- '));
+    return 1;
+  }
+  console.log('corpus-check self-test: ok');
+  return 0;
+}
+
+const USAGE = [
+  'usage:',
+  '  node scripts/corpus-check.js validate [--skill-dir <dir>] [--out <file.json>]',
+  '  node scripts/corpus-check.js scan --root <repo> [--skill-dir <dir>]',
+  '       [--derived <derived-patterns.json>] [--out <file.json>]',
+  '  node scripts/corpus-check.js --self-test',
+  'exit: 0 clean/agrees · 1 drift or candidates · 10 incomplete · 64 invalid',
+].join('\n');
+
+function parseArgs(argv) {
+  const args = { command: null };
+  const valueFlags = {
+    '--root': 'root', '--skill-dir': 'skillDir',
+    '--derived': 'derivedPath', '--out': 'outPath',
+  };
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--self-test') args.selfTest = true;
+    else if (arg === '--help' || arg === '-h') args.help = true;
+    else if (valueFlags[arg]) {
+      if (i + 1 >= argv.length) throw new InvalidInput(arg + ' needs a value');
+      args[valueFlags[arg]] = argv[i + 1];
+      i += 1;
+    } else if (!arg.startsWith('-') && args.command === null) {
+      args.command = arg;
+    } else {
+      throw new InvalidInput('unknown argument: ' + arg);
+    }
+  }
+  return args;
+}
+
+function main(argv) {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    console.error(error.message + '\n' + USAGE);
+    return 64;
+  }
+  if (args.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  if (args.selfTest) return selfTest();
+  const skillDir = args.skillDir
+    ? path.resolve(args.skillDir) : DEFAULT_SKILL_DIR;
+
+  if (args.command === 'validate' && (args.root || args.derivedPath)) {
+    console.error('validate takes no --root/--derived\n' + USAGE);
+    return 64;
+  }
+  if (args.command === 'validate') {
+    const corpus = validateCorpus(skillDir);
+    const report = {
+      tool: 'loupe-corpus-check',
+      mode: 'validate',
+      ok: corpus.ok,
+      unreadable: corpus.unreadable,
+      categories: corpus.categories.map((c) => ({
+        id: c.id, cwe: c.cwe, patterns: c.patterns.map((p) => p.id),
+      })),
+      errors: corpus.errors,
+      exitCode: corpus.exitCode,
+    };
+    return writeReport(report, args.outPath,
+      'corpus-check validate: ' + report.categories.length +
+      ' categories, ' + report.errors.length + ' errors');
+  }
+
+  if (args.command === 'scan') {
+    const root = path.resolve(args.root || '.');
+    try {
+      if (!fs.statSync(root).isDirectory()) {
+        throw new Error('--root is not a directory: ' + root);
+      }
+    } catch (error) {
+      console.error(error.message);
+      return 64;
+    }
+    let report;
+    try {
+      report = scanDefaults(root, {
+        skillDir,
+        derivedPath: args.derivedPath
+          ? path.resolve(args.derivedPath) : undefined,
+        outPath: args.outPath ? path.resolve(args.outPath) : undefined,
+      });
+    } catch (error) {
+      if (error instanceof InvalidInput) {
+        console.error(error.message);
+        return 64;
+      }
+      throw error;
+    }
+    return writeReport(report, args.outPath,
+      'corpus-check scan: ' + report.summary.candidates +
+      ' unclassified candidates, ' + report.gaps.length + ' gaps, ' +
+      report.inspectedFiles + ' files inspected');
+  }
+
+  console.error('unknown command: ' + (args.command || '(none)') + '\n' + USAGE);
+  return 64;
+}
+
+if (require.main === module) process.exitCode = main(process.argv);
+
+module.exports = {
+  validateCorpus, scanDefaults, parseDerived, fencedBlockAfter,
+  DEFAULT_SKILL_DIR, main,
+};

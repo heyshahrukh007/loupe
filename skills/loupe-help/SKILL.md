@@ -51,4 +51,4 @@ Examples: `/loupe-design existing focused summary`, `/loupe-design existing stan
 
 ## Domain skills
 
-`review-authz`, `review-injection`, `review-api-surface`, `review-business-logic`, `review-supply-config`, `review-frontend`, `review-transport`, `review-dos`, `review-privacy-ops`, `review-integrations`, `review-advanced`, `review-assurance`, `review-audit-process`, `db-a-plus`
+`review-authz`, `review-injection`, `review-api-surface`, `review-business-logic`, `review-supply-config`, `review-insecure-defaults`, `review-frontend`, `review-transport`, `review-dos`, `review-privacy-ops`, `review-integrations`, `review-advanced`, `review-assurance`, `review-audit-process`, `db-a-plus`

@@ -48,3 +48,7 @@ Per sensitive resource list every path: REST methods, admin, download/export, Gr
 ## Checklist gate
 
 Open [`checklist.md`](checklist.md) only if diff touches auth middleware, policy engines, tenant filters, OAuth, or ownership helpers and short checks above aren't enough.
+
+## References
+
+Parent-resource IDOR (child checked, parent not) and session-revocation gaps (logout/password/role change vs issued credentials): load [`references/bypass-patterns.md`](references/bypass-patterns.md).
