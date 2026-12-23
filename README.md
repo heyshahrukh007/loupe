@@ -81,6 +81,8 @@ Findings carry **standards tags** (primary `CWE-<n>` plus edition-pinned OWASP i
 
 Repositories can state their own policy in **`SECURITY_MODEL.md`** (root and/or component files): `INV-n` invariants findings cite, exclusions that suppress only when owner-confirmed and unexpired, and accepted risks with review-by dates. Loupe resolves root → component, checks for stale references and hidden characters, and surfaces expired risks on incremental runs. See [docs/security-model.md](./docs/security-model.md).
 
+Design findings use a `kind:"design"` envelope (axis, `blocker|major|minor|note` severity, evidence kind, flow/component/invariant, consequence, smallest fix, reversibility, blast radius, status) with a fresh-eyes design verifier — only confirmed open blocker/major gates, there are no numeric scorecard gates, and correctness, tenant authorization, sensitive-data/deletion, migration, and recoverability are non-compensable gates. Invariant conflicts are presented as Preserve / Layer on top / Revise and escalated to the human. The design backlog lives in a separate private `.loupe/baseline.design.json` (`scripts/design.js baseline create|check`) that gates only new/worsened findings; expired acceptance returns to open, and an accepted trade-off must link an accepted ADR in `.loupe/decisions/` (MADR-minimal records plus a decision-debt register). SARIF exports design findings only as a separate "Loupe Design" run with no security-severity. See [docs/design-findings.md](./docs/design-findings.md).
+
 System Design is read-only by default and emits evidence-backed findings and Mermaid/Markdown documentation. Default depth and report are standard. It does not run load tests or inspect live cloud environments. Invocation examples live in [output examples](./docs/system-design/output-examples.md).
 
 ## Docs
@@ -92,6 +94,7 @@ System Design is read-only by default and emits evidence-backed findings and Mer
 - [docs/brand.md](./docs/brand.md) — identity, colors, PR status voice
 - [docs/findings-baseline-sarif.md](./docs/findings-baseline-sarif.md) — findings.json, private audit baseline, independent second check, SARIF export
 - [docs/standards-coverage.md](./docs/standards-coverage.md) — CWE/OWASP standards tagging, coverage ledger, coverage critic, partial reporting
+- [docs/design-findings.md](./docs/design-findings.md) — `kind:"design"` findings envelope, design baseline, ADR-lite + decision-debt register, Loupe Design SARIF run
 - [docs/security-model.md](./docs/security-model.md) — SECURITY_MODEL.md policy/invariant layer, exclusions, accepted-risk expiry
 - [docs/audit-context-entry-points.md](./docs/audit-context-entry-points.md) — entry-point inventory and audit-context dossier before hunting
 - PR loader: `node scripts/pr-status.js start|stage|complete|fail <pr>`

@@ -8,6 +8,12 @@
 // invalid usage/input or refused output.
 // Refuted and unclear findings are excluded: refuted was rejected by the
 // second check, unclear is chat/report-only until evidence is complete.
+// Design findings (kind:"design") export as a separate "Loupe Design"
+// run, never mixed into the security run: only confirmed, locatable,
+// effectively-open defects (blocker->error, major->warning,
+// minor->note, no security-severity — design severity is not a
+// security score). Accepted trade-offs, recorded debt, needs-evidence
+// hypotheses, ADRs, and roadmap notes stay out of code scanning.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -19,6 +25,9 @@ const {
   OWASP_TOP10_2025, OWASP_API_TOP10_2023, OWASP_LLM_TOP10_2025,
 } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage');
+const {
+  designFingerprint, designVerdictOf, effectiveStatus,
+} = require('./design-findings');
 const { writeFileAtomic } = require('./atomic-file');
 const { execFileSync } = require('node:child_process');
 
@@ -80,9 +89,86 @@ function ruleTags(finding) {
   return tags;
 }
 
+const DESIGN_LEVEL = { blocker: 'error', major: 'warning', minor: 'note' };
+
+function designRun(doc, version) {
+  const included = doc.findings.filter((finding) =>
+    finding.kind === 'design' &&
+    designVerdictOf(finding) === 'confirmed' &&
+    effectiveStatus(finding) === 'open' &&
+    Object.hasOwn(DESIGN_LEVEL, finding.severity) &&
+    finding.location && typeof finding.location.file === 'string');
+  if (!included.length) return null;
+  const rules = new Map();
+  // toSarif may be called on an unvalidated document: never let a raw
+  // ruleId/axis inject path or tag syntax into the export.
+  const slug = (value) => String(value).toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'finding';
+  for (const finding of included) {
+    const id = 'loupe-design/' + slug(finding.ruleId) + '/' + finding.severity;
+    if (!rules.has(id)) {
+      rules.set(id, {
+        id,
+        name: finding.ruleId + ' (' + finding.severity + ')',
+        shortDescription: {
+          text: 'Loupe design ' + finding.severity + ': ' + finding.ruleId,
+        },
+        helpUri: 'https://github.com/heyshahrukh007/loupe/blob/main/docs/design-findings.md',
+        defaultConfiguration: { level: DESIGN_LEVEL[finding.severity] },
+        properties: { tags: ['design', 'loupe', 'axis/' + slug(finding.axis)] },
+      });
+    }
+  }
+  return {
+    tool: {
+      driver: {
+        name: 'Loupe Design',
+        ...(version ? { version } : {}),
+        informationUri: 'https://github.com/heyshahrukh007/loupe',
+        rules: [...rules.values()],
+      },
+    },
+    results: included.map((finding) => ({
+      ruleId: 'loupe-design/' + slug(finding.ruleId) + '/' + finding.severity,
+      level: DESIGN_LEVEL[finding.severity],
+      message: { text: finding.title + ' — ' + finding.consequence },
+      locations: [{
+        physicalLocation: {
+          artifactLocation: {
+            uri: finding.location.file.split('/')
+              .map(encodeURIComponent).join('/'),
+          },
+          region: {
+            startLine: finding.location.lineStart,
+            ...(finding.location.lineEnd
+              ? { endLine: finding.location.lineEnd } : {}),
+          },
+        },
+      }],
+      partialFingerprints: { loupeDesignFindingId: designFingerprint(finding) },
+      properties: {
+        kind: 'design',
+        axis: finding.axis,
+        severity: finding.severity,
+        confidence: finding.confidence,
+        verdict: designVerdictOf(finding),
+        evidenceKind: finding.evidenceKind,
+        flow: finding.flow,
+        component: finding.component,
+        invariant: finding.invariant,
+        smallestFix: finding.smallestFix,
+        reversibility: finding.reversibility,
+        blastRadius: finding.blastRadius,
+        ...(finding.gate ? { gate: finding.gate } : {}),
+      },
+    })),
+  };
+}
+
 function toSarif(doc, version) {
-  const included = doc.findings.filter(
-    (finding) => !['refuted', 'unclear'].includes(verdictOf(finding)));
+  const included = doc.findings.filter((finding) =>
+    finding.kind !== 'design' &&
+    !['refuted', 'unclear'].includes(verdictOf(finding)));
   const rules = new Map();
   const taxa = new Map();
   for (const finding of included) {
@@ -122,6 +208,7 @@ function toSarif(doc, version) {
       });
     }
   }
+  const extraRun = designRun(doc, version);
   const runProperties = {};
   if (gapsOf(doc).length) runProperties.loupeCoverageGaps = gapsOf(doc);
   if (coverageOf(doc)) runProperties.loupeCoverage = summarizeCoverage(doc);
@@ -179,7 +266,7 @@ function toSarif(doc, version) {
           fix: finding.fix,
         },
       })),
-    }],
+    }, ...(extraRun ? [extraRun] : [])],
   };
 }
 
@@ -195,8 +282,35 @@ function selfTest() {
     attackPath: 'a', impact: 'i', fix: 'f',
     standards: { cwe: 'CWE-862', owaspTop10: 'A01:2025' },
   }] }, '0.0.0').runs[0];
+  const designDoc = { version: 1, findings: [{
+    kind: 'design', id: 'D-1', ruleId: 'dual-write', axis: 'data-consistency',
+    severity: 'major', confidence: 'CONFIRMED', verdict: 'confirmed',
+    evidenceKind: { state: 'implemented', source: 'code', strength: 'observed' },
+    title: 'Dual write', flow: 'checkout', component: 'orders',
+    invariant: 'one store', consequence: 'divergence',
+    smallestFix: 'derive copy', reversibility: 'hard-to-reverse',
+    blastRadius: 'system', status: 'open',
+    location: { file: 'src/orders.js', lineStart: 3 },
+  }, {
+    kind: 'design', id: 'D-2', ruleId: 'dual-write', axis: 'data-consistency',
+    severity: 'major', confidence: 'CONFIRMED', verdict: 'tradeoff-accepted',
+    evidenceKind: { state: 'implemented', source: 'code', strength: 'observed' },
+    title: 'Accepted', flow: 'billing', component: 'billing',
+    invariant: 'one store', consequence: 'divergence',
+    smallestFix: 'derive copy', reversibility: 'hard-to-reverse',
+    blastRadius: 'system', status: 'accepted-tradeoff',
+    decisionRef: 'ADR-0001', revisitWhen: 'later', expiresAt: '2999-01-01',
+    location: { file: 'src/billing.js', lineStart: 3 },
+  }] };
+  const designSarif = toSarif(designDoc, '0.0.0');
   const checks = [
     sarif.runs[0].results.length === 0,
+    designSarif.runs.length === 2 &&
+      designSarif.runs[1].tool.driver.name === 'Loupe Design' &&
+      designSarif.runs[1].results.length === 1 &&
+      designSarif.runs[1].results[0].level === 'warning' &&
+      !('security-severity' in
+        designSarif.runs[1].tool.driver.rules[0].properties),
     tagged.taxonomies[0].taxa[0].id === 'CWE-862',
     tagged.tool.driver.rules[0].relationships[0].target.id === 'CWE-862',
     tagged.tool.driver.rules[0].properties.tags.includes('external/cwe/cwe-862'),
@@ -302,4 +416,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv);
 
-module.exports = { toSarif, ruleId, main };
+module.exports = { toSarif, ruleId, designRun, main };

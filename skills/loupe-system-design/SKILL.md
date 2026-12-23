@@ -45,6 +45,9 @@ Defaults that the user can override:
 8. Explain trade-offs, operational cost and migration impact for consequential recommendations.
 9. Do not invent traffic, latency, availability, data-volume or compliance requirements.
 10. Reuse Loupe's `db-a-plus` skill for detailed schema/query review rather than duplicating its rules.
+11. Material findings are recorded as `kind:"design"` findings (axis, blocker|major|minor|note severity, evidence kind, flow/component/invariant, consequence, smallest fix, reversibility, blast radius, status) and verified by a fresh-eyes design verifier — see [evaluation-evidence](references/evaluation-evidence.md). No numeric scorecard gates; correctness, tenant authorization, sensitive-data/deletion, migration, and recoverability are non-compensable gates.
+12. Invariant conflicts (accepted ADR, module boundary, data-flow direction, API contract shape) are presented as Preserve / Layer on top / Revise with when each is right, and escalated to the human — never silently resolved. Accepted trade-offs link an ADR in `.loupe/decisions/`; expired acceptance returns to open.
+13. Name handoffs instead of double-reporting: exploitable defects to the Loupe security pass, code-level simplicity to Ponytail, schema/query depth to `db-a-plus`. Do not reward adding a cache, queue, replica, or region by vocabulary alone.
 
 ## Token guardrails
 - Do not read unrelated files or produce exhaustive file trees.

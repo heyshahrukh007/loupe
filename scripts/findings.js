@@ -7,6 +7,10 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { validateStandards } = require('./standards');
+const {
+  validateDesignFinding, designFingerprint, designVerdictOf,
+  effectiveStatus, normalizeForFingerprint, CONTROL_OR_BIDI,
+} = require('./design-findings');
 const { validateCoverage, isPartial } = require('./coverage');
 
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
@@ -37,12 +41,6 @@ function isRepoRelativePath(value) {
   if (value.startsWith('/') || value.endsWith('/')) return false;
   return value.split('/').every((part) => part && part !== '.' && part !== '..');
 }
-
-function normalizeForFingerprint(value) {
-  return String(value || '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
-}
-
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
 
 function requireString(errors, finding, field, label, max = MAX_STRING) {
   const value = finding[field];
@@ -187,20 +185,40 @@ function validateFindings(doc) {
   const seenIds = new Set();
   const seenFingerprints = new Set();
   doc.findings.forEach((finding, index) => {
-    errors.push(...validateFinding(finding, index));
+    // One envelope, two kinds: security findings (kind absent or
+    // "security") and design findings (kind "design", own vocabulary
+    // and fingerprint — see scripts/design-findings.js). Anything else
+    // is rejected rather than silently graded on the wrong scale.
+    const isDesign = isPlainObject(finding) && finding.kind === 'design';
+    if (isPlainObject(finding) && finding.kind !== undefined &&
+        finding.kind !== 'security' && !isDesign) {
+      errors.push('findings[' + index + ']: kind must be "security" or "design"');
+    }
+    errors.push(...(isDesign
+      ? validateDesignFinding(finding, index)
+      : validateFinding(finding, index)));
     if (!isPlainObject(finding)) return;
     if (typeof finding.id === 'string') {
       if (seenIds.has(finding.id)) errors.push('findings[' + index + ']: duplicate id');
       seenIds.add(finding.id);
     }
-    if (typeof finding.category === 'string' && typeof finding.file === 'string' &&
-        typeof finding.title === 'string') {
-      const fp = fingerprint(finding);
-      if (seenFingerprints.has(fp)) {
-        errors.push('findings[' + index + ']: duplicate fingerprint ' + fp +
-          ' (same category, file, and sink/title as an earlier finding)');
+    const identity = isDesign
+      ? (typeof finding.ruleId === 'string' &&
+         typeof finding.component === 'string' &&
+         typeof finding.flow === 'string' &&
+         typeof finding.invariant === 'string'
+          ? designFingerprint(finding) : null)
+      : (typeof finding.category === 'string' &&
+         typeof finding.file === 'string' &&
+         typeof finding.title === 'string' ? fingerprint(finding) : null);
+    if (identity) {
+      if (seenFingerprints.has(identity)) {
+        errors.push('findings[' + index + ']: duplicate fingerprint ' +
+          identity + (isDesign
+            ? ' (same ruleId, component/flow, and invariant as an earlier finding)'
+            : ' (same category, file, and sink/title as an earlier finding)'));
       }
-      seenFingerprints.add(fp);
+      seenFingerprints.add(identity);
     }
   });
   return errors;
@@ -248,8 +266,18 @@ function gapsOf(doc) {
 // document is partial, never a clean result (CLIs exit 10). A document
 // with no ledger at all is not incomplete here — it predates the
 // ledger; scripts/coverage.js is the gate that requires one.
-function isIncomplete(doc) {
-  return isPartial(doc);
+function isIncomplete(doc, now = new Date()) {
+  if (isPartial(doc)) return true;
+  // A design hypothesis still waiting on evidence, or an acceptance
+  // that expired and returned to open, is unfinished business: the run
+  // is partial, never a clean design verdict.
+  return Boolean(doc) && Array.isArray(doc.findings) &&
+    doc.findings.some((finding) => isPlainObject(finding) &&
+      finding.kind === 'design' &&
+      (designVerdictOf(finding) === 'needs-evidence' ||
+       finding.status === 'needs-evidence' ||
+       (['accepted-tradeoff', 'deferred-debt'].includes(finding.status) &&
+        effectiveStatus(finding, now) === 'open')));
 }
 
 module.exports = {

@@ -47,3 +47,16 @@ Reserved, https://cwe.mitre.org/. Loupe carries only a small curated
 id-to-short-name table, not the CWE dictionary. CWE is a trademark of
 The MITRE Corporation. Neither OWASP nor MITRE endorses Loupe;
 no endorsement is implied.
+
+Design-findings mechanisms (evidence-kind classification,
+non-compensable gates, invariant-conflict Preserve/Layer/Revise
+handling, design baseline with expiring acceptance, decision-debt
+register) were implemented in Loupe's own words from widely used
+architecture-review ideas surveyed in public system-design review
+skills and frameworks. No text was copied from any of them; sources
+under CC-BY-SA, AGPL, Commons Clause, CC BY-NC-ND, or no license were
+read for ideas only. The ADR-lite record shape follows the minimal
+structure of MADR (Markdown Architectural Decision Records,
+https://github.com/adr/madr), dual-licensed MIT OR CC0-1.0, which
+permits following its template; Loupe's wording and validator are
+original.

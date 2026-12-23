@@ -132,8 +132,11 @@ function createBaseline(root, doc, options = {}) {
       throw new Error('--files entries matched no file: ' + missing.join(', '));
     }
   }
+  // Design findings baseline separately (.loupe/baseline.design.json
+  // via scripts/design.js); they never enter the security baseline.
   const baselined = doc.findings
-    .filter((finding) => Object.hasOwn(VERDICT_RANK, verdictOf(finding)));
+    .filter((finding) => finding.kind !== 'design' &&
+      Object.hasOwn(VERDICT_RANK, verdictOf(finding)));
   for (const finding of baselined) {
     if (!Object.hasOwn(files, finding.file) ||
         /^(link|secret|special):/.test(files[finding.file])) {
@@ -304,16 +307,19 @@ function compareBaseline(root, baseline, doc, options = {}) {
     return result;
   }
   const baselined = new Map(baseline.findings.map((finding) => [finding.id, finding]));
-  const current = doc.findings.filter(
+  const securityFindings = doc.findings.filter(
+    (finding) => finding.kind !== 'design');
+  const current = securityFindings.filter(
     (finding) => Object.hasOwn(VERDICT_RANK, verdictOf(finding)));
-  result.unclear = doc.findings
+  result.unclear = securityFindings
     .filter((finding) => verdictOf(finding) === 'unclear')
     .map((finding) => fingerprint(finding));
-  result.refuted = doc.findings
+  result.refuted = securityFindings
     .filter((finding) => ['refuted', 'unchecked'].includes(verdictOf(finding)) &&
       baselined.has(fingerprint(finding)))
     .map((finding) => fingerprint(finding));
-  const presentIds = new Set(doc.findings.map((finding) => fingerprint(finding)));
+  const presentIds = new Set(
+    securityFindings.map((finding) => fingerprint(finding)));
   const touchedDirs = new Set([...touched].map((file) => path.posix.dirname(file)));
   for (const finding of current) {
     const id = fingerprint(finding);
@@ -543,7 +549,9 @@ function main(argv) {
       console.log('Keep it private: it lists unfixed defects. Gitignore .loupe/.');
       const excluded = doc.findings.length - baseline.findings.length;
       if (excluded) {
-        console.log(excluded + ' finding(s) not baselined (unclear/unchecked/refuted).');
+        console.log(excluded + ' finding(s) not baselined here ' +
+          '(unclear/unchecked/refuted, or design findings — those use ' +
+          'scripts/design.js baseline).');
       }
       // Baselined despite recorded incompleteness: still incomplete.
       return isIncomplete(doc) ? 10 : 0;
@@ -586,7 +594,7 @@ function main(argv) {
     const knownInvariants = new Set(
       modelReport.invariants.map((invariant) => invariant.id));
     const unknownInvariantCitations = doc && modelReport.models.length
-      ? [...new Set(doc.findings.flatMap((finding) => finding.invariants || []))]
+      ? [...new Set(doc.findings.filter((finding) => finding.kind !== 'design').flatMap((finding) => finding.invariants || []))]
         .filter((id) => !knownInvariants.has(id)).sort()
       : [];
     const securityModel = modelReport.models.length ? {
@@ -634,4 +642,8 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv);
 
-module.exports = { createBaseline, compareBaseline, validateBaseline, hashTree, main };
+module.exports = {
+  createBaseline, compareBaseline, validateBaseline, hashTree, main,
+  // Shared private-baseline file protections for scripts/design.js.
+  inside, assertNoSymlinkDirs, isTracked, isIgnored,
+};
