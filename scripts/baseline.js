@@ -26,7 +26,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
   loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete, SEVERITIES,
-  CONTROL_OR_BIDI, INVARIANT_ID, EVIDENCE_LEVELS,
+  CONTROL_OR_BIDI, INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage');
@@ -166,6 +166,8 @@ function createBaseline(root, doc, options = {}) {
         ...(finding.invariants ? { invariants: finding.invariants } : {}),
         ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
         ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
+        ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
+        ...(finding.family ? { family: finding.family } : {}),
         ...(finding.standards ? { standards: finding.standards } : {}),
         status: 'known',
       })),
@@ -246,6 +248,21 @@ function validateBaseline(baseline) {
           (typeof finding.entryPoint !== 'string' || !finding.entryPoint.trim() ||
            finding.entryPoint.length > 500 || CONTROL_OR_BIDI.test(finding.entryPoint))) {
         errors.push(label + ': entryPoint must be a non-empty string <=500 chars');
+      }
+      for (const field of ['variantOf', 'family']) {
+        if (finding[field] !== undefined &&
+            (typeof finding[field] !== 'string' ||
+             !FINGERPRINT_ID.test(finding[field]))) {
+          errors.push(label + ': ' + field + ' must be a loupe-<16 hex> fingerprint');
+        }
+      }
+      if (finding.variantOf !== undefined && finding.family === undefined) {
+        errors.push(label + ': family is required with variantOf');
+      }
+      if (finding.variantOf !== undefined &&
+          (finding.variantOf === finding.id || finding.family === finding.id)) {
+        errors.push(label + ': variantOf/family must name the original, ' +
+          'not the finding itself');
       }
       errors.push(...validateStandards(finding.standards, label));
       if (finding.status !== 'known') errors.push(label + ': status must be "known"');
@@ -340,7 +357,12 @@ function compareBaseline(root, baseline, doc, options = {}) {
       (finding.condition || '') !== (prior.condition || '') ||
       reclassified ||
       JSON.stringify([...(finding.invariants || [])].sort()) !==
-        JSON.stringify([...(prior.invariants || [])].sort()));
+        JSON.stringify([...(prior.invariants || [])].sort()) ||
+      // Adding a variant link to a pre-variant baseline is annotation;
+      // changing or dropping a recorded family reclassifies the defect.
+      (prior.family !== undefined &&
+        (finding.family !== prior.family ||
+         finding.variantOf !== prior.variantOf)));
     const unhashed = !Object.hasOwn(baseline.files, finding.file);
     const nearbyChange = touchedDirs.has(path.posix.dirname(finding.file));
     if (prior && !escalated && !unhashed && !nearbyChange) result.known.push(id);
@@ -615,6 +637,8 @@ function main(argv) {
         ...(finding.invariants ? { invariants: finding.invariants } : {}),
         ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
         ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
+        ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
+        ...(finding.family ? { family: finding.family } : {}),
         ...(finding.standards ? { standards: finding.standards } : {}),
       })),
       ...(doc && gapsOf(doc).length ? { gaps: gapsOf(doc) } : {}),

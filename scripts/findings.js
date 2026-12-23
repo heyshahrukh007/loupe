@@ -22,6 +22,21 @@ const VERDICTS = new Set(['confirmed', 'unclear', 'conditional', 'refuted', 'unc
 const EVIDENCE_LEVELS = new Set(['source', 'build', 'runtime']);
 // Invariant ids cited from SECURITY_MODEL.md (see docs/security-model.md).
 const INVARIANT_ID = /^INV-[1-9]\d*$/;
+// Variant sweep (docs/variant-sweep-pr-drive.md): after a fix, the same
+// root cause is hunted elsewhere by generalizing one axis at a time.
+// variant_query records the reproducible git grep patterns of that
+// sweep; variantOf/family link a variant to the original finding's
+// fingerprint family (the original may already be fixed and absent
+// from this document, so the link is a fingerprint, not a local id).
+const FINGERPRINT_ID = /^loupe-[0-9a-f]{16}$/;
+const VARIANT_AXES = new Set([
+  'identifier', 'route', 'method', 'caller', 'entry-point',
+  'auth-state', 'tenant', 'data-shape', 'sink', 'other',
+]);
+const VARIANT_OUTCOMES = new Set(['variants_found', 'none_found']);
+// One sweep stays narrow enough to triage by hand; a wider hunt is
+// split into further sweeps, each with its own variant_query.
+const MAX_VARIANT_FILES = 40;
 const MAX_GAPS = 1000;
 const MAX_FINDINGS = 10000;
 const MAX_STRING = 10000;
@@ -51,6 +66,73 @@ function requireString(errors, finding, field, label, max = MAX_STRING) {
   } else if (CONTROL_OR_BIDI.test(value)) {
     errors.push(label + ': ' + field + ' must not contain control or bidi characters');
   }
+}
+
+// Shared by findings.json and the PR-drive ledger (scripts/pr-ledger.js)
+// so a variant means the same thing in both. ownFingerprint may be null
+// when identity fields are too broken to fingerprint.
+function validateVariantFields(record, label, ownFingerprint) {
+  const errors = [];
+  for (const field of ['variantOf', 'family']) {
+    if (record[field] !== undefined &&
+        (typeof record[field] !== 'string' || !FINGERPRINT_ID.test(record[field]))) {
+      errors.push(label + ': ' + field + ' must be a loupe-<16 hex> ' +
+        'fingerprint of the original finding');
+    }
+  }
+  if (record.variantOf !== undefined && record.family === undefined) {
+    errors.push(label + ': family is required with variantOf ' +
+      '(the root fingerprint of the variant family)');
+  }
+  if (ownFingerprint && record.variantOf === ownFingerprint) {
+    errors.push(label + ': variantOf must not be the finding itself');
+  }
+  if (ownFingerprint && record.variantOf !== undefined &&
+      record.family === ownFingerprint) {
+    errors.push(label + ': family must be the root original, not the variant itself');
+  }
+  if (ownFingerprint && record.variantOf === undefined &&
+      record.family !== undefined && record.family !== ownFingerprint) {
+    errors.push(label + ': family without variantOf must be the ' +
+      'finding\'s own fingerprint (it is the family root)');
+  }
+  const query = record.variant_query;
+  if (query !== undefined) {
+    if (!isPlainObject(query)) {
+      errors.push(label + ': variant_query must be an object with ' +
+        'patterns, axes, filesScanned, and outcome');
+    } else {
+      if (!Array.isArray(query.patterns) || !query.patterns.length ||
+          query.patterns.length > 20 ||
+          query.patterns.some((pattern) => typeof pattern !== 'string' ||
+            !pattern.trim() || pattern.length > 500 ||
+            pattern.startsWith('-') || CONTROL_OR_BIDI.test(pattern)) ||
+          new Set(query.patterns).size !== query.patterns.length) {
+        errors.push(label + ': variant_query.patterns must be 1-20 unique ' +
+          'git grep patterns (<=500 chars, never starting with "-" so a ' +
+          'recorded pattern cannot become a grep option)');
+      }
+      if (!Array.isArray(query.axes) || !query.axes.length ||
+          query.axes.length > VARIANT_AXES.size ||
+          query.axes.some((axis) => !VARIANT_AXES.has(axis)) ||
+          new Set(query.axes).size !== query.axes.length) {
+        errors.push(label + ': variant_query.axes must be unique axes from ' +
+          [...VARIANT_AXES].join(', ') +
+          ' (generalize one axis at a time, record each axis tried)');
+      }
+      if (!Number.isInteger(query.filesScanned) || query.filesScanned < 0 ||
+          query.filesScanned > MAX_VARIANT_FILES) {
+        errors.push(label + ': variant_query.filesScanned must be an ' +
+          'integer 0-' + MAX_VARIANT_FILES + ' (one sweep stays narrow; ' +
+          'split a wider hunt into further sweeps)');
+      }
+      if (!VARIANT_OUTCOMES.has(query.outcome)) {
+        errors.push(label + ': variant_query.outcome must be one of ' +
+          [...VARIANT_OUTCOMES].join(', '));
+      }
+    }
+  }
+  return errors;
 }
 
 function validateFinding(finding, index) {
@@ -123,6 +205,9 @@ function validateFinding(finding, index) {
   if (finding.evidenceLevel !== undefined && !EVIDENCE_LEVELS.has(finding.evidenceLevel)) {
     errors.push(label + ': evidenceLevel must be one of ' + [...EVIDENCE_LEVELS].join(', '));
   }
+  errors.push(...validateVariantFields(finding, label,
+    typeof finding.category === 'string' && typeof finding.file === 'string' &&
+    typeof finding.title === 'string' ? fingerprint(finding) : null));
   // Standards tagging (CWE + edition-pinned OWASP ids, or explicit
   // not_applicable): optional for documents written before tagging
   // existed, strict when present. See docs/standards-coverage.md.
@@ -221,6 +306,43 @@ function validateFindings(doc) {
       seenFingerprints.add(identity);
     }
   });
+  // Variant family consistency inside one document: when the parent is
+  // present, the variant's family must be the parent's root, and the
+  // variantOf chain must not cycle. A parent absent from the document
+  // (already fixed) is fine — the fingerprint link stands on its own.
+  const byFingerprint = new Map();
+  doc.findings.forEach((finding) => {
+    if (isPlainObject(finding) && finding.kind !== 'design' &&
+        typeof finding.category === 'string' &&
+        typeof finding.file === 'string' &&
+        typeof finding.title === 'string') {
+      byFingerprint.set(fingerprint(finding), finding);
+    }
+  });
+  doc.findings.forEach((finding, index) => {
+    if (!isPlainObject(finding) || finding.kind === 'design' ||
+        typeof finding.variantOf !== 'string') return;
+    const label = 'findings[' + index + ']';
+    const parent = byFingerprint.get(finding.variantOf);
+    if (parent) {
+      const root = typeof parent.family === 'string'
+        ? parent.family : finding.variantOf;
+      if (finding.family !== root) {
+        errors.push(label + ': family must match the variantOf ' +
+          'parent\'s family root (' + root + ')');
+      }
+    }
+    const seen = new Set();
+    let cursor = finding;
+    while (cursor && typeof cursor.variantOf === 'string') {
+      if (seen.has(cursor.variantOf)) {
+        errors.push(label + ': variantOf chain cycles');
+        break;
+      }
+      seen.add(cursor.variantOf);
+      cursor = byFingerprint.get(cursor.variantOf);
+    }
+  });
   return errors;
 }
 
@@ -285,6 +407,10 @@ module.exports = {
   VERDICTS,
   EVIDENCE_LEVELS,
   INVARIANT_ID,
+  FINGERPRINT_ID,
+  VARIANT_AXES,
+  MAX_VARIANT_FILES,
+  validateVariantFields,
   isRepoRelativePath,
   normalizeForFingerprint,
   validateFindings,

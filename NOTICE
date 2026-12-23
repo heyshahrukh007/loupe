@@ -21,6 +21,15 @@ security-model skill (https://github.com/getsentry/skills), Apache
 License 2.0. No code or text was copied; Loupe's implementation and
 wording are original.
 
+Variant-sweep and PR-drive-hardening ideas (post-fix sweep generalizing
+one axis at a time with the query recorded, cross-round findings ledger
+with no re-filing of rejected findings without new evidence, oscillation
+detectors, mechanical scope guard, loud non-convergence, fix pins,
+finalize residue strip) were likewise adapted in Loupe's own words from
+Trail of Bits' skills (https://github.com/trailofbits/skills),
+CC-BY-SA-4.0. No text was copied; only the underlying ideas were
+reimplemented.
+
 Review-standards ideas (rationalizations tables, zero-item checker
 failure with --self-test, findings-vs-gaps and evidence levels,
 exit-code contract, verifier claim restatement, differential-review
