@@ -6,6 +6,8 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const { validateStandards } = require('./standards');
+const { validateCoverage, isPartial } = require('./coverage');
 
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
 const CONFIDENCES = new Set(['CONFIRMED', 'LIKELY', 'POSSIBLE']);
@@ -123,6 +125,10 @@ function validateFinding(finding, index) {
   if (finding.evidenceLevel !== undefined && !EVIDENCE_LEVELS.has(finding.evidenceLevel)) {
     errors.push(label + ': evidenceLevel must be one of ' + [...EVIDENCE_LEVELS].join(', '));
   }
+  // Standards tagging (CWE + edition-pinned OWASP ids, or explicit
+  // not_applicable): optional for documents written before tagging
+  // existed, strict when present. See docs/standards-coverage.md.
+  errors.push(...validateStandards(finding.standards, label));
   return errors;
 }
 
@@ -167,6 +173,10 @@ function validateFindings(doc) {
       });
     }
   }
+  // Coverage ledger-lite: units (surface x trust boundary x attack
+  // class) + not_inspected. Optional for older documents; when present
+  // the covered-evidence rule is enforced. See scripts/coverage.js.
+  errors.push(...validateCoverage(doc.coverage));
   if (!Array.isArray(doc.findings)) {
     errors.push('findings must be an array');
     return errors;
@@ -233,6 +243,15 @@ function gapsOf(doc) {
   return doc && Array.isArray(doc.gaps) ? doc.gaps : [];
 }
 
+// Incomplete = coverage that did not happen was recorded: gaps, a
+// not_inspected list, or ledger units not yet covered/decided. Such a
+// document is partial, never a clean result (CLIs exit 10). A document
+// with no ledger at all is not incomplete here — it predates the
+// ledger; scripts/coverage.js is the gate that requires one.
+function isIncomplete(doc) {
+  return isPartial(doc);
+}
+
 module.exports = {
   SEVERITIES,
   VERDICTS,
@@ -243,6 +262,7 @@ module.exports = {
   validateFindings,
   verdictOf,
   gapsOf,
+  isIncomplete,
   fingerprint,
   loadFindings,
   CONTROL_OR_BIDI,

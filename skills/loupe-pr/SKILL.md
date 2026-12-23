@@ -126,6 +126,19 @@ Reviewer must:
    findings at every severity in chat — inline comments filter to
    HIGH/MEDIUM/clear bugs, hunting never pre-filters by severity.
    Coverage gaps are listed separately; a partial review says so.
+   Tag findings in the `standards` block (primary `CWE-<n>`,
+   edition-pinned `A01:2025` / `API1:2023` ids, `LLM01:2025` only
+   with an LLM/agent surface, explicit `"not_applicable"` over a
+   blank) and record diff-scoped coverage in the findings document's
+   `coverage` ledger plus a `not_inspected` list for anything not
+   looked at (missing/failed scanner is not clean; `covered` needs
+   `reviewed_paths` + a named check). Run
+   `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
+   before posting: partial coverage (exit 10) is named in the chat
+   summary with its deferred/blocked list, never as "no issues
+   found", and a coverage percentage is never shown alone. Keep
+   standards/coverage jargon out of PR comments. Details:
+   `docs/standards-coverage.md`.
    Verdicts: `confirmed`
    (post), `conditional` (post with the condition stated), `unclear`
    (chat only, not inline), `refuted` (never post; record in decisions

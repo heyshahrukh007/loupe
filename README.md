@@ -77,6 +77,8 @@ with grep-able `UNCHECKED-ASSUMPTION:` lines and ranked open
 questions as hunting leads, before any hunting on unfamiliar code.
 See [docs/audit-context-entry-points.md](./docs/audit-context-entry-points.md).
 
+Findings carry **standards tags** (primary `CWE-<n>` plus edition-pinned OWASP ids — `A01:2025`, `API1:2023` on API surfaces, `LLM01:2025` only with an LLM/agent surface, or explicit `not_applicable`; bare unpinned ids are rejected) and runs record a **coverage ledger** (entry surface × trust boundary × attack class, where `covered` requires reviewed paths plus a named check, and anything not looked at lands in `not_inspected`). A fresh-eyes coverage critic hunts missing units; any deferred/blocked unit makes the report header say **partial**, never "no issues found", and a coverage percentage is only shown next to the deferred/blocked list. SARIF exports both layers: CWE `taxonomies`/`relationships` and GitHub `external/cwe/cwe-<n>` tags with `security-severity` and `precision`. See [docs/standards-coverage.md](./docs/standards-coverage.md).
+
 Repositories can state their own policy in **`SECURITY_MODEL.md`** (root and/or component files): `INV-n` invariants findings cite, exclusions that suppress only when owner-confirmed and unexpired, and accepted risks with review-by dates. Loupe resolves root → component, checks for stale references and hidden characters, and surfaces expired risks on incremental runs. See [docs/security-model.md](./docs/security-model.md).
 
 System Design is read-only by default and emits evidence-backed findings and Mermaid/Markdown documentation. Default depth and report are standard. It does not run load tests or inspect live cloud environments. Invocation examples live in [output examples](./docs/system-design/output-examples.md).
@@ -89,6 +91,7 @@ System Design is read-only by default and emits evidence-backed findings and Mer
 - [System Design output examples](./docs/system-design/output-examples.md)
 - [docs/brand.md](./docs/brand.md) — identity, colors, PR status voice
 - [docs/findings-baseline-sarif.md](./docs/findings-baseline-sarif.md) — findings.json, private audit baseline, independent second check, SARIF export
+- [docs/standards-coverage.md](./docs/standards-coverage.md) — CWE/OWASP standards tagging, coverage ledger, coverage critic, partial reporting
 - [docs/security-model.md](./docs/security-model.md) — SECURITY_MODEL.md policy/invariant layer, exclusions, accepted-risk expiry
 - [docs/audit-context-entry-points.md](./docs/audit-context-entry-points.md) — entry-point inventory and audit-context dossier before hunting
 - PR loader: `node scripts/pr-status.js start|stage|complete|fail <pr>`

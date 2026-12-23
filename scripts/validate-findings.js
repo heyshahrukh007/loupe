@@ -6,13 +6,14 @@
 //        node scripts/validate-findings.js --self-test
 //
 // Exit codes (shared Loupe checker contract): 0 valid and complete,
-// 10 valid but incomplete (the document records coverage gaps —
-// missing inspection is not a clean result), 64 invalid usage/input.
+// 10 valid but incomplete (the document records coverage gaps, a
+// not_inspected list, or unfinished coverage-ledger units — missing
+// inspection is not a clean result), 64 invalid usage/input.
 // The validator checks shape, not coverage: an empty findings array is
 // a valid document, so --self-test proves the validator can still
 // reject a bad one (a checker that inspects zero items must fail).
 
-const { loadFindings, validateFindings, gapsOf } = require('./findings');
+const { loadFindings, validateFindings, gapsOf, isIncomplete } = require('./findings');
 
 function selfTest() {
   const valid = {
@@ -22,6 +23,7 @@ function selfTest() {
       category: 'authz', title: 'Record readable by any user id',
       file: 'src/records.js', lineStart: 1, invariants: ['INV-1'],
       evidenceLevel: 'source', attackPath: 'GET /records/:id',
+      standards: { cwe: 'CWE-862', owaspTop10: 'A01:2025', apiTop10: 'API1:2023' },
       impact: 'Cross-tenant disclosure', fix: 'Check ownership server-side',
     }],
   };
@@ -34,6 +36,16 @@ function selfTest() {
     ['gaps make a document incomplete, not invalid',
       validateFindings({ ...valid, gaps: [{ scope: 'api', reason: 'not inspected' }] }).length === 0 &&
       gapsOf({ gaps: [{ scope: 'api', reason: 'not inspected' }] }).length === 1],
+    ['rejects a bare (unpinned) OWASP tag',
+      validateFindings({ ...valid, findings: [{ ...valid.findings[0],
+        standards: { cwe: 'CWE-862', owaspTop10: 'A01' } }] }).length > 0],
+    ['deferred coverage unit makes a document incomplete, not invalid',
+      validateFindings({ ...valid, coverage: { units: [{
+        id: 'api/tenant/a01-2025', surface: 'GET /records/:id',
+        trust_boundary: 'tenant', attack_class: 'A01:2025',
+        status: 'deferred', reason: 'next run',
+      }] } }).length === 0 &&
+      isIncomplete({ coverage: { units: [{ status: 'deferred' }] } })],
   ];
   const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
   if (failed.length) {
@@ -57,9 +69,11 @@ function main(argv) {
     return 64;
   }
   const gaps = gapsOf(doc);
+  const incomplete = isIncomplete(doc);
   console.log(file + ': valid (' + doc.findings.length + ' findings' +
-    (gaps.length ? ', ' + gaps.length + ' coverage gap(s) — incomplete' : '') + ')');
-  return gaps.length ? 10 : 0;
+    (gaps.length ? ', ' + gaps.length + ' coverage gap(s)' : '') +
+    (incomplete ? ' — incomplete (partial coverage)' : '') + ')');
+  return incomplete ? 10 : 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv);

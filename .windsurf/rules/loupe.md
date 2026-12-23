@@ -69,6 +69,7 @@ Report everything found, at every severity — never pre-filter hunting by sever
 Confidence: CONFIRMED | LIKELY | POSSIBLE | Evidence level: source | build | runtime
 Verdict (second check, CRITICAL/HIGH/MEDIUM): confirmed | unclear | conditional (state condition) | refuted (state reason)
 Invariant: INV-n from SECURITY_MODEL.md, when one is broken
+Standards: CWE-<n> primary · A01:2025 (edition-pinned) · API1:2023 on API surfaces · LLM01:2025 only with an LLM/agent surface · or not_applicable
 Entry point: the route/tool/job/webhook an attacker reaches it through
 Category | Component | Files | Functions
 Preconditions | Attacker input | Attack path
@@ -108,6 +109,32 @@ output: `findings.json` (findings + separate coverage `gaps`) +
 Checker exit codes: 0 clean · 1 findings/gate · 10 incomplete (gaps, zero
 items inspected, overdue policy review) · 64 invalid. Details:
 `docs/findings-baseline-sarif.md`.
+
+## Standards tagging and coverage honesty
+
+Tag every finding: one primary `CWE-<n>` (optional secondaries) and
+one edition-pinned OWASP id (`A01:2025`; `API1:2023` on API surfaces;
+`LLM01:2025` only when an LLM/agent surface exists), or explicit
+`not_applicable` — bare unpinned ids (`A03`) are ambiguous across
+editions and rejected. Tagging is classification, not evidence, and
+"A01 clean" means nothing without coverage. Record coverage in the
+findings document's `coverage` ledger: units of entry surface × trust
+boundary × attack class (edition-pinned ids as the class axis, stable
+slug ids; statuses planned/in_progress/blocked/covered/candidate/
+deferred/out_of_scope/not_applicable). `covered` requires non-empty
+`reviewed_paths` plus a check naming invariant/method/result
+(validator-enforced); decisions (blocked/deferred/out_of_scope/
+not_applicable) carry a reason; anything not looked at — missing or
+failed scanner, unreadable surface — goes in `not_inspected` (a
+missing scanner is not a clean result). A fresh-eyes coverage critic
+hunts missing units/sibling paths before finalizing. Any unfinished
+unit, `not_inspected` entry, or gap makes the report header say
+partial, never "no issues found"; a coverage percentage is shown only
+next to the deferred/blocked list, never alone. Check with
+`scripts/coverage.js validate|summary` (0 complete · 1 gated partial ·
+10 partial/no ledger · 64 invalid). Adding tags to a baselined finding
+keeps it known; changing/dropping its classification un-knows it.
+Details: `docs/standards-coverage.md`.
 
 ## Audit context and entry points
 

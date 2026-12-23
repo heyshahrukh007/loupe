@@ -81,17 +81,44 @@ After the domain walk, before finalizing (details:
    their own section (never baselined or exported); refuted go in a
    separate section with reasons. If no independent verifier can be
    spawned, say the check was not independent.
-2. **findings.json:** write the run's findings under `.loupe/` (private, like the baseline) in the machine-readable
+2. **Standards tagging:** tag every finding in its `standards` block —
+   one primary `cwe` (`CWE-<n>`, optional `cweSecondary`), one
+   edition-pinned `owaspTop10` (`A01:2025` style; bare `A01` is
+   ambiguous across editions and rejected), `apiTop10` (`API1:2023`)
+   on API surfaces, `llmTop10` (`LLM01:2025`) only when recon found an
+   LLM/agent surface. No sensible category = explicit
+   `"not_applicable"`, never a blank or a forced tag. Tagging is
+   classification, not evidence: it never upgrades severity/confidence.
+   Details: `docs/standards-coverage.md`.
+3. **Coverage ledger + critic:** record what was and was not looked at
+   in the findings document's top-level `coverage` block: units of
+   entry surface × trust boundary × attack class (edition-pinned OWASP
+   ids as the class axis, stable slug ids), each `planned` /
+   `in_progress` / `blocked` / `covered` / `candidate` / `deferred` /
+   `out_of_scope` / `not_applicable`. `covered` requires non-empty
+   `reviewed_paths` plus at least one check naming invariant, method,
+   and result — the validator enforces it. Surfaces/checks that did
+   not happen (missing or failed scanner, unreadable code) go in
+   `not_inspected` with scope + reason: a missing scanner is not a
+   clean result. Then a fresh-eyes **coverage critic** (not the ledger
+   author) hunts missing units and sibling paths; what it finds is
+   added as `planned`/`deferred` with reasons. Any unfinished unit,
+   `not_inspected` entry, or gap makes the report header say
+   **partial** — never "no issues found" — and a coverage percentage
+   is shown only next to the deferred/blocked list, never alone.
+   Check: `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
+   (0 complete, 10 partial, 64 invalid; no ledger at all is incomplete).
+4. **findings.json:** write the run's findings under `.loupe/` (private, like the baseline) in the machine-readable
    schema — including `invariants` citations, the `entryPoint` label
    from the inventory (the surface an attacker reaches it through),
-   and per-finding `evidenceLevel` (`source|build|runtime`), plus a
-   separate top-level
-   `gaps` array for coverage that did not happen (never merged into
-   findings; a run with gaps is partial, never "no issues found") —
+   per-finding `evidenceLevel` (`source|build|runtime`) and
+   `standards` tags, the `coverage` ledger above, plus a separate
+   top-level `gaps` array for coverage that did not happen (never
+   merged into findings; a run with gaps is partial) —
    and validate: `node <loupe>/scripts/validate-findings.js .loupe/findings.json`
-   (exit 10 = valid but incomplete because gaps are recorded).
+   (exit 10 = valid but incomplete because partial coverage is recorded).
    SARIF for code scanning: `node <loupe>/scripts/findings-to-sarif.js .loupe/findings.json --out .loupe/loupe.sarif`.
-3. **Baseline:** a full audit ends by writing the baseline so later
+5. **Baseline:** a full audit ends by writing the baseline so later
    reviews report only what is new:
    `node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json`
    The baseline lists unfixed defects — it stays private under the
@@ -107,7 +134,9 @@ After the domain walk, before finalizing (details:
 - "That surface is internal / admin-only" — prove the boundary on
   every variant (jobs, webhooks, alternate routes), or it is in scope.
 - "The scanner/audit was clean" — what did it inspect? Zero items
-  inspected is incomplete, not clean; record the gap.
+  inspected is incomplete, not clean; record it in `not_inspected`.
+- "A01 is clean" — a category with no findings means nothing without
+  covered ledger units for that attack class; show the coverage.
 - "We accepted that risk" — show the accepted-risk entry with owner
   and unexpired review-by date, or report the finding.
 - "No auth middleware on that route, so it's public" (or "so it's

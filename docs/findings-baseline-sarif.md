@@ -29,6 +29,7 @@ One document per audit/review run:
       "sink": "invoice lookup by id",
       "invariants": ["INV-1"],
       "entryPoint": "GET /invoices/:id",
+      "standards": { "cwe": "CWE-862", "owaspTop10": "A01:2025", "apiTop10": "API1:2023" },
       "evidenceLevel": "source",
       "attackPath": "GET /invoices/:id without ownership check",
       "impact": "Cross-tenant invoice disclosure",
@@ -49,6 +50,7 @@ One document per audit/review run:
 | `sink` | Optional stable sink name; wins over `title` in the fingerprint |
 | `invariants` | Optional array of `INV-n` ids from `SECURITY_MODEL.md` that this finding breaks (see [security-model.md](./security-model.md)) |
 | `entryPoint` | Optional label of the surface an attacker reaches the finding through, from the entry-point inventory (e.g. `POST /transfer`, an MCP tool name); label only, not part of fingerprint identity (see [audit-context-entry-points.md](./audit-context-entry-points.md)) |
+| `standards` | Optional block (required by skills on new runs): primary `cwe` (`CWE-<n>` or `not_applicable`), optional `cweSecondary`, edition-pinned `owaspTop10` (`A01:2025` style), optional `apiTop10` (`API1:2023`) / `llmTop10` (`LLM01:2025`); bare unpinned ids are rejected. See [standards-coverage.md](./standards-coverage.md) |
 | `evidenceLevel` | Optional: how far the evidence went — `source` (code read), `build` (built/harness run locally), `runtime` (observed deployed). A pass claim names its level; source evidence never proves runtime behaviour |
 | `id` `category` `title` `attackPath` `impact` `fix` | Required non-empty strings |
 | `verdict` | Second-check result `confirmed`/`unclear`/`conditional`/`refuted`; required at MEDIUM+, LOW/INFO may omit (treated as `unchecked`) |
@@ -60,7 +62,12 @@ as resolved). Keep sink phrases specific — two findings with the same
 category, file, and sink/title are rejected as duplicates.
 
 The document may also carry `gaps`: coverage that did not happen,
-kept strictly separate from findings (see "Findings vs gaps" below).
+kept strictly separate from findings (see "Findings vs gaps" below),
+and a `coverage` ledger-lite — units of entry surface × trust
+boundary × attack class plus a `not_inspected` list, where `covered`
+requires reviewed paths and a named check, and any unfinished unit
+makes the run partial. See
+[standards-coverage.md](./standards-coverage.md).
 
 ```json
 "gaps": [{ "scope": "worker/", "reason": "not inspected: generated code, no source map" }]
@@ -161,9 +168,17 @@ node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json
 - `--fail-on-new` exits 1 when a finding is not in the baseline (CI gate);
 `--fail-on-unclear` also gates on unclear findings. Subset baselines
 warn in check output: changes outside the subset are unobservable.
-- A findings document recording coverage `gaps` cannot create a
-  baseline (exit 10) unless `--allow-gaps` is passed: baselining an
-  incomplete audit would mark uninspected surfaces as known.
+- A findings document recording incomplete coverage (`gaps`,
+  `not_inspected`, or unfinished ledger units) cannot create a
+  baseline (exit 10) unless `--allow-incomplete` is passed
+  (`--allow-gaps` still works): baselining an incomplete audit would
+  mark uninspected surfaces as known.
+- Standards tagging does not un-know findings: adding tags to a
+  finding baselined before tagging existed stays known, while
+  changing or dropping an existing classification (primary CWE /
+  OWASP ids) makes it new again, like an invariants-citation change.
+  Coverage-ledger changes never un-know a finding. Details:
+  [standards-coverage.md](./standards-coverage.md).
 - If the repo has a `SECURITY_MODEL.md`, `check` also reports policy
   state in its JSON (`securityModel`): expired accepted risks,
   unresolved exclusions (which suppress nothing), and model problems
@@ -177,14 +192,22 @@ warn in check output: changes outside the subset are unobservable.
 node <loupe>/scripts/findings-to-sarif.js .loupe/findings.json --out .loupe/loupe.sarif
 ```
 
-Emits SARIF 2.1.0: one rule per category+severity, severity mapped to
-error/warning/note plus GitHub `security-severity`, stable
-`partialFingerprints` so code scanning tracks a finding across runs.
-Refuted and unclear findings are excluded; conditional findings carry
-their verdict and condition in `properties`, as do cited `invariants`
-and `evidenceLevel` when present. Recorded coverage gaps ride along
-in the run's `properties.loupeCoverageGaps` and make the export exit
-10 (exported, but incomplete). findings.json and the
+Emits SARIF 2.1.0: one rule per category+severity+confidence+
+standards signature (GitHub reads `security-severity`, `precision`,
+and tags from the rule, so a rule must be homogeneous in all of them),
+severity mapped to error/warning/note, stable `partialFingerprints`
+so code scanning tracks a finding across runs. Standards tags export
+in both layers: spec-correct `run.taxonomies[]` + rule
+`relationships[]` for CWE, and GitHub-practical `properties.tags`
+(`security`, `external/cwe/cwe-862`, `owasp-top10/a01-2025`, …) since
+GitHub ignores taxonomies. Refuted and unclear findings are excluded;
+conditional findings carry their verdict and condition in
+`properties`, as do cited `invariants`, `evidenceLevel`, and
+`standards` when present. Recorded coverage gaps ride along in the
+run's `properties.loupeCoverageGaps`, the coverage summary in
+`properties.loupeCoverage`, and either makes the export exit 10
+(exported, but incomplete). See
+[standards-coverage.md](./standards-coverage.md). findings.json and the
 SARIF file contain attack paths — keep both under `.loupe/` (private)
 like the baseline; publish SARIF only to code scanning you control.
 
@@ -224,7 +247,12 @@ absent, evidence that could not be obtained. The two are never merged:
 a timeout is a gap, not a regression; a missing check is not a clean
 result. Reports list gaps in their own section, and a run with gaps
 is **partial** — its header says so instead of "no issues found".
-findings.json records them in the top-level `gaps` array.
+findings.json records them in the top-level `gaps` array, and in the
+coverage ledger's `not_inspected` list and unfinished units (see
+[standards-coverage.md](./standards-coverage.md)): a deferred or
+blocked unit, like a gap, makes the header say partial, and a
+coverage percentage is only ever shown next to the deferred/blocked
+list, never alone.
 
 Every pass/clean claim names its **evidence level**: `source` (code
 read), `build` (built or exercised in a local harness), or `runtime`
@@ -246,7 +274,7 @@ passes: `security-model.js check` with no governing model, or a model
 with no invariants/exclusions/accepted risks, is not a clean result.
 Each checker also ships `--self-test`
 (`validate-findings.js`, `findings-to-sarif.js`, `baseline.js`,
-`security-model.js`), which runs known-bad fixtures through itself so
+`security-model.js`, `coverage.js`), which runs known-bad fixtures through itself so
 a silently broken checker is caught before its clean result is
 trusted.
 
