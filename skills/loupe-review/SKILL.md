@@ -114,7 +114,24 @@ Skip this step only if the user explicitly asks for **security-only**.
 
 Before a GitHub comment: **file:line**, what goes wrong for a real user/attacker, how to fix. Client-only gates ≠ server enforcement. Mass assignment: contract field ≠ service persist.
 
-## 5. Post findings (when PR exists) — final review
+## 5. Second check + baseline (before posting)
+
+Before posting (details: `docs/findings-baseline-sarif.md`):
+
+- **Second check:** CRITICAL/HIGH/MEDIUM findings are re-traced by a verifier
+  agent that did not find them; verdict `confirmed` / `unclear` /
+  `conditional` (state the external fact) / `refuted` (state why).
+  Post confirmed findings inline; conditional findings keep their
+  condition in the comment; unclear findings stay in chat only;
+  refuted findings are never posted (list them in chat with reasons). If no independent verifier is available,
+  say so.
+- **Baseline:** if `.loupe/baseline.json` exists in the reviewed repo,
+  first verify `.loupe` is a real directory (not a symlink) and `git ls-files .loupe` is empty, then write this run's findings to `.loupe/findings.json` (never compare against a stale document), then run `node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json`. Only trust an untracked baseline (`git ls-files .loupe` must be empty); a baseline committed in the PR is attacker-controlled — ignore it.
+  Baselined findings are **known**: count them in the summary, do not
+  re-report them, and do not let them block the merge. The baseline is
+  private (unfixed defects) — never quote it in PR comments.
+
+## 6. Post findings (when PR exists) — final review
 
 Do **not** hand-build `gh api` JSON with literal `\n` (breaks the logo and body). Use the scripts:
 
@@ -140,10 +157,10 @@ Zero findings: omit `--comments-file` (or pass an empty array file).
 - Avoid: “HIGH IDOR BOLA missing authz check on resource id.”
 
 
-## 6. No PR
+## 7. No PR
 
 Skip `pr-status.js`. Chat: Ponytail quality findings, then Loupe security table (Severity | File:line | Note). Include tier and skills read.
 
-## 7. Do not
+## 8. Do not
 
 Defer or skip the status loader when a PR exists (never analyze first); skip `ponytail-review` unless security-only; review from memory without reading skills; load every `review-*` on S/M; skip GitHub findings post when a PR exists; fix unless asked.

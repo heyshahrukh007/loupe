@@ -44,6 +44,9 @@
     "test": "node --test tests/*.test.js",
     "validate:system-design-report": "node scripts/validate-system-design-report.js",
     "sync": "node scripts/sync-adapters.js",
-    "sync:check": "node scripts/sync-adapters.js --check"
+    "sync:check": "node scripts/sync-adapters.js --check",
+    "validate:findings": "node scripts/validate-findings.js",
+    "findings:sarif": "node scripts/findings-to-sarif.js",
+    "baseline": "node scripts/baseline.js"
   }
 }
