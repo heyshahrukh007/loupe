@@ -73,6 +73,12 @@ makes the run partial. See
 "gaps": [{ "scope": "worker/", "reason": "not inspected: generated code, no source map" }]
 ```
 
+Design findings ride in the same envelope as `kind: "design"`
+entries with their own severity scale, fingerprint, baseline
+(`.loupe/baseline.design.json`), and SARIF run — the security
+baseline and security SARIF run exclude them. See
+[design-findings.md](./design-findings.md).
+
 Validate before use:
 
 ```bash
@@ -274,7 +280,7 @@ passes: `security-model.js check` with no governing model, or a model
 with no invariants/exclusions/accepted risks, is not a clean result.
 Each checker also ships `--self-test`
 (`validate-findings.js`, `findings-to-sarif.js`, `baseline.js`,
-`security-model.js`, `coverage.js`), which runs known-bad fixtures through itself so
+`security-model.js`, `coverage.js`, `design.js`), which runs known-bad fixtures through itself so
 a silently broken checker is caught before its clean result is
 trusted.
 

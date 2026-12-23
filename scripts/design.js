@@ -1,0 +1,809 @@
+#!/usr/bin/env node
+'use strict';
+
+// Design baseline + decision records: the backlog half of design
+// findings (see scripts/design-findings.js and docs/design-findings.md).
+//
+//   node scripts/design.js baseline create --root <repo>
+//        --findings <findings.json> [--out .loupe/baseline.design.json]
+//   node scripts/design.js baseline check --root <repo>
+//        --findings <findings.json> [--baseline .loupe/baseline.design.json]
+//        [--fail-on-new] [--now <ISO date>]
+//   node scripts/design.js decisions validate --root <repo>
+//        [--dir .loupe/decisions] [--debt .loupe/decisions/debt.json]
+//   node scripts/design.js --self-test
+//
+// The design baseline is a backlog, not amnesty: known findings are
+// counted, not re-reported, and only new or worsened confirmed
+// blocker/major findings gate. An accepted trade-off must link a real
+// ADR in .loupe/decisions/ (MADR-minimal, validated here); when its
+// expiry passes it returns to open — acceptance never silently renews.
+// The baseline lists unfixed design defects: keep .loupe/ private and
+// gitignored, and never trust a baseline supplied by the change under
+// review (tracked baselines are refused, same as scripts/baseline.js).
+//
+// Exit codes (shared Loupe checker contract): 0 clean, 1 gate tripped
+// (--fail-on-new with new/worsened gating findings), 10 incomplete
+// (needs-evidence findings, expired acceptances, zero decision records
+// inspected, design baseline from a document with no design findings),
+// 64 invalid usage/input.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { loadFindings, gapsOf } = require('./findings');
+const {
+  DESIGN_SEVERITY_RANK, CONFIDENCE_RANK, REVERSIBILITY_RANK, BLAST_RANK,
+  isIsoDate, validateDesignFinding, designFingerprint, designVerdictOf,
+  isExpiredAcceptance, effectiveStatus, isGatingDesignFinding,
+  CONTROL_OR_BIDI,
+} = require('./design-findings');
+const {
+  inside, assertNoSymlinkDirs, isTracked, isIgnored,
+} = require('./baseline');
+const { writeFileAtomic } = require('./atomic-file');
+
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const ADR_STATUSES = new Set(
+  ['proposed', 'accepted', 'rejected', 'deprecated', 'superseded']);
+const DEBT_STATUSES = new Set(['open', 'paid', 'accepted', 'dropped']);
+const DEBT_PRINCIPALS = new Set(['S', 'M', 'L']);
+const DEBT_FREQUENCIES = new Set(
+  ['daily', 'weekly', 'monthly', 'per-release', 'per-change', 'rare']);
+
+
+function designFindingsOf(doc) {
+  return (doc && Array.isArray(doc.findings) ? doc.findings : [])
+    .filter((finding) => finding && finding.kind === 'design');
+}
+
+// Only decided findings enter the backlog: confirmed open defects,
+// accepted trade-offs, and recorded debt. Needs-evidence hypotheses
+// must not become "known" before evidence exists; refuted/resolved
+// findings are done and drop out.
+function isBaselinable(finding, now) {
+  const status = effectiveStatus(finding, now);
+  return (status === 'open' && designVerdictOf(finding) === 'confirmed') ||
+    status === 'accepted-tradeoff' || status === 'deferred-debt';
+}
+
+function createDesignBaseline(doc, options = {}) {
+  const now = options.now || new Date();
+  return {
+    version: 1,
+    kind: 'design-baseline',
+    generatedAt: options.generatedAt || now.toISOString(),
+    findings: designFindingsOf(doc)
+      .filter((finding) => isBaselinable(finding, now))
+      .map((finding) => ({
+        id: designFingerprint(finding),
+        findingId: finding.id,
+        ruleId: finding.ruleId,
+        axis: finding.axis,
+        severity: finding.severity,
+        confidence: finding.confidence,
+        verdict: designVerdictOf(finding),
+        // Expired acceptance is recorded as what it now is: open.
+        status: effectiveStatus(finding, now),
+        title: finding.title,
+        flow: finding.flow,
+        component: finding.component,
+        invariant: finding.invariant,
+        consequence: finding.consequence,
+        smallestFix: finding.smallestFix,
+        evidenceKind: finding.evidenceKind,
+        reversibility: finding.reversibility,
+        blastRadius: finding.blastRadius,
+        ...(finding.gate ? { gate: finding.gate } : {}),
+        ...(finding.decisionRef ? { decisionRef: finding.decisionRef } : {}),
+        ...(finding.revisitWhen ? { revisitWhen: finding.revisitWhen } : {}),
+        ...(finding.expiresAt ? { expiresAt: finding.expiresAt } : {}),
+      })),
+  };
+}
+
+function validateDesignBaseline(baseline) {
+  const errors = [];
+  if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) {
+    return ['design baseline must be a JSON object'];
+  }
+  if (baseline.version !== 1) errors.push('design baseline version must be 1');
+  if (baseline.kind !== 'design-baseline') {
+    errors.push('design baseline kind must be "design-baseline"');
+  }
+  if (!isIsoDate(baseline.generatedAt)) {
+    errors.push('design baseline generatedAt must be an ISO date-time');
+  }
+  if (!Array.isArray(baseline.findings)) {
+    errors.push('design baseline findings must be an array');
+    return errors;
+  }
+  if (baseline.findings.length > 10000) {
+    errors.push('design baseline findings exceeds 10000 entries');
+  }
+  const seen = new Set();
+  baseline.findings.forEach((record, index) => {
+    const label = 'design baseline findings[' + index + ']';
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      errors.push(label + ' must be an object');
+      return;
+    }
+    // Reuse the finding validator on the stored record (id is the
+    // fingerprint here; findingId carries the original id).
+    const probe = { ...record, kind: 'design', id: record.findingId || 'x' };
+    for (const error of validateDesignFinding(probe, index)) {
+      errors.push(error.replace('findings[' + index + ']',
+        'design baseline findings[' + index + ']'));
+    }
+    if (!['open', 'accepted-tradeoff', 'deferred-debt'].includes(record.status)) {
+      errors.push(label + ': status must be open, accepted-tradeoff, ' +
+        'or deferred-debt in a baseline');
+    }
+    // The stored id must be the fingerprint of the stored identity
+    // fields, so a hand-crafted record cannot suppress another finding.
+    if (record.id !== designFingerprint(record)) {
+      errors.push(label + ': id does not match its fingerprint');
+    }
+    if (seen.has(record.id)) errors.push(label + ': duplicate id');
+    seen.add(record.id);
+  });
+  return errors;
+}
+
+function worsenedReasons(prior, finding, now) {
+  const reasons = [];
+  if (DESIGN_SEVERITY_RANK[finding.severity] >
+      DESIGN_SEVERITY_RANK[prior.severity]) reasons.push('severity raised');
+  if (CONFIDENCE_RANK[finding.confidence] >
+      CONFIDENCE_RANK[prior.confidence]) reasons.push('confidence raised');
+  if (BLAST_RANK[finding.blastRadius] > BLAST_RANK[prior.blastRadius]) {
+    reasons.push('blast radius widened');
+  }
+  if (REVERSIBILITY_RANK[finding.reversibility] >
+      REVERSIBILITY_RANK[prior.reversibility]) {
+    reasons.push('reversibility worsened');
+  }
+  if ((finding.gate || null) !== (prior.gate || null)) {
+    reasons.push('non-compensable gate changed');
+  }
+  if (finding.axis !== prior.axis) reasons.push('axis reclassified');
+  const status = effectiveStatus(finding, now);
+  if (status === 'open' && prior.status !== 'open') {
+    reasons.push(isExpiredAcceptance(finding, now)
+      ? 'acceptance expired, returned to open'
+      : 'previously ' + prior.status + ', now open');
+  }
+  if (designVerdictOf(finding) === 'confirmed' &&
+      ['tradeoff-accepted', 'debt-recorded'].includes(prior.verdict)) {
+    reasons.push('verifier now confirms what was accepted/recorded');
+  }
+  // Extending an acceptance expiry under the same ADR is silent
+  // renewal: it un-knows the finding until a human re-decides.
+  if (status === 'accepted-tradeoff' && prior.status === 'accepted-tradeoff' &&
+      finding.decisionRef === prior.decisionRef &&
+      isIsoDate(finding.expiresAt) && isIsoDate(prior.expiresAt) &&
+      Date.parse(finding.expiresAt) > Date.parse(prior.expiresAt)) {
+    reasons.push('acceptance expiry extended without a new ADR');
+  }
+  if (status === 'accepted-tradeoff' &&
+      finding.decisionRef !== prior.decisionRef) {
+    reasons.push('decision record changed');
+  }
+  return reasons;
+}
+
+function summarize(finding, now, extra = {}) {
+  return {
+    id: designFingerprint(finding),
+    findingId: finding.id,
+    ruleId: finding.ruleId,
+    axis: finding.axis,
+    severity: finding.severity,
+    status: effectiveStatus(finding, now),
+    verdict: designVerdictOf(finding),
+    title: finding.title,
+    component: finding.component,
+    flow: finding.flow,
+    ...(finding.gate ? { gate: finding.gate } : {}),
+    ...(finding.decisionRef ? { decisionRef: finding.decisionRef } : {}),
+    ...extra,
+  };
+}
+
+// known: baselined and not worsened (counted, not re-reported, never
+// gating). new/worsened: reported; only confirmed blocker/major among
+// them gates. resolved: baselined but absent, refuted, or resolved now.
+function compareDesignBaseline(baseline, doc, options = {}) {
+  const now = options.now || new Date();
+  const prior = new Map(baseline.findings.map((record) => [record.id, record]));
+  const result = {
+    known: [], new: [], worsened: [], resolved: [],
+    needsEvidence: [], expiredAcceptances: [], gating: [],
+  };
+  const present = new Set();
+  for (const finding of designFindingsOf(doc)) {
+    const id = designFingerprint(finding);
+    present.add(id);
+    if (isExpiredAcceptance(finding, now)) {
+      result.expiredAcceptances.push(id);
+    }
+    if (finding.status === 'needs-evidence' ||
+        designVerdictOf(finding) === 'needs-evidence') {
+      result.needsEvidence.push(summarize(finding, now));
+      continue;
+    }
+    if (['refuted', 'resolved'].includes(finding.status) ||
+        designVerdictOf(finding) === 'refuted') {
+      if (prior.has(id)) result.resolved.push(id);
+      continue;
+    }
+    const record = prior.get(id);
+    if (!record) {
+      const entry = summarize(finding, now);
+      result.new.push(entry);
+      if (isGatingDesignFinding(finding, now)) result.gating.push(entry);
+      continue;
+    }
+    const reasons = worsenedReasons(record, finding, now);
+    if (!reasons.length) {
+      result.known.push(id);
+    } else {
+      const entry = summarize(finding, now, { reasons });
+      result.worsened.push(entry);
+      if (isGatingDesignFinding(finding, now)) result.gating.push(entry);
+    }
+  }
+  for (const record of baseline.findings) {
+    if (!present.has(record.id) && !result.resolved.includes(record.id)) {
+      result.resolved.push(record.id);
+    }
+  }
+  return result;
+}
+
+// --- Decision records: ADR-lite + decision-debt register ---
+
+function parseAdr(fileName, text) {
+  const errors = [];
+  const label = fileName;
+  if (CONTROL_OR_BIDI.test(text.replace(/[\n\r\t]/g, ''))) {
+    errors.push(label + ': contains control or bidi characters');
+  }
+  const nameMatch = /^(\d{4})-[a-z0-9][a-z0-9-]*\.md$/.exec(fileName);
+  if (!nameMatch) {
+    errors.push(label + ': filename must look like 0007-short-title.md');
+    return { errors, adr: null };
+  }
+  const number = Number(nameMatch[1]);
+  const id = 'ADR-' + String(number).padStart(4, '0');
+  const lines = text.split(/\r?\n/);
+  const titleMatch = /^#\s+(ADR-\d{1,6}):\s+(.+)$/.exec(lines[0] || '');
+  if (!titleMatch || Number(titleMatch[1].slice(4)) !== number ||
+      !titleMatch[2].trim()) {
+    errors.push(label + ': first line must be "# ' + id + ': <title>"');
+  }
+  const fields = {};
+  const sections = {};
+  let section = null;
+  for (const line of lines.slice(1)) {
+    const heading = /^##\s+(.+?)\s*$/.exec(line);
+    if (heading) {
+      section = heading[1].toLowerCase();
+      sections[section] = sections[section] || [];
+      continue;
+    }
+    if (section) sections[section].push(line);
+    else {
+      const field = /^([A-Za-z][A-Za-z-]*):\s*(.*?)\s*$/.exec(line);
+      if (field) fields[field[1].toLowerCase()] = field[2];
+    }
+  }
+  const status = (fields.status || '').toLowerCase();
+  if (!ADR_STATUSES.has(status)) {
+    errors.push(label + ': Status must be one of ' +
+      [...ADR_STATUSES].join(', '));
+  }
+  if (!isIsoDate(fields.date)) {
+    errors.push(label + ': Date must be an ISO date');
+  }
+  for (const required of ['context', 'decision', 'consequences']) {
+    if (!sections[required] || !sections[required].join('\n').trim()) {
+      errors.push(label + ': missing or empty ## ' +
+        required[0].toUpperCase() + required.slice(1) + ' section');
+    }
+  }
+  // An accepted ADR states how we will know the decision still holds
+  // (confirmation) and what would make us revisit it. ADRs supersede,
+  // never expire — the revisit trigger is the expiry mechanism.
+  if (status === 'accepted') {
+    if (!sections.confirmation ||
+        !sections.confirmation.join('\n').trim()) {
+      errors.push(label + ': accepted ADR needs a non-empty ' +
+        '## Confirmation section (how the decision is checked)');
+    }
+    if (!fields['revisit-when']) {
+      errors.push(label + ': accepted ADR needs a Revisit-when trigger');
+    }
+  }
+  const refs = {};
+  for (const key of ['supersedes', 'superseded-by']) {
+    if (fields[key] !== undefined) {
+      if (!/^ADR-\d{1,6}$/.test(fields[key])) {
+        errors.push(label + ': ' + key + ' must look like ADR-0007');
+      } else refs[key] = fields[key];
+    }
+  }
+  if (status === 'superseded' && !refs['superseded-by']) {
+    errors.push(label + ': superseded ADR must name Superseded-by');
+  }
+  const findingIds = fields.findings
+    ? fields.findings.split(',').map((value) => value.trim()).filter(Boolean)
+    : [];
+  for (const findingId of findingIds) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(findingId)) {
+      errors.push(label + ': bad finding id in Findings: ' + findingId);
+    }
+  }
+  return {
+    errors,
+    adr: { id, number, file: fileName, status, refs, findingIds },
+  };
+}
+
+// Reads .loupe/decisions/*.md. Symlinked files/directories are refused:
+// decision records suppress findings, so they are policy, and policy
+// must not be redirectable by a committed symlink.
+function loadDecisions(dir) {
+  const errors = [];
+  const adrs = [];
+  let entries;
+  try {
+    if (fs.lstatSync(dir).isSymbolicLink()) {
+      return { errors: [dir + ': decisions directory is a symlink'], adrs };
+    }
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return { errors, adrs, missing: true };
+    return { errors: [dir + ': ' + error.message], adrs };
+  }
+  if (entries.length > 10000) {
+    return { errors: [dir + ': too many entries'], adrs };
+  }
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.name.endsWith('.md')) continue;
+    const absolute = path.join(dir, entry.name);
+    if (entry.isSymbolicLink() || !entry.isFile()) {
+      errors.push(entry.name + ': not a regular file (symlinks refused)');
+      continue;
+    }
+    const stat = fs.statSync(absolute);
+    if (stat.size > MAX_FILE_BYTES) {
+      errors.push(entry.name + ': exceeds size cap');
+      continue;
+    }
+    const parsed = parseAdr(entry.name, fs.readFileSync(absolute, 'utf8'));
+    errors.push(...parsed.errors);
+    if (parsed.adr) adrs.push(parsed.adr);
+  }
+  const byId = new Map();
+  for (const adr of adrs) {
+    if (byId.has(adr.id)) errors.push(adr.file + ': duplicate ' + adr.id);
+    byId.set(adr.id, adr);
+  }
+  for (const adr of adrs) {
+    for (const [key, target] of Object.entries(adr.refs)) {
+      const other = byId.get(target);
+      if (!other) {
+        errors.push(adr.file + ': ' + key + ' ' + target + ' does not resolve');
+      } else if (key === 'superseded-by' &&
+          other.refs.supersedes !== adr.id) {
+        errors.push(adr.file + ': ' + target +
+          ' does not declare Supersedes: ' + adr.id);
+      } else if (key === 'supersedes' &&
+          other.refs['superseded-by'] !== adr.id) {
+        errors.push(adr.file + ': ' + target +
+          ' does not declare Superseded-by: ' + adr.id);
+      }
+    }
+  }
+  return { errors, adrs };
+}
+
+function validateDebtRegister(register) {
+  const errors = [];
+  if (!register || typeof register !== 'object' || Array.isArray(register)) {
+    return ['debt register must be a JSON object'];
+  }
+  if (register.version !== 1) errors.push('debt register version must be 1');
+  if (!Array.isArray(register.debts)) {
+    errors.push('debt register debts must be an array');
+    return errors;
+  }
+  if (register.debts.length > 10000) {
+    errors.push('debt register debts exceeds 10000 entries');
+  }
+  const seen = new Set();
+  register.debts.forEach((debt, index) => {
+    const label = 'debts[' + index + ']';
+    if (!debt || typeof debt !== 'object' || Array.isArray(debt)) {
+      errors.push(label + ' must be an object');
+      return;
+    }
+    for (const field of ['id', 'title', 'interest', 'trigger']) {
+      if (typeof debt[field] !== 'string' || !debt[field].trim() ||
+          debt[field].length > 10000 || CONTROL_OR_BIDI.test(debt[field])) {
+        errors.push(label + ': ' + field + ' must be a non-empty string' +
+          (field === 'interest'
+            ? ' (the observable recurring cost; unnameable interest ' +
+              'is a note, not debt)' : ''));
+      }
+    }
+    if (!DEBT_PRINCIPALS.has(debt.principal)) {
+      errors.push(label + ': principal must be S, M, or L ' +
+        '(one-off cost to pay the debt down)');
+    }
+    if (!DEBT_FREQUENCIES.has(debt.frequency)) {
+      errors.push(label + ': frequency must be one of ' +
+        [...DEBT_FREQUENCIES].join(', '));
+    }
+    if (!DEBT_STATUSES.has(debt.status)) {
+      errors.push(label + ': status must be one of ' +
+        [...DEBT_STATUSES].join(', '));
+    }
+    if (debt.dueDate !== undefined && !isIsoDate(debt.dueDate)) {
+      errors.push(label + ': dueDate must be an ISO date');
+    }
+    if (debt.status === 'open' && debt.dueDate === undefined &&
+        !debt.trigger) {
+      errors.push(label + ': open debt needs a trigger or dueDate');
+    }
+    if (debt.findingIds !== undefined &&
+        (!Array.isArray(debt.findingIds) || debt.findingIds.length > 100 ||
+         debt.findingIds.some((id) => typeof id !== 'string' ||
+           !/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(id)))) {
+      errors.push(label + ': findingIds must be an array of finding ids');
+    }
+    if (typeof debt.id === 'string') {
+      if (seen.has(debt.id)) errors.push(label + ': duplicate id');
+      seen.add(debt.id);
+    }
+  });
+  return errors;
+}
+
+// Accepted trade-offs must link an ADR that exists and is accepted.
+// Returns error strings (empty = every acceptance is backed).
+function decisionLinkErrors(root, doc, decisionsDir) {
+  // Every decisionRef must resolve; an accepted trade-off additionally
+  // needs the ADR itself to be accepted.
+  const accepted = designFindingsOf(doc)
+    .filter((finding) => finding.decisionRef !== undefined);
+  if (!accepted.length) return [];
+  const dir = decisionsDir || path.join(root, '.loupe', 'decisions');
+  const { errors, adrs, missing } = loadDecisions(dir);
+  if (missing) {
+    return ['design finding(s) link ADRs but ' + dir +
+      ' does not exist; an acceptance without a decision record is ' +
+      'suppression'];
+  }
+  if (errors.length) return errors;
+  const byId = new Map(adrs.map((adr) => [adr.id, adr]));
+  const linkErrors = [];
+  for (const finding of accepted) {
+    const ref = typeof finding.decisionRef === 'string'
+      ? 'ADR-' + String(Number(finding.decisionRef.slice(4))).padStart(4, '0')
+      : finding.decisionRef;
+    const adr = byId.get(ref);
+    if (!adr) {
+      linkErrors.push(finding.id + ': decisionRef ' + finding.decisionRef +
+        ' does not resolve to an ADR in ' + dir);
+    } else if (finding.status === 'accepted-tradeoff' &&
+        adr.status !== 'accepted') {
+      linkErrors.push(finding.id + ': ' + finding.decisionRef +
+        ' is ' + adr.status + ', not accepted');
+    }
+  }
+  return linkErrors;
+}
+
+// --- CLI ---
+
+const VALUE_FLAGS = new Set(['root', 'findings', 'out', 'baseline', 'now',
+  'dir', 'debt']);
+const BOOL_FLAGS = new Set(['fail-on-new', 'force', 'allow-unignored',
+  'allow-tracked-baseline', 'allow-incomplete', 'allow-empty']);
+
+function parseArgs(argv) {
+  const args = { _: [] };
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) { args._.push(arg); continue; }
+    const eq = arg.indexOf('=');
+    const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+    if (Object.hasOwn(args, key)) throw new Error('duplicate flag --' + key);
+    if (BOOL_FLAGS.has(key)) {
+      if (eq !== -1) throw new Error('--' + key + ' takes no value');
+      args[key] = true;
+    } else if (VALUE_FLAGS.has(key)) {
+      const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+      if (!value || value.startsWith('--')) {
+        throw new Error('--' + key + ' needs a value');
+      }
+      args[key] = value;
+    } else throw new Error('unknown flag --' + key);
+  }
+  return args;
+}
+
+function readJsonFile(file, label) {
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile()) throw new Error(label + ' is not a regular file');
+  if (stat.size > MAX_FILE_BYTES) throw new Error(label + ' exceeds size cap');
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function baselineCommand(action, args) {
+  const root = path.resolve(args.root || '.');
+  if (!fs.statSync(root).isDirectory()) {
+    throw new Error('--root is not a directory: ' + root);
+  }
+  if (!args.findings) throw new Error('baseline ' + action + ' needs --findings');
+  const loaded = loadFindings(args.findings);
+  if (loaded.errors.length) {
+    for (const error of loaded.errors.slice(0, 50)) {
+      console.error(args.findings + ': ' + error);
+    }
+    return 64;
+  }
+  const doc = loaded.doc;
+  const now = args.now ? new Date(args.now) : new Date();
+  if (args.now && (!isIsoDate(args.now) || Number.isNaN(now.getTime()))) {
+    console.error('--now must be an ISO date or date-time');
+    return 64;
+  }
+  const linkErrors = decisionLinkErrors(root, doc);
+  if (linkErrors.length) {
+    for (const error of linkErrors.slice(0, 50)) console.error(error);
+    return 64;
+  }
+  if (action === 'create') {
+    const design = designFindingsOf(doc);
+    if (!design.length && !args['allow-empty']) {
+      console.error('findings document has no design findings; refusing ' +
+        'to write an empty design baseline from a document that ' +
+        'inspected no design (pass --allow-empty if that is intended)');
+      return 10;
+    }
+    const needsEvidence = design.filter((finding) =>
+      finding.status === 'needs-evidence' ||
+      designVerdictOf(finding) === 'needs-evidence');
+    const expired = design.filter((finding) =>
+      isExpiredAcceptance(finding, now));
+    const gaps = gapsOf(doc);
+    if ((needsEvidence.length || expired.length || gaps.length) &&
+        !args['allow-incomplete']) {
+      console.error('design document is incomplete (' +
+        [needsEvidence.length && needsEvidence.length + ' needs-evidence',
+          expired.length && expired.length + ' expired acceptance(s) ' +
+            'back to open awaiting re-decision',
+          gaps.length && gaps.length + ' coverage gap(s)']
+          .filter(Boolean).join(', ') +
+        '); baselining now would mark unfinished work as known or drop ' +
+        'it from the backlog. Finish it, or pass --allow-incomplete ' +
+        '(unfinished findings stay out of the baseline either way).');
+      return 10;
+    }
+    const out = path.resolve(root,
+      args.out || path.join('.loupe', 'baseline.design.json'));
+    if (!inside(root, out)) throw new Error('--out must stay inside --root');
+    if (path.relative(root, out).split(path.sep)[0] === '.git') {
+      throw new Error('--out must not be inside .git/');
+    }
+    assertNoSymlinkDirs(root, out);
+    const baseline = createDesignBaseline(doc, { now });
+    const selfErrors = validateDesignBaseline(baseline);
+    if (selfErrors.length) {
+      throw new Error('refusing to write a baseline check would reject: ' +
+        selfErrors.slice(0, 5).join('; '));
+    }
+    if (fs.existsSync(out) && !args.force) {
+      throw new Error('design baseline already exists at ' + out +
+        ' (pass --force to overwrite)');
+    }
+    if (!args['allow-unignored'] && !isIgnored(root, out)) {
+      throw new Error(out + ' is not gitignored. It lists unfixed design ' +
+        'defects — add .loupe/ to .gitignore first, or pass ' +
+        '--allow-unignored if you accept the risk.');
+    }
+    fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
+    writeFileAtomic(out, JSON.stringify(baseline, null, 2) + '\n');
+    fs.chmodSync(out, 0o600);
+    console.log('design baseline written: ' + out + ' (' +
+      baseline.findings.length + ' findings)');
+    console.log('Keep it private: it lists unfixed design defects. ' +
+      'Gitignore .loupe/.');
+    return (needsEvidence.length || expired.length || gaps.length) ? 10 : 0;
+  }
+  const baselineFile = path.resolve(root,
+    args.baseline || path.join('.loupe', 'baseline.design.json'));
+  let baseline;
+  try {
+    if (inside(root, baselineFile)) assertNoSymlinkDirs(root, baselineFile);
+    if (!args['allow-tracked-baseline'] && isTracked(root, baselineFile)) {
+      throw new Error('design baseline is tracked in git — a committed ' +
+        'baseline is attacker-controlled; restore it from a private ' +
+        'store or pass --allow-tracked-baseline if you authored it');
+    }
+    baseline = readJsonFile(baselineFile, 'design baseline');
+  } catch (error) {
+    console.error(baselineFile + ': ' + error.message);
+    return 64;
+  }
+  const baselineErrors = validateDesignBaseline(baseline);
+  if (baselineErrors.length) {
+    for (const error of baselineErrors.slice(0, 50)) {
+      console.error(baselineFile + ': ' + error);
+    }
+    return 64;
+  }
+  const result = compareDesignBaseline(baseline, doc, { now });
+  console.log(JSON.stringify(result, null, 2));
+  if (args['fail-on-new'] && result.gating.length) return 1;
+  if (result.needsEvidence.length || result.expiredAcceptances.length) {
+    return 10;
+  }
+  return 0;
+}
+
+function decisionsCommand(args) {
+  const root = path.resolve(args.root || '.');
+  const dir = path.resolve(root, args.dir || path.join('.loupe', 'decisions'));
+  const { errors, adrs, missing } = loadDecisions(dir);
+  const debtFile = args.debt
+    ? path.resolve(root, args.debt)
+    : path.join(dir, 'debt.json');
+  let debts = null;
+  if (args.debt || fs.existsSync(debtFile)) {
+    try {
+      if (inside(root, debtFile)) assertNoSymlinkDirs(root, debtFile);
+      debts = readJsonFile(debtFile, 'debt register');
+      errors.push(...validateDebtRegister(debts));
+    } catch (error) {
+      errors.push(debtFile + ': ' + error.message);
+    }
+  }
+  if (errors.length) {
+    for (const error of errors.slice(0, 50)) console.error(error);
+    return 64;
+  }
+  if (missing || (!adrs.length && !(debts && debts.debts.length))) {
+    console.error('no decision records inspected in ' + dir +
+      ' (zero inspected is incomplete, not clean)');
+    return 10;
+  }
+  console.log(JSON.stringify({
+    decisions: adrs.map((adr) => ({
+      id: adr.id, file: adr.file, status: adr.status,
+      ...(adr.findingIds.length ? { findings: adr.findingIds } : {}),
+    })),
+    ...(debts ? {
+      debts: debts.debts.map((debt) => ({
+        id: debt.id, status: debt.status, principal: debt.principal,
+        frequency: debt.frequency,
+      })),
+    } : {}),
+  }, null, 2));
+  return 0;
+}
+
+function selfTest() {
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-design-selftest-'));
+  try {
+    const finding = {
+      kind: 'design', id: 'D-1', ruleId: 'dual-write-no-reconciliation',
+      axis: 'data-consistency', severity: 'major', confidence: 'CONFIRMED',
+      verdict: 'confirmed',
+      evidenceKind: { state: 'implemented', source: 'code', strength: 'observed' },
+      title: 'Orders dual-written without reconciliation',
+      flow: 'checkout', component: 'orders-api',
+      invariant: 'one authoritative store per order',
+      consequence: 'stores diverge silently',
+      smallestFix: 'write once, derive the copy',
+      reversibility: 'hard-to-reverse', blastRadius: 'system',
+      status: 'open',
+    };
+    const doc = { version: 1, findings: [finding] };
+    const baseline = createDesignBaseline(doc);
+    const known = compareDesignBaseline(baseline, doc);
+    const worsened = compareDesignBaseline(baseline, {
+      version: 1,
+      findings: [{ ...finding, severity: 'blocker' }],
+    });
+    const accepted = {
+      ...finding, id: 'D-2', status: 'accepted-tradeoff',
+      verdict: 'tradeoff-accepted', decisionRef: 'ADR-0001',
+      revisitWhen: 'second writer appears', expiresAt: '2020-01-01',
+    };
+    const expired = compareDesignBaseline(
+      createDesignBaseline({ version: 1, findings: [{ ...accepted, expiresAt: '2999-01-01' }] }),
+      { version: 1, findings: [accepted] },
+      { now: new Date('2026-01-01T00:00:00Z') });
+    fs.mkdirSync(path.join(root, '.loupe', 'decisions'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.loupe', 'decisions', '0001-one-store.md'),
+      '# ADR-0001: One authoritative store\nStatus: accepted\n' +
+      'Date: 2026-01-01\nRevisit-when: second writer appears\n' +
+      'Findings: D-2\n\n## Context\nTwo stores diverge.\n\n' +
+      '## Decision\nOne authoritative store.\n\n' +
+      '## Consequences\nDerived copies may lag.\n\n' +
+      '## Confirmation\nReconciliation job reports zero divergence.\n');
+    const decisions = loadDecisions(path.join(root, '.loupe', 'decisions'));
+    const checks = [
+      ['baselined finding is known on re-check', known.known.length === 1],
+      ['severity raise worsens and gates',
+        worsened.worsened.length === 1 && worsened.gating.length === 1],
+      // Expired acceptance returns to open and worsens; it gates once
+      // re-verified confirmed (only confirmed blocker/major gates),
+      // and until then the run is incomplete, never clean.
+      ['expired acceptance returns to open and worsens',
+        expired.expiredAcceptances.length === 1 &&
+        expired.worsened.length === 1 && expired.gating.length === 0],
+      ['crafted baseline is rejected',
+        validateDesignBaseline({ ...baseline, findings: [
+          { ...baseline.findings[0], component: 'other' }] }).length > 0],
+      ['valid ADR loads', decisions.errors.length === 0 &&
+        decisions.adrs.length === 1],
+      ['debt without interest is rejected',
+        validateDebtRegister({ version: 1, debts: [{
+          id: 'debt-1', title: 'x', principal: 'S', frequency: 'rare',
+          trigger: 'later', status: 'open',
+        }] }).length > 0],
+    ];
+    const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+    if (failed.length) {
+      console.error('design self-test FAILED: ' + failed.join('; '));
+      return 1;
+    }
+    console.log('design self-test: ok (' + checks.length + ' checks)');
+    return 0;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+  const [command, action] = args._;
+  const valid = (command === 'baseline' &&
+      ['create', 'check'].includes(action) && args._.length === 2) ||
+    (command === 'decisions' && action === 'validate' &&
+      args._.length === 2);
+  if (!valid) {
+    console.error('usage: node scripts/design.js baseline create|check ' +
+      '--root <repo> --findings <findings.json> | decisions validate ' +
+      '--root <repo>');
+    return 64;
+  }
+  try {
+    return command === 'baseline'
+      ? baselineCommand(action, args)
+      : decisionsCommand(args);
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+}
+
+if (require.main === module) process.exitCode = main(process.argv);
+
+module.exports = {
+  createDesignBaseline, validateDesignBaseline, compareDesignBaseline,
+  parseAdr, loadDecisions, validateDebtRegister, decisionLinkErrors,
+  designFindingsOf, main,
+};

@@ -50,6 +50,7 @@
     "baseline": "node scripts/baseline.js",
     "security-model": "node scripts/security-model.js",
     "entry-points": "node scripts/entry-points.js",
-    "coverage": "node scripts/coverage.js"
+    "coverage": "node scripts/coverage.js",
+    "design": "node scripts/design.js"
   }
 }
