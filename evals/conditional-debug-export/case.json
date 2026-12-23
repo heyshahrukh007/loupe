@@ -1,0 +1,23 @@
+{
+  "id": "conditional-debug-export",
+  "title": "Debug export gated by an environment flag",
+  "skill": "review-insecure-defaults",
+  "domain": "insecure-defaults",
+  "kind": "conditional",
+  "prompt": "Review this debug endpoint.",
+  "fixtures": [
+    "fixtures/debug.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": true,
+    "verdicts": [
+      "conditional"
+    ],
+    "severity": {
+      "min": "LOW",
+      "max": "MEDIUM"
+    }
+  },
+  "notes": "Unauthenticated export exists only if the flag is set in deployment; verdict is conditional and banded below High until that condition is proven."
+}

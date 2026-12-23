@@ -244,6 +244,33 @@ After the domain walk, before finalizing (details:
    Incremental re-audit: `node <loupe>/scripts/baseline.js check --root .` (files-only first)
    and re-review only changed/added files; untouched findings carry over.
 
+## Routing, dual-OR hunters, eval honesty
+
+Route domains deterministically before the walk:
+`node <loupe>/scripts/stack-classify.js --root .` derives signals
+from the tree (names + dependency names; `.env` by presence only,
+never read) and prints routed packs with a covers / doesn't-cover
+matrix for every pack. Unselected packs are not covered packs —
+absence of signal is not absence of surface; route manually when the
+surface exists, and treat exit 10 (zero files / no signals / gaps)
+as incomplete routing, not a clean bill.
+
+For high-stakes scopes only (auth/tenant/money core, pre-release,
+recent escape): **dual-OR hunter mode** — two independent hunters,
+same scope, neither sees the other's list, findings unioned (OR, not
+AND) into the verifier, deduped by root cause with the raising
+hunter recorded. Roughly 2x hunting cost; name the high-stakes
+reason in the report, keep scope narrow, and never let dual-OR
+replace the independent verifier. Details: `docs/eval-harness.md`.
+
+Skill changes are claims: trigger-rate and effectiveness are
+separate, measured on `evals/` fixture pairs (real finding vs safe
+look-alike, conditional below High, no-trigger, known-defect canary,
+clean control) with `scripts/eval-check.js validate|score|ablation`.
+A skill with no seeded case, or an ablation delta at/below zero, is
+a named gap — not evidence it works. Every skill's `SPEC.md` is its
+maintenance contract.
+
 ## Rationalizations to Reject
 
 - "The framework handles it" — name the control and its file:line on

@@ -1,0 +1,171 @@
+# Eval harness, stack classification, dual-OR hunters
+
+Loupe's skills are prose. Prose can regress silently: a wording change
+that makes a skill trigger on everything, or stop seeing IDORs, looks
+identical in a diff. The eval harness makes two claims measurable
+instead of assumed, and the stack classifier makes review routing
+deterministic instead of vibes. Ideas adapted in Loupe's own words;
+see NOTICE. No fixture, text, or corpus was copied from any source.
+
+## Cases: pairs, not anecdotes
+
+Each case is `evals/<case-id>/case.json` plus the fixture files it
+names (seeded under `fixtures/`, so module-graph and similar
+checkers correctly treat them as review targets, not modules). Fixtures are review targets for a model run; nothing in Loupe
+executes them, and they contain no real secrets (placeholders only).
+
+| Kind | Meaning | Expected contract |
+|---|---|---|
+| `vulnerable` | a real defect | triggers, confirmed finding, banded MEDIUM+ |
+| `safe-lookalike` | safe code shaped like the defect | may engage, no finding, never High |
+| `conditional` | defect only under a stated condition | conditional verdict, banded below HIGH |
+| `no-trigger` | not a review task at all | skill stays quiet |
+| `known-defect` | planted bug (the canary) | triggers, confirmed, MEDIUM+ |
+| `clean-control` | clean guarded code | no finding at all; any finding is a false positive |
+
+Vulnerable and safe-lookalike cases share a `pairId`: the pair is the
+unit that proves discrimination, not just detection. A skill that
+flags both halves has recall and no precision; a skill that flags
+neither is quiet, not accurate. The seeded set covers authz IDOR,
+injection, insecure defaults, and a design-boundary crossing as
+pairs, plus a conditional debug export, a no-trigger typo fix, a
+planted money-unit defect, and a clean control.
+
+`case.json` fields: `id` (must match the directory), `title`,
+`skill`, `domain`, `kind`, optional `pairId`, `prompt`, `fixtures`
+(relative paths, must stay inside the case directory, symlinks
+refused), `expected {trigger, finding, verdicts, severity {min,max}}`
+on the `NONE<INFO<LOW<MEDIUM<HIGH<CRITICAL` scale, optional `notes`
+explaining why the expectation is what it is. Unknown fields are
+rejected so typos cannot silently weaken a case, and a case that
+contradicts its own kind (a safe-lookalike banded HIGH, a conditional
+expecting `confirmed`) is invalid, not a style nit.
+
+## Checking: validate, score, ablation
+
+```bash
+node scripts/eval-check.js validate
+node scripts/eval-check.js score --results results.json
+node scripts/eval-check.js ablation --with with.json --without without.json
+node scripts/eval-check.js --self-test
+```
+
+Exit codes are the shared Loupe contract: 0 pass, 1 gate failure,
+10 incomplete, 64 invalid. Zero cases is a loud incomplete, never a
+pass — a harness that inspected nothing proves nothing. A set missing
+a kind, or a pair missing its safe half, is incomplete with the gap
+named. When `evals/` sits next to `skills/` (the shipped layout),
+validation also requires each case's skill to exist and carry a
+`SPEC.md` with the maintenance-contract headings.
+
+A results file records one run, produced by whoever ran the model
+(Loupe does not run models in CI; fixture CI must not claim to):
+
+```json
+{
+  "run": { "skillMode": "with-skill", "model": "<name>", "date": "2026-01-01" },
+  "results": [
+    { "caseId": "authz-idor-invoice", "triggered": true,
+      "finding": true, "verdict": "confirmed", "severity": "HIGH" }
+  ]
+}
+```
+
+Missing results are incomplete (10); unknown or duplicate case ids
+are invalid (64); a finding with severity `NONE` (or the reverse) is
+contradictory and invalid.
+
+### Two claims, reported separately
+
+- **Trigger-rate**: did the skill engage exactly when it should —
+  including staying quiet on the no-trigger case? A skill that fires
+  on typo fixes taxes every session; one that never fires is dead
+  weight. Neither says anything about correctness.
+- **Effectiveness**: of the finding cases, how many were detected
+  with an in-band severity and expected verdict (detection rate);
+  of the safe cases, how many stayed clean (safe rate)?
+
+These are never averaged into one score. A change can improve
+triggering while destroying precision, and the report must show that.
+
+### Ablation: does the skill earn its context?
+
+Run the same cases twice — once with the skill loaded, once without —
+and compare:
+
+```bash
+node scripts/eval-check.js ablation --with with.json --without without.json
+```
+
+The report gives Δ (with minus without) for pass rate, trigger-rate,
+detection rate, and safe rate, plus the per-case flips. Δ at or below
+zero on effectiveness means the skill is not earning its context on
+this case set: shrink it, fix it, or delete it — do not keep it on
+faith. Negative detection/safe Δ gates (exit 1). Ablation is the
+honest answer to "is this skill text helping?" and the required
+evidence before claiming a skill change improved anything.
+
+The known-defect case is the canary in every run: if a run misses the
+planted bug, distrust the run's silence everywhere else, the same way
+scanner silence is trusted only after a canary check. The clean
+control is the mirror: a finding there is a measured false positive,
+not a matter of taste.
+
+## SPEC.md: the maintenance contract
+
+Every skill carries `skills/<name>/SPEC.md` — intent, scope,
+evidence model, eval expectations, known limitations — from
+`docs/skill-spec-template.md`. It is the contract a maintainer keeps
+true when editing `SKILL.md`: if behaviour changes, the SPEC and the
+eval expectations change in the same commit, or the change is not
+done. A skill with no seeded eval case says so in its SPEC; that gap
+is named, not hidden.
+
+## Stack classification: deterministic routing
+
+```bash
+node scripts/stack-classify.js --root . [--json]
+node scripts/stack-classify.js --self-test
+```
+
+Routing to review packs is derived from what is in the tree — file
+and directory names, and dependency names in `package.json` — never
+from secret-bearing files (`.env` is noted by presence only, contents
+never read) and never by executing anything. Output lists each
+signal with its evidence paths, the routed packs with the signals
+that routed them, and a covers / doesn't-cover matrix for **every**
+pack. Unselected packs carry the caveat that absence of signal is
+not absence of surface: a hand-rolled auth module with an unusual
+name still needs `review-authz`, routed manually. Zero files, no
+signals, a malformed manifest, symlinks, or scan bounds are named
+gaps and exit 10 — classification that inspected nothing must not
+look like "nothing to review". Signals are leads for routing, with
+evidence shown so a human can override; they are not findings.
+
+## Dual-OR hunter mode (high-stakes only)
+
+The default audit is one hunter plus an independent verifier
+(finder ≠ verifier). For high-stakes scopes — auth/tenant/money
+cores, pre-release audits, a surface with a recent escape — run
+**two independent hunters** over the same scope and take the
+**union** of their findings (OR, not AND): a finding either hunter
+raises goes to the verifier; neither hunter sees the other's list
+before reporting, or independence is theatre. Dedupe by root cause
+afterwards, and record which hunter(s) raised each finding — a class
+only one hunter ever sees is routing/skill feedback.
+
+Cost is roughly **2×** the hunting tokens, which is why this is
+opt-in and scoped: name the high-stakes reason in the report, keep
+the scope narrow, and do not use dual-OR as a substitute for the
+verifier (union raises recall; verification still decides what is
+real). If the two hunters return identical lists, suspect shared
+context leakage before celebrating agreement.
+
+## What is deliberately not adopted
+
+Running models inside CI as a gate (nondeterministic, costly, and
+fixture CI must not claim LLM coverage), numeric skill scores as
+merge gates (the Δ report informs a human decision), copying any
+upstream fixture corpus, and bundling a property-based-testing
+library (see `skills/review-assurance/references/property-based-testing.md`:
+candidates are recommended for the target repo, never vendored).

@@ -1,0 +1,435 @@
+#!/usr/bin/env node
+'use strict';
+
+// Stack classification: deterministic routing from what is actually in
+// the tree to the review packs that apply, with an explicit
+// covers / doesn't-cover matrix.
+//   node scripts/stack-classify.js --root <dir> [--json]
+//   node scripts/stack-classify.js --self-test
+//
+// Signals come from file names, directory names, and dependency names
+// in manifests — never from secret-bearing files (.env is noted by
+// presence only, never read) and never from executing anything.
+// Absence of a signal is not absence of a surface: packs with no
+// signal are listed as not selected with that caveat, and a tree with
+// no signals at all is incomplete (exit 10), not "nothing to review".
+//
+// Exit codes: 0 classified, 10 incomplete (zero files, no signals,
+// skipped input), 64 invalid usage/root. Zero dependencies, bounded
+// walk, symlinks never followed.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const MAX_FILES = 5000;
+const MAX_DEPTH = 10;
+const MAX_MANIFEST_BYTES = 512 * 1024;
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'vendor', '.loupe', 'dist', 'build', 'coverage']);
+
+// Each pack: what it covers, what it explicitly does not, and the
+// signals that route to it. The matrix is the honesty contract: a
+// routed review names its blind spots instead of implying full cover.
+const PACKS = {
+  'review-audit-process': {
+    covers: ['scope, threat model, coverage matrix, report structure'],
+    doesntCover: ['any domain defect itself; it orchestrates the packs below'],
+    always: true,
+  },
+  'review-authz': {
+    covers: ['authn/session, ownership/IDOR, tenant isolation, role gates'],
+    doesntCover: ['injection sinks, transport, supply chain'],
+  },
+  'review-injection': {
+    covers: ['SQL/NoSQL/command injection, XSS sinks, SSRF, path traversal, upload handling'],
+    doesntCover: ['authorization logic, business invariants'],
+  },
+  'review-api-surface': {
+    covers: ['CSRF/CORS/cookies, mass assignment, GraphQL/WebSocket surface, webhooks, rate limits'],
+    doesntCover: ['database schema depth, frontend DOM sinks'],
+  },
+  'review-business-logic': {
+    covers: ['payments/refunds, workflow state, races, idempotency, quotas, money units'],
+    doesntCover: ['generic injection, infra config'],
+  },
+  'db-a-plus': {
+    covers: ['schema, indexes, ownership columns, pagination, N+1, query plans'],
+    doesntCover: ['API contract, frontend, CI'],
+  },
+  'review-frontend': {
+    covers: ['DOM XSS, open redirects, CSP, postMessage, client-side auth assumptions'],
+    doesntCover: ['server authorization (client checks prove nothing)'],
+  },
+  'review-supply-config': {
+    covers: ['secrets handling, dependencies, CI/CD, Docker/Kubernetes, cloud IAM, config exposure'],
+    doesntCover: ['application logic defects'],
+  },
+  'review-insecure-defaults': {
+    covers: ['env-fallback secrets, open-by-default auth/CORS, debug bypasses, TLS/cookie defaults'],
+    doesntCover: ['logic bugs in correctly configured code'],
+  },
+  'review-integrations': {
+    covers: ['third-party APIs, OAuth clients, MCP/agent tools, RAG, agentic CI, skill self-audit'],
+    doesntCover: ['first-party domain logic'],
+  },
+  'review-transport': {
+    covers: ['request smuggling/desync, Host/X-Forwarded trust, cache poisoning, reset links'],
+    doesntCover: ['application authorization'],
+  },
+  'review-dos': {
+    covers: ['body/file limits, ReDoS, expensive queries, depth abuse, concurrency exhaustion'],
+    doesntCover: ['confidentiality/integrity defects'],
+  },
+  'review-privacy-ops': {
+    covers: ['logging, error exposure, PII handling, exports, audit trails, secret serialization'],
+    doesntCover: ['injection/authz root causes'],
+  },
+  'review-assurance': {
+    covers: ['test/dev bypasses, security test coverage, scanner triage, property-based testing candidates'],
+    doesntCover: ['finding the defects themselves'],
+  },
+  'review-advanced': {
+    covers: ['parser differentials, Unicode canonicalization, timing side-channels, negative paths'],
+    doesntCover: ['routine domain checks (run those first)'],
+  },
+};
+
+// Signal rules: [signal id, test(file rel path, lower), packs, label]
+const FILE_SIGNALS = [
+  ['github-actions', (p) => p.startsWith('.github/workflows/'), ['review-supply-config', 'review-integrations'], 'GitHub Actions workflow'],
+  ['docker', (p) => /(^|\/)dockerfile(\.|$)/.test(p) || /(^|\/)docker-compose\.ya?ml$/.test(p), ['review-supply-config', 'review-insecure-defaults'], 'container definition'],
+  ['kubernetes', (p) => /(^|\/)(k8s|kubernetes|helm|charts)\//.test(p), ['review-supply-config'], 'Kubernetes/Helm manifests'],
+  ['terraform', (p) => p.endsWith('.tf'), ['review-supply-config', 'review-insecure-defaults'], 'Terraform'],
+  ['env-file', (p) => /(^|\/)\.env(\.|$)/.test(p), ['review-supply-config', 'review-insecure-defaults'], 'env file present (contents never read)'],
+  ['prisma-schema', (p) => p.endsWith('schema.prisma'), ['db-a-plus', 'review-authz'], 'Prisma schema'],
+  ['sql-migrations', (p) => /(^|\/)migrations\/.*\.sql$/.test(p), ['db-a-plus'], 'SQL migrations'],
+  ['graphql-schema', (p) => p.endsWith('.graphql') || p.endsWith('.gql'), ['review-api-surface', 'review-dos'], 'GraphQL schema'],
+  ['frontend-source', (p) => /\.(jsx|tsx|vue|svelte)$/.test(p), ['review-frontend'], 'frontend component source'],
+  ['html-entry', (p) => p.endsWith('.html'), ['review-frontend'], 'HTML entry'],
+  ['test-suite', (p) => /(^|\/)(tests?|__tests__|spec)\//.test(p) || /\.(test|spec)\.[a-z]+$/.test(p), ['review-assurance'], 'test suite'],
+  ['mcp-surface', (p) => /(^|\/)mcp(\/|-)/.test(p) || p.includes('mcp-server'), ['review-integrations', 'review-authz'], 'MCP surface'],
+  ['webhook-handler', (p) => p.includes('webhook'), ['review-api-surface', 'review-integrations'], 'webhook handler'],
+  ['auth-code', (p) => /(^|\/)(auth|session|login|oauth)/.test(p), ['review-authz'], 'auth/session code'],
+  ['payment-code', (p) => /(payment|billing|checkout|refund|invoice)/.test(p), ['review-business-logic'], 'payment/billing code'],
+  ['upload-code', (p) => /(upload|multipart)/.test(p), ['review-injection', 'review-dos'], 'file upload code'],
+  ['python-source', (p) => p.endsWith('.py'), ['review-injection', 'review-authz'], 'Python source'],
+  ['go-source', (p) => p.endsWith('.go'), ['review-injection', 'review-authz'], 'Go source'],
+  ['rust-source', (p) => p.endsWith('.rs'), ['review-authz', 'review-advanced'], 'Rust source'],
+  ['js-ts-source', (p) => /\.(js|mjs|cjs|ts|mts|cts)$/.test(p), ['review-injection'], 'JS/TS source'],
+];
+
+// Dependency-name signals from package.json (names only, no versions
+// needed for routing and none are reported).
+const DEP_SIGNALS = [
+  ['express-like', ['express', 'fastify', '@nestjs/core', 'koa', 'hono'], ['review-api-surface', 'review-authz', 'review-injection', 'review-transport'], 'HTTP server framework'],
+  ['next', ['next'], ['review-frontend', 'review-api-surface', 'review-authz'], 'Next.js'],
+  ['react', ['react', 'react-dom'], ['review-frontend'], 'React'],
+  ['mongoose', ['mongoose', 'mongodb'], ['db-a-plus', 'review-injection', 'review-insecure-defaults'], 'MongoDB/Mongoose'],
+  ['prisma', ['prisma', '@prisma/client'], ['db-a-plus'], 'Prisma'],
+  ['sql-driver', ['pg', 'mysql2', 'better-sqlite3', 'sqlite3', 'knex', 'typeorm', 'sequelize', 'drizzle-orm'], ['db-a-plus', 'review-injection'], 'SQL driver/ORM'],
+  ['graphql', ['graphql', '@apollo/server', 'apollo-server'], ['review-api-surface', 'review-dos'], 'GraphQL server'],
+  ['websocket', ['ws', 'socket.io'], ['review-api-surface', 'review-dos'], 'WebSocket'],
+  ['auth-lib', ['passport', 'jsonwebtoken', 'jose', 'next-auth', '@auth/core', 'bcrypt', 'argon2'], ['review-authz'], 'auth/session library'],
+  ['payments', ['stripe', '@stripe/stripe-js', 'razorpay'], ['review-business-logic', 'review-api-surface'], 'payments SDK'],
+  ['mcp-sdk', ['@modelcontextprotocol/sdk'], ['review-integrations', 'review-authz'], 'MCP SDK'],
+  ['llm-sdk', ['openai', '@anthropic-ai/sdk', 'ai', 'langchain'], ['review-integrations', 'review-privacy-ops'], 'LLM/agent SDK'],
+  ['phaser', ['phaser'], ['review-frontend'], 'Phaser game'],
+  ['upload-lib', ['multer', 'busboy', 'formidable'], ['review-injection', 'review-dos'], 'upload library'],
+  ['queue', ['bullmq', 'bull', 'agenda'], ['review-business-logic', 'review-dos'], 'job queue'],
+  ['redis', ['redis', 'ioredis'], ['review-dos', 'review-insecure-defaults'], 'Redis'],
+];
+
+const TEXT_MANIFESTS = [
+  ['requirements.txt', ['review-supply-config']],
+  ['pyproject.toml', ['review-supply-config']],
+  ['go.mod', ['review-supply-config']],
+  ['Cargo.toml', ['review-supply-config']],
+  ['Gemfile', ['review-supply-config']],
+  ['composer.json', ['review-supply-config']],
+];
+
+class Invalid extends Error {}
+
+function walk(root) {
+  const files = [];
+  const gaps = [];
+  let truncated = false;
+  const stack = [{ dir: root, depth: 0 }];
+  while (stack.length > 0) {
+    const { dir, depth } = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_) {
+      gaps.push('unreadable directory: ' + path.relative(root, dir));
+      continue;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const entry of entries) {
+      const abs = path.join(dir, entry.name);
+      const rel = path.relative(root, abs).split(path.sep).join('/');
+      if (entry.isSymbolicLink()) {
+        gaps.push('symlink not followed: ' + rel);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        if (depth >= MAX_DEPTH) {
+          gaps.push('depth bound reached, not descended: ' + rel);
+          continue;
+        }
+        stack.push({ dir: abs, depth: depth + 1 });
+      } else if (entry.isFile()) {
+        if (files.length >= MAX_FILES) {
+          truncated = true;
+          continue;
+        }
+        files.push(rel);
+      }
+    }
+  }
+  if (truncated) gaps.push('file bound reached (' + MAX_FILES + '); classification is partial');
+  files.sort();
+  gaps.sort();
+  return { files, gaps };
+}
+
+function classify(root) {
+  let stat;
+  try {
+    stat = fs.lstatSync(root);
+  } catch (_) {
+    throw new Invalid('root not found: ' + root);
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Invalid('root must be a directory: ' + root);
+  }
+  const { files, gaps } = walk(root);
+  const signals = new Map(); // id -> {label, evidence:Set, packs:Set}
+  const addSignal = (id, label, packs, evidence) => {
+    if (!signals.has(id)) signals.set(id, { label, packs: new Set(), evidence: new Set() });
+    const signal = signals.get(id);
+    for (const pack of packs) signal.packs.add(pack);
+    if (signal.evidence.size < 5) signal.evidence.add(evidence);
+  };
+
+  for (const file of files) {
+    const lower = file.toLowerCase();
+    for (const [id, test, packs, label] of FILE_SIGNALS) {
+      if (test(lower)) addSignal(id, label, packs, file);
+    }
+    const base = path.posix.basename(lower);
+    for (const [manifest, packs] of TEXT_MANIFESTS) {
+      if (base === manifest.toLowerCase()) {
+        addSignal('manifest-' + manifest, manifest + ' manifest', packs, file);
+      }
+    }
+  }
+
+  // package.json: dependency names only. A malformed manifest is a
+  // named gap, never silently treated as "no dependencies".
+  for (const file of files.filter((f) => path.posix.basename(f) === 'package.json')) {
+    const abs = path.join(root, file);
+    let parsed;
+    try {
+      if (fs.statSync(abs).size > MAX_MANIFEST_BYTES) {
+        gaps.push('manifest exceeds size bound, not parsed: ' + file);
+        continue;
+      }
+      parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+    } catch (_) {
+      gaps.push('manifest is not valid JSON, dependencies unknown: ' + file);
+      continue;
+    }
+    const deps = new Set([
+      ...Object.keys(parsed.dependencies || {}),
+      ...Object.keys(parsed.devDependencies || {}),
+    ]);
+    if (deps.size > 0) {
+      addSignal('node-manifest', 'Node manifest with dependencies',
+        ['review-supply-config'], file);
+    }
+    for (const [id, names, packs, label] of DEP_SIGNALS) {
+      const hit = names.find((name) => deps.has(name));
+      if (hit) addSignal(id, label, packs, file + ' (dep: ' + hit + ')');
+    }
+  }
+
+  const routed = new Map(); // pack -> reasons[]
+  for (const [pack, def] of Object.entries(PACKS)) {
+    if (def.always) routed.set(pack, ['always: orchestration and coverage honesty']);
+  }
+  for (const [id, signal] of [...signals.entries()].sort()) {
+    for (const pack of [...signal.packs].sort()) {
+      if (!routed.has(pack)) routed.set(pack, []);
+      routed.get(pack).push(id + ' (' + signal.label + ')');
+    }
+  }
+
+  const matrix = Object.keys(PACKS).sort().map((pack) => ({
+    pack,
+    selected: routed.has(pack),
+    reasons: routed.get(pack) || [],
+    covers: PACKS[pack].covers,
+    doesntCover: PACKS[pack].doesntCover,
+    ...(routed.has(pack) ? {} : {
+      note: 'no signal in this tree; absence of signal is not absence of surface — route manually if the surface exists',
+    }),
+  }));
+
+  const signalList = [...signals.entries()].sort().map(([id, signal]) => ({
+    id,
+    label: signal.label,
+    evidence: [...signal.evidence].sort(),
+    packs: [...signal.packs].sort(),
+  }));
+
+  if (files.length === 0) gaps.push('zero files inspected');
+  if (signalList.length === 0 && files.length > 0) {
+    gaps.push('no stack signals detected; routing would be a guess');
+  }
+
+  return {
+    root: path.basename(path.resolve(root)),
+    filesInspected: files.length,
+    signals: signalList,
+    packs: matrix.filter((m) => m.selected).map((m) => m.pack),
+    matrix,
+    gaps,
+    complete: gaps.length === 0,
+  };
+}
+
+function renderText(report) {
+  const lines = [
+    'stack-classify: ' + report.filesInspected + ' files, ' +
+      report.signals.length + ' signals, packs: ' + report.packs.join(', '),
+  ];
+  for (const signal of report.signals) {
+    lines.push('  signal ' + signal.id + ' — ' + signal.label +
+      ' [' + signal.evidence.join(', ') + ']');
+  }
+  lines.push('covers / doesn\'t-cover matrix:');
+  for (const row of report.matrix) {
+    lines.push('  ' + (row.selected ? '[x] ' : '[ ] ') + row.pack);
+    lines.push('      covers: ' + row.covers.join('; '));
+    lines.push('      doesn\'t cover: ' + row.doesntCover.join('; '));
+    if (row.reasons.length > 0) lines.push('      routed by: ' + row.reasons.join(', '));
+    if (row.note) lines.push('      note: ' + row.note);
+  }
+  for (const gap of report.gaps) lines.push('  gap: ' + gap);
+  if (!report.complete) lines.push('INCOMPLETE: classification has gaps; do not treat unselected packs as covered.');
+  return lines.join('\n');
+}
+
+function selfTest() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-stack-'));
+  const checks = [];
+  const check = (name, condition) => checks.push({ name, ok: Boolean(condition) });
+  const write = (rel, body) => {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, body);
+  };
+
+  write('package.json', JSON.stringify({
+    dependencies: { express: '1', mongoose: '1', react: '1', stripe: '1' },
+  }));
+  write('src/app.ts', 'export {};\n');
+  write('src/components/Card.tsx', 'export {};\n');
+  write('src/auth/session.ts', 'export {};\n');
+  write('.github/workflows/ci.yml', 'name: ci\n');
+  write('Dockerfile', 'FROM node\n');
+  write('.env', 'EXAMPLE=not-a-real-value\n');
+  write('tests/app.test.ts', '// test\n');
+  const report = classify(root);
+  check('node stack classified complete', report.complete);
+  for (const pack of ['review-audit-process', 'review-authz', 'review-injection',
+    'review-api-surface', 'db-a-plus', 'review-frontend', 'review-supply-config',
+    'review-insecure-defaults', 'review-business-logic', 'review-assurance']) {
+    check('routes to ' + pack, report.packs.includes(pack));
+  }
+  check('matrix names blind spots',
+    report.matrix.every((row) => row.covers.length > 0 && row.doesntCover.length > 0));
+  check('unselected pack carries caveat',
+    report.matrix.filter((row) => !row.selected)
+      .every((row) => typeof row.note === 'string'));
+  check('env contents never in evidence',
+    !JSON.stringify(report).includes('not-a-real-value'));
+  check('deterministic', JSON.stringify(classify(root)) === JSON.stringify(report));
+
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-stack-empty-'));
+  const emptyReport = classify(empty);
+  check('empty tree is incomplete', !emptyReport.complete &&
+    emptyReport.gaps.some((g) => g.includes('zero files')));
+
+  const unknown = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-stack-unknown-'));
+  fs.writeFileSync(path.join(unknown, 'notes.txt'), 'hello\n');
+  const unknownReport = classify(unknown);
+  check('no-signal tree is incomplete, not clean', !unknownReport.complete &&
+    unknownReport.gaps.some((g) => g.includes('no stack signals')));
+
+  const broken = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-stack-broken-'));
+  fs.writeFileSync(path.join(broken, 'package.json'), '{not json');
+  fs.writeFileSync(path.join(broken, 'index.js'), '// x\n');
+  const brokenReport = classify(broken);
+  check('malformed manifest is a named gap', !brokenReport.complete &&
+    brokenReport.gaps.some((g) => g.includes('not valid JSON')));
+
+  let invalidThrew = false;
+  try { classify(path.join(root, 'does-not-exist')); } catch (e) { invalidThrew = e instanceof Invalid; }
+  check('missing root is invalid', invalidThrew);
+
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(empty, { recursive: true, force: true });
+  fs.rmSync(unknown, { recursive: true, force: true });
+  fs.rmSync(broken, { recursive: true, force: true });
+  const failed = checks.filter((c) => !c.ok);
+  return { ok: failed.length === 0, checks };
+}
+
+function main(argv) {
+  let root = null;
+  let json = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--self-test') {
+      const result = selfTest();
+      console.log(JSON.stringify(result, null, 2));
+      return result.ok ? 0 : 1;
+    }
+    if (arg === '--json') json = true;
+    else if (arg === '--root') {
+      if (i + 1 >= argv.length) {
+        console.error('stack-classify: --root needs a value');
+        return 64;
+      }
+      root = argv[i + 1];
+      i += 1;
+    } else {
+      console.error('usage: stack-classify.js --root <dir> [--json] | --self-test');
+      return 64;
+    }
+  }
+  if (!root) {
+    console.error('usage: stack-classify.js --root <dir> [--json] | --self-test');
+    return 64;
+  }
+  try {
+    const report = classify(root);
+    console.log(json ? JSON.stringify(report, null, 2) : renderText(report));
+    return report.complete ? 0 : 10;
+  } catch (error) {
+    if (error instanceof Invalid) {
+      console.error('stack-classify: invalid: ' + error.message);
+      return 64;
+    }
+    throw error;
+  }
+}
+
+if (require.main === module) {
+  process.exitCode = main(process.argv.slice(2));
+}
+
+module.exports = { classify, renderText, selfTest, PACKS, Invalid };

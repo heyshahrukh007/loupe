@@ -52,3 +52,14 @@ Examples: `/loupe-design existing focused summary`, `/loupe-design existing stan
 ## Domain skills
 
 `review-authz`, `review-injection`, `review-api-surface`, `review-business-logic`, `review-supply-config`, `review-insecure-defaults`, `review-frontend`, `review-transport`, `review-dos`, `review-privacy-ops`, `review-integrations`, `review-advanced`, `review-assurance`, `review-audit-process`, `db-a-plus`
+
+## Eval harness and stack routing
+
+`evals/` holds fixture pairs (real finding vs safe look-alike,
+conditional, no-trigger, known-defect canary, clean control) scored
+by `node scripts/eval-check.js validate|score|ablation` —
+trigger-rate and effectiveness separately, with/without-skill delta
+before claiming a skill change helps. `node scripts/stack-classify.js
+--root .` routes review packs deterministically with a covers /
+doesn't-cover matrix. Every skill carries a `SPEC.md` maintenance
+contract. Details: `docs/eval-harness.md`.

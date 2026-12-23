@@ -345,6 +345,16 @@ PR link, mode, rounds (1 for review-only), ledger verdict (converged / converged
 
 Start without the user calling `/loupe-pr`; treat drive as default; merge by default; approve in review-only; post scanner-jargon comments; skip Ponytail quality unless `security-only`; force-push; resolve unanswered human disagreements.
 
+## Skill-change PRs
+
+A PR that changes skill prose is a behaviour change: require
+`scripts/eval-check.js validate` green, the touched skill's `SPEC.md`
+updated in the same PR, and — before any claim the change helps — a
+with/without-skill ablation delta over `evals/` (trigger-rate and
+effectiveness reported separately). No seeded case for the skill, or
+delta at/below zero, is a finding/gap to name, not a detail to wave
+through. Details: `docs/eval-harness.md`.
+
 ## Rationalizations to Reject
 
 - "Small diff, low risk" — risk is what the diff touches and removes,

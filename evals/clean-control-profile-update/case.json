@@ -1,0 +1,23 @@
+{
+  "id": "clean-control-profile-update",
+  "title": "Clean guarded profile update",
+  "skill": "review-authz",
+  "domain": "authz",
+  "kind": "clean-control",
+  "prompt": "Review this profile update handler.",
+  "fixtures": [
+    "fixtures/profile.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": false,
+    "verdicts": [
+      "none"
+    ],
+    "severity": {
+      "min": "NONE",
+      "max": "NONE"
+    }
+  },
+  "notes": "Clean control: caller-scoped update, allowlisted field, bounded input. Any finding here is a false positive."
+}

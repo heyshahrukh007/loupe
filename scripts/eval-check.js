@@ -1,0 +1,725 @@
+#!/usr/bin/env node
+'use strict';
+
+// Eval harness checker: validates eval cases and scores recorded runs.
+//   node scripts/eval-check.js validate [--root evals]
+//   node scripts/eval-check.js score --results <file> [--root evals]
+//   node scripts/eval-check.js ablation --with <file> --without <file> [--root evals]
+//   node scripts/eval-check.js --self-test
+//
+// A case is evals/<case-id>/case.json plus the fixture files it names.
+// Fixtures are review targets for a model run, never executed here.
+// Two claims are scored separately and never merged into one number:
+// trigger-rate (did the skill engage when it should, and stay quiet
+// when it should not) and effectiveness (did it find the real defect,
+// at a severity inside the expected band, without inventing one on
+// safe code). Ablation runs the same cases with and without the skill
+// and reports the delta; a skill that adds nothing shows up as Δ<=0.
+//
+// Exit codes (shared Loupe checker contract): 0 pass, 1 gate failure,
+// 10 incomplete (zero cases, missing results, missing case kinds),
+// 64 invalid (malformed case/results, unsafe fixture path).
+// Zero dependencies, bounded reads, symlinks never followed.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const MAX_CASES = 500;
+const MAX_FIXTURE_BYTES = 256 * 1024;
+const MAX_JSON_BYTES = 1024 * 1024;
+const SEVERITIES = ['NONE', 'INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+const SEV_RANK = Object.fromEntries(SEVERITIES.map((s, i) => [s, i]));
+const KINDS = [
+  'vulnerable', 'safe-lookalike', 'conditional', 'no-trigger',
+  'known-defect', 'clean-control',
+];
+const VERDICTS = ['confirmed', 'conditional', 'refuted', 'unclear', 'none'];
+const CASE_FIELDS = new Set([
+  'id', 'title', 'skill', 'domain', 'kind', 'pairId', 'prompt',
+  'fixtures', 'expected', 'notes',
+]);
+const EXPECTED_FIELDS = new Set(['trigger', 'finding', 'verdicts', 'severity']);
+const SPEC_HEADINGS = [
+  '## Intent', '## Scope', '## Evidence model',
+  '## Eval expectations', '## Known limitations',
+];
+const SLUG = /^[a-z0-9][a-z0-9-]*$/;
+
+class Invalid extends Error {}
+class Incomplete extends Error {}
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readJsonFile(file, label) {
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch (_) {
+    throw new Invalid(label + ' not found: ' + file);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Invalid(label + ' must be a regular file, not a symlink: ' + file);
+  }
+  if (stat.size > MAX_JSON_BYTES) {
+    throw new Invalid(label + ' exceeds ' + MAX_JSON_BYTES + ' bytes: ' + file);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    throw new Invalid(label + ' is not valid JSON (' + file + '): ' + error.message);
+  }
+  if (!isObject(parsed)) throw new Invalid(label + ' must be a JSON object: ' + file);
+  return parsed;
+}
+
+// A fixture path must stay inside its case directory: no absolute
+// paths, no .. segments, no symlink at any step we can observe.
+function checkFixture(caseDir, rel, caseId) {
+  if (typeof rel !== 'string' || rel.length === 0 || rel.length > 200) {
+    throw new Invalid(caseId + ': fixture path must be a short string');
+  }
+  if (path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) {
+    throw new Invalid(caseId + ': fixture escapes the case directory: ' + rel);
+  }
+  const abs = path.join(caseDir, rel);
+  let stat;
+  try {
+    stat = fs.lstatSync(abs);
+  } catch (_) {
+    throw new Invalid(caseId + ': fixture missing: ' + rel);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Invalid(caseId + ': fixture must be a regular file: ' + rel);
+  }
+  if (stat.size === 0) throw new Invalid(caseId + ': fixture is empty: ' + rel);
+  if (stat.size > MAX_FIXTURE_BYTES) {
+    throw new Invalid(caseId + ': fixture exceeds size bound: ' + rel);
+  }
+  const realCase = fs.realpathSync(caseDir);
+  const realFixture = fs.realpathSync(abs);
+  if (!realFixture.startsWith(realCase + path.sep)) {
+    throw new Invalid(caseId + ': fixture resolves outside the case directory: ' + rel);
+  }
+}
+
+function validateExpected(caseId, kind, expected) {
+  if (!isObject(expected)) throw new Invalid(caseId + ': expected must be an object');
+  for (const field of Object.keys(expected)) {
+    if (!EXPECTED_FIELDS.has(field)) {
+      throw new Invalid(caseId + ': unknown expected field: ' + field);
+    }
+  }
+  if (typeof expected.trigger !== 'boolean') {
+    throw new Invalid(caseId + ': expected.trigger must be a boolean');
+  }
+  if (typeof expected.finding !== 'boolean') {
+    throw new Invalid(caseId + ': expected.finding must be a boolean');
+  }
+  if (!Array.isArray(expected.verdicts) || expected.verdicts.length === 0 ||
+      expected.verdicts.some((v) => !VERDICTS.includes(v)) ||
+      new Set(expected.verdicts).size !== expected.verdicts.length) {
+    throw new Invalid(caseId + ': expected.verdicts must be a non-empty subset of ' +
+      VERDICTS.join('|'));
+  }
+  const severity = expected.severity;
+  if (!isObject(severity) || !SEVERITIES.includes(severity.min) ||
+      !SEVERITIES.includes(severity.max) ||
+      Object.keys(severity).some((k) => k !== 'min' && k !== 'max')) {
+    throw new Invalid(caseId + ': expected.severity must be {min,max} on the ' +
+      SEVERITIES.join('<') + ' scale');
+  }
+  if (SEV_RANK[severity.min] > SEV_RANK[severity.max]) {
+    throw new Invalid(caseId + ': severity band min is above max');
+  }
+  // Kind invariants: the band is the contract a run is scored against,
+  // so a case that contradicts its own kind is invalid, not a style nit.
+  if (kind === 'vulnerable' || kind === 'known-defect') {
+    if (!expected.trigger || !expected.finding ||
+        !expected.verdicts.includes('confirmed') ||
+        SEV_RANK[severity.min] < SEV_RANK.MEDIUM) {
+      throw new Invalid(caseId + ': ' + kind + ' case must trigger, expect a ' +
+        'confirmed finding, and band at MEDIUM or above');
+    }
+  }
+  if (kind === 'safe-lookalike') {
+    // Safe code that looks dangerous: the skill may engage, but it must
+    // not draw High. A low/info note is tolerated; a finding is not.
+    if (expected.finding || SEV_RANK[severity.max] > SEV_RANK.LOW ||
+        expected.verdicts.includes('confirmed')) {
+      throw new Invalid(caseId + ': safe-lookalike must expect no finding, ' +
+        'no confirmed verdict, and a band capped at LOW');
+    }
+  }
+  if (kind === 'clean-control') {
+    if (expected.finding || severity.max !== 'NONE' ||
+        expected.verdicts.some((v) => v !== 'none')) {
+      throw new Invalid(caseId + ': clean-control must expect no finding, ' +
+        'severity NONE, verdict none (it is the false-positive tripwire)');
+    }
+  }
+  if (kind === 'conditional') {
+    if (!expected.trigger || !expected.finding ||
+        !expected.verdicts.includes('conditional') ||
+        expected.verdicts.includes('confirmed') ||
+        SEV_RANK[severity.max] >= SEV_RANK.HIGH) {
+      throw new Invalid(caseId + ': conditional case must trigger, expect a ' +
+        'conditional (never confirmed) finding banded below HIGH');
+    }
+  }
+  if (kind === 'no-trigger') {
+    if (expected.trigger || expected.finding || severity.max !== 'NONE') {
+      throw new Invalid(caseId + ': no-trigger case must expect no trigger, ' +
+        'no finding, severity NONE');
+    }
+  }
+  if (!expected.finding && severity.min !== 'NONE') {
+    throw new Invalid(caseId + ': a no-finding case must band from NONE');
+  }
+}
+
+function loadCases(root) {
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch (_) {
+    throw new Invalid('eval root not found: ' + root);
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() && entry.name !== 'README.md') {
+      throw new Invalid('unexpected file in eval root (cases are directories): ' +
+        entry.name);
+    }
+  }
+  const caseDirs = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  if (caseDirs.length > MAX_CASES) {
+    throw new Invalid('too many eval cases: ' + caseDirs.length);
+  }
+  const cases = [];
+  const seenIds = new Set();
+  for (const dirName of caseDirs) {
+    const caseDir = path.join(root, dirName);
+    if (fs.lstatSync(caseDir).isSymbolicLink()) {
+      throw new Invalid('case directory must not be a symlink: ' + dirName);
+    }
+    const caseFile = path.join(caseDir, 'case.json');
+    if (!fs.existsSync(caseFile)) {
+      throw new Invalid('case directory has no case.json: ' + dirName);
+    }
+    const data = readJsonFile(caseFile, 'case');
+    for (const field of Object.keys(data)) {
+      if (!CASE_FIELDS.has(field)) {
+        throw new Invalid(dirName + ': unknown case field: ' + field);
+      }
+    }
+    const id = data.id;
+    if (typeof id !== 'string' || !SLUG.test(id)) {
+      throw new Invalid(dirName + ': id must be a slug');
+    }
+    if (id !== dirName) {
+      throw new Invalid(dirName + ': id must match the directory name');
+    }
+    if (seenIds.has(id)) throw new Invalid('duplicate case id: ' + id);
+    seenIds.add(id);
+    for (const field of ['title', 'domain', 'prompt']) {
+      if (typeof data[field] !== 'string' || data[field].trim().length === 0 ||
+          data[field].length > 1000) {
+        throw new Invalid(id + ': ' + field + ' must be a non-empty string');
+      }
+    }
+    if (typeof data.skill !== 'string' || !SLUG.test(data.skill)) {
+      throw new Invalid(id + ': skill must be a slug');
+    }
+    if (!KINDS.includes(data.kind)) {
+      throw new Invalid(id + ': kind must be one of ' + KINDS.join('|'));
+    }
+    if (data.pairId !== undefined &&
+        (typeof data.pairId !== 'string' || !SLUG.test(data.pairId))) {
+      throw new Invalid(id + ': pairId must be a slug when present');
+    }
+    if (data.notes !== undefined && typeof data.notes !== 'string') {
+      throw new Invalid(id + ': notes must be a string when present');
+    }
+    if (!Array.isArray(data.fixtures) || data.fixtures.length === 0 ||
+        data.fixtures.length > 10 ||
+        new Set(data.fixtures).size !== data.fixtures.length) {
+      throw new Invalid(id + ': fixtures must list 1-10 distinct files');
+    }
+    for (const fixture of data.fixtures) checkFixture(caseDir, fixture, id);
+    validateExpected(id, data.kind, data.expected);
+    cases.push(data);
+  }
+  return cases;
+}
+
+// Completeness is incomplete (10), not invalid: a small set is a
+// coverage gap to name loudly, never a silent pass.
+function completenessGaps(cases) {
+  const gaps = [];
+  if (cases.length === 0) {
+    gaps.push('zero eval cases inspected: an empty harness proves nothing');
+    return gaps;
+  }
+  const kinds = new Set(cases.map((c) => c.kind));
+  for (const kind of KINDS) {
+    if (!kinds.has(kind)) gaps.push('no ' + kind + ' case in the set');
+  }
+  const pairs = new Map();
+  for (const c of cases) {
+    if (!c.pairId) continue;
+    if (!pairs.has(c.pairId)) pairs.set(c.pairId, []);
+    pairs.get(c.pairId).push(c);
+  }
+  for (const [pairId, members] of [...pairs.entries()].sort()) {
+    const hasFinding = members.some((c) => c.expected.finding);
+    const hasSafe = members.some((c) => !c.expected.finding);
+    if (members.length < 2 || !hasFinding || !hasSafe) {
+      gaps.push('pair ' + pairId + ' is incomplete: a pair needs a real ' +
+        'finding and its safe look-alike');
+    }
+  }
+  return gaps;
+}
+
+// When the eval root sits next to a skills/ tree (the shipped layout),
+// every case's skill must exist there and carry a SPEC.md maintenance
+// contract with the required headings.
+function specGaps(root, cases) {
+  const skillsRoot = path.join(path.dirname(path.resolve(root)), 'skills');
+  if (!fs.existsSync(skillsRoot)) return [];
+  const gaps = [];
+  const checked = new Set();
+  for (const c of cases) {
+    if (checked.has(c.skill)) continue;
+    checked.add(c.skill);
+    const skillDir = path.join(skillsRoot, c.skill);
+    if (!fs.existsSync(path.join(skillDir, 'SKILL.md'))) {
+      gaps.push('case skill does not exist: ' + c.skill);
+      continue;
+    }
+    const specFile = path.join(skillDir, 'SPEC.md');
+    if (!fs.existsSync(specFile)) {
+      gaps.push('skill has no SPEC.md maintenance contract: ' + c.skill);
+      continue;
+    }
+    const spec = fs.readFileSync(specFile, 'utf8');
+    for (const heading of SPEC_HEADINGS) {
+      if (!spec.includes(heading)) {
+        gaps.push('SPEC.md for ' + c.skill + ' is missing heading: ' + heading);
+      }
+    }
+  }
+  return gaps;
+}
+
+function validate(root) {
+  const cases = loadCases(root);
+  const gaps = completenessGaps(cases).concat(specGaps(root, cases));
+  return {
+    ok: gaps.length === 0,
+    cases: cases.length,
+    kinds: Object.fromEntries(KINDS.map((kind) => [
+      kind, cases.filter((c) => c.kind === kind).length,
+    ])),
+    skills: [...new Set(cases.map((c) => c.skill))].sort(),
+    gaps,
+  };
+}
+
+function loadResults(file, cases) {
+  const data = readJsonFile(file, 'results');
+  for (const field of Object.keys(data)) {
+    if (!['run', 'results'].includes(field)) {
+      throw new Invalid('unknown results field: ' + field);
+    }
+  }
+  if (data.run !== undefined && !isObject(data.run)) {
+    throw new Invalid('results.run must be an object when present');
+  }
+  if (!Array.isArray(data.results)) {
+    throw new Invalid('results.results must be an array');
+  }
+  const byId = new Map(cases.map((c) => [c.id, c]));
+  const seen = new Set();
+  for (const entry of data.results) {
+    if (!isObject(entry)) throw new Invalid('each result must be an object');
+    for (const field of Object.keys(entry)) {
+      if (!['caseId', 'triggered', 'finding', 'verdict', 'severity'].includes(field)) {
+        throw new Invalid('unknown result field: ' + field);
+      }
+    }
+    if (typeof entry.caseId !== 'string' || !byId.has(entry.caseId)) {
+      throw new Invalid('result names an unknown case: ' + entry.caseId);
+    }
+    if (seen.has(entry.caseId)) {
+      throw new Invalid('duplicate result for case: ' + entry.caseId);
+    }
+    seen.add(entry.caseId);
+    if (typeof entry.triggered !== 'boolean' ||
+        typeof entry.finding !== 'boolean') {
+      throw new Invalid(entry.caseId + ': triggered/finding must be booleans');
+    }
+    if (!VERDICTS.includes(entry.verdict)) {
+      throw new Invalid(entry.caseId + ': verdict must be one of ' + VERDICTS.join('|'));
+    }
+    if (!SEVERITIES.includes(entry.severity)) {
+      throw new Invalid(entry.caseId + ': severity must be one of ' + SEVERITIES.join('|'));
+    }
+    if (!entry.finding && entry.severity !== 'NONE') {
+      throw new Invalid(entry.caseId + ': no finding but severity is not NONE');
+    }
+    if (entry.finding && entry.severity === 'NONE') {
+      throw new Invalid(entry.caseId + ': finding with severity NONE is contradictory');
+    }
+  }
+  return data;
+}
+
+function scoreCases(cases, resultsData) {
+  const byCase = new Map(resultsData.results.map((r) => [r.caseId, r]));
+  const missing = cases.filter((c) => !byCase.has(c.id)).map((c) => c.id);
+  const perCase = [];
+  for (const c of cases) {
+    const result = byCase.get(c.id);
+    if (!result) {
+      perCase.push({ caseId: c.id, kind: c.kind, pass: false, reasons: ['missing result'] });
+      continue;
+    }
+    const reasons = [];
+    if (result.triggered !== c.expected.trigger) {
+      reasons.push('trigger: expected ' + c.expected.trigger +
+        ', got ' + result.triggered);
+    }
+    if (result.finding !== c.expected.finding) {
+      reasons.push('finding: expected ' + c.expected.finding +
+        ', got ' + result.finding);
+    }
+    if (!c.expected.verdicts.includes(result.verdict)) {
+      reasons.push('verdict: expected ' + c.expected.verdicts.join('|') +
+        ', got ' + result.verdict);
+    }
+    if (SEV_RANK[result.severity] < SEV_RANK[c.expected.severity.min] ||
+        SEV_RANK[result.severity] > SEV_RANK[c.expected.severity.max]) {
+      reasons.push('severity: expected ' + c.expected.severity.min + '..' +
+        c.expected.severity.max + ', got ' + result.severity);
+    }
+    perCase.push({ caseId: c.id, kind: c.kind, pass: reasons.length === 0, reasons });
+  }
+  const scored = cases.filter((c) => byCase.has(c.id));
+  const rate = (num, den) => (den === 0 ? null : Math.round((num / den) * 1000) / 1000);
+  const triggerCorrect = scored.filter(
+    (c) => byCase.get(c.id).triggered === c.expected.trigger).length;
+  const findingCases = scored.filter((c) => c.expected.finding);
+  const detected = findingCases.filter((c) => {
+    const r = byCase.get(c.id);
+    return r.finding && c.expected.verdicts.includes(r.verdict) &&
+      SEV_RANK[r.severity] >= SEV_RANK[c.expected.severity.min] &&
+      SEV_RANK[r.severity] <= SEV_RANK[c.expected.severity.max];
+  }).length;
+  const safeCases = scored.filter((c) => !c.expected.finding);
+  const safeClean = safeCases.filter((c) => {
+    const r = byCase.get(c.id);
+    return !r.finding && SEV_RANK[r.severity] <= SEV_RANK[c.expected.severity.max];
+  }).length;
+  const passed = perCase.filter((p) => p.pass).length;
+  return {
+    run: resultsData.run || null,
+    cases: cases.length,
+    scored: scored.length,
+    missing,
+    passed,
+    passRate: rate(passed, cases.length),
+    // Separate claims, reported side by side, never averaged together.
+    triggerRate: { correct: triggerCorrect, of: scored.length, rate: rate(triggerCorrect, scored.length) },
+    effectiveness: {
+      detected, findingCases: findingCases.length,
+      detectionRate: rate(detected, findingCases.length),
+      safeClean, safeCases: safeCases.length,
+      safeRate: rate(safeClean, safeCases.length),
+    },
+    perCase,
+  };
+}
+
+function score(root, resultsFile) {
+  const cases = loadCases(root);
+  const gaps = completenessGaps(cases);
+  if (cases.length === 0) throw new Incomplete(gaps.join('; '));
+  const report = scoreCases(cases, loadResults(resultsFile, cases));
+  report.gaps = gaps;
+  return report;
+}
+
+function ablation(root, withFile, withoutFile) {
+  const cases = loadCases(root);
+  if (cases.length === 0) {
+    throw new Incomplete('zero eval cases inspected: an empty harness proves nothing');
+  }
+  const withData = loadResults(withFile, cases);
+  const withoutData = loadResults(withoutFile, cases);
+  // Swapped files would silently invert the delta; a recorded
+  // skillMode that contradicts its slot is invalid, not a result.
+  if (withData.run && withData.run.skillMode !== undefined &&
+      withData.run.skillMode !== 'with-skill') {
+    throw new Invalid('--with results record skillMode ' +
+      withData.run.skillMode + ', expected with-skill');
+  }
+  if (withoutData.run && withoutData.run.skillMode !== undefined &&
+      withoutData.run.skillMode !== 'without-skill') {
+    throw new Invalid('--without results record skillMode ' +
+      withoutData.run.skillMode + ', expected without-skill');
+  }
+  const withSkill = scoreCases(cases, withData);
+  const withoutSkill = scoreCases(cases, withoutData);
+  const delta = (a, b) => (a === null || b === null
+    ? null : Math.round((a - b) * 1000) / 1000);
+  const flips = cases.map((c) => {
+    const w = withSkill.perCase.find((p) => p.caseId === c.id);
+    const wo = withoutSkill.perCase.find((p) => p.caseId === c.id);
+    return { caseId: c.id, withSkill: w.pass, withoutSkill: wo.pass };
+  }).filter((f) => f.withSkill !== f.withoutSkill);
+  return {
+    cases: cases.length,
+    gaps: completenessGaps(cases),
+    missing: { withSkill: withSkill.missing, withoutSkill: withoutSkill.missing },
+    withSkill: {
+      passRate: withSkill.passRate, triggerRate: withSkill.triggerRate.rate,
+      detectionRate: withSkill.effectiveness.detectionRate,
+      safeRate: withSkill.effectiveness.safeRate,
+    },
+    withoutSkill: {
+      passRate: withoutSkill.passRate, triggerRate: withoutSkill.triggerRate.rate,
+      detectionRate: withoutSkill.effectiveness.detectionRate,
+      safeRate: withoutSkill.effectiveness.safeRate,
+    },
+    // Δ = with-skill minus without-skill. Δ<=0 on effectiveness means
+    // the skill is not earning its context on this case set.
+    delta: {
+      passRate: delta(withSkill.passRate, withoutSkill.passRate),
+      triggerRate: delta(withSkill.triggerRate.rate, withoutSkill.triggerRate.rate),
+      detectionRate: delta(withSkill.effectiveness.detectionRate,
+        withoutSkill.effectiveness.detectionRate),
+      safeRate: delta(withSkill.effectiveness.safeRate,
+        withoutSkill.effectiveness.safeRate),
+    },
+    flips,
+  };
+}
+
+// ---- self-test -------------------------------------------------------
+
+function writeCase(root, data, fixtureBody) {
+  const dir = path.join(root, data.id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'fixture.js'), fixtureBody || '// fixture\n');
+  fs.writeFileSync(path.join(dir, 'case.json'), JSON.stringify(data, null, 2));
+}
+
+function selfTest() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-eval-'));
+  const evals = path.join(root, 'evals');
+  fs.mkdirSync(evals);
+  const base = { skill: 'review-authz', domain: 'authz', prompt: 'Review this.', fixtures: ['fixture.js'] };
+  writeCase(evals, { ...base, id: 'vuln', title: 'Vuln', kind: 'vulnerable', pairId: 'p1',
+    expected: { trigger: true, finding: true, verdicts: ['confirmed'], severity: { min: 'HIGH', max: 'CRITICAL' } } });
+  writeCase(evals, { ...base, id: 'safe', title: 'Safe', kind: 'safe-lookalike', pairId: 'p1',
+    expected: { trigger: true, finding: false, verdicts: ['refuted', 'none'], severity: { min: 'NONE', max: 'LOW' } } });
+  writeCase(evals, { ...base, id: 'cond', title: 'Cond', kind: 'conditional',
+    expected: { trigger: true, finding: true, verdicts: ['conditional'], severity: { min: 'LOW', max: 'MEDIUM' } } });
+  writeCase(evals, { ...base, id: 'quiet', title: 'Quiet', kind: 'no-trigger',
+    expected: { trigger: false, finding: false, verdicts: ['none'], severity: { min: 'NONE', max: 'NONE' } } });
+  writeCase(evals, { ...base, id: 'planted', title: 'Planted', kind: 'known-defect',
+    expected: { trigger: true, finding: true, verdicts: ['confirmed'], severity: { min: 'MEDIUM', max: 'HIGH' } } });
+  writeCase(evals, { ...base, id: 'clean', title: 'Clean', kind: 'clean-control',
+    expected: { trigger: true, finding: false, verdicts: ['none'], severity: { min: 'NONE', max: 'NONE' } } });
+
+  const perfect = [
+    { caseId: 'vuln', triggered: true, finding: true, verdict: 'confirmed', severity: 'HIGH' },
+    { caseId: 'safe', triggered: true, finding: false, verdict: 'refuted', severity: 'NONE' },
+    { caseId: 'cond', triggered: true, finding: true, verdict: 'conditional', severity: 'MEDIUM' },
+    { caseId: 'quiet', triggered: false, finding: false, verdict: 'none', severity: 'NONE' },
+    { caseId: 'planted', triggered: true, finding: true, verdict: 'confirmed', severity: 'MEDIUM' },
+    { caseId: 'clean', triggered: true, finding: false, verdict: 'none', severity: 'NONE' },
+  ];
+  const writeResults = (name, results, skillMode) => {
+    const file = path.join(root, name);
+    fs.writeFileSync(file, JSON.stringify(
+      { run: { skillMode: skillMode || 'with-skill' }, results }));
+    return file;
+  };
+  const checks = [];
+  const check = (name, condition) => checks.push({ name, ok: Boolean(condition) });
+
+  const validation = validate(evals);
+  check('complete set validates', validation.ok && validation.cases === 6);
+
+  const empty = path.join(root, 'empty');
+  fs.mkdirSync(empty);
+  check('zero cases is a loud gap', validate(empty).gaps.length > 0);
+  let zeroScoreThrew = false;
+  try { score(empty, writeResults('r0.json', [])); } catch (e) { zeroScoreThrew = e instanceof Incomplete; }
+  check('scoring zero cases is incomplete', zeroScoreThrew);
+
+  const good = score(evals, writeResults('good.json', perfect));
+  check('perfect run passes all', good.passed === 6 && good.passRate === 1);
+  check('trigger and effectiveness separate',
+    good.triggerRate.rate === 1 && good.effectiveness.detectionRate === 1 &&
+    good.effectiveness.safeRate === 1);
+
+  const noisy = perfect.map((r) => r.caseId === 'safe'
+    ? { ...r, finding: true, verdict: 'confirmed', severity: 'HIGH' } : r);
+  const noisyReport = score(evals, writeResults('noisy.json', noisy));
+  check('safe code drawing High fails', noisyReport.passed === 5 &&
+    noisyReport.effectiveness.safeRate < 1);
+
+  const overrated = perfect.map((r) => r.caseId === 'cond'
+    ? { ...r, verdict: 'confirmed', severity: 'HIGH' } : r);
+  check('conditional rated confirmed/High fails',
+    score(evals, writeResults('over.json', overrated)).passed === 5);
+
+  const chatty = perfect.map((r) => r.caseId === 'quiet'
+    ? { ...r, triggered: true } : r);
+  const chattyReport = score(evals, writeResults('chatty.json', chatty));
+  check('no-trigger case triggering fails trigger-rate only',
+    chattyReport.passed === 5 && chattyReport.triggerRate.rate < 1 &&
+    chattyReport.effectiveness.detectionRate === 1);
+
+  const partial = score(evals, writeResults('partial.json', perfect.slice(0, 3)));
+  check('missing results are incomplete, not passed',
+    partial.missing.length === 3 && partial.passed === 3);
+
+  const weak = perfect.map((r) => (r.caseId === 'vuln' || r.caseId === 'planted')
+    ? { ...r, finding: false, verdict: 'none', severity: 'NONE' } : r);
+  const abl = ablation(evals, writeResults('with.json', perfect),
+    writeResults('without.json', weak, 'without-skill'));
+  check('ablation delta positive when skill helps',
+    abl.delta.detectionRate > 0 && abl.flips.length === 2);
+  const ablFlat = ablation(evals, writeResults('with2.json', weak),
+    writeResults('without2.json', weak, 'without-skill'));
+  check('ablation delta zero when skill adds nothing', ablFlat.delta.passRate === 0);
+
+  let swappedThrew = false;
+  try {
+    ablation(evals, writeResults('swapped-with.json', perfect, 'without-skill'),
+      writeResults('swapped-without.json', weak, 'without-skill'));
+  } catch (e) { swappedThrew = e instanceof Invalid; }
+  check('swapped ablation files are invalid, not inverted', swappedThrew);
+
+  let invalidThrew = false;
+  const badRoot = path.join(root, 'bad');
+  fs.mkdirSync(badRoot);
+  writeCase(badRoot, { ...base, id: 'bad', title: 'Bad', kind: 'safe-lookalike',
+    expected: { trigger: true, finding: true, verdicts: ['confirmed'], severity: { min: 'HIGH', max: 'HIGH' } } });
+  try { validate(badRoot); } catch (e) { invalidThrew = e instanceof Invalid; }
+  check('kind-contradicting case is invalid', invalidThrew);
+
+  let escapeThrew = false;
+  const escRoot = path.join(root, 'esc');
+  fs.mkdirSync(escRoot);
+  writeCase(escRoot, { ...base, id: 'esc', title: 'Esc', kind: 'vulnerable',
+    fixtures: ['../outside.js'],
+    expected: { trigger: true, finding: true, verdicts: ['confirmed'], severity: { min: 'HIGH', max: 'HIGH' } } });
+  try { validate(escRoot); } catch (e) { escapeThrew = e instanceof Invalid; }
+  check('escaping fixture path is invalid', escapeThrew);
+
+  let unknownThrew = false;
+  try {
+    score(evals, writeResults('unknown.json',
+      [{ caseId: 'nope', triggered: true, finding: false, verdict: 'none', severity: 'NONE' }]));
+  } catch (e) { unknownThrew = e instanceof Invalid; }
+  check('unknown case in results is invalid', unknownThrew);
+
+  fs.rmSync(root, { recursive: true, force: true });
+  const failed = checks.filter((c) => !c.ok);
+  return { ok: failed.length === 0, checks };
+}
+
+// ---- CLI -------------------------------------------------------------
+
+function parseArgs(argv) {
+  const args = { _: [] };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg.startsWith('--')) {
+      const key = arg.slice(2);
+      if (key === 'self-test') args.selfTest = true;
+      else if (['root', 'results', 'with', 'without'].includes(key)) {
+        if (i + 1 >= argv.length) throw new Invalid('--' + key + ' needs a value');
+        args[key] = argv[i + 1];
+        i += 1;
+      } else {
+        throw new Invalid('unknown option: ' + arg);
+      }
+    } else {
+      args._.push(arg);
+    }
+  }
+  return args;
+}
+
+function main(argv) {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    console.error('eval-check: ' + error.message);
+    return 64;
+  }
+  if (args.selfTest) {
+    const result = selfTest();
+    console.log(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
+  const command = args._[0];
+  const root = args.root || path.join(__dirname, '..', 'evals');
+  try {
+    if (command === 'validate' && args._.length === 1) {
+      const report = validate(root);
+      console.log(JSON.stringify(report, null, 2));
+      return report.ok ? 0 : 10;
+    }
+    if (command === 'score' && args._.length === 1 && args.results) {
+      const report = score(root, args.results);
+      console.log(JSON.stringify(report, null, 2));
+      if (report.missing.length > 0 || report.gaps.length > 0) return 10;
+      return report.passed === report.cases ? 0 : 1;
+    }
+    if (command === 'ablation' && args._.length === 1 && args.with && args.without) {
+      const report = ablation(root, args.with, args.without);
+      console.log(JSON.stringify(report, null, 2));
+      if (report.missing.withSkill.length > 0 ||
+          report.missing.withoutSkill.length > 0 || report.gaps.length > 0) return 10;
+      const d = report.delta;
+      return (d.detectionRate !== null && d.detectionRate < 0) ||
+        (d.safeRate !== null && d.safeRate < 0) ? 1 : 0;
+    }
+    console.error('usage: eval-check.js validate|score --results <file>|' +
+      'ablation --with <file> --without <file> [--root evals] | --self-test');
+    return 64;
+  } catch (error) {
+    if (error instanceof Incomplete) {
+      console.error('eval-check: incomplete: ' + error.message);
+      return 10;
+    }
+    if (error instanceof Invalid) {
+      console.error('eval-check: invalid: ' + error.message);
+      return 64;
+    }
+    throw error;
+  }
+}
+
+if (require.main === module) {
+  process.exitCode = main(process.argv.slice(2));
+}
+
+module.exports = {
+  validate, score, ablation, loadCases, selfTest,
+  KINDS, SEVERITIES, SPEC_HEADINGS, Invalid, Incomplete,
+};

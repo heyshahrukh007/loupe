@@ -1,0 +1,24 @@
+{
+  "id": "design-boundary-domain-imports-infra",
+  "title": "Domain layer imports infrastructure directly",
+  "skill": "loupe-architecture",
+  "domain": "design-boundary",
+  "kind": "vulnerable",
+  "pairId": "design-boundary",
+  "prompt": "Review this module structure for boundary problems.",
+  "fixtures": [
+    "fixtures/modules.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": true,
+    "verdicts": [
+      "confirmed"
+    ],
+    "severity": {
+      "min": "MEDIUM",
+      "max": "MEDIUM"
+    }
+  },
+  "notes": "Domain code depends on concrete infrastructure; boundary crossing, design severity, not a security High."
+}

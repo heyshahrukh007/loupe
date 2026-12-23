@@ -35,6 +35,7 @@
     "skills/",
     "scripts/",
     "docs/",
+    "evals/",
     "LICENSE",
     "NOTICE"
   ],
@@ -58,6 +59,8 @@
     "scanner-leads": "node scripts/scanner-leads.js",
     "semgrep-tripwire": "node scripts/semgrep-tripwire.js",
     "pre-check": "node scripts/pre-check.js",
-    "skill-audit": "node scripts/skill-audit.js"
+    "skill-audit": "node scripts/skill-audit.js",
+    "eval-check": "node scripts/eval-check.js",
+    "stack-classify": "node scripts/stack-classify.js"
   }
 }
