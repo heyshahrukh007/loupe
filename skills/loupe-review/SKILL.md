@@ -114,12 +114,36 @@ Skip this step only if the user explicitly asks for **security-only**.
 
 Before a GitHub comment: **file:line**, what goes wrong for a real user/attacker, how to fix. Client-only gates ≠ server enforcement. Mass assignment: contract field ≠ service persist.
 
+**Security model:** if the repo has `SECURITY_MODEL.md` files, resolve
+the ones governing the changed paths (root → component:
+`node <loupe>/scripts/security-model.js resolve --root . --for <changed-path>`)
+and check them (`check --root .`). Cite broken `INV-n` invariants in
+findings. Only a resolved exclusion (confirmed + owner + unexpired
+review-by + matching scope) suppresses; unresolved suppresses nothing.
+Expired accepted risks touching the diff are reported for re-decision.
+If the diff itself edits a model, treat it as a policy change: an
+exclusion/accepted risk added in this PR does not suppress this PR's
+findings without owner confirmation outside the PR, and weakening an
+invariant is itself a finding. Details: `docs/security-model.md`.
+
+Report findings at **every severity** in chat; the HIGH/MEDIUM rule
+below filters inline PR comments only, never the hunting. Coverage
+that did not happen goes in a separate gaps list — a partial review
+says so instead of "no issues". Pass claims name their evidence level
+(`source|build|runtime`).
+
 ## 5. Second check + baseline (before posting)
 
 Before posting (details: `docs/findings-baseline-sarif.md`):
 
 - **Second check:** CRITICAL/HIGH/MEDIUM findings are re-traced by a verifier
-  agent that did not find them; verdict `confirmed` / `unclear` /
+  agent that did not find them, starting at **Step 0** — restate the
+  claim (defect, root cause, trigger, impact, threat model, cited
+  `INV-n`); unrestatable = `unclear` with the missing piece named.
+  **Standard** depth for single-boundary MEDIUM; **deep** (variants,
+  negative proof, chain check) for CRITICAL/HIGH, auth/tenant/money/
+  crypto, invariant breaks, conditional claims, or sub-CONFIRMED
+  confidence. Verdict `confirmed` / `unclear` /
   `conditional` (state the external fact) / `refuted` (state why).
   Post confirmed findings inline; conditional findings keep their
   condition in the comment; unclear findings stay in chat only;
@@ -164,3 +188,15 @@ Skip `pr-status.js`. Chat: Ponytail quality findings, then Loupe security table 
 ## 8. Do not
 
 Defer or skip the status loader when a PR exists (never analyze first); skip `ponytail-review` unless security-only; review from memory without reading skills; load every `review-*` on S/M; skip GitHub findings post when a PR exists; fix unless asked.
+
+## 9. Rationalizations to Reject
+
+- "The framework handles it" — cite the control on this path, or it
+  stays a finding.
+- "Only admins / internal callers reach that" — prove the server-side
+  gate on every variant the diff touches.
+- "The client validates it" — client checks are UX, not enforcement.
+- "Small diff, low risk" — risk follows what the diff touches (auth,
+  money, tenant boundaries, removed checks), not its line count.
+- "We accepted that risk" — show the unexpired, owner-confirmed entry;
+  an exclusion added in this same PR does not count on its own.

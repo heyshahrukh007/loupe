@@ -13,14 +13,21 @@
 // The baseline lists unfixed defects: keep it private (gitignore .loupe/),
 // and only trust a baseline from a private store — never one supplied by
 // the change under review.
+//
+// Exit codes (shared Loupe checker contract): 0 clean, 1 gate tripped
+// (--fail-on-new/--fail-on-unclear with findings), 10 incomplete
+// (coverage gaps in the findings document, or an accepted risk in
+// SECURITY_MODEL.md past its review-by date), 64 invalid usage/input.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
-  loadFindings, fingerprint, verdictOf, SEVERITIES, CONTROL_OR_BIDI,
+  loadFindings, fingerprint, verdictOf, gapsOf, SEVERITIES, CONTROL_OR_BIDI,
+  INVARIANT_ID, EVIDENCE_LEVELS,
 } = require('./findings');
+const { checkSecurityModel } = require('./security-model');
 const { writeFileAtomic } = require('./atomic-file');
 
 const SKIP_DIRS = new Set([
@@ -31,9 +38,9 @@ const CONFIDENCE_RANK = { POSSIBLE: 0, LIKELY: 1, CONFIRMED: 2 };
 const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
 const VERDICT_RANK = { conditional: 1, confirmed: 2 };
 const VALUE_FLAGS = new Set(['root', 'findings', 'out', 'files', 'baseline']);
-const BOOL_FLAGS = new Set(['fail-on-new', 'fail-on-unclear', 'force', 'allow-unignored', 'allow-tracked-baseline']);
+const BOOL_FLAGS = new Set(['fail-on-new', 'fail-on-unclear', 'force', 'allow-unignored', 'allow-tracked-baseline', 'allow-gaps']);
 const COMMAND_FLAGS = {
-  create: new Set(['root', 'findings', 'out', 'files', 'force', 'allow-unignored']),
+  create: new Set(['root', 'findings', 'out', 'files', 'force', 'allow-unignored', 'allow-gaps']),
   check: new Set(['root', 'findings', 'baseline', 'fail-on-new', 'fail-on-unclear', 'allow-tracked-baseline']),
 };
 
@@ -150,6 +157,8 @@ function createBaseline(root, doc, options = {}) {
         category: finding.category,
         ...(finding.sink ? { sink: finding.sink } : {}),
         ...(finding.condition ? { condition: finding.condition } : {}),
+        ...(finding.invariants ? { invariants: finding.invariants } : {}),
+        ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
         status: 'known',
       })),
   };
@@ -214,6 +223,16 @@ function validateBaseline(baseline) {
       if (finding.sink !== undefined &&
           (typeof finding.sink !== 'string' || finding.sink.length > 1000)) {
         errors.push(label + ': sink must be a string <=1000 chars');
+      }
+      if (finding.invariants !== undefined &&
+          (!Array.isArray(finding.invariants) || finding.invariants.length > 20 ||
+           finding.invariants.some((id) => typeof id !== 'string' || !INVARIANT_ID.test(id)) ||
+           new Set(finding.invariants).size !== finding.invariants.length)) {
+        errors.push(label + ': invariants must be unique INV-n ids');
+      }
+      if (finding.evidenceLevel !== undefined &&
+          !EVIDENCE_LEVELS.has(finding.evidenceLevel)) {
+        errors.push(label + ': bad evidenceLevel');
       }
       if (finding.status !== 'known') errors.push(label + ': status must be "known"');
       if (typeof finding.file !== 'string' || !finding.file ||
@@ -292,7 +311,9 @@ function compareBaseline(root, baseline, doc, options = {}) {
       SEVERITY_RANK[finding.severity] > SEVERITY_RANK[prior.severity] ||
       VERDICT_RANK[verdictOf(finding)] > VERDICT_RANK[prior.verdict] ||
       CONFIDENCE_RANK[finding.confidence] > CONFIDENCE_RANK[prior.confidence] ||
-      (finding.condition || '') !== (prior.condition || ''));
+      (finding.condition || '') !== (prior.condition || '') ||
+      JSON.stringify([...(finding.invariants || [])].sort()) !==
+        JSON.stringify([...(prior.invariants || [])].sort()));
     const unhashed = !Object.hasOwn(baseline.files, finding.file);
     const nearbyChange = touchedDirs.has(path.posix.dirname(finding.file));
     if (prior && !escalated && !unhashed && !nearbyChange) result.known.push(id);
@@ -383,13 +404,46 @@ function isIgnored(root, out) {
   }
 }
 
+function selfTest() {
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-baseline-selftest-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src', 'a.js'), 'export const a = 1;\n');
+    const doc = { version: 1, findings: [{
+      id: 'F-1', severity: 'HIGH', confidence: 'CONFIRMED', verdict: 'confirmed',
+      category: 'authz', title: 'Record readable by any user id',
+      file: 'src/a.js', lineStart: 1, invariants: ['INV-1'],
+      attackPath: 'GET /records/:id', impact: 'disclosure', fix: 'check owner',
+    }] };
+    const baseline = createBaseline(root, doc);
+    const result = compareBaseline(root, baseline, doc);
+    const checks = [
+      ['baselined finding is known on re-check', result.known.length === 1],
+      ['crafted baseline is rejected',
+        validateBaseline({ ...baseline, findings: [{ ...baseline.findings[0], title: 'other' }] }).length > 0],
+      ['empty tree still hashes files', Object.keys(baseline.files).length === 1],
+    ];
+    const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+    if (failed.length) {
+      console.error('baseline self-test FAILED: ' + failed.join('; '));
+      return 1;
+    }
+    console.log('baseline self-test: ok (' + checks.length + ' checks)');
+    return 0;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
   let args;
   try {
     args = parseArgs(argv);
   } catch (error) {
     console.error(error.message);
-    return 2;
+    return 64;
   }
   const command = args._[0];
   const root = path.resolve(args.root || '.');
@@ -405,7 +459,7 @@ function main(argv) {
       console.error('--fail-on-new/--fail-on-unclear need --findings (files-only check gates nothing)');
     }
     console.error('usage: node scripts/baseline.js create|check --root <repo> [--findings <findings.json>]');
-    return 2;
+    return 64;
   }
   try {
     if (!fs.statSync(root).isDirectory()) throw new Error('--root is not a directory: ' + root);
@@ -414,11 +468,18 @@ function main(argv) {
       const loaded = loadFindings(args.findings);
       if (loaded.errors.length) {
         for (const error of loaded.errors.slice(0, 50)) console.error(args.findings + ': ' + error);
-        return 1;
+        return 64;
       }
       doc = loaded.doc;
     }
     if (command === 'create') {
+      if (gapsOf(doc).length && !args['allow-gaps']) {
+        console.error('findings document records ' + gapsOf(doc).length +
+          ' coverage gap(s); a baseline from an incomplete audit would mark ' +
+          'uninspected surfaces as known. Finish the audit, or pass ' +
+          '--allow-gaps to baseline anyway (gaps stay visible in the report).');
+        return 10;
+      }
       const out = path.resolve(root, args.out || path.join('.loupe', 'baseline.json'));
       if (!inside(root, out)) throw new Error('--out must stay inside --root: ' + out);
       if (path.relative(root, out).split(path.sep)[0] === '.git') {
@@ -462,7 +523,8 @@ function main(argv) {
       if (excluded) {
         console.log(excluded + ' finding(s) not baselined (unclear/unchecked/refuted).');
       }
-      return 0;
+      // Baselined despite recorded gaps (--allow-gaps): still incomplete.
+      return gapsOf(doc).length ? 10 : 0;
     }
     const baselineFile = path.resolve(root, args.baseline || path.join('.loupe', 'baseline.json'));
     let baseline;
@@ -481,17 +543,37 @@ function main(argv) {
       baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8'));
     } catch (error) {
       console.error(baselineFile + ': ' + error.message);
-      return 1;
+      return 64;
     }
     const baselineErrors = validateBaseline(baseline);
     if (baselineErrors.length) {
       for (const error of baselineErrors.slice(0, 50)) console.error(baselineFile + ': ' + error);
-      return 1;
+      return 64;
     }
     const result = compareBaseline(root, baseline, doc, {
       excludeFile: inside(root, baselineFile)
         ? path.relative(root, baselineFile).split(path.sep).join('/') : undefined,
     });
+    // Surface policy expiry on every incremental run: an accepted risk
+    // past its review-by date is overdue for a fresh decision, and an
+    // unresolved exclusion suppresses nothing. No model = no policy
+    // layer to report (absence is the audit's gap to record, not a
+    // baseline failure).
+    const modelReport = checkSecurityModel(root);
+    // A cited INV-n that no model defines is a fabricated citation.
+    const knownInvariants = new Set(
+      modelReport.invariants.map((invariant) => invariant.id));
+    const unknownInvariantCitations = doc && modelReport.models.length
+      ? [...new Set(doc.findings.flatMap((finding) => finding.invariants || []))]
+        .filter((id) => !knownInvariants.has(id)).sort()
+      : [];
+    const securityModel = modelReport.models.length ? {
+      models: modelReport.models,
+      expiredAcceptedRisks: modelReport.expiredAcceptedRisks,
+      unresolvedExclusions: modelReport.unresolvedExclusions,
+      problems: modelReport.problems,
+      ...(unknownInvariantCitations.length ? { unknownInvariantCitations } : {}),
+    } : undefined;
     console.log(JSON.stringify({
       addedFiles: result.addedFiles,
       changedFiles: result.changedFiles,
@@ -500,7 +582,11 @@ function main(argv) {
       new: result.new.map((finding) => ({
         id: fingerprint(finding), severity: finding.severity,
         title: finding.title, file: finding.file, verdict: verdictOf(finding),
+        ...(finding.invariants ? { invariants: finding.invariants } : {}),
+        ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
       })),
+      ...(doc && gapsOf(doc).length ? { gaps: gapsOf(doc) } : {}),
+      ...(securityModel ? { securityModel } : {}),
       resolved: result.resolved,
       unclear: result.unclear,
       refuted: result.refuted,
@@ -510,10 +596,14 @@ function main(argv) {
     }, null, 2));
     if (args['fail-on-new'] && result.new.length) return 1;
     if (args['fail-on-unclear'] && result.unclear.length) return 1;
+    if ((doc && gapsOf(doc).length) ||
+        (securityModel && (securityModel.expiredAcceptedRisks.length ||
+          securityModel.problems.length ||
+          (securityModel.unknownInvariantCitations || []).length))) return 10;
     return 0;
   } catch (error) {
     console.error(error.message);
-    return 1;
+    return 64;
   }
 }
 

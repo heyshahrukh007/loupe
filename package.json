@@ -47,6 +47,7 @@
     "sync:check": "node scripts/sync-adapters.js --check",
     "validate:findings": "node scripts/validate-findings.js",
     "findings:sarif": "node scripts/findings-to-sarif.js",
-    "baseline": "node scripts/baseline.js"
+    "baseline": "node scripts/baseline.js",
+    "security-model": "node scripts/security-model.js"
   }
 }

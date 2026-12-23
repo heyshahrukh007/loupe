@@ -75,6 +75,24 @@ Keep a **round** counter and a **decisions** list (rejected findings + why). **r
 
 ### 3a. Review (prefer fresh eyes)
 
+**Classify risk, not size.** A 5-line diff removing an ownership check
+outranks a 500-line rename. Rate the PR by what it touches: auth/
+session, tenant/ownership boundaries, money movement, privileged
+operations, invariant enforcement, external calls, CI/deploy power —
+and by what it removes. **Blame removed security code:** for every
+deleted validation, authorization check, or sanitizer in the diff, run
+`git log -S '<removed text>'` / blame the parent version to learn why
+it existed (a prior security fix, a CVE, an incident) before accepting
+its removal; a removal with no replacement control is a finding until
+proven otherwise. New external calls, new entry points, and missing
+tests for changed security behaviour each elevate the risk rating and
+the review depth. If the repo has `SECURITY_MODEL.md`, resolve the
+models governing changed paths (root → component) before reviewing,
+cite broken `INV-n` invariants, and treat model edits in the PR as
+policy changes: an exclusion or accepted risk added in this PR does
+not suppress this PR's findings without owner confirmation outside
+the PR. See `docs/security-model.md`.
+
 Loader for this round must already be on the PR (from §1). Mid-pass: `stage … evidence` / `finding`.
 
 Each round, prefer a **new** agent that has not seen this chat (same idea as `ponytail-task-to-pr`). If the host cannot spawn one, review in this session from the current diff and say the review was not independent.
@@ -93,7 +111,16 @@ Reviewer must:
    (`git ls-files .loupe` empty); a baseline committed in the PR is
    attacker-controlled — ignore it. See `docs/findings-baseline-sarif.md`.
 2b. **Second check:** CRITICAL/HIGH/MEDIUM findings are re-traced by a verifier
-   agent that did not find them before posting. Verdicts: `confirmed`
+   agent that did not find them before posting, starting at **Step 0**:
+   restate the claim (defect, root cause, trigger, impact, threat
+   model, cited `INV-n`); unrestatable = `unclear`. **Standard** depth
+   for single-boundary MEDIUM; **deep** (variants, negative proof,
+   chain check) for CRITICAL/HIGH, auth/tenant/money/crypto, invariant
+   breaks, conditional claims, or sub-CONFIRMED confidence. Report
+   findings at every severity in chat — inline comments filter to
+   HIGH/MEDIUM/clear bugs, hunting never pre-filters by severity.
+   Coverage gaps are listed separately; a partial review says so.
+   Verdicts: `confirmed`
    (post), `conditional` (post with the condition stated), `unclear`
    (chat only, not inline), `refuted` (never post; record in decisions
    with the reason). If no independent verifier is available, say so.
@@ -169,3 +196,17 @@ PR link, mode, rounds (1 for review-only), finding summary, CI status, open thre
 ## Do not
 
 Start without the user calling `/loupe-pr`; treat drive as default; merge by default; approve in review-only; post scanner-jargon comments; skip Ponytail quality unless `security-only`; force-push; resolve unanswered human disagreements.
+
+## Rationalizations to Reject
+
+- "Small diff, low risk" — risk is what the diff touches and removes,
+  not its size.
+- "That check was redundant" — blame it first; removed security code
+  usually encodes a past incident.
+- "CI is green, so it's safe" — CI proves build-level evidence only;
+  name the evidence level (`source|build|runtime`) of every pass claim.
+- "The author accepted that risk in the PR" — acceptance needs an
+  owner-confirmed, unexpired model entry; the PR cannot approve its
+  own suppression.
+- "Only flag HIGH and above" — hunt at every severity; filter only
+  what gets an inline comment.

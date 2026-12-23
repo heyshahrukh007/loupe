@@ -27,6 +27,8 @@ One document per audit/review run:
       "lineStart": 42,
       "lineEnd": 48,
       "sink": "invoice lookup by id",
+      "invariants": ["INV-1"],
+      "evidenceLevel": "source",
       "attackPath": "GET /invoices/:id without ownership check",
       "impact": "Cross-tenant invoice disclosure",
       "fix": "Check ownership on the server before returning the invoice"
@@ -44,6 +46,8 @@ One document per audit/review run:
 | `file` | Canonical repository-relative path (no `..`, schemes, spaces, `#`, `%`, `:` — filenames with those characters cannot be represented yet) |
 | `lineStart` / `lineEnd` | Physical lines; `lineEnd` optional, must be ≥ `lineStart` |
 | `sink` | Optional stable sink name; wins over `title` in the fingerprint |
+| `invariants` | Optional array of `INV-n` ids from `SECURITY_MODEL.md` that this finding breaks (see [security-model.md](./security-model.md)) |
+| `evidenceLevel` | Optional: how far the evidence went — `source` (code read), `build` (built/harness run locally), `runtime` (observed deployed). A pass claim names its level; source evidence never proves runtime behaviour |
 | `id` `category` `title` `attackPath` `impact` `fix` | Required non-empty strings |
 | `verdict` | Second-check result `confirmed`/`unclear`/`conditional`/`refuted`; required at MEDIUM+, LOW/INFO may omit (treated as `unchecked`) |
 
@@ -52,6 +56,13 @@ category + file + sink-or-title: line moves keep identity, but rewording
 the title or adding a `sink` later creates a new finding (old one shows
 as resolved). Keep sink phrases specific — two findings with the same
 category, file, and sink/title are rejected as duplicates.
+
+The document may also carry `gaps`: coverage that did not happen,
+kept strictly separate from findings (see "Findings vs gaps" below).
+
+```json
+"gaps": [{ "scope": "worker/", "reason": "not inspected: generated code, no source map" }]
+```
 
 Validate before use:
 
@@ -75,6 +86,23 @@ did not produce the finding) who re-traces source → sink and returns:
 
 LOW/INFO findings may skip the verifier. If the host cannot spawn an
 independent verifier, say the check was not independent.
+
+**Step 0 — restate the claim.** Before re-tracing, the verifier writes
+the claim in its own words: the defect, its root cause, the trigger
+(who sends what), the impact, and the threat model it assumes
+(including any `INV-n` invariant it breaks). A claim that cannot be
+restated this way is not yet a finding — it goes back as `unclear`
+with the missing piece named. Half of false positives collapse here,
+before any code is re-read.
+
+**Standard vs deep routing.** Standard verification (Step 0 + one
+source → sink re-trace) is enough for a MEDIUM finding on a single
+boundary. Route to deep verification — variants across routes/jobs/
+admin paths, negative proof that the control fails, and a check for
+chains with other findings — when any of these hold: CRITICAL/HIGH
+severity, auth/tenant/money/crypto boundaries, a cited invariant
+break, a `conditional` verdict, or the finder marked confidence below
+CONFIRMED. Deep is about the claim's blast radius, not the diff size.
 
 ## Baseline + incremental
 
@@ -131,6 +159,15 @@ node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json
 - `--fail-on-new` exits 1 when a finding is not in the baseline (CI gate);
 `--fail-on-unclear` also gates on unclear findings. Subset baselines
 warn in check output: changes outside the subset are unobservable.
+- A findings document recording coverage `gaps` cannot create a
+  baseline (exit 10) unless `--allow-gaps` is passed: baselining an
+  incomplete audit would mark uninspected surfaces as known.
+- If the repo has a `SECURITY_MODEL.md`, `check` also reports policy
+  state in its JSON (`securityModel`): expired accepted risks,
+  unresolved exclusions (which suppress nothing), and model problems
+  such as stale references. Expired risks or model problems exit 10 —
+  overdue policy review is incomplete, not clean. See
+  [security-model.md](./security-model.md).
 
 ## SARIF / GitHub code scanning
 
@@ -142,7 +179,10 @@ Emits SARIF 2.1.0: one rule per category+severity, severity mapped to
 error/warning/note plus GitHub `security-severity`, stable
 `partialFingerprints` so code scanning tracks a finding across runs.
 Refuted and unclear findings are excluded; conditional findings carry
-their verdict and condition in `properties`. findings.json and the
+their verdict and condition in `properties`, as do cited `invariants`
+and `evidenceLevel` when present. Recorded coverage gaps ride along
+in the run's `properties.loupeCoverageGaps` and make the export exit
+10 (exported, but incomplete). findings.json and the
 SARIF file contain attack paths — keep both under `.loupe/` (private)
 like the baseline; publish SARIF only to code scanning you control.
 
@@ -159,8 +199,10 @@ supplies both sides of the gate:
     # by your audit step, never restored or committed
 - name: Loupe SARIF
   run: |
-    node loupe/scripts/validate-findings.js "$RUNNER_TEMP/loupe/findings.json"
-    node loupe/scripts/findings-to-sarif.js "$RUNNER_TEMP/loupe/findings.json" --out "$RUNNER_TEMP/loupe/loupe.sarif"
+    # exit 10 = valid/exported but coverage gaps recorded (incomplete);
+    # let the baseline gate below decide, do not fail the export step
+    node loupe/scripts/validate-findings.js "$RUNNER_TEMP/loupe/findings.json" || [ $? -eq 10 ]
+    node loupe/scripts/findings-to-sarif.js "$RUNNER_TEMP/loupe/findings.json" --out "$RUNNER_TEMP/loupe/loupe.sarif" || [ $? -eq 10 ]
 - uses: github/codeql-action/upload-sarif@v3
   if: always()
   with:
@@ -171,3 +213,50 @@ supplies both sides of the gate:
       --baseline "$RUNNER_TEMP/loupe/baseline.json" \
       --findings "$RUNNER_TEMP/loupe/findings.json" --fail-on-new
 ```
+
+## Findings vs gaps, evidence levels, exit codes
+
+A **finding** is a defect with evidence. A **gap** is coverage that
+did not happen: a surface not inspected, a scanner that failed or was
+absent, evidence that could not be obtained. The two are never merged:
+a timeout is a gap, not a regression; a missing check is not a clean
+result. Reports list gaps in their own section, and a run with gaps
+is **partial** — its header says so instead of "no issues found".
+findings.json records them in the top-level `gaps` array.
+
+Every pass/clean claim names its **evidence level**: `source` (code
+read), `build` (built or exercised in a local harness), or `runtime`
+(observed in the deployed system). "Tests pass" is build evidence;
+"the route enforces ownership" from reading code is source evidence;
+neither proves the deployed configuration.
+
+Checker CLIs share one exit-code contract:
+
+| Code | Meaning |
+|------|---------|
+| 0 | Clean / valid / complete |
+| 1 | Findings: a gate tripped (`--fail-on-new`), or model problems in `security-model.js check` |
+| 10 | Incomplete: coverage gaps recorded, nothing inspected, or policy review overdue |
+| 64 | Invalid usage or input (bad flags, malformed document, refused unsafe path) |
+
+A checker that inspected zero items fails incomplete (10), never
+passes: `security-model.js check` with no governing model, or a model
+with no invariants/exclusions/accepted risks, is not a clean result.
+Each checker also ships `--self-test`
+(`validate-findings.js`, `findings-to-sarif.js`, `baseline.js`,
+`security-model.js`), which runs known-bad fixtures through itself so
+a silently broken checker is caught before its clean result is
+trusted.
+
+Two reporting rules protect recall:
+
+- **No severity pre-filter.** Hunters report everything they find, at
+  every severity; filtering happens at presentation (what gets an
+  inline PR comment), never by telling a reviewer to only look for
+  HIGH and above. Pre-filtering silently collapses recall — the LOW
+  finding that completes an attack chain is exactly the one it drops.
+- **Rationalizations are not evidence.** "The framework handles it",
+  "only admins can reach that", "the client validates it" — each is a
+  claim that needs a file:line control on the path, or it stays a
+  finding/gap. Skill files carry a "Rationalizations to Reject"
+  section with the local versions.

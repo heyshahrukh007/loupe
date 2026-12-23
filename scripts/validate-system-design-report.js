@@ -217,7 +217,25 @@ function parseArgs(argv) {
   return options;
 }
 
+function selfTest() {
+  const checks = [
+    ['rejects an invalid report',
+      validateReport({ mode: 'bogus', depth: 'standard' }).length > 0],
+    ['rejects an escaping scope path', (() => {
+      try { normalizeConstraint('../outside'); return false; } catch (_) { return true; }
+    })()],
+  ];
+  const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+  if (failed.length) {
+    console.error('validate-system-design-report self-test FAILED: ' + failed.join('; '));
+    return 1;
+  }
+  console.log('validate-system-design-report self-test: ok (' + checks.length + ' checks)');
+  return 0;
+}
+
 function main(argv = process.argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
   const options = parseArgs(argv);
   if (options.help) {
     console.log('Usage: node scripts/validate-system-design-report.js --repo <repository> --report <evidence.json> [--mode existing|proposed|compare] [--depth focused|standard|deep] [--must-inspect <path>] [--must-not-inspect <path-or-directory>]');

@@ -1,0 +1,777 @@
+#!/usr/bin/env node
+'use strict';
+
+// SECURITY_MODEL.md support: resolve root -> component policy files,
+// parse invariants (INV-n), exclusions, and accepted risks, and check
+// the model still describes the repo (stale references, hidden/bidi
+// characters, escaping symlinks, expired accepted risks).
+//
+//   node scripts/security-model.js check   --root <repo> [--for <path>]
+//                                          [--today YYYY-MM-DD]
+//   node scripts/security-model.js resolve --root <repo> --for <path>
+//   node scripts/security-model.js --self-test
+//
+// Exit codes (shared Loupe checker contract, docs/findings-baseline-sarif.md):
+//   0 clean · 1 findings (problems in the model) ·
+//   10 incomplete (nothing inspected, gaps, overdue policy review) ·
+//   64 invalid usage/input
+// A checker that inspected zero items fails incomplete, never passes.
+// Design adapted from Sentry's Apache-2.0 security-model skill;
+// implementation and wording are Loupe's own. See docs/security-model.md.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { CONTROL_OR_BIDI, validCalendarDate } = require('./findings');
+
+const MODEL_NAME = 'SECURITY_MODEL.md';
+const SKIP_DIRS = new Set([
+  '.git', 'node_modules', '.loupe', 'dist', 'build', '.next', 'coverage',
+  '.turbo', 'vendor',
+]);
+const MAX_MODEL_BYTES = 1024 * 1024;
+const MAX_CORPUS_FILES = 20000;
+const MAX_CORPUS_BYTES = 64 * 1024 * 1024;
+const MAX_CORPUS_FILE_BYTES = 1024 * 1024;
+const MAX_SYMBOLS_CHECKED = 1000;
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tar|woff2?|ttf|eot|mp[34]|mov|wasm|so|dll|dylib|class|jar)$/i;
+const SECRET_NAME = /^(\.env($|\.)|.*\.env$|\.envrc$|\.npmrc$|\.netrc$|\.git-credentials$|\.pypirc$|auth\.json$|id_(rsa|ed25519|ecdsa|dsa)|credentials|secrets?\.|service-account|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars))$/i;
+const PATH_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|json|md|ya?ml|toml|py|go|rs|java|rb|php|sql|sh|html|css|lock)$/i;
+const REVIEW_BY = /review[-\s]by[:\s]*(\d{4}-\d{2}-\d{2})/i;
+const EXPIRES = /expires?[:\s]*(\d{4}-\d{2}-\d{2})/i;
+const OWNER = /owner[:\s]+([^.;\n]+)/i;
+
+function relPosix(root, absolute) {
+  return path.relative(root, absolute).split(path.sep).join('/');
+}
+
+function inside(parent, child) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (!relative.startsWith('..' + path.sep) &&
+    relative !== '..' && !path.isAbsolute(relative));
+}
+
+// Walk the tree once: collect model files, warnings, and (lazily, only
+// when a symbol reference needs it) a text corpus for symbol lookup.
+// Symlinks are never followed. A symlinked SECURITY_MODEL.md is refused
+// outright: policy must be a real file in the tree it governs, so a
+// committed link cannot import policy from outside the repo.
+function walkTree(root) {
+  const models = [];
+  const warnings = [];
+  const gaps = [];
+  const files = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      gaps.push({ scope: relPosix(root, dir) || '.', reason: 'unreadable directory: ' + error.message });
+      return;
+    }
+    for (const entry of entries) {
+      const absolute = path.join(dir, entry.name);
+      const relative = relPosix(root, absolute);
+      if (entry.isSymbolicLink()) {
+        if (SKIP_DIRS.has(entry.name.toLowerCase())) continue;
+        if (entry.name === MODEL_NAME) {
+          let target = '';
+          try { target = fs.readlinkSync(absolute); } catch (_) { /* unreadable link */ }
+          const resolved = path.resolve(dir, target);
+          warnings.push({
+            kind: inside(root, resolved) ? 'symlinked-model' : 'escaping-symlink-model',
+            file: relative,
+            message: 'SECURITY_MODEL.md is a symlink (' + (target || 'unreadable') +
+              '); refused and ignored — policy must be a regular file in the repo',
+          });
+        } else {
+          // A model under a symlinked directory is invisible to the
+          // resolver; say so instead of silently missing policy.
+          let isDirLink = false;
+          try { isDirLink = fs.statSync(absolute).isDirectory(); } catch (_) { /* dangling */ }
+          if (isDirLink) {
+            warnings.push({
+              kind: 'symlinked-directory-ignored',
+              file: relative,
+              message: 'symlinked directory is not traversed; any SECURITY_MODEL.md ' +
+                'under it does not apply',
+            });
+          }
+        }
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+      } else if (entry.isFile()) {
+        files.push(relative);
+        if (entry.name === MODEL_NAME) models.push(relative);
+      }
+    }
+  };
+  walk(root);
+  models.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
+  return { models, warnings, gaps, files };
+}
+
+// Models governing a target path: root first, then each ancestor
+// component down to the target's directory. Sibling models never apply.
+function applicableModels(models, target) {
+  if (!target) return models;
+  const targetDir = path.posix.dirname(target.split('\\').join('/'));
+  return models.filter((model) => {
+    const dir = path.posix.dirname(model);
+    return dir === '.' || targetDir === dir || targetDir.startsWith(dir + '/');
+  });
+}
+
+function sectionOf(heading) {
+  const text = heading.toLowerCase();
+  if (/invariant/.test(text)) return 'invariants';
+  if (/exclusion/.test(text)) return 'exclusions';
+  if (/accepted\s+risks?/.test(text)) return 'acceptedRisks';
+  return null;
+}
+
+function backtickSpans(line) {
+  const spans = [];
+  const pattern = /`([^`\n]+)`/g;
+  let match;
+  while ((match = pattern.exec(line)) !== null) spans.push(match[1].trim());
+  return spans;
+}
+
+function parseEntryFields(text) {
+  const review = REVIEW_BY.exec(text) || EXPIRES.exec(text);
+  const owner = OWNER.exec(text);
+  return {
+    reviewBy: review && validCalendarDate(review[1]) ? review[1] : null,
+    reviewByRaw: review ? review[1] : null,
+    owner: owner ? owner[1].trim() : null,
+  };
+}
+
+// Parse one model file into invariants / exclusions / accepted risks.
+// Entries are bullets under their section heading; indented
+// continuation lines belong to the entry above them.
+function parseModel(relative, text) {
+  const parsed = { file: relative, invariants: [], exclusions: [], acceptedRisks: [] };
+  let section = null;
+  let sectionLevel = 0;
+  let current = null;
+  let inFence = false;
+  const lines = text.split(/\r?\n/);
+  lines.forEach((line, index) => {
+    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; current = null; return; }
+    if (inFence) return;
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      const named = sectionOf(heading[2]);
+      if (named) {
+        section = named;
+        sectionLevel = heading[1].length;
+      } else if (!section || heading[1].length <= sectionLevel) {
+        section = null;
+        sectionLevel = 0;
+      }
+      // A deeper subheading inside a section keeps the section.
+      current = null;
+      return;
+    }
+    if (!section) return;
+    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
+    if (bullet) {
+      current = { text: bullet[1].trim(), line: index + 1, file: relative };
+      parsed[section].push(current);
+    } else if (current && /^\s+\S/.test(line)) {
+      current.text += ' ' + line.trim();
+    } else if (line.trim()) {
+      current = null;
+    }
+  });
+  for (const invariant of parsed.invariants) {
+    const id = /\bINV-[1-9]\d*\b/.exec(invariant.text);
+    invariant.id = id ? id[0] : null;
+  }
+  for (const list of [parsed.exclusions, parsed.acceptedRisks]) {
+    for (const entry of list) {
+      const id = /\b(?:EXC|AR|RISK)-[1-9]\d*\b/.exec(entry.text);
+      entry.id = id ? id[0] : null;
+      Object.assign(entry, parseEntryFields(entry.text));
+    }
+  }
+  return parsed;
+}
+
+function hiddenCharProblems(relative, text) {
+  const problems = [];
+  text.split(/\r?\n/).forEach((line, index) => {
+    const found = new Set();
+    for (const char of line) {
+      if (char !== '\t' && CONTROL_OR_BIDI.test(char)) {
+        found.add('U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'));
+      }
+    }
+    if (found.size) {
+      problems.push({
+        kind: 'hidden-characters',
+        file: relative,
+        line: index + 1,
+        message: 'hidden/control/bidi characters (' + [...found].join(', ') +
+          ') in policy file — text a reviewer cannot see must not steer a review',
+      });
+    }
+  });
+  return problems;
+}
+
+function isPathLike(span) {
+  if (/\s/.test(span) || /^[a-z][a-z0-9+.-]*:/i.test(span)) return false;
+  const bare = span.replace(/:\d+(-\d+)?$/, '');
+  return bare.includes('/') || PATH_EXT.test(bare);
+}
+
+function isSymbolLike(span) {
+  const bare = span.replace(/\(\)$/, '');
+  if (!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(bare)) return false;
+  if (/^(INV|EXC|AR|RISK)-\d+$/.test(bare)) return false;
+  const last = bare.split('.').pop();
+  // Only check names that look like code, not plain English words:
+  // camelCase, PascalCase, snake_case, SCREAMING_CONST, or dotted access.
+  return bare.includes('.') || /[a-z][A-Z]/.test(last) || /^[A-Z][a-z]/.test(last) ||
+    last.includes('_');
+}
+
+// Build the symbol corpus from repo text files, excluding the model
+// files themselves (a symbol named only in the model is exactly the
+// stale reference we are hunting) and secret/binary files.
+function buildCorpus(root, files, modelSet) {
+  const chunks = [];
+  const gaps = [];
+  let bytes = 0;
+  let count = 0;
+  for (const relative of files) {
+    if (modelSet.has(relative) || BINARY_EXT.test(relative) ||
+        SECRET_NAME.test(path.posix.basename(relative))) continue;
+    if (count >= MAX_CORPUS_FILES || bytes >= MAX_CORPUS_BYTES) {
+      gaps.push({ scope: 'symbol-corpus', reason: 'corpus cap reached; symbol check is partial' });
+      break;
+    }
+    try {
+      const absolute = path.join(root, relative);
+      const stat = fs.lstatSync(absolute);
+      if (!stat.isFile() || stat.size > MAX_CORPUS_FILE_BYTES) continue;
+      chunks.push(fs.readFileSync(absolute, 'utf8'));
+      bytes += stat.size;
+      count += 1;
+    } catch (_) {
+      gaps.push({ scope: relative, reason: 'unreadable during symbol check' });
+    }
+  }
+  return { text: chunks.join('\n'), gaps, filesChecked: count };
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Stale-reference check: every backticked path must exist (relative to
+// the repo root or the model's directory) and every backticked code
+// symbol must occur somewhere in the repo outside the model files.
+function staleProblems(root, modelFile, text, corpus, symbolCache) {
+  const problems = [];
+  const modelDir = path.posix.dirname(modelFile);
+  let inFence = false;
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
+    if (inFence) return;
+    for (const span of backtickSpans(line)) {
+      if (isPathLike(span)) {
+        const lineRef = /:(\d+)(?:-\d+)?$/.exec(span);
+        const bare = span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, '');
+        if (path.isAbsolute(bare) || bare.split('/').includes('..')) {
+          problems.push({
+            kind: 'escaping-reference', file: modelFile, line: index + 1,
+            message: 'reference `' + span + '` escapes the repository; not followed',
+          });
+          continue;
+        }
+        const globAt = bare.indexOf('*');
+        const checkPath = globAt === -1 ? bare : bare.slice(0, globAt).replace(/\/[^/]*$/, '');
+        const candidates = [checkPath, modelDir === '.' ? checkPath : modelDir + '/' + checkPath];
+        let found = null;
+        for (const candidate of candidates) {
+          try {
+            const stat = fs.lstatSync(path.join(root, candidate));
+            found = { candidate, stat };
+            break;
+          } catch (_) { /* try next candidate */ }
+        }
+        if (!found) {
+          problems.push({
+            kind: 'stale-path', file: modelFile, line: index + 1,
+            message: 'referenced path `' + span + '` does not exist',
+          });
+          continue;
+        }
+        if (found.stat.isSymbolicLink()) {
+          let resolved = null;
+          try {
+            resolved = path.resolve(path.dirname(path.join(root, found.candidate)),
+              fs.readlinkSync(path.join(root, found.candidate)));
+          } catch (_) { /* dangling */ }
+          if (!resolved || !inside(root, resolved)) {
+            problems.push({
+              kind: 'escaping-symlink-reference', file: modelFile, line: index + 1,
+              message: 'referenced path `' + span + '` is a symlink escaping the repository',
+            });
+            continue;
+          }
+        }
+        if (lineRef && found.stat.isFile() && found.stat.size <= MAX_CORPUS_FILE_BYTES) {
+          try {
+            const lineCount = fs.readFileSync(path.join(root, found.candidate), 'utf8')
+              .split('\n').length;
+            if (Number(lineRef[1]) > lineCount) {
+              problems.push({
+                kind: 'stale-line', file: modelFile, line: index + 1,
+                message: 'referenced line `' + span + '` is past end of file (' +
+                  lineCount + ' lines)',
+              });
+            }
+          } catch (_) { /* unreadable target: existence already proven */ }
+        }
+      } else if (isSymbolLike(span) && corpus) {
+        const bare = span.replace(/\(\)$/, '');
+        const last = bare.split('.').pop();
+        // Cache per symbol and cap unique symbols: a hostile model must
+        // not turn the checker into an unbounded corpus scan.
+        if (!symbolCache.has(last)) {
+          if (symbolCache.size >= MAX_SYMBOLS_CHECKED) {
+            symbolCache.set(last, null); // over budget: gap recorded by caller
+          } else {
+            symbolCache.set(last,
+              new RegExp('\\b' + escapeRegExp(last) + '\\b').test(corpus.text));
+          }
+        }
+        if (symbolCache.get(last) === false) {
+          problems.push({
+            kind: 'stale-symbol', file: modelFile, line: index + 1,
+            message: 'referenced symbol `' + span + '` does not occur in the repository',
+          });
+        }
+      }
+    }
+  });
+  return problems;
+}
+
+function todayString(options) {
+  if (options.today) return options.today;
+  return new Date().toISOString().slice(0, 10);
+}
+
+function daysBetween(fromYmd, toYmd) {
+  return Math.round((Date.parse(toYmd + 'T00:00:00Z') -
+    Date.parse(fromYmd + 'T00:00:00Z')) / 86400000);
+}
+
+// An exclusion suppresses only when it is resolved: confirmed status,
+// a named owner, an unexpired review-by date, and a scope (paths
+// and/or categories) that matches the finding. Anything unresolved
+// suppresses nothing — it is a question, not a permission.
+function exclusionScope(entry) {
+  const paths = backtickSpans(entry.text).filter(isPathLike)
+    .map((span) => span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, ''));
+  const categories = [];
+  const categoryMatch =
+    /categor(?:y|ies)[:\s]+([a-z][a-z0-9-]*(?:\s*,\s*[a-z][a-z0-9-]*)*)/i.exec(entry.text);
+  if (categoryMatch) {
+    for (const name of categoryMatch[1].split(',')) categories.push(name.trim().toLowerCase());
+  }
+  return { paths, categories };
+}
+
+function exclusionState(entry, today) {
+  const reasons = [];
+  if (/\bunresolved\b|\btbd\b|pending confirmation|needs confirmation/i.test(entry.text)) {
+    reasons.push('marked unresolved');
+  }
+  if (!/\bconfirmed\b/i.test(entry.text)) reasons.push('not marked confirmed');
+  if (!entry.owner) reasons.push('no owner');
+  if (!entry.reviewBy) reasons.push('no valid review-by date');
+  else if (entry.reviewBy < today) reasons.push('review-by date passed (' + entry.reviewBy + ')');
+  const scope = exclusionScope(entry);
+  if (!scope.paths.length && !scope.categories.length) reasons.push('no scope');
+  return { resolved: reasons.length === 0, reasons, scope };
+}
+
+function exclusionSuppresses(entry, finding, today) {
+  const state = exclusionState(entry, today);
+  if (!state.resolved) return false;
+  const { paths, categories } = state.scope;
+  if (paths.length) {
+    const file = finding.file || '';
+    const pathMatches = paths.some((scopePath) =>
+      file === scopePath || file.startsWith(scopePath.replace(/\/?$/, '/')));
+    if (!pathMatches) return false;
+  }
+  if (categories.length && !categories.includes(String(finding.category || '').toLowerCase())) {
+    return false;
+  }
+  return true;
+}
+
+function isSuspectedInvariantBreak(entry) {
+  return /\bINV-[1-9]\d*\b/.test(entry.text) &&
+    /suspected|break|violat|bypass|not enforced|unenforced/i.test(entry.text);
+}
+
+// Full check. Returns a report object; `exitCode` follows the contract.
+function checkSecurityModel(root, options = {}) {
+  const today = todayString(options);
+  const walked = walkTree(root);
+  const applicable = applicableModels(walked.models, options.forPath);
+  const problems = [];
+  const warnings = [...walked.warnings];
+  const gaps = [...walked.gaps];
+  const models = [];
+  const texts = new Map();
+
+  for (const relative of applicable) {
+    const absolute = path.join(root, relative);
+    let text;
+    try {
+      const stat = fs.lstatSync(absolute);
+      if (!stat.isFile()) throw new Error('not a regular file');
+      if (stat.size > MAX_MODEL_BYTES) {
+        gaps.push({ scope: relative, reason: 'model exceeds ' + MAX_MODEL_BYTES + ' bytes; not inspected' });
+        continue;
+      }
+      text = fs.readFileSync(absolute, 'utf8');
+    } catch (error) {
+      gaps.push({ scope: relative, reason: 'unreadable: ' + error.message });
+      continue;
+    }
+    texts.set(relative, text);
+    models.push(parseModel(relative, text));
+    problems.push(...hiddenCharProblems(relative, text));
+  }
+
+  // Symbol corpus only when some model actually names a symbol.
+  let corpus = null;
+  const needsCorpus = [...texts.values()].some((text) =>
+    text.split('\n').some((line) => backtickSpans(line).some(isSymbolLike)));
+  if (needsCorpus) {
+    corpus = buildCorpus(root, walked.files, new Set(walked.models));
+    gaps.push(...corpus.gaps);
+  }
+  const symbolCache = new Map();
+  for (const [relative, text] of texts) {
+    problems.push(...staleProblems(root, relative, text, corpus, symbolCache));
+  }
+  if ([...symbolCache.values()].includes(null)) {
+    gaps.push({
+      scope: 'symbol-corpus',
+      reason: 'more than ' + MAX_SYMBOLS_CHECKED +
+        ' unique symbols referenced; symbol check is partial',
+    });
+  }
+
+  const invariants = models.flatMap((model) => model.invariants);
+  const seenInvariants = new Map();
+  for (const invariant of invariants) {
+    if (!invariant.id) {
+      warnings.push({
+        kind: 'invariant-without-id', file: invariant.file, line: invariant.line,
+        message: 'invariant bullet has no INV-n id; findings cannot cite it',
+      });
+      continue;
+    }
+    if (seenInvariants.has(invariant.id)) {
+      problems.push({
+        kind: 'duplicate-invariant', file: invariant.file, line: invariant.line,
+        message: invariant.id + ' is defined more than once (first in ' +
+          seenInvariants.get(invariant.id) + '); ids are stable and never reused',
+      });
+    } else {
+      seenInvariants.set(invariant.id, invariant.file);
+    }
+    if (!backtickSpans(invariant.text).some(isPathLike)) {
+      warnings.push({
+        kind: 'invariant-without-enforcement', file: invariant.file, line: invariant.line,
+        message: invariant.id + ' names no enforcing code path; logging/monitoring ' +
+          'alone is not enforcement',
+      });
+    }
+  }
+
+  const exclusions = models.flatMap((model) => model.exclusions);
+  const unresolvedExclusions = [];
+  for (const exclusion of exclusions) {
+    const state = exclusionState(exclusion, today);
+    exclusion.resolved = state.resolved;
+    exclusion.unresolvedReasons = state.reasons;
+    if (state.resolved && state.scope.paths.some((scopePath) =>
+      scopePath === '.' || (!scopePath.replace(/\/$/, '').includes('/') &&
+        !state.scope.categories.length))) {
+      warnings.push({
+        kind: 'broad-exclusion', file: exclusion.file, line: exclusion.line,
+        message: 'exclusion ' + (exclusion.id || '(no id)') +
+          ' has a very broad scope; narrow it to the paths/categories it means',
+      });
+    }
+    if (!state.resolved) {
+      unresolvedExclusions.push({
+        id: exclusion.id, file: exclusion.file, line: exclusion.line,
+        reasons: state.reasons,
+      });
+      warnings.push({
+        kind: 'unresolved-exclusion', file: exclusion.file, line: exclusion.line,
+        message: 'exclusion ' + (exclusion.id || '(no id)') + ' is unresolved (' +
+          state.reasons.join('; ') + ') and suppresses nothing',
+      });
+    }
+  }
+
+  const acceptedRisks = [];
+  const expiredAcceptedRisks = [];
+  for (const model of models) {
+    for (const risk of model.acceptedRisks) {
+      if (isSuspectedInvariantBreak(risk)) {
+        problems.push({
+          kind: 'suspected-invariant-break-accepted', file: risk.file, line: risk.line,
+          message: 'a suspected invariant break must be reported as a finding, ' +
+            'never recorded as an accepted risk',
+        });
+        continue;
+      }
+      acceptedRisks.push(risk);
+      if (!risk.reviewBy) {
+        problems.push({
+          kind: 'accepted-risk-without-review-by', file: risk.file, line: risk.line,
+          message: 'accepted risk ' + (risk.id || '(no id)') +
+            ' has no valid review-by date; acceptance without expiry is permanent suppression',
+        });
+      } else if (risk.reviewBy < today) {
+        expiredAcceptedRisks.push({
+          id: risk.id, file: risk.file, line: risk.line, reviewBy: risk.reviewBy,
+        });
+        problems.push({
+          kind: 'expired-accepted-risk', file: risk.file, line: risk.line,
+          message: 'accepted risk ' + (risk.id || '(no id)') + ' passed its review-by ' +
+            'date (' + risk.reviewBy + '); re-decide it, do not silently renew',
+        });
+      } else if (daysBetween(today, risk.reviewBy) <= 30) {
+        warnings.push({
+          kind: 'accepted-risk-expiring-soon', file: risk.file, line: risk.line,
+          message: 'accepted risk ' + (risk.id || '(no id)') + ' is due for review by ' +
+            risk.reviewBy,
+        });
+      }
+      if (!risk.owner) {
+        warnings.push({
+          kind: 'accepted-risk-without-owner', file: risk.file, line: risk.line,
+          message: 'accepted risk ' + (risk.id || '(no id)') + ' has no owner',
+        });
+      }
+    }
+  }
+
+  const itemsInspected = invariants.length + exclusions.length +
+    models.reduce((sum, model) => sum + model.acceptedRisks.length, 0);
+  if (!applicable.length) {
+    gaps.push({
+      scope: 'SECURITY_MODEL.md',
+      reason: options.forPath
+        ? 'no SECURITY_MODEL.md governs ' + options.forPath
+        : 'no SECURITY_MODEL.md found in the repository',
+    });
+  } else if (itemsInspected === 0) {
+    gaps.push({
+      scope: 'SECURITY_MODEL.md',
+      reason: 'model file(s) contain no invariants, exclusions, or accepted risks; nothing was inspected',
+    });
+  }
+
+  const exitCode = problems.length ? 1 : gaps.length ? 10 : 0;
+  return {
+    root,
+    forPath: options.forPath || null,
+    today,
+    models: applicable,
+    invariants: invariants.map(({ id, file, line, text }) => ({ id, file, line, text })),
+    exclusions: exclusions.map(({ id, file, line, text, owner, reviewBy, resolved }) =>
+      ({ id, file, line, text, owner, reviewBy, resolved })),
+    acceptedRisks: acceptedRisks.map(({ id, file, line, text, owner, reviewBy }) =>
+      ({ id, file, line, text, owner, reviewBy })),
+    unresolvedExclusions,
+    expiredAcceptedRisks,
+    problems,
+    warnings,
+    gaps,
+    itemsInspected,
+    exitCode,
+  };
+}
+
+// Resolve = the applicable model text, root first, for the reviewer to
+// read. A model with hidden characters is refused, not emitted: unseen
+// text must not steer the review that reads it.
+function resolveSecurityModel(root, options = {}) {
+  const walked = walkTree(root);
+  const applicable = applicableModels(walked.models, options.forPath);
+  const parts = [];
+  const problems = [];
+  for (const relative of applicable) {
+    let text;
+    try {
+      const stat = fs.lstatSync(path.join(root, relative));
+      if (!stat.isFile() || stat.size > MAX_MODEL_BYTES) {
+        problems.push({ kind: 'unreadable-model', file: relative, message: 'not a readable regular file within size cap' });
+        continue;
+      }
+      text = fs.readFileSync(path.join(root, relative), 'utf8');
+    } catch (error) {
+      problems.push({ kind: 'unreadable-model', file: relative, message: error.message });
+      continue;
+    }
+    const hidden = hiddenCharProblems(relative, text);
+    if (hidden.length) {
+      problems.push(...hidden);
+      continue;
+    }
+    parts.push('<!-- ' + relative + ' -->\n' + text.trimEnd());
+  }
+  return {
+    models: applicable,
+    text: parts.join('\n\n'),
+    warnings: walked.warnings,
+    problems,
+    exitCode: problems.some((problem) => problem.kind === 'hidden-characters') ? 1
+      : problems.length || !applicable.length || !parts.length ? 10 : 0,
+  };
+}
+
+function selfTest() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-security-model-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src', 'authz.js'),
+      'function requireOwner() {}\nmodule.exports = { requireOwner };\n');
+    fs.writeFileSync(path.join(root, MODEL_NAME), [
+      '# Security model',
+      '## Invariants',
+      '- **INV-1** Only the owner reads a record. Enforced by `src/authz.js` (`requireOwner`).',
+      '- **INV-2** Stale path. Enforced by `src/gone.js`.',
+      '## Exclusions',
+      '- **EXC-1** Scope: `src/authz.js` category: authz — legacy. Owner: team. Review by: 2999-01-01. Status: unresolved',
+      '## Accepted risks',
+      '- **AR-1** Old risk. Owner: team. Review by: 2000-01-01.',
+      '',
+    ].join('\n'));
+    const report = checkSecurityModel(root, { today: '2026-12-24' });
+    const kinds = report.problems.map((problem) => problem.kind);
+    const checks = [
+      ['stale path detected', kinds.includes('stale-path')],
+      ['expired accepted risk detected', kinds.includes('expired-accepted-risk')],
+      ['unresolved exclusion suppresses nothing',
+        report.unresolvedExclusions.length === 1 &&
+        !exclusionSuppresses(
+          { text: 'Scope: `src/authz.js` category: authz. Owner: t. Review by: 2999-01-01. Status: unresolved',
+            owner: 't', reviewBy: '2999-01-01' },
+          { file: 'src/authz.js', category: 'authz' }, '2026-12-24')],
+      ['zero-model repo is incomplete, not clean', (() => {
+        const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-empty-'));
+        try {
+          return checkSecurityModel(empty, { today: '2026-12-24' }).exitCode === 10;
+        } finally {
+          fs.rmSync(empty, { recursive: true, force: true });
+        }
+      })()],
+    ];
+    const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+    if (failed.length) {
+      console.error('security-model self-test FAILED: ' + failed.join('; '));
+      return 1;
+    }
+    console.log('security-model self-test: ok (' + checks.length + ' checks)');
+    return 0;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function parseArgs(argv) {
+  const args = { _: [] };
+  const valueFlags = new Set(['root', 'for', 'today']);
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) { args._.push(arg); continue; }
+    const eq = arg.indexOf('=');
+    const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+    if (Object.hasOwn(args, key)) throw new Error('duplicate flag --' + key);
+    if (!valueFlags.has(key)) throw new Error('unknown flag --' + key);
+    const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+    if (!value || value.startsWith('--')) throw new Error('--' + key + ' needs a value');
+    args[key] = value;
+  }
+  return args;
+}
+
+function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+  const command = args._[0] || 'check';
+  const root = path.resolve(args.root || '.');
+  const forPath = args.for ? args.for.split('\\').join('/').replace(/^\.\//, '') : undefined;
+  if (!['check', 'resolve'].includes(command) || args._.length > 1 ||
+      (command === 'resolve' && (!forPath || args.today)) ||
+      (args.today && (!/^\d{4}-\d{2}-\d{2}$/.test(args.today) ||
+        !validCalendarDate(args.today))) ||
+      (forPath && (path.isAbsolute(forPath) || forPath.split('/').includes('..')))) {
+    console.error('usage: node scripts/security-model.js check|resolve --root <repo> ' +
+      '[--for <repo-relative-path>] [--today YYYY-MM-DD]');
+    return 64;
+  }
+  try {
+    if (!fs.statSync(root).isDirectory()) throw new Error('--root is not a directory: ' + root);
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+  if (command === 'resolve') {
+    const resolved = resolveSecurityModel(root, { forPath });
+    for (const warning of resolved.warnings) {
+      console.error('warning: ' + warning.file + ': ' + warning.message);
+    }
+    for (const problem of resolved.problems) {
+      console.error('problem: ' + problem.file + ': ' + problem.message);
+    }
+    if (resolved.text) console.log(resolved.text);
+    if (!resolved.models.length) {
+      console.error('no SECURITY_MODEL.md governs ' + forPath + ' (incomplete, not clean)');
+    }
+    return resolved.exitCode;
+  }
+  const report = checkSecurityModel(root, { forPath, today: args.today });
+  console.log(JSON.stringify(report, null, 2));
+  return report.exitCode;
+}
+
+if (require.main === module) process.exitCode = main(process.argv);
+
+module.exports = {
+  checkSecurityModel,
+  resolveSecurityModel,
+  parseModel,
+  applicableModels,
+  exclusionSuppresses,
+  exclusionState,
+  main,
+};
