@@ -321,6 +321,8 @@ function toSarif(doc, version) {
           ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
           ...(finding.family ? { family: finding.family } : {}),
           ...(finding.standards ? { standards: finding.standards } : {}),
+          ...(finding.specVerdict
+            ? { specVerdict: finding.specVerdict } : {}),
           attackPath: finding.attackPath,
           fix: finding.fix,
         },

@@ -50,3 +50,19 @@ Not complete until: structure inventoried, arch+threat model done, API inventori
 ## Checklist gate
 
 Open [`checklist.md`](checklist.md) for full audit or when building coverage matrix / handoff.
+
+## Lifecycle/parity + spec-to-code
+
+Open [`references/lifecycle-parity-spec.md`](references/lifecycle-parity-spec.md)
+for full audits and whenever a spec/contract is in scope. Parity:
+from the entry-point inventory, line up create/read/update/delete
+(plus export/bulk/admin/MCP equivalents) per resource and compare
+authn/owner/scope/validation/audit guards in a matrix — asymmetries
+are candidates, traced before they are findings, legitimate
+differences recorded with the control at file:line. Spec-to-code:
+split compound requirements, verdict each atom
+`implemented|partial|contradicted|absent|stronger-than-spec|undecidable`
+(partial is usually the serious one), reverse-sweep undocumented
+behaviour, and run two refuters (code-side + spec-side) before
+reporting. Findings record `specVerdict: {verdict, requirement,
+source}`; `undecidable` never carries a confirmed verdict.

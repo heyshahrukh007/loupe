@@ -135,3 +135,23 @@ for ideas only; no hooks or SDK machinery was adopted). No code, key
 pattern corpora, or text was copied; Loupe's patterns, schema, and
 wording are its own. Provider names in key-shape kinds are nominative
 only; no endorsement is implied.
+
+MCP/agent audit, agentic-actions CI review, skill self-audit,
+lifecycle/parity, and spec-to-code mechanisms (per-tool write-scope
+and negative testing, injection through tool results and repository
+files, agent-supplied value validation, exfiltration chains,
+tool-schema sharp-edge adversaries, conditional LLM Top 10 tagging,
+expression injection into CI agent prompts, privileged-trigger
+checkout hazards, sandbox and allowlist scoping, a five-element
+severity bar, structural skill scanning with permission tiers,
+performing-versus-discussing injection analysis, lifecycle guard
+matrices, and a spec-verdict taxonomy with reverse sweep and dual
+refutation) were implemented in Loupe's own words from widely used
+agent-security practices surveyed in public skills and playbooks
+(including Trail of Bits' agentic-actions-auditor, sharp-edges, and
+spec-to-code-compliance skills, CC-BY-SA-4.0; Sentry's skill-scanner
+and gha-security-review, Apache License 2.0; and the OWASP Secure
+Agent Playbook, whose license is ambiguous and which was therefore
+read for ideas only). No code, checklist text, or corpora were
+copied from any of them; Loupe's wording, scanner, and schema are
+original. OWASP LLM Top 10 identifiers follow the fencing above.

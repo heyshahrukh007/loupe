@@ -196,6 +196,25 @@ Reviewer must:
    `variantOf`/`family` fingerprint links and the sweep's
    `variant_query` (below) in findings.json. If no independent
    verifier is available, say so.
+2d. **Agent surface, parity, spec:** if the diff adds/changes an MCP
+   tool, agent loop, RAG path, or CI agent, run the
+   `review-integrations` references (MCP/agent audit: write scope +
+   negative tests, injection via tool results/repo files,
+   agent-supplied values, exfil chains, schema sharp edges;
+   agentic-actions CI: expression injection into prompts,
+   `pull_request_target` + PR-head checkout, sandbox/allowlist
+   scope, pinning only where secrets/OIDC/write/deploy power exists,
+   HIGH needs entry/payload/mechanism/impact/PoC sketch or it is
+   MEDIUM). `LLM01:2025` tags only when the surface exists. A new
+   lifecycle operation gets its parity row compared against siblings
+   (create/read/update/delete + tool equivalents); a spec claim in
+   the PR gets a `specVerdict` (implemented/partial/contradicted/
+   absent/stronger-than-spec/undecidable, compound claims split,
+   two refuters). A skill/plugin added by the PR is audited before
+   it is trusted: `node <loupe>/scripts/skill-audit.js scan --root
+   <skill-dir>` leads + tier, then intent (performing-vs-discussing,
+   description alignment, memory/config poisoning). Details:
+   `docs/mcp-agent-lifecycle-parity.md`.
 3. **Complete the status loader**, then post the **final findings review** via script (never hand-escaped `\n` JSON):
 
 ```bash

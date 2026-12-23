@@ -57,6 +57,7 @@
     "corpus-check": "node scripts/corpus-check.js",
     "scanner-leads": "node scripts/scanner-leads.js",
     "semgrep-tripwire": "node scripts/semgrep-tripwire.js",
-    "pre-check": "node scripts/pre-check.js"
+    "pre-check": "node scripts/pre-check.js",
+    "skill-audit": "node scripts/skill-audit.js"
   }
 }

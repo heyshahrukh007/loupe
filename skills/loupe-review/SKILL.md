@@ -109,7 +109,8 @@ Skip this step only if the user explicitly asks for **security-only**.
 | smuggling, host header, cache poison | `review-transport` |
 | dos, rate limit, regex, pagination | `review-dos` |
 | log, pii, privacy, gdpr | `review-privacy-ops` |
-| llm, rag, agent, mobile, sdk | `review-integrations` |
+| llm, rag, agent, mcp, tool-calling, agent-in-ci, skill install, mobile, sdk | `review-integrations` |
+| spec/prd claim, lifecycle operation, parity | `review-audit-process` |
 | unicode, timing, parser differentials | `review-advanced` |
 | security test, sast, false positive | `review-assurance` |
 | schema, prisma, repository, migration | `db-a-plus` |
@@ -238,6 +239,19 @@ Before posting (details: `docs/findings-baseline-sarif.md`):
   scanner-green leave it `closurePending`. Repos Loupe should not push
   to get **patch-file mode**: panel-reviewed `.patch` files checked by
   `pre-check.js patch-check`, never auto-applied.
+- **Agent surface, parity, spec:** an MCP tool/agent/RAG/CI-agent
+  diff runs the `review-integrations` references (write scope +
+  negative tests, tool-result/repo-file injection, agent-supplied
+  values, exfil chains, schema sharp edges; agentic-CI expression
+  injection, `pull_request_target` + PR-head checkout, sandbox and
+  wildcard-allowlist scope, pinning only with secrets/OIDC/write/
+  deploy power, five-element HIGH bar). `LLM01:2025` tags only with
+  the surface. A skill added by the diff gets
+  `scripts/skill-audit.js scan` + intent pass before it is trusted.
+  A new lifecycle operation is parity-compared against its siblings;
+  spec claims get atomic `specVerdict`s (partial is usually the
+  serious one; two refuters). Details:
+  `docs/mcp-agent-lifecycle-parity.md`.
 - **Coverage check:** with `.loupe/findings.json` written, run
   `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
   before posting; a partial result (exit 10) is named in the chat
