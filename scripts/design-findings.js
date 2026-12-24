@@ -23,8 +23,9 @@
 
 const crypto = require('node:crypto');
 const {
-  CONTROL_OR_BIDI, isPlainObject, validCalendarDate,
-  expiryWithinHorizon, unknownKeyErrors, cliGate,
+  CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
+  validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
+  cliGate,
 } = require('./lib');
 
 const DESIGN_AXES = new Set([
@@ -324,11 +325,7 @@ function validateDesignFinding(finding, index, options = {}) {
     errors.push(...unknownKeyErrors(location,
       new Set(['file', 'lineStart', 'lineEnd']), label + '.location'));
     if (!isPlainObject(location) ||
-        typeof location.file !== 'string' || !location.file ||
-        location.file.startsWith('/') || location.file.includes('\\') ||
-        /[\0-\x20\x7f-\u009f\u202a-\u202e\u2066-\u2069%#:]/.test(location.file) ||
-        location.file.split('/').some(
-          (part) => !part || part === '.' || part === '..') ||
+        !isRepoRelativePath(location.file) ||
         !Number.isInteger(location.lineStart) ||
         location.lineStart < 1 || location.lineStart > 10000000 ||
         (location.lineEnd !== undefined &&

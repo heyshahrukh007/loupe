@@ -33,10 +33,44 @@ const path = require('node:path');
 const { loadFindings, gapsOf, isIncomplete, parseJsonStrict } =
   require('./findings');
 const {
-  CONTROL_OR_BIDI, isPlainObject, unknownKeyErrors, pickFields,
+  CONTROL_OR_BIDI, isPlainObject,
+  unknownKeyErrors: unknownKeyErrorsRaw, pickFields,
   writeGuarded, cliGate, isPlaceholderText, foldConfusables,
   assertNotBackdated,
 } = require('./lib');
+// Unknown field names are attacker-controlled text and may be
+// secret-shaped; report them by count, never echoed (the lib
+// helper names each key, so wrap it here until lib redacts).
+function unknownKeyErrors(record, allowedInput, label) {
+  const raw = unknownKeyErrorsRaw(record, allowedInput, label);
+  if (!raw.length) return raw;
+  const allowed = allowedInput instanceof Set
+    ? allowedInput : new Set(allowedInput);
+  return [label + ': ' + raw.length + ' unknown field(s) ' +
+    '(names redacted; allowed: ' + [...allowed].join(', ') + ')'];
+}
+
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
+
 const { stripCommentsAndFences } = require('./design-notes');
 const {
   DESIGN_SEVERITY_RANK, CONFIDENCE_RANK, REVERSIBILITY_RANK, BLAST_RANK,
@@ -775,7 +809,7 @@ function parseArgs(argv) {
     if (!arg.startsWith('--')) { args._.push(arg); continue; }
     const eq = arg.indexOf('=');
     const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
-    if (Object.hasOwn(args, key)) throw new Error('duplicate flag --' + key);
+    if (Object.hasOwn(args, key)) throw new Error('duplicate flag (redacted)');
     if (BOOL_FLAGS.has(key)) {
       if (eq !== -1) throw new Error('--' + key + ' takes no value');
       args[key] = true;
@@ -787,7 +821,7 @@ function parseArgs(argv) {
         throw new Error('--' + key + ' needs a value');
       }
       args[key] = value;
-    } else throw new Error('unknown flag --' + key);
+    } else throw new Error('unknown flag (redacted)');
   }
   return args;
 }
@@ -1076,6 +1110,12 @@ const USAGE = 'usage: node scripts/design.js baseline create|check ' +
   '| --self-test';
 
 function main(argv) {
+  if (hasUnknownFlag(argv.slice(2),
+      [...VALUE_FLAGS].map((f) => '--' + f),
+      [...BOOL_FLAGS].map((f) => '--' + f))) {
+    console.error(USAGE);
+    return 64;
+  }
   const gated = cliGate(argv.slice(2), {
     valueFlags: [...VALUE_FLAGS].map((f) => '--' + f),
     boolFlags: [...BOOL_FLAGS].map((f) => '--' + f),
@@ -1088,7 +1128,7 @@ function main(argv) {
   try {
     args = parseArgs([argv[0], argv[1], ...gated.args]);
   } catch (error) {
-    console.error(error.message);
+    console.error(error.message + '\n' + USAGE);
     return 64;
   }
   const [command, action] = args._;

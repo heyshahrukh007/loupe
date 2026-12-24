@@ -258,8 +258,11 @@ test('r22c P-S1 contract-diff semantic no-ops are not breaking', () => {
     [toolDoc(obj(), { outputSchema: obj() }),
       toolDoc(obj(), { outputSchema: obj({
         additionalProperties: true }) })],
-    [toolDoc({ type: 'array' }),
-      toolDoc({ type: 'array', items: true })],
+    // r28: tool inputSchema must be object-typed; the array
+    // items no-op rides as a property schema.
+    [toolDoc(obj({ properties: { a: { type: 'array' } } })),
+      toolDoc(obj({ properties: {
+        a: { type: 'array', items: true } } }))],
     [toolDoc(obj()), toolDoc(obj({ propertyNames: true }))],
   ]) {
     const diff = diffContracts(oldDoc, newDoc);

@@ -39,6 +39,111 @@ const {
   SECRET_NAME, CONTROL_OR_BIDI, cliGate, isSecretCitationPath,
 } = require('./lib');
 
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
+
+// The reviewed repo's .git/config is attacker-controlled:
+// filter.<driver>.clean executes when git diff hashes a
+// worktree file .gitattributes assigns to that driver, and
+// fsmonitor/hooksPath execute on stock git. Every git call
+// here neutralizes the dangerous keys, scrubs environment that
+// could inject config (GIT_CONFIG_* carries filter commands
+// just as surely as .git/config), and overrides every filter
+// driver enumerated from the merged config to `cat`. Reading
+// config does not execute filters; enumerated values are
+// parsed for keys only, never logged. Same contract as
+// pr-ledger's gitSafeArgs (kept local: checkers do not import
+// each other).
+const GIT_SAFE_CONFIG = [
+  '-c', 'core.fsmonitor=',
+  '-c', 'core.hooksPath=',
+  '-c', 'core.pager=cat',
+  '-c', 'protocol.ext.allow=never',
+  '-c', 'diff.external=',
+  '-c', 'core.sshCommand=',
+  '-c', 'core.untrackedCache=false',
+  '-c', 'gc.auto=0',
+];
+function gitEnv() {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  for (const key of Object.keys(env)) {
+    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|PREFIX|ATTR_SOURCE)$/
+        .test(key) || /^GIT_CONFIG(_.*)?$/.test(key)) delete env[key];
+  }
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  return env;
+}
+function parseFilterDrivers(configOutput) {
+  const drivers = new Set();
+  for (const entry of String(configOutput).split('\0')) {
+    const key = entry.split('\n')[0];
+    const match = /^filter\.(.+)\.(clean|smudge|process)$/.exec(key);
+    if (match) drivers.add(match[1]);
+  }
+  return [...drivers].sort();
+}
+function filterOverrideArgs(drivers) {
+  if (drivers.length > 256) {
+    throw new Error('too many git filter drivers configured; ' +
+      'refusing to run git against an uninspected config');
+  }
+  const args = [];
+  for (const driver of drivers) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(driver) ||
+        /(^|\/)\.\.?(\/|$)/.test(driver) ||
+        driver.endsWith('.') || driver.endsWith('/')) {
+      throw new Error('git filter driver name cannot be ' +
+        'neutralized safely; refusing to run git against this ' +
+        'config');
+    }
+    for (const kind of ['clean', 'smudge', 'process']) {
+      args.push('-c', 'filter.' + driver + '.' + kind + '=cat');
+    }
+    args.push('-c', 'filter.' + driver + '.required=false');
+  }
+  return args;
+}
+function gitSafeArgs(root) {
+  let drivers = [];
+  try {
+    const out = execFileSync('git',
+      [...GIT_SAFE_CONFIG, '-C', root, 'config', '--null',
+        '--get-regexp', '^filter\\.'],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: gitEnv() });
+    drivers = parseFilterDrivers(out);
+  } catch (error) {
+    if (error.status !== 1) {
+      throw new Error('could not enumerate git filter drivers ' +
+        'for --root; refusing to run git against an ' +
+        'uninspected config');
+    }
+  }
+  return [...GIT_SAFE_CONFIG, ...filterOverrideArgs(drivers)];
+}
+function gitExec(root, args, options = {}) {
+  return execFileSync('git', [...gitSafeArgs(root), '-C', root, ...args],
+    { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES, env: gitEnv(),
+      ...options });
+}
+
 const MAX_DIFF_BYTES = 5 * 1024 * 1024;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_PATCH_BYTES = 2 * 1024 * 1024;
@@ -1162,11 +1267,9 @@ function checkPatch(root, patchFile) {
   let applies = false;
   if (!problems.length) {
     try {
-      execFileSync('git', ['-c', 'core.fsmonitor=', '-c',
-        'core.hooksPath=', '-c', 'core.pager=cat', '-c',
-        'protocol.ext.allow=never', '-C', root, 'apply', '--check',
-        '--whitespace=nowarn',
-        path.resolve(patchFile)], { stdio: 'pipe', maxBuffer: MAX_PATCH_BYTES });
+      gitExec(root, ['apply', '--check', '--whitespace=nowarn',
+        path.resolve(patchFile)],
+        { stdio: 'pipe', maxBuffer: MAX_PATCH_BYTES });
       applies = true;
     } catch (error) {
       const detail = String(error.stderr || error.message || '')
@@ -1284,19 +1387,14 @@ function selfTest() {
 // read as "inspected and clean" for the one file class that
 // holds live keys. Bounded like the untracked list.
 function untrackedFiles(root) {
-  const gitArgs = ['-c', 'core.fsmonitor=', '-c',
-    'core.hooksPath=', '-c', 'core.pager=cat', '-c',
-    'protocol.ext.allow=never', '-C', root, 'ls-files',
-    '--others', '--exclude-standard', '-z'];
-  const out = execFileSync('git', gitArgs,
-    { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
+  const out = gitExec(root, ['ls-files', '--others',
+    '--exclude-standard', '-z']);
   const names = out.split('\0').filter(Boolean);
   let ignoredSecretNames = [];
   let ignoredTruncated = false;
   try {
-    const ignoredOut = execFileSync('git',
-      [...gitArgs.slice(0, -1), '--ignored', '-z'],
-      { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
+    const ignoredOut = gitExec(root, ['ls-files', '--others',
+      '--exclude-standard', '--ignored', '-z']);
     const ignored = ignoredOut.split('\0').filter(Boolean)
       .filter((name) => classifyPath(name) === 'secret' &&
         !/(^|\/)(node_modules|vendor|\.git)\//.test(name));
@@ -1323,13 +1421,10 @@ function untrackedFiles(root) {
 // A file changed in both halves is named too: the unscanned
 // half of it was not judged. Bounded like untrackedFiles.
 function oppositeHalfFiles(root, staged) {
-  const gitArgs = ['-c', 'core.fsmonitor=', '-c',
-    'core.hooksPath=', '-c', 'core.pager=cat', '-c',
-    'protocol.ext.allow=never', '-C', root, 'diff',
-    '--name-only', '-z', '--no-textconv', '--no-ext-diff'];
+  const gitArgs = ['diff', '--name-only', '-z',
+    '--no-textconv', '--no-ext-diff'];
   if (!staged) gitArgs.push('--cached');
-  const out = execFileSync('git', gitArgs,
-    { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
+  const out = gitExec(root, gitArgs);
   const names = out.split('\0').filter(Boolean);
   return {
     names: names.slice(0, MAX_FILES),
@@ -1342,6 +1437,11 @@ const USAGE = 'usage: node scripts/pre-check.js ' +
   '[--base <ref>] [--diff-file <file>] [--for <path>] | --self-test';
 
 function main(argv) {
+  if (hasUnknownFlag(argv.slice(2),
+      ['--root', '--base', '--diff-file', '--for'], ['--staged'])) {
+    console.error(USAGE);
+    return 64;
+  }
   const gated = cliGate(argv.slice(2), {
     valueFlags: ['--root', '--base', '--diff-file', '--for'],
     boolFlags: ['--staged'],
@@ -1402,11 +1502,8 @@ function main(argv) {
         }
         diffText = fs.readFileSync(args['diff-file'], 'utf8');
       } else {
-        const gitArgs = ['-c', 'core.fsmonitor=', '-c',
-          'core.hooksPath=', '-c', 'core.pager=cat', '-c',
-          'protocol.ext.allow=never', '-C', root, 'diff',
-          '--no-color', '--unified=0', '--no-textconv',
-          '--no-ext-diff'];
+        const gitArgs = ['diff', '--no-color', '--unified=0',
+          '--no-textconv', '--no-ext-diff'];
         if (args.staged) gitArgs.push('--cached');
         if (args.base) {
           if (!/^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/.test(args.base) ||
@@ -1415,8 +1512,7 @@ function main(argv) {
           }
           gitArgs.push(args.base + '...HEAD');
         }
-        diffText = execFileSync('git', gitArgs,
-          { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
+        diffText = gitExec(root, gitArgs);
       }
       const result = scanDiff(diffText);
       if (!args['diff-file'] && !args.base) {
@@ -1497,7 +1593,11 @@ function main(argv) {
     console.error(USAGE);
     return 64;
   } catch (error) {
-    console.error(error.message);
+    // execFileSync messages embed the git command line
+    // (filter driver names included); never surface them raw.
+    console.error(String(error.message || error)
+      .startsWith('Command failed') ? 'git command failed'
+      : error.message);
     return 64;
   }
 }
@@ -1508,6 +1608,7 @@ module.exports = {
   classifyPath, scanLines, scanDiff, scanFiles, parseAddedLines,
   diffSectionSkips, diffStructureProblem, isSecretName,
   resolveGuidance, checkPatch, parsePatchSections, untrackedFiles,
-  oppositeHalfFiles,
+  oppositeHalfFiles, parseFilterDrivers, filterOverrideArgs,
+  gitSafeArgs,
   main, GUIDANCE_FILE_BUDGET, GUIDANCE_TOTAL_BUDGET,
 };

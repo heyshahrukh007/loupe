@@ -48,6 +48,11 @@
 const fs = require('node:fs');
 const { CONTROL_OR_BIDI, isPlainObject, cliGate } = require('./lib');
 const { parseJsonStrict } = require('./findings');
+// Same catastrophic-backtracking bound corpus-check applies to
+// seed patterns: a snapshot pattern is attacker-influenced input
+// this differ compiles and runs against property names, so
+// (a+)+$ must be refused, never executed.
+const { hasNestedQuantifier } = require('./corpus-check');
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_DEPTH = 40;
@@ -266,6 +271,9 @@ function push(changes, classification, kind, path, detail) {
 function narrowedBreaks(direction) { return direction !== 'output'; }
 function widenedBreaks(direction) { return direction === 'output'; }
 
+const ALL_TYPES = ['string', 'number', 'integer', 'boolean',
+  'object', 'array', 'null'];
+
 function typeSet(schema) {
   if (schema.type === undefined) return null;
   const types = Array.isArray(schema.type) ? schema.type : [schema.type];
@@ -274,11 +282,28 @@ function typeSet(schema) {
   // exactly what ["number"] accepts, so dropping or adding the
   // redundant integer is not a narrowing/widening.
   if (set.has('number')) set.delete('integer');
+  // The full union (number covering integer) accepts everything,
+  // exactly like an absent type: {} -> all-types is not a
+  // narrowing, and all-types -> {} is not a widening.
+  if (ALL_TYPES.every((t) => t === 'integer' || set.has(t))) {
+    return null;
+  }
   return set;
 }
 
 function enumValues(schema) {
-  if (Array.isArray(schema.enum)) return schema.enum.map((v) => canonical(v));
+  // Effective allowed set: enum and const intersect. A const
+  // beside an enum used to be invisible, so flipping it (the
+  // one value clients may actually send/receive) diffed clean.
+  // A const outside the enum is the empty (unsatisfiable) set.
+  if (Array.isArray(schema.enum)) {
+    const values = [...new Set(schema.enum.map((v) => canonical(v)))];
+    if ('const' in schema) {
+      const only = canonical(schema.const);
+      return values.includes(only) ? [only] : [];
+    }
+    return values;
+  }
   if ('const' in schema) return [canonical(schema.const)];
   return null;
 }
@@ -299,6 +324,31 @@ const HANDLED_SCHEMA_KEYS = new Set(['$ref', 'allOf', 'anyOf', 'oneOf',
 
 const SCHEMA_TYPES = new Set(['string', 'number', 'integer', 'boolean',
   'object', 'array', 'null']);
+
+// A snapshot regex is compiled and run by this differ
+// (patternProperties against property names) and by clients
+// (pattern). An uncompilable pattern is malformed (64); a
+// catastrophic-backtracking shape is refused the same way
+// rather than executed — never a hang, never echoed.
+const MAX_PATTERN_CHARS = 1000;
+function validatePattern(pattern, where) {
+  if (typeof pattern !== 'string' ||
+      pattern.length > MAX_PATTERN_CHARS) {
+    throw new Invalid(where + ' must be a string of at most ' +
+      MAX_PATTERN_CHARS + ' characters (value redacted)');
+  }
+  if (hasNestedQuantifier(pattern)) {
+    throw new Invalid(where + ' has a catastrophic-backtracking ' +
+      'shape (nested/overlapping quantifiers or backreference); ' +
+      'refusing to compile it (value redacted)');
+  }
+  try {
+    new RegExp(pattern);
+  } catch (_) {
+    throw new Invalid(where + ' is not a valid regular expression ' +
+      '(value redacted)');
+  }
+}
 
 // Recursive shape validation: a malformed schema (type: 123,
 // enum: "a", a property schema that is a bare string) is invalid
@@ -350,6 +400,28 @@ function validateSchemaShape(schema, path, depth) {
       throw new Invalid(key + ' at ' + path + ' must be a number');
     }
   }
+  // Value domains, not just types: minLength: -1 or multipleOf: 0
+  // is malformed on both sides identically, and an identically
+  // malformed snapshot must be invalid (64), never a clean diff.
+  for (const key of ['minLength', 'maxLength', 'minItems',
+      'maxItems', 'minProperties', 'maxProperties',
+      'minContains', 'maxContains']) {
+    if (schema[key] !== undefined &&
+        (!Number.isInteger(schema[key]) || schema[key] < 0)) {
+      throw new Invalid(key + ' at ' + path +
+        ' must be a non-negative integer');
+    }
+  }
+  if (schema.multipleOf !== undefined && schema.multipleOf <= 0) {
+    throw new Invalid('multipleOf at ' + path +
+      ' must be greater than zero');
+  }
+  if (schema.$ref !== undefined && schema.$ref.length === 0) {
+    throw new Invalid('$ref at ' + path + ' must be a non-empty string');
+  }
+  if (schema.pattern !== undefined) {
+    validatePattern(schema.pattern, 'pattern at ' + path);
+  }
   if (schema.properties !== undefined) {
     if (!isPlainObject(schema.properties)) {
       throw new Invalid('properties at ' + path + ' must be an object');
@@ -388,7 +460,11 @@ function validateSchemaShape(schema, path, depth) {
         ' must be an object');
     }
     for (const [name, sub] of Object.entries(schema.patternProperties)) {
-      validateSchemaShape(sub, path + '.patternProperties.' + name,
+      // The key is a regex this differ runs against property
+      // names: same compile/backtracking refusal as `pattern`,
+      // and the path must not echo the pattern itself.
+      validatePattern(name, 'patternProperties pattern at ' + path);
+      validateSchemaShape(sub, path + '.patternProperties.*',
         depth + 1);
     }
   }
@@ -409,9 +485,31 @@ const TOOL_HINTS = ['readOnlyHint', 'destructiveHint',
   'idempotentHint', 'openWorldHint'];
 
 function validateToolShape(tool, path) {
-  for (const key of ['inputSchema', 'input_schema', 'parameters',
-      'outputSchema', 'output_schema']) {
+  const schemaKeys = ['inputSchema', 'input_schema', 'parameters',
+    'outputSchema', 'output_schema'];
+  // A name-only tool carries no contract surface at all: two
+  // identically malformed {name} tools used to diff clean with
+  // inspected=1. MCP requires an inputSchema; this differ also
+  // accepts the parameters/input_schema aliases and output-only
+  // declarations, but at least one schema surface must exist.
+  if (!schemaKeys.some((key) => tool[key] !== undefined)) {
+    throw new Invalid(path + ': tool declares no inputSchema ' +
+      '(or parameters/outputSchema); a name-only tool is ' +
+      'malformed, not a clean contract');
+  }
+  for (const key of schemaKeys) {
     if (tool[key] !== undefined) {
+      // MCP tool schemas are object schemas: inputSchema
+      // {type: "string"} (or a boolean schema) is malformed
+      // even when both sides carry it identically.
+      if (!isPlainObject(tool[key])) {
+        throw new Invalid(path + ': ' + key +
+          ' must be a JSON Schema object');
+      }
+      if (tool[key].type !== undefined && tool[key].type !== 'object') {
+        throw new Invalid(path + ': ' + key +
+          '.type must be "object" for a tool schema');
+      }
       validateSchemaShape(tool[key], path + '.' + key, 0);
     }
   }
@@ -473,6 +571,98 @@ function validateToolShape(tool, path) {
   }
 }
 
+// Provably-identical spellings normalize to one form so they
+// are never flagged breaking: composition branch reorder (and
+// duplicate anyOf/allOf branches), identity branches ({} in
+// allOf, not: false), vacuous constraints (pattern ''/'.*'
+// match every string; minLength/minItems/minProperties 0 bind
+// nothing — identity in both directions, since the accepted
+// set is unchanged), false-valued boolean annotations, a full
+// type union, enum/required order and duplicates. Only schema
+// positions recurse; enum/const/default values are data and
+// pass through untouched. oneOf branches sort but never
+// dedupe: oneOf [A, A] is not oneOf [A].
+function normalizeForCompare(schema, depth = 0) {
+  if (schema === true) return {};
+  if (schema === false) return { not: {} };
+  if (!isPlainObject(schema) || depth > MAX_DEPTH) return schema;
+  const out = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === 'not' && value === false) continue;
+    if (key === 'pattern' && (value === '' || value === '.*')) {
+      continue;
+    }
+    if (['minLength', 'minItems', 'minProperties'].includes(key) &&
+        value === 0) continue;
+    if (['uniqueItems', 'readOnly', 'writeOnly', 'deprecated']
+        .includes(key) && value === false) continue;
+    if (['additionalProperties', 'items', 'propertyNames']
+        .includes(key) &&
+        (value === true ||
+         (isPlainObject(value) &&
+          Object.keys(normalizeForCompare(value, depth + 1))
+            .length === 0))) continue;
+    if (key === 'type') {
+      const set = typeSet(schema);
+      if (set === null) continue; // full union ≡ absent
+      const types = [...set].sort();
+      out.type = types.length === 1 ? types[0] : types;
+      continue;
+    }
+    if (key === 'enum' && Array.isArray(value)) {
+      const seen = new Map();
+      for (const entry of value) seen.set(canonical(entry), entry);
+      out.enum = [...seen.keys()].sort().map((k) => seen.get(k));
+      continue;
+    }
+    if (key === 'required' && Array.isArray(value)) {
+      out.required = [...new Set(value)].sort();
+      continue;
+    }
+    if (key === 'prefixItems' && Array.isArray(value)) {
+      // Positional: branches normalize but never reorder/dedupe.
+      out[key] = value.map((branch) =>
+        normalizeForCompare(branch, depth + 1));
+      continue;
+    }
+    if (['allOf', 'anyOf', 'oneOf'].includes(key) &&
+        Array.isArray(value)) {
+      let branches = value.map((branch) =>
+        normalizeForCompare(branch, depth + 1));
+      if (key === 'allOf') {
+        branches = branches.filter((branch) =>
+          !(isPlainObject(branch) &&
+            Object.keys(branch).length === 0));
+      }
+      if (key === 'allOf' || key === 'anyOf') {
+        const seen = new Map();
+        for (const branch of branches) {
+          seen.set(canonical(branch), branch);
+        }
+        branches = [...seen.values()];
+      }
+      branches.sort((a, b) =>
+        canonical(a) < canonical(b) ? -1 : 1);
+      if (branches.length === 0) continue;
+      out[key] = branches;
+      continue;
+    }
+    if (['properties', 'patternProperties', '$defs', 'definitions',
+        'dependentSchemas'].includes(key) && isPlainObject(value)) {
+      out[key] = Object.fromEntries(Object.entries(value).map(
+        ([name, sub]) => [name, normalizeForCompare(sub, depth + 1)]));
+      continue;
+    }
+    if (['items', 'additionalProperties', 'propertyNames', 'not',
+        'contains', 'if', 'then', 'else'].includes(key)) {
+      out[key] = normalizeForCompare(value, depth + 1);
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
 function diffSchema(oldS, newS, path, direction, changes, depth) {
   if (depth > MAX_DEPTH) {
     throw new Invalid('schema nesting exceeds ' + MAX_DEPTH + ' at ' + path);
@@ -485,7 +675,11 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   }
   validateSchemaShape(oldS, path, depth);
   validateSchemaShape(newS, path, depth);
-  if (canonical(oldObj) === canonical(newObj)) return;
+  // Provably-identical spellings (branch reorder, identity
+  // branches/constraints, full type union) are no change at
+  // all — not even a compatible note.
+  if (canonical(normalizeForCompare(oldObj)) ===
+      canonical(normalizeForCompare(newObj))) return;
 
   if (oldObj.$ref !== newObj.$ref) {
     push(changes, 'breaking', 'ref-changed', path,
@@ -493,8 +687,10 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
       'proven from the snapshot');
     return;
   }
+  const oldNorm = normalizeForCompare(oldObj);
+  const newNorm = normalizeForCompare(newObj);
   for (const key of ['allOf', 'anyOf', 'oneOf', 'not']) {
-    if (canonical(oldObj[key]) !== canonical(newObj[key])) {
+    if (canonical(oldNorm[key]) !== canonical(newNorm[key])) {
       push(changes, 'breaking', 'composition-changed', path,
         key + ' changed; compatibility of composed schemas cannot be ' +
         'proven from the snapshot, so it needs a decision');
@@ -625,11 +821,18 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   // Format / pattern: a stronger guarantee on output is compatible,
   // a weaker one breaks parsers; on input the reverse.
   for (const key of ['format', 'pattern']) {
-    if (oldObj[key] === newObj[key]) continue;
-    if (oldObj[key] !== undefined && newObj[key] !== undefined) {
+    // Vacuous patterns ('' / '.*', unanchored search) constrain
+    // nothing in either direction: adding one beside a real
+    // change must not add a false narrowing/widening.
+    const vacuous = (value) => key === 'pattern' &&
+      (value === '' || value === '.*') ? undefined : value;
+    const oldValue = vacuous(oldObj[key]);
+    const newValue = vacuous(newObj[key]);
+    if (oldValue === newValue) continue;
+    if (oldValue !== undefined && newValue !== undefined) {
       push(changes, 'breaking', key + '-changed', path,
         key + ' changed (values redacted)');
-    } else if (newObj[key] !== undefined) {
+    } else if (newValue !== undefined) {
       push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
         key + '-added', path, key + ' constraint added (value redacted)');
     } else {
@@ -697,8 +900,14 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   for (const key of [...LOWER_BOUNDS, ...UPPER_BOUNDS]
       .filter((key) => !['minimum', 'exclusiveMinimum', 'maximum',
         'exclusiveMaximum'].includes(key))) {
-    const o = oldObj[key];
-    const n = newObj[key];
+    // Zero minimums bind nothing (length/count are never
+    // negative): minLength: 0 added beside a real change is
+    // not a narrowing, in either direction.
+    const vacuousZero = (value) =>
+      ['minLength', 'minItems', 'minProperties'].includes(key) &&
+      value === 0 ? undefined : value;
+    const o = vacuousZero(oldObj[key]);
+    const n = vacuousZero(newObj[key]);
     if (o === n) continue;
     if ((typeof o !== 'number' && o !== undefined) ||
         (typeof n !== 'number' && n !== undefined)) {
@@ -818,6 +1027,12 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
           Object.entries(schema.patternProperties)) {
         let regex;
         try {
+          // Defense in depth: validateSchemaShape already
+          // refused dangerous patterns before any diffing.
+          if (hasNestedQuantifier(pattern)) {
+            return { via: 'patternProperties', invalid: true,
+              schemas: [] };
+          }
           regex = new RegExp(pattern);
         } catch (_) {
           return { via: 'patternProperties', invalid: true,
@@ -1001,15 +1216,20 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   // direction, not an unprovable change. false stays distinct:
   // nothing allowed.
   const normalizeSubschema = (value) =>
-    value === undefined || value === true ? {} : value;
+    value === undefined || value === true ? {}
+      : value === false ? false : normalizeForCompare(value);
+  // false and {not: {}} both forbid everything: closed either way.
+  const isClosed = (value) => value === false ||
+    canonical(value) === '{"not":{}}';
   const oldAdditional = normalizeSubschema(oldObj.additionalProperties);
   const newAdditional = normalizeSubschema(newObj.additionalProperties);
-  if (canonical(oldAdditional) !== canonical(newAdditional)) {
-    if (newAdditional === false && oldAdditional !== false) {
+  if (canonical(oldAdditional) !== canonical(newAdditional) &&
+      !(isClosed(oldAdditional) && isClosed(newAdditional))) {
+    if (isClosed(newAdditional) && !isClosed(oldAdditional)) {
       push(changes, direction === 'output' ? 'compatible' : 'breaking',
         'additional-properties-closed', path,
         'additionalProperties closed; clients sending extra fields are rejected');
-    } else if (oldAdditional === false && newAdditional !== false) {
+    } else if (isClosed(oldAdditional) && !isClosed(newAdditional)) {
       // Opening additionalProperties widens what may appear: on
       // output that breaks strict readers, like any widening.
       push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
@@ -1026,12 +1246,13 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
 
   const oldItems = normalizeSubschema(oldObj.items);
   const newItems = normalizeSubschema(newObj.items);
-  if (canonical(oldItems) !== canonical(newItems)) {
-    if (newItems === false && oldItems !== false) {
+  if (canonical(oldItems) !== canonical(newItems) &&
+      !(isClosed(oldItems) && isClosed(newItems))) {
+    if (isClosed(newItems) && !isClosed(oldItems)) {
       push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
         'items-constraint-added', path + '[]',
         'array items closed (items: false)');
-    } else if (oldItems === false && newItems !== false) {
+    } else if (isClosed(oldItems) && !isClosed(newItems)) {
       push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
         'items-constraint-removed', path + '[]',
         'array items opened from items: false');
@@ -1047,8 +1268,10 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
         path + '[]', direction, changes, depth + 1);
     }
   }
-  const oldNames = normalizeSubschema(oldObj.propertyNames);
-  const newNames = normalizeSubschema(newObj.propertyNames);
+  const oldNames = normalizeForCompare(
+    oldObj.propertyNames === undefined ? {} : oldObj.propertyNames);
+  const newNames = normalizeForCompare(
+    newObj.propertyNames === undefined ? {} : newObj.propertyNames);
   if (canonical(oldNames) !== canonical(newNames)) {
     // Boolean forms count: false -> true and absent -> false both
     // move which property names are legal; absent -> true does not.
@@ -1219,11 +1442,19 @@ function diffTool(oldTool, newTool, changes) {
   }
   const oldAnn = isPlainObject(oldTool.annotations) ? oldTool.annotations : {};
   const newAnn = isPlainObject(newTool.annotations) ? newTool.annotations : {};
-  // All four hints: openWorldHint false->true widens reach and
-  // idempotentHint true->false breaks retry assumptions, exactly
-  // like readOnly/destructive flips break auto-approval.
+  // All four hints, judged by effective value under MCP
+  // defaults: readOnlyHint/idempotentHint default false, but
+  // destructiveHint/openWorldHint default TRUE. Absent ->
+  // destructiveHint:false is a real flip (breaking), while
+  // absent -> openWorldHint:true merely spells the default.
+  const HINT_DEFAULTS = {
+    readOnlyHint: false, destructiveHint: true,
+    idempotentHint: false, openWorldHint: true,
+  };
+  const effectiveHint = (ann, hint) =>
+    ann[hint] === undefined ? HINT_DEFAULTS[hint] : Boolean(ann[hint]);
   const flippedHints = TOOL_HINTS.filter((hint) =>
-    Boolean(oldAnn[hint]) !== Boolean(newAnn[hint]));
+    effectiveHint(oldAnn, hint) !== effectiveHint(newAnn, hint));
   if (flippedHints.length) {
     push(changes, 'breaking', 'tool-effect-changed', path,
       'annotation hint(s) flipped: ' + flippedHints.join(', ') +
@@ -1575,6 +1806,26 @@ const USAGE = 'usage: contract-diff.js --old <old.json> ' +
   '| --self-test';
 
 function main(argv) {
+  // Unknown flags are usage-only: never echo flag text (it may
+  // be secret-shaped; cliGate's duplicate error names the flag).
+  const knownFlags = new Set(['--old', '--new', '--json',
+    '--report-only', '--allow-empty', '--self-test', '--help']);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) continue;
+    const name = arg.split('=')[0];
+    if (!knownFlags.has(name)) {
+      console.error(USAGE);
+      return 64;
+    }
+    if (!arg.includes('=') && ['--old', '--new'].includes(name)) {
+      if (argv[i + 1] !== undefined && argv[i + 1].startsWith('--')) {
+        console.error(USAGE);
+        return 64;
+      }
+      i += 1;
+    }
+  }
   const gated = cliGate(argv, {
     valueFlags: ['--old', '--new'],
     boolFlags: ['--json', '--report-only', '--allow-empty'],

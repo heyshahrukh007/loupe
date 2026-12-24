@@ -5,6 +5,14 @@ const fs = require('fs');
 const path = require('path');
 const { cliGate, writeGuarded, assertNoSymlinkDirs } =
   require('./lib');
+const { scanLines } = require('./pre-check');
+
+// A ruleset is a substantive markdown document (the real one is
+// ~40 KB with a top-level heading). An empty/whitespace/truncated
+// source must never wipe every adapter and then pass --check:
+// refuse before any write, in check mode too (never clean).
+const MAX_RULESET_BYTES = 1024 * 1024;
+const MIN_RULESET_CHARS = 32;
 
 const ROOT = path.join(__dirname, '..');
 const TARGETS = [
@@ -57,9 +65,44 @@ function sync(checkOnly, root = ROOT) {
     if (part === 'ruleset.md' && !stat.isFile()) {
       throw new Error('content/ruleset.md is not a regular file');
     }
+    if (part === 'ruleset.md') {
+      // A hardlink aliases a file outside the repo exactly like a
+      // symlink does, just without the link to observe: outside
+      // content must not sync in as the repo ruleset.
+      if (stat.nlink > 1) {
+        throw new Error('refusing to sync from hardlinked source: ' +
+          'content/ruleset.md (nlink ' + stat.nlink + ')');
+      }
+      if (stat.size > MAX_RULESET_BYTES) {
+        throw new Error('content/ruleset.md exceeds ' +
+          MAX_RULESET_BYTES + ' bytes; refusing to sync');
+      }
+    }
   }
   const body = fs.readFileSync(
     path.join(root, 'content', 'ruleset.md'), 'utf8');
+  const nonEmptyLines = body.split('\n')
+    .filter((line) => line.trim().length > 0);
+  if (body.trim().length < MIN_RULESET_CHARS ||
+      nonEmptyLines.length < 2 ||
+      !nonEmptyLines.some((line) => /^#\s+\S/.test(line))) {
+    throw new Error('content/ruleset.md is empty or not a ' +
+      'substantive ruleset (needs a top-level heading and at ' +
+      'least ' + MIN_RULESET_CHARS + ' non-whitespace characters); ' +
+      'refusing to sync or report clean');
+  }
+  // A live-key-shaped line in the source would be propagated
+  // verbatim into all seven adapters. Refuse, naming only the
+  // count/kinds — never the value.
+  const secretHits = scanLines('content/ruleset.md',
+    body.split('\n').map((text, index) => ({ line: index + 1, text })))
+    .filter((finding) => finding.check === 'live-key');
+  if (secretHits.length > 0) {
+    throw new Error('content/ruleset.md contains ' +
+      secretHits.length + ' live-key-shaped value(s) (' +
+      [...new Set(secretHits.map((hit) => hit.kind))].join(', ') +
+      '); refusing to propagate them into the adapters');
+  }
   const plans = TARGETS.map((target) => ({
     file: target.file,
     abs: path.join(root, target.file),
@@ -105,18 +148,38 @@ function sync(checkOnly, root = ROOT) {
       throw new Error('output destination is not a regular file: ' +
         plan.abs);
     }
+    plan.existed = Boolean(existing);
   }
   for (const plan of plans) {
     // Guarded: a committed symlink (AGENTS.md -> /elsewhere, or a
     // symlinked rules directory) must not redirect the sync write
     // outside the repo.
-    writeGuarded(plan.abs, plan.next, { force: true, root });
+    // Adapters are public repo docs: newly created ones get
+    // 0644, not the guarded writer's 0600 secret-file default
+    // (existing files keep their mode).
+    writeGuarded(plan.abs, plan.next,
+      { force: true, root, mode: 0o644 });
+    if (!plan.existed) {
+      // Creation mode is masked by umask; set 0644 explicitly
+      // on the file just written (re-checked, never a symlink).
+      const written = fs.lstatSync(plan.abs);
+      if (!written.isSymbolicLink() && written.isFile()) {
+        fs.chmodSync(plan.abs, 0o644);
+      }
+    }
     console.log('wrote ' + plan.file);
   }
   return false;
 }
 
 function main(argv, root = ROOT) {
+  // Unknown flags are usage-only: never echo flag text (it may
+  // be secret-shaped; cliGate's duplicate error names the flag).
+  if (argv.some((arg) => arg.startsWith('--') &&
+      !['--check', '--help'].includes(arg.split('=')[0]))) {
+    console.error('usage: sync-adapters.js [--check]');
+    return 64;
+  }
   const gated = cliGate(argv, {
     boolFlags: ['--check'],
   }, 'usage: sync-adapters.js [--check]');

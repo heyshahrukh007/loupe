@@ -19,8 +19,31 @@ const {
   isValidPrArg,
   boundedCount,
   ghJson,
+  parsePrView,
+  validatedHeadRefOid,
 } = require('./pr-status');
 const { cliGate, parseJsonStrict } = require('./lib');
+
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
 
 function usage() {
   return [
@@ -33,6 +56,10 @@ function usage() {
 function parseArgs(argv) {
   const raw = argv.slice(2);
   if (!raw.length) return { help: true };
+  if (hasUnknownFlag(raw,
+      ['--findings', '--round', '--comments-file'])) {
+    return { error: true, exitCode: 64 };
+  }
   const gated = cliGate(raw, {
     valueFlags: ['--findings', '--round', '--comments-file'],
   }, usage());
@@ -124,11 +151,15 @@ function loadComments(commentsFile) {
       throw invalidComments(where + ' must be an object ' +
         '{path, line, body, side?}');
     }
-    for (const key of Object.keys(comment)) {
-      if (!['path', 'line', 'body', 'side'].includes(key)) {
-        throw invalidComments(where + ' has unknown field "' + key +
-          '" (it would be silently dropped from the review)');
-      }
+    // Unknown field names are attacker-controlled and may be
+    // secret-shaped: report by count, never echoed.
+    const unknownFields = Object.keys(comment)
+      .filter((key) => !['path', 'line', 'body', 'side'].includes(key));
+    if (unknownFields.length) {
+      throw invalidComments(where + ' has ' + unknownFields.length +
+        ' unknown field(s) (names redacted; allowed: path, line, ' +
+        'body, side; unknown fields would be silently dropped ' +
+        'from the review)');
     }
     if (typeof comment.path !== 'string' || !comment.path ||
         comment.path.length > 1000 ||
@@ -205,13 +236,14 @@ function main() {
     '--json',
     'number,url,headRefOid',
   ]);
-  const m = String(view.url || '').match(
-    /github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/pull\/(\d+)/i,
-  );
-  if (!m) throw new Error('Could not parse owner/repo from PR url');
-  const owner = m[1];
-  const repo = m[2];
-  const number = Number(m[3]);
+  // Anchored github.com URL, number cross-checked against
+  // view.number and the requested PR, and a full commit id
+  // required — all before any write (fail closed, 64). An
+  // unanchored parse let evilgithub.com/victim/repo/pull/9
+  // redirect the review, and a missing headRefOid posted
+  // with no commit_id at all.
+  const { owner, repo, number } = parsePrView(view, opts.pr);
+  const commitId = validatedHeadRefOid(view);
 
   const body = buildFindingsReviewBody({
     findings: opts.findings,
@@ -219,7 +251,7 @@ function main() {
   });
 
   const payload = {
-    commit_id: view.headRefOid,
+    commit_id: commitId,
     event: 'COMMENT',
     body,
     comments,
@@ -239,6 +271,12 @@ function main() {
     ],
     JSON.stringify(payload),
   );
+  if (!created || typeof created !== 'object' ||
+      !Number.isInteger(created.id) || created.id < 1) {
+    throw new Error('gh review response is malformed; the ' +
+      'review may or may not have posted — check the PR ' +
+      'before retrying');
+  }
 
   console.log(
     JSON.stringify({

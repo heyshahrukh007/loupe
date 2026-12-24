@@ -448,7 +448,10 @@ describe('boundaries: regression (review rounds)', () => {
       now: NOW,
     });
     assert.equal(report.summary.boundaryViolations, 1);
-    assert.equal(report.findings[0].location, undefined);
+    // Round 28: space filenames are recordable, so the location
+    // is carried instead of dropped.
+    assert.deepEqual(report.findings[0].location,
+      { file: 'src/domain/my order.js', lineStart: 1 });
     assert.deepEqual(validateFindings(
       { version: 1, findings: report.findings, gaps: report.gaps }), []);
   });

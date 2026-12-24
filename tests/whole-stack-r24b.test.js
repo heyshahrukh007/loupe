@@ -441,9 +441,13 @@ test('M7 __proto__ surface and dotted-key collision diff', () => {
   assert.ok(protoAdded.breaking.some((change) =>
     change.path === 'surface:__proto__'),
     JSON.stringify(protoAdded.breaking));
+  // r28: name-only tools are malformed; the identical-surface
+  // control carries a valid inputSchema.
   const protoSame = contract.diffContracts(
-    JSON.parse('{"tools":[{"name":"t"}],"__proto__":{"a":1}}'),
-    JSON.parse('{"tools":[{"name":"t"}],"__proto__":{"a":1}}'));
+    JSON.parse('{"tools":[{"name":"t","inputSchema":' +
+      '{"type":"object"}}],"__proto__":{"a":1}}'),
+    JSON.parse('{"tools":[{"name":"t","inputSchema":' +
+      '{"type":"object"}}],"__proto__":{"a":1}}'));
   assert.deepEqual(protoSame.breaking, []);
   const collision = contract.diffContracts(
     { tools: [TOOL], 'result.prompts': [1] },
@@ -543,10 +547,14 @@ test('contract Ponytail M3 governing-schema interaction', () => {
 });
 
 test('contract Ponytail M4 integer redundant beside number', () => {
+  // r28: tool schemas must be object-typed; the numeric type
+  // sets ride as a property schema.
   const inp = (schema) => ({ tools: [{ name: 't',
-    inputSchema: schema }] });
+    inputSchema: { type: 'object', properties: { x: schema } } }] });
   const out = (schema) => ({ tools: [{ name: 't',
-    outputSchema: schema }] });
+    inputSchema: { type: 'object', properties: {} },
+    outputSchema: { type: 'object',
+      properties: { x: schema } } }] });
   for (const [oldS, newS] of [
     [{ type: ['number', 'integer'] }, { type: ['number'] }],
     [{ type: ['number'] }, { type: ['number', 'integer'] }],

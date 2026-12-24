@@ -18,7 +18,8 @@ const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   QUALIFIER_NEGATIONS, isPlaceholderText, isSecretCitationPath,
-  foldConfusables,
+  foldConfusables, parseJsonStrict, findDuplicateJsonKeys,
+  cliGate,
 } = require('./lib');
 
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
@@ -216,6 +217,9 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'acting', 'sabbatical', 'notice', 'handover', 'unverified',
   'transferred', 'reassigned', 'rotating', 'transfer',
   'reassign', 'handoff',
+  // Absence / departure: Alice PTO, Alice OOO, Alice out of
+  // office, Alice deactivated, Alice moved teams.
+  'pto', 'ooo', 'deactivated', 'moved', 'office',
 ]);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
@@ -246,6 +250,22 @@ const ROLE_OWNER_TOKENS = new Set([
   'squad', 'squads', 'pod', 'pods', 'council', 'councils',
   'board', 'boards', 'working', 'task', 'force', 'incident',
   'commander', 'commanders',
+  // Bare role/org words (round 28): Product, Design, Legal,
+  // Compliance, Privacy, Trust and Safety, Customer/
+  // Technical Support, NOC, SOC, Blue/Red Team, Release/
+  // Product Manager, Staff/Principal/Software/Security
+  // Engineer, Chief Architect, Architect, Consultant,
+  // Contractor, Vendor, Partner, Agency, External,
+  // Internal, Employee, Member. A named person beside them
+  // is an affiliation and stays valid.
+  'product', 'design', 'legal', 'compliance', 'privacy',
+  'trust', 'safety', 'and', 'customer', 'technical', 'noc',
+  'soc', 'blue', 'red', 'release', 'principal', 'software',
+  'engineer', 'engineers', 'chief', 'architect',
+  'architects', 'consultant', 'consultants', 'contractor',
+  'contractors', 'vendor', 'vendors', 'partner', 'partners',
+  'agency', 'agencies', 'external', 'internal', 'employee',
+  'employees', 'member', 'members',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -284,9 +304,21 @@ function validOwner(owner) {
   if (tokens.every((token) => ROLE_OWNER_TOKENS.has(token))) {
     return false;
   }
-  // "On-call" tokenizes to on+call: a rotation, not a person.
+  // "Alice out of office" is absence, not an owner.
+  if (tokens.some((token, at) => token === 'out' &&
+      tokens[at + 1] === 'of' && tokens[at + 2] === 'office')) {
+    return false;
+  }
+  // "On-call" tokenizes to on+call: a bare rotation names
+  // nobody, but a named person with an on-call affiliation
+  // ("Alice Smith (on-call)") is a real owner.
   if (tokens.some((token, at) =>
-      token === 'on' && tokens[at + 1] === 'call')) return false;
+        token === 'on' && tokens[at + 1] === 'call') &&
+      !tokens.some((token) => token !== 'on' &&
+        token !== 'call' && !ROLE_OWNER_TOKENS.has(token) &&
+        !PLACEHOLDER_OWNER_TOKENS.has(token))) {
+    return false;
+  }
   return !tokens.some((token) =>
     PLACEHOLDER_OWNER_TOKENS.has(token) ||
     token.startsWith('assign') ||
@@ -1068,79 +1100,10 @@ function fingerprint(finding) {
   return 'loupe-' + crypto.createHash('sha256').update(basis).digest('hex').slice(0, 16);
 }
 
-// Duplicate JSON keys are a parser differential: JSON.parse keeps
-// the last value, another consumer may keep the first, so a document
-// can mean two things. Loaders in this group reject them (64).
-// The scanner assumes JSON.parse already accepted the text; it only
-// walks structure, decoding object keys to compare them.
-function findDuplicateJsonKeys(raw) {
-  const duplicates = [];
-  let i = 0;
-  const skipWs = () => {
-    while (i < raw.length && ' \t\n\r'.includes(raw[i])) i += 1;
-  };
-  const readString = () => {
-    const start = i;
-    i += 1; // opening quote
-    while (i < raw.length) {
-      if (raw[i] === '\\') { i += 2; continue; }
-      if (raw[i] === '"') { i += 1; break; }
-      i += 1;
-    }
-    try { return JSON.parse(raw.slice(start, i)); } catch (_) { return raw.slice(start, i); }
-  };
-  const walk = (depth) => {
-    if (depth > 512) throw new Error('JSON nesting exceeds 512 levels');
-    skipWs();
-    const char = raw[i];
-    if (char === '{') {
-      i += 1;
-      const seen = new Set();
-      skipWs();
-      if (raw[i] === '}') { i += 1; return; }
-      for (;;) {
-        skipWs();
-        const key = readString();
-        if (seen.has(key)) duplicates.push(key);
-        seen.add(key);
-        skipWs();
-        i += 1; // ':'
-        walk(depth + 1);
-        skipWs();
-        if (raw[i] === ',') { i += 1; continue; }
-        i += 1; // '}'
-        return;
-      }
-    }
-    if (char === '[') {
-      i += 1;
-      skipWs();
-      if (raw[i] === ']') { i += 1; return; }
-      for (;;) {
-        walk(depth + 1);
-        skipWs();
-        if (raw[i] === ',') { i += 1; continue; }
-        i += 1; // ']'
-        return;
-      }
-    }
-    if (char === '"') { readString(); return; }
-    while (i < raw.length && !',}] \t\n\r'.includes(raw[i])) i += 1;
-  };
-  walk(0);
-  return duplicates;
-}
-
-function parseJsonStrict(raw) {
-  const doc = JSON.parse(raw);
-  const duplicates = findDuplicateJsonKeys(raw);
-  if (duplicates.length) {
-    throw new Error('duplicate JSON key(s): ' +
-      [...new Set(duplicates)].slice(0, 5).join(', ') +
-      ' (duplicate keys are a parser differential; refusing to guess)');
-  }
-  return doc;
-}
+// Duplicate JSON keys: the one iterative implementation
+// lives in lib.js (parseJsonStrict / findDuplicateJsonKeys,
+// imported above and re-exported below) so loaders cannot
+// drift on nesting depth or error wording.
 
 // Git invocations on an untrusted repo must not execute repo config:
 // core.fsmonitor / core.hooksPath in a crafted .git/config run code
@@ -1249,6 +1212,18 @@ function isIncomplete(doc, now = new Date()) {
        finding.status === 'needs-evidence' ||
        (['accepted-tradeoff', 'deferred-debt'].includes(finding.status) &&
         effectiveStatus(finding, now) === 'open')));
+}
+
+// Library only: running it directly is invalid usage (64),
+// never a silent exit 0 that reads as a clean check.
+if (require.main === module) {
+  const usage = 'usage: findings.js is a library (findings ' +
+    'schema/validation); run scripts/validate-findings.js ' +
+    'instead';
+  const gated = cliGate(process.argv.slice(2), {}, usage);
+  process.exitCode = gated.exitCode !== undefined
+    ? gated.exitCode : 64;
+  if (gated.exitCode === undefined) console.error(usage);
 }
 
 module.exports = {

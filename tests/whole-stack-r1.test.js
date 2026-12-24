@@ -64,11 +64,15 @@ function securityFinding(overrides = {}) {
 describe('whole-stack r1: findings strictness + expiry + SARIF (M1/M2/M6)', () => {
   it('unknown top-level and nested fields are rejected', () => {
     const doc = { version: 1, gapz: [], findings: [securityFinding()] };
-    assert.ok(validateFindings(doc).some((e) => e.includes('gapz')));
+    // Round 28: unknown names are reported redacted (a name may
+    // itself be secret-shaped), never echoed.
+    assert.ok(validateFindings(doc).some(
+      (e) => e.includes('unknown field') && !e.includes('gapz')));
     const nested = { version: 1, findings: [securityFinding({
       control: { file: 'src/a.js', lineStart: 1, evil: 'x' },
     })] };
-    assert.ok(validateFindings(nested).some((e) => e.includes('evil')));
+    assert.ok(validateFindings(nested).some(
+      (e) => e.includes('unknown field') && !e.includes('evil')));
   });
 
   it('expiry beyond 2 years is invalid; within horizon is fine', () => {

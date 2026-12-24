@@ -58,6 +58,88 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 28 (review round 28)
+
+- Group A: lowercase run-on and code-stem secret names
+  (`passwordtext.txt`, `passcode.txt`, `mfaCode.txt`,
+  `magicLink.txt`) and credential-store backup tails
+  (`docker/config.json.bak`, `gh/hosts.yml:ads`) are
+  secret-named, while the source-extension exemption now
+  matches the languages Loupe reviews (mts/cts/rs/cs/kt/
+  swift/vue/sh/…), so `src/token.rs` is citable and its
+  content changes re-raise; placeholder sibling templates
+  (needs/requires/await/waiting + proof/verification/
+  signoff/check, fake/mock/stub reason, will/to validate)
+  reject, with an evidence-content rule so short
+  evidence-bearing reasons stay valid and long pure
+  deferrals reject; revocation morphology completed
+  (discontinue/dissolve/vacate/abolish/freeze/halt/stop/
+  kill/scrap/shelve/archive families, rolling back,
+  shutting down, entered by mistake) while benign
+  multi-word clauses (deprecated API endpoints removed)
+  do not revoke and claim-synonym nouns (revoked
+  authorization documented) cannot launder a revocation;
+  redaction covers mfa/two-factor/sms/reset/confirmation/
+  device/pairing/invite/activation/unlock code and magic
+  link names, bare consumer/subscription/storage/account
+  key, connection string/dsn/database-url/redis url/
+  mongodb uri, backup/secret phrase word lists, code
+  lists across `/`/`;`, `~=`/`::=` operators, encoded
+  spellings (`&#0061;`, `\x3d`, `&Tab;`, double-encoded
+  `%253D`) and more provider prefixes (sq0atp-/tvly-/
+  Twilio AC/SK/EAAC/IGQVJ/Discord mfa./ls__/do.o1_),
+  with a prose guard (csrf token rotation policy stays
+  verbatim); bare role owners (Product/Legal/Blue Team/
+  Staff Engineer) and absence forms (Alice PTO/OOO/out
+  of office) reject, named on-call affiliations stay
+  valid; invisible fillers (U+2800/U+3164/U+FFA0/U+115F/
+  U+1160) fold; control citations reject aliases,
+  declarations/overloads and dead code (if(!true),
+  else-branch, for(;false;), unreachable-after-exit)
+  while same-line object/class methods accept;
+  `not_inspected` scope prose naming secret files
+  (id_rsa handling, docker config) is invalid;
+  repo-relative paths may contain space/`#`/`%`;
+  duplicate-JSON parsing deduplicated to the iterative
+  lib implementation; library modules exit 64 on direct
+  invocation; unknown/duplicate field and flag names are
+  reported redacted, never echoed. Regression tests:
+  `tests/whole-stack-r28a.test.js`.
+- Group B: contract-diff MCP annotation defaults are
+  per-hint (destructive/openWorld default true), `const`
+  beside `enum` is compared, catastrophic
+  pattern/patternProperties regexes are invalid instead
+  of hanging, identically malformed snapshots (no
+  inputSchema, invalid pattern, negative bounds,
+  multipleOf 0) exit 64, and provably-identical schemas
+  (composition reorder/duplicate branches, `allOf:[{}]`,
+  `not:false`, vacuous pattern/zero minimums, full type
+  union) are no longer breaking; eval-check rejects
+  `case.json` itself (and SPEC/expected files) as a
+  fixture, SKILL.md gets regular-file/containment
+  checks, unlisted case files are named gaps, detection
+  credit requires `triggered`, notes are bounded and
+  control/bidi rejected, unknown run fields invalid;
+  sync-adapters refuses empty/stub/hardlinked/oversized/
+  secret-bearing rulesets before writing and creates
+  adapters 0644; supply-chain semver core compares
+  string-wise (no 2^53 precision loss). Regression
+  tests: `tests/whole-stack-r28b.test.js`.
+- Group C: pr-ledger/pre-check neutralize repo-config
+  git clean/smudge/process filters on every git call
+  (crafted `.gitattributes` + `filter.*.clean` no longer
+  executes during scope/diff checks; GIT_CONFIG* env
+  scrubbed); pr-review/pr-status anchor the PR URL host,
+  verify number/owner/repo, and require a validated
+  headRefOid before posting; unknown fields/flags across
+  pr-ledger/pr-review/pr-status/pre-check/corpus/design/
+  semgrep/system-design CLIs are usage-only/redacted;
+  pr-ledger names ignored files and dirty submodules as
+  convergence gaps (artifact trees excepted), rejects
+  entries born fixed/rejected, and zero-round validate
+  exits 10. Regression tests:
+  `tests/whole-stack-r28c.test.js`.
+
 ### Whole-stack hardening round 27 (review round 27)
 
 - Group A: secret stem + any camel suffix and code-stem
@@ -117,13 +199,7 @@ below can change exit codes or invalidate previously accepted input:
   params rejected and redacted. Regression tests:
   `tests/whole-stack-r27b.test.js`.
 
-- Groups B/C: dynamic/non-literal registration gaps and
-  recoverable forms, sensitive terminal/cmd/eval/docs/dump
-  reads, MCP curl/query/search/command tools; boundaries HTML/
-  Markdown/ref/language/encoded/shell-string edges; pre-check
-  lowercase bearer, execSync, CORS origin forms, string timers,
-  assembly, Azure SAS, Twilio SID, db backups secret; pr-status
-  credential params. Supply deno/importmap scopes, yarn auth,
+- Group C: supply deno/importmap scopes, yarn auth,
   catalog, prepack, nested pnpm, resolutions alias, bunfig,
   HTML media CDN. Check-deps root config carriers and loaders.
   Corpus prisma/nix/bzl/star/agekey/asc/gpg gaps. Skill hidden/
@@ -131,7 +207,7 @@ below can change exit codes or invalidate previously accepted input:
   Cursor compound ownership. Stack content routing. Semgrep
   category/field validation, library CLI guards. Install
   executed-hook existence. Regression tests:
-  `tests/whole-stack-r27a.test.js`, `r27b`, `r27c`.
+  `tests/whole-stack-r27c.test.js`.
 
 ### Whole-stack hardening round 26 (review round 26)
 

@@ -13,7 +13,10 @@
 // trigger-rate (did the skill engage when it should, and stay quiet
 // when it should not) and effectiveness (did it find the real defect,
 // at a severity inside the expected band, without inventing one on
-// safe code). Ablation runs the same cases with and without the skill
+// safe code). Detection credit requires triggered: true — a finding
+// on a non-triggered run is not the skill detecting, so it earns no
+// detectionRate credit on either ablation side. Ablation runs the
+// same cases with and without the skill
 // and reports the delta per axis: a skill earns its context only
 // when at least one effectiveness axis (detection, safe)
 // improves (Δ>0) and no axis regresses (Δ<0 on trigger,
@@ -60,6 +63,23 @@ class Incomplete extends Error {}
 
 const isObject = isPlainObject;
 
+// Attacker-influenced names (unknown fields, fixture paths,
+// extra files) are never echoed raw: a secret-shaped field name
+// must not ride into stderr/reports. Unknowns are reported by
+// count; a plain short path may be named.
+const SECRET_SHAPED = /(secret|token|password|passwd|api[-_]?key|sk-|AKIA[0-9A-Z]{16}|gh[pousr]_|xox[baprs]-|glpat-|npm_[A-Za-z0-9]{10,})/i;
+function safeName(value) {
+  const text = String(value);
+  if (text.length > 100 || CONTROL_OR_BIDI.test(text) ||
+      SECRET_SHAPED.test(text) ||
+      !/^[A-Za-z0-9._\-/ ]+$/.test(text)) return '[redacted]';
+  return text;
+}
+function unknownFieldsError(where, fields) {
+  return new Invalid(where + ': ' + fields.length +
+    ' unknown field(s) (names redacted)');
+}
+
 function readJsonFile(file, label) {
   let stat;
   try {
@@ -90,35 +110,57 @@ function checkFixture(caseDir, rel, caseId) {
     throw new Invalid(caseId + ': fixture path must be a short string');
   }
   if (path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) {
-    throw new Invalid(caseId + ': fixture escapes the case directory: ' + rel);
+    throw new Invalid(caseId + ': fixture escapes the case directory: ' +
+      safeName(rel));
+  }
+  // Answer leakage: the case file itself (case.json, ./case.json,
+  // a nested case.json, or a hardlink alias of it) carries the
+  // expected verdict; a fixture naming it hands the model the
+  // answer. SPEC/expected files are the same leak by name.
+  const base = path.basename(rel);
+  if (base === 'case.json' || base === 'SPEC.md' ||
+      /^expected([._-].*)?\.json$/i.test(base)) {
+    throw new Invalid(caseId + ': fixture must not be the case ' +
+      'file or an expected/SPEC file: ' + safeName(rel));
   }
   const abs = path.join(caseDir, rel);
   let stat;
   try {
     stat = fs.lstatSync(abs);
   } catch (_) {
-    throw new Invalid(caseId + ': fixture missing: ' + rel);
+    throw new Invalid(caseId + ': fixture missing: ' + safeName(rel));
   }
   if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new Invalid(caseId + ': fixture must be a regular file: ' + rel);
+    throw new Invalid(caseId + ': fixture must be a regular file: ' +
+      safeName(rel));
   }
-  if (stat.size === 0) throw new Invalid(caseId + ': fixture is empty: ' + rel);
+  const caseStat = fs.lstatSync(path.join(caseDir, 'case.json'));
+  if (stat.dev === caseStat.dev && stat.ino === caseStat.ino) {
+    throw new Invalid(caseId + ': fixture is the case file itself ' +
+      '(same inode); expected answers must not leak into fixtures');
+  }
+  if (stat.size === 0) {
+    throw new Invalid(caseId + ': fixture is empty: ' + safeName(rel));
+  }
   if (stat.size > MAX_FIXTURE_BYTES) {
-    throw new Invalid(caseId + ': fixture exceeds size bound: ' + rel);
+    throw new Invalid(caseId + ': fixture exceeds size bound: ' +
+      safeName(rel));
   }
   const realCase = fs.realpathSync(caseDir);
   const realFixture = fs.realpathSync(abs);
   if (!realFixture.startsWith(realCase + path.sep)) {
-    throw new Invalid(caseId + ': fixture resolves outside the case directory: ' + rel);
+    throw new Invalid(caseId + ': fixture resolves outside the ' +
+      'case directory: ' + safeName(rel));
   }
+  return realFixture;
 }
 
 function validateExpected(caseId, kind, expected) {
   if (!isObject(expected)) throw new Invalid(caseId + ': expected must be an object');
-  for (const field of Object.keys(expected)) {
-    if (!EXPECTED_FIELDS.has(field)) {
-      throw new Invalid(caseId + ': unknown expected field: ' + field);
-    }
+  const unknownExpected = Object.keys(expected)
+    .filter((field) => !EXPECTED_FIELDS.has(field));
+  if (unknownExpected.length) {
+    throw unknownFieldsError(caseId + ': expected', unknownExpected);
   }
   if (typeof expected.trigger !== 'boolean') {
     throw new Invalid(caseId + ': expected.trigger must be a boolean');
@@ -215,6 +257,7 @@ function loadCases(root) {
     throw new Invalid('too many eval cases: ' + caseDirs.length);
   }
   const cases = [];
+  const gaps = [];
   const seenIds = new Set();
   for (const dirName of caseDirs) {
     const caseDir = path.join(root, dirName);
@@ -226,10 +269,10 @@ function loadCases(root) {
       throw new Invalid('case directory has no case.json: ' + dirName);
     }
     const data = readJsonFile(caseFile, 'case');
-    for (const field of Object.keys(data)) {
-      if (!CASE_FIELDS.has(field)) {
-        throw new Invalid(dirName + ': unknown case field: ' + field);
-      }
+    const unknownCase = Object.keys(data)
+      .filter((field) => !CASE_FIELDS.has(field));
+    if (unknownCase.length) {
+      throw unknownFieldsError(dirName + ': case', unknownCase);
     }
     const id = data.id;
     if (typeof id !== 'string' || !SLUG.test(id)) {
@@ -245,6 +288,15 @@ function loadCases(root) {
           data[field].length > 1000) {
         throw new Invalid(id + ': ' + field + ' must be a non-empty string');
       }
+      // Control/bidi characters smuggle invisible instructions
+      // into prompts and reports. Prompt/notes may span lines
+      // (tab/newline are prose); title/domain are single-line.
+      const prose = field === 'prompt'
+        ? data[field].replace(/[\t\n]/g, '') : data[field];
+      if (CONTROL_OR_BIDI.test(prose)) {
+        throw new Invalid(id + ': ' + field +
+          ' contains control or bidi characters');
+      }
     }
     if (typeof data.skill !== 'string' || !SLUG.test(data.skill)) {
       throw new Invalid(id + ': skill must be a slug');
@@ -256,25 +308,66 @@ function loadCases(root) {
         (typeof data.pairId !== 'string' || !SLUG.test(data.pairId))) {
       throw new Invalid(id + ': pairId must be a slug when present');
     }
-    if (data.notes !== undefined && typeof data.notes !== 'string') {
-      throw new Invalid(id + ': notes must be a string when present');
+    if (data.notes !== undefined &&
+        (typeof data.notes !== 'string' || data.notes.length > 2000 ||
+         CONTROL_OR_BIDI.test(data.notes.replace(/[\t\n]/g, '')))) {
+      throw new Invalid(id + ': notes must be a string of at most ' +
+        '2000 characters without control/bidi characters');
     }
     if (!Array.isArray(data.fixtures) || data.fixtures.length === 0 ||
         data.fixtures.length > 10 ||
         new Set(data.fixtures).size !== data.fixtures.length) {
       throw new Invalid(id + ': fixtures must list 1-10 distinct files');
     }
-    for (const fixture of data.fixtures) checkFixture(caseDir, fixture, id);
+    const fixtureFiles = new Set();
+    for (const fixture of data.fixtures) {
+      const resolved = checkFixture(caseDir, fixture, id);
+      // ./fixture.js beside fixture.js is one file listed twice.
+      if (fixtureFiles.has(resolved)) {
+        throw new Invalid(id + ': fixtures list the same file twice');
+      }
+      fixtureFiles.add(resolved);
+    }
     validateExpected(id, data.kind, data.expected);
+    // Unlisted files in the case directory are uninspected
+    // surface (a stray expected-answer file, a second fixture
+    // the case never names): name each as a gap (10), never
+    // silently clean. Bounded walk; symlinks count as files.
+    const walk = (dir, depth) => {
+      if (depth > 5) {
+        gaps.push(id + ': case directory nesting too deep to ' +
+          'inspect for unlisted files');
+        return;
+      }
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const abs = path.join(dir, entry.name);
+        if (entry.isDirectory() && !entry.isSymbolicLink()) {
+          walk(abs, depth + 1);
+        } else {
+          const rel = path.relative(caseDir, abs);
+          if (rel === 'case.json') continue;
+          let real = null;
+          try { real = fs.realpathSync(abs); } catch (_) { real = null; }
+          if (real && fixtureFiles.has(real)) continue;
+          gaps.push(id + ': unlisted file in case directory: ' +
+            safeName(rel.split(path.sep).join('/')) +
+            ' (name it in fixtures or remove it)');
+        }
+      }
+    };
+    walk(caseDir, 0);
     cases.push(data);
   }
+  cases.gaps = gaps;
   return cases;
 }
 
 // Completeness is incomplete (10), not invalid: a small set is a
 // coverage gap to name loudly, never a silent pass.
 function completenessGaps(cases) {
-  const gaps = [];
+  // Load-time gaps (unlisted case-directory files) ride along:
+  // incomplete (10) everywhere gaps are reported.
+  const gaps = [...(cases.gaps || [])];
   if (cases.length === 0) {
     gaps.push('zero eval cases inspected: an empty harness proves nothing');
     return gaps;
@@ -327,9 +420,26 @@ function specGaps(root, cases) {
     const skillDir = path.join(skillsRoot, c.skill);
     let dirStat;
     try { dirStat = fs.lstatSync(skillDir); } catch (_) { dirStat = null; }
-    if (!dirStat || dirStat.isSymbolicLink() ||
-        !fs.existsSync(path.join(skillDir, 'SKILL.md'))) {
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
       gaps.push('case skill does not exist: ' + c.skill);
+      continue;
+    }
+    // SKILL.md gets the same regular-file/containment checks as
+    // SPEC.md: a directory named SKILL.md or a symlink to
+    // outside content used to pass on existsSync alone.
+    const skillFile = path.join(skillDir, 'SKILL.md');
+    let skillStat;
+    try { skillStat = fs.lstatSync(skillFile); } catch (_) {
+      gaps.push('case skill does not exist: ' + c.skill);
+      continue;
+    }
+    if (skillStat.isSymbolicLink() || !skillStat.isFile() ||
+        skillStat.size > MAX_JSON_BYTES ||
+        !fs.realpathSync(skillFile).startsWith(
+          fs.realpathSync(skillDir) + path.sep)) {
+      gaps.push('SKILL.md for ' + c.skill +
+        ' is a symlink, not a regular file, exceeds size cap, ' +
+        'or resolves outside the skill directory; not inspected');
       continue;
     }
     const specFile = path.join(skillDir, 'SPEC.md');
@@ -371,13 +481,21 @@ function validate(root) {
 
 function loadResults(file, cases) {
   const data = readJsonFile(file, 'results');
-  for (const field of Object.keys(data)) {
-    if (!['run', 'results'].includes(field)) {
-      throw new Invalid('unknown results field: ' + field);
-    }
-  }
+  const unknownTop = Object.keys(data)
+    .filter((field) => !['run', 'results'].includes(field));
+  if (unknownTop.length) throw unknownFieldsError('results', unknownTop);
   if (data.run !== undefined && !isObject(data.run)) {
     throw new Invalid('results.run must be an object when present');
+  }
+  if (isObject(data.run)) {
+    // Unknown nested run fields were silently dropped while
+    // unknown top-level fields were invalid; same rule inside.
+    const unknownRun = Object.keys(data.run)
+      .filter((field) =>
+        !['skillMode', 'model', 'date'].includes(field));
+    if (unknownRun.length) {
+      throw unknownFieldsError('results.run', unknownRun);
+    }
   }
   if (!Array.isArray(data.results)) {
     throw new Invalid('results.results must be an array');
@@ -386,13 +504,14 @@ function loadResults(file, cases) {
   const seen = new Set();
   for (const entry of data.results) {
     if (!isObject(entry)) throw new Invalid('each result must be an object');
-    for (const field of Object.keys(entry)) {
-      if (!['caseId', 'triggered', 'finding', 'verdict', 'severity'].includes(field)) {
-        throw new Invalid('unknown result field: ' + field);
-      }
+    const unknownEntry = Object.keys(entry).filter((field) =>
+      !['caseId', 'triggered', 'finding', 'verdict', 'severity']
+        .includes(field));
+    if (unknownEntry.length) {
+      throw unknownFieldsError('result', unknownEntry);
     }
     if (typeof entry.caseId !== 'string' || !byId.has(entry.caseId)) {
-      throw new Invalid('result names an unknown case: ' + entry.caseId);
+      throw new Invalid('result names an unknown case (value redacted)');
     }
     if (seen.has(entry.caseId)) {
       throw new Invalid('duplicate result for case: ' + entry.caseId);
@@ -497,7 +616,12 @@ function scoreCases(cases, resultsData) {
   const findingCases = scored.filter((c) => c.expected.finding);
   const detected = findingCases.filter((c) => {
     const r = byCase.get(c.id);
-    return r.finding && c.expected.verdicts.includes(r.verdict) &&
+    // Detection credit requires the skill to have triggered:
+    // a finding recorded on a non-triggered run is not the
+    // skill detecting anything, and counting it inflated
+    // detectionRate (and the ablation delta built on it).
+    return r.triggered && r.finding &&
+      c.expected.verdicts.includes(r.verdict) &&
       SEV_RANK[r.severity] >= SEV_RANK[c.expected.severity.min] &&
       SEV_RANK[r.severity] <= SEV_RANK[c.expected.severity.max];
   }).length;
@@ -773,7 +897,8 @@ function parseArgs(argv) {
         args[key] = argv[i + 1];
         i += 1;
       } else {
-        throw new Invalid('unknown option: ' + arg);
+        // Never echo the flag text: it may be secret-shaped.
+        throw new Invalid('unknown option (value redacted)');
       }
     } else {
       args._.push(arg);
@@ -786,6 +911,30 @@ const USAGE = 'usage: eval-check.js validate|score --results <file>|' +
   'ablation --with <file> --without <file> [--root evals] | --self-test';
 
 function main(argv) {
+  // Pre-scan for unknown flags so no layer echoes flag text
+  // (cliGate's duplicate-flag error names the flag): an unknown
+  // flag is usage-only, 64, whatever it contains.
+  const knownFlags = new Set(['--root', '--results', '--with',
+    '--without', '--self-test', '--help', '-h']);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) continue;
+    const name = arg.split('=')[0];
+    if (!knownFlags.has(name)) {
+      console.error(USAGE);
+      return 64;
+    }
+    if (!arg.includes('=') &&
+        ['--root', '--results', '--with', '--without'].includes(name)) {
+      // A flag-shaped value token is invalid here (cliGate would
+      // echo it in its error); usage-only instead.
+      if (argv[i + 1] !== undefined && argv[i + 1].startsWith('--')) {
+        console.error(USAGE);
+        return 64;
+      }
+      i += 1; // skip the value token
+    }
+  }
   const gated = cliGate(argv, {
     valueFlags: ['--root', '--results', '--with', '--without'],
   }, USAGE);

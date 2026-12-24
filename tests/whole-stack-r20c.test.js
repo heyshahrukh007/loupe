@@ -196,7 +196,10 @@ test('r20c contract-diff malformed shapes are invalid', () => {
   // 102-value enum is not a nesting error.
   const big = { type: 'string',
     enum: Array.from({ length: 102 }, (_, i) => 'v' + i) };
-  assert.equal(diffContracts(tool(big), tool(big)).breaking.length, 0);
+  // r28: a tool inputSchema must be object-typed, so the big
+  // enum rides as a property schema.
+  assert.equal(diffContracts(tool(obj({ big })), tool(obj({ big })))
+    .breaking.length, 0);
 });
 
 test('r20c contract-diff dual surfaces, hints, description, $id', () => {
@@ -558,8 +561,10 @@ test('r20c eval score carries SPEC gaps; results consistency', () => {
     { 'review-authz': { 'SKILL.md': '# Skill\n' } });
   const root = path.dirname(evals);
   const results = write(root, 'results.json', JSON.stringify({
+    // r28: unknown run fields are invalid, not dropped, so the
+    // redaction pin rides on model alone.
     run: { skillMode: 'with-skill',
-      model: 'sk-secret\u202evalue', note: 'secret' },
+      model: 'sk-secret\u202evalue' },
     results: [
       { caseId: 'vuln', triggered: true, finding: true,
         verdict: 'confirmed', severity: 'HIGH' },

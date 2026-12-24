@@ -417,7 +417,11 @@ function semverParts(version) {
   if (!normalized) return null;
   const match = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/.exec(normalized);
   return {
-    core: match.slice(1, 4).map(Number),
+    // Core components stay strings (normalized: no leading zeros):
+    // Number() collapses distinct huge components
+    // (10000000000000000001 vs ...02 both round to 1e19), so a
+    // fixed-in version could compare equal to a vulnerable one.
+    core: match.slice(1, 4),
     prerelease: match[4] ? match[4].split('.') : null,
   };
 }
@@ -427,6 +431,11 @@ function semverCompare(a, b) {
   if (!pa || !pb) return null;
   for (let i = 0; i < 3; i += 1) {
     if (pa.core[i] !== pb.core[i]) {
+      // String-wise numeric compare, like prerelease identifiers:
+      // longer (no leading zeros) is larger, then lexicographic.
+      if (pa.core[i].length !== pb.core[i].length) {
+        return pa.core[i].length < pb.core[i].length ? -1 : 1;
+      }
       return pa.core[i] < pb.core[i] ? -1 : 1;
     }
   }
@@ -1018,9 +1027,10 @@ function overrideRangeMismatch(rangeText, locked) {
     const lockedParts = semverParts(pkg.version).core;
     const baseParts = semverParts(base).core;
     if (match[1] === '^') {
-      return baseParts[0] > 0
+      // Core parts are normalized strings (see semverParts).
+      return baseParts[0] !== '0'
         ? lockedParts[0] !== baseParts[0]
-        : lockedParts[0] !== 0 || lockedParts[1] !== baseParts[1];
+        : lockedParts[0] !== '0' || lockedParts[1] !== baseParts[1];
     }
     return lockedParts[0] !== baseParts[0] ||
       lockedParts[1] !== baseParts[1];
@@ -2225,6 +2235,28 @@ const USAGE = 'usage: supply-chain.js scan --root <repo> ' +
   '[--boundaries-report <report.json>] [--json] | --self-test';
 
 function main(argv) {
+  // Unknown flags are usage-only: never echo flag text (it may
+  // be secret-shaped; cliGate's duplicate error names the flag).
+  const knownFlags = new Set(['--root', '--lockfile', '--osv',
+    '--boundaries-report', '--json', '--self-test', '--help']);
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) continue;
+    const name = arg.split('=')[0];
+    if (!knownFlags.has(name)) {
+      console.error(USAGE);
+      return 64;
+    }
+    if (!arg.includes('=') &&
+        ['--root', '--lockfile', '--osv', '--boundaries-report']
+          .includes(name)) {
+      if (argv[i + 1] !== undefined && argv[i + 1].startsWith('--')) {
+        console.error(USAGE);
+        return 64;
+      }
+      i += 1;
+    }
+  }
   const gated = cliGate(argv, {
     valueFlags: ['--root', '--lockfile', '--osv', '--boundaries-report'],
     boolFlags: ['--json'],

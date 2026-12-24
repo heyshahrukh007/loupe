@@ -62,10 +62,44 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  skipDirs, relPosix, isPlainObject, unknownKeyErrors,
+  skipDirs, relPosix, isPlainObject,
+  unknownKeyErrors: unknownKeyErrorsRaw,
   writeGuarded, cliGate, parseJsonStrict, isSecretCitationPath,
   DECL_FILE,
 } = require('./lib');
+
+// Unknown field names are attacker-controlled text and may be
+// secret-shaped; report them by count, never echoed (the lib
+// helper names each key, so wrap it here until lib redacts).
+function unknownKeyErrors(record, allowedInput, label) {
+  const raw = unknownKeyErrorsRaw(record, allowedInput, label);
+  if (!raw.length) return raw;
+  const allowed = allowedInput instanceof Set
+    ? allowedInput : new Set(allowedInput);
+  return [label + ': ' + raw.length + ' unknown field(s) ' +
+    '(names redacted; allowed: ' + [...allowed].join(', ') + ')'];
+}
+
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
 
 const DEFAULT_SKILL_DIR = path.join(
   __dirname, '..', 'skills', 'review-insecure-defaults');
@@ -1825,13 +1859,18 @@ function parseArgs(argv) {
     } else if (!arg.startsWith('-') && args.command === null) {
       args.command = arg;
     } else {
-      throw new InvalidInput('unknown argument: ' + arg);
+      throw new InvalidInput('unknown argument (redacted)');
     }
   }
   return args;
 }
 
 function main(argv) {
+  if (hasUnknownFlag(argv.slice(2),
+      ['--root', '--skill-dir', '--derived', '--out'])) {
+    console.error(USAGE);
+    return 64;
+  }
   const gated = cliGate(argv.slice(2), {
     valueFlags: ['--root', '--skill-dir', '--derived', '--out'],
   }, USAGE);
@@ -1902,7 +1941,7 @@ function main(argv) {
       report.inspectedFiles + ' files inspected');
   }
 
-  console.error('unknown command: ' + (args.command || '(none)') + '\n' + USAGE);
+  console.error('unknown command (redacted)\n' + USAGE);
   return 64;
 }
 

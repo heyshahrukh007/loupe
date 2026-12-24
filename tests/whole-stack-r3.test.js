@@ -394,8 +394,10 @@ describe('r3 nice: sync-adapters, hashTree, scope, re-exports', () => {
     fs.mkdirSync(path.join(dir, 'content'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.cursor', 'rules'),
       { recursive: true });
+    // Substantive ruleset (r28: a stub source is refused before
+    // the target pre-check this test exercises).
     fs.writeFileSync(path.join(dir, 'content', 'ruleset.md'),
-      '# Rules\n');
+      '# Rules\n\nReview carefully and report evidence.\n');
     fs.writeFileSync(path.join(dir, 'AGENTS.md'), 'original\n');
     fs.writeFileSync(outside, 'outside\n');
     fs.symlinkSync(outside,

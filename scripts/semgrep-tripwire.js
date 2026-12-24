@@ -36,6 +36,27 @@ const path = require('node:path');
 const { loadFindings, verdictOf, CWE_ID } = require('./findings');
 const { CONTROL_OR_BIDI, writeGuarded, cliGate } = require('./lib');
 
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
+
 const LANGUAGES = new Set([
   'javascript', 'typescript', 'python', 'go', 'java', 'ruby', 'php',
   'c', 'cpp', 'csharp', 'rust', 'generic', 'kotlin', 'swift',
@@ -123,11 +144,13 @@ function validateTripwireInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return ['tripwire input must be an object'];
   }
-  for (const key of Object.keys(input)) {
-    if (!INPUT_FIELDS.has(key)) {
-      errors.push('unknown field "' + key + '"; tripwire input ' +
-        'fields are ' + [...INPUT_FIELDS].join(', '));
-    }
+  // Unknown field names may be secret-shaped: count, not echo.
+  const unknownFields = Object.keys(input)
+    .filter((key) => !INPUT_FIELDS.has(key));
+  if (unknownFields.length) {
+    errors.push(unknownFields.length + ' unknown field(s) ' +
+      '(names redacted); tripwire input fields are ' +
+      [...INPUT_FIELDS].join(', '));
   }
   if (!RULE_ID.test(input.id || '')) {
     errors.push('--id must be a lowercase slug (a-z, 0-9, -)');
@@ -371,6 +394,11 @@ function main(argv) {
     'findings', 'category', 'id', 'pattern', 'message', 'languages',
     'severity', 'cwe', 'positive', 'negative', 'out-dir', 'root',
   ];
+  if (hasUnknownFlag(argv.slice(2),
+      valueFlags.map((f) => '--' + f), ['--force'])) {
+    console.error(USAGE);
+    return 64;
+  }
   const gated = cliGate(argv.slice(2), {
     valueFlags: valueFlags.map((f) => '--' + f), boolFlags: ['--force'],
   }, USAGE);
@@ -385,7 +413,7 @@ function main(argv) {
       if (arg === '--force') { args.force = true; continue; }
       const key = arg.startsWith('--') ? arg.slice(2) : null;
       if (!key || !valueFlags.includes(key)) {
-        throw new Error('unknown argument: ' + arg);
+        throw new Error('unknown argument (redacted)');
       }
       args[key] = gated.args[++i];
     }

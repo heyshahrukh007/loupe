@@ -18,8 +18,42 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  inside, isPlainObject, unknownKeyErrors, cliGate,
+  inside, isPlainObject, unknownKeyErrors: unknownKeyErrorsRaw,
+  cliGate,
 } = require('./lib');
+// Unknown field names are attacker-controlled text and may be
+// secret-shaped; report them by count, never echoed (the lib
+// helper names each key, so wrap it here until lib redacts).
+function unknownKeyErrors(record, allowedInput, label) {
+  const raw = unknownKeyErrorsRaw(record, allowedInput, label);
+  if (!raw.length) return raw;
+  const allowed = allowedInput instanceof Set
+    ? allowedInput : new Set(allowedInput);
+  return [label + ': ' + raw.length + ' unknown field(s) ' +
+    '(names redacted; allowed: ' + [...allowed].join(', ') + ')'];
+}
+
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
+
 
 const MAX_REPORT_BYTES = 16 * 1024 * 1024;
 const MAX_SOURCE_BYTES = 16 * 1024 * 1024;
@@ -262,6 +296,14 @@ const USAGE = 'Usage: node scripts/validate-system-design-report.js ' +
 function parseArgs(argv) {
   // argv is process.argv-shaped (node, script, ...flags) for
   // compatibility; flags go through the shared CLI convention.
+  if (hasUnknownFlag(argv.slice(2),
+      ['--repo', '--report', '--mode', '--depth',
+        '--must-inspect', '--must-not-inspect'])) {
+    const options = { mustInspect: [], mustNotInspect: [] };
+    options.exitCode = 64;
+    console.error(USAGE);
+    return options;
+  }
   const gated = cliGate(argv.slice(2), {
     valueFlags: ['--repo', '--report', '--mode', '--depth',
       '--must-inspect', '--must-not-inspect'],
@@ -283,7 +325,7 @@ function parseArgs(argv) {
     else if (name === '--depth') { options.depth = value; index += 1; }
     else if (name === '--must-inspect') { options.mustInspect.push(value); index += 1; }
     else if (name === '--must-not-inspect') { options.mustNotInspect.push(value); index += 1; }
-    else throw new Invalid('Unknown argument: ' + name);
+    else throw new Invalid('unknown argument (redacted)');
   }
   return options;
 }

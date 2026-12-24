@@ -29,7 +29,7 @@ const path = require('node:path');
 const { isAttackClass } = require('./standards');
 const {
   isPlainObject, CONTROL_OR_BIDI, isRepoRelativePath, unknownKeyErrors,
-  isPlaceholderText, isSecretCitationPath,
+  isPlaceholderText, isSecretCitationPath, cliGate,
 } = require('./lib');
 
 const COVERAGE_STATUSES = new Set([
@@ -186,11 +186,14 @@ function validateCoverage(coverage) {
   if (coverage === undefined) return [];
   if (!isPlainObject(coverage)) return ['coverage must be an object'];
   const errors = [];
-  for (const field of Object.keys(coverage)) {
+  Object.keys(coverage).forEach((field, at) => {
     if (!['not_inspected', 'units'].includes(field)) {
-      errors.push('coverage.' + field + ' is not a known field (not_inspected, units)');
+      // Never echo the raw unknown name (may be secret-shaped).
+      errors.push('coverage: unknown field at position ' +
+        (at + 1) + ' (name redacted; known fields: ' +
+        'not_inspected, units)');
     }
-  }
+  });
   const notInspected = coverage.not_inspected === undefined ? [] : coverage.not_inspected;
   const units = coverage.units === undefined ? [] : coverage.units;
   if (!Array.isArray(notInspected) || notInspected.length > MAX_NOT_INSPECTED) {
@@ -229,7 +232,15 @@ function validateCoverage(coverage) {
         const secretScope = scopeTokens.some((token) =>
           (scopeTokens.length === 1 || token.includes('/') ||
            token.startsWith('.') || /\.[A-Za-z0-9]+$/.test(token)) &&
-          isSecretCitationPath(token));
+          isSecretCitationPath(token)) ||
+          // Prose naming a credential store/file is still
+          // naming it: "id_rsa handling", "docker config",
+          // "gh hosts", "aws credentials", "private key
+          // material", "credentials handling". Ordinary
+          // surface words ("token refresh flow", "password
+          // reset flow") stay valid.
+          /\b(id_(rsa|ed25519|ecdsa|dsa)|docker\s+config|gh\s+hosts|aws\s+credentials|private\s+key|credentials)\b/i
+            .test(entry.scope);
         if (secretScope) {
           errors.push(label + ': scope must not name a secret ' +
             'or private path (.env, credentials/secrets, key ' +
@@ -485,6 +496,18 @@ function reviewedPathProblems(doc, root) {
     }
   }
   return problems;
+}
+
+// Library only: running it directly is invalid usage (64),
+// never a silent exit 0 that reads as a clean check.
+if (require.main === module) {
+  const usage = 'usage: coverage-ledger.js is a library ' +
+    '(coverage ledger validation); run scripts/coverage.js ' +
+    'instead';
+  const gated = cliGate(process.argv.slice(2), {}, usage);
+  process.exitCode = gated.exitCode !== undefined
+    ? gated.exitCode : 64;
+  if (gated.exitCode === undefined) console.error(usage);
 }
 
 module.exports = {

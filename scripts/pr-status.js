@@ -9,6 +9,27 @@
 const { spawnSync } = require('child_process');
 const { cliGate } = require('./lib');
 
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
+
 const MARKER = '<!-- loupe:status -->';
 const MARK_URL =
   'https://raw.githubusercontent.com/heyshahrukh007/loupe/main/assets/loupe-mark.svg';
@@ -121,6 +142,73 @@ function isValidPrArg(value) {
   const url = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/pull\/([1-9]\d{0,8})\/?$/
     .exec(value);
   return Boolean(url) && !url[1].includes('..') && !url[2].includes('..');
+}
+
+// The gh view payload decides where the write lands
+// (repos/<owner>/<repo>/pulls/<n>/...), so it is validated as
+// strictly as the CLI arg: the URL must be an anchored
+// https://github.com/<owner>/<repo>/pull/<n> (an unanchored
+// match let evilgithub.com/victim/repo/pull/9 pose as GitHub;
+// no enterprise host is supported anywhere in this CLI, so any
+// other host fails closed), the URL number must equal
+// view.number, and both must equal what the operator asked
+// for (number, or owner/repo/number for a URL arg). Anything
+// else is invalid (64) before any write.
+function invalidPrView(message) {
+  const error = new Error(message);
+  error.exitCode = 64;
+  return error;
+}
+const PR_VIEW_URL = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/pull\/([1-9]\d{0,8})\/?$/;
+function parsePrView(view, requestedPr) {
+  if (!view || typeof view !== 'object' || Array.isArray(view) ||
+      !Number.isInteger(view.number) || view.number < 1 ||
+      view.number > 999999999 || typeof view.url !== 'string') {
+    throw invalidPrView('gh pr view returned a malformed payload; ' +
+      'refusing to write');
+  }
+  const match = PR_VIEW_URL.exec(view.url);
+  if (!match || match[1].includes('..') || match[2].includes('..')) {
+    throw invalidPrView('gh pr view URL is not a canonical ' +
+      'github.com pull URL; refusing to write');
+  }
+  const owner = match[1];
+  const repo = match[2];
+  const number = Number(match[3]);
+  if (number !== view.number) {
+    throw invalidPrView('gh pr view number does not match its ' +
+      'URL; refusing to write');
+  }
+  const requested = String(requestedPr);
+  if (/^[1-9]\d{0,8}$/.test(requested)) {
+    if (Number(requested) !== number) {
+      throw invalidPrView('gh pr view resolved a different PR ' +
+        'than requested; refusing to write');
+    }
+  } else {
+    const want = PR_VIEW_URL.exec(requested);
+    if (!want || Number(want[3]) !== number ||
+        want[1].toLowerCase() !== owner.toLowerCase() ||
+        want[2].toLowerCase() !== repo.toLowerCase()) {
+      throw invalidPrView('gh pr view resolved a different PR ' +
+        'than requested; refusing to write');
+    }
+  }
+  return { owner, repo, number, url: view.url };
+}
+
+// A review posted without a validated commit_id lands on
+// whatever head the PR has when GitHub processes it, not the
+// head that was reviewed. Require a full SHA-1 (40 hex) or
+// SHA-256 (64 hex) object id before posting.
+function validatedHeadRefOid(view) {
+  const oid = view && typeof view === 'object' ? view.headRefOid : null;
+  if (typeof oid !== 'string' ||
+      !(/^[0-9a-fA-F]{40}$/.test(oid) || /^[0-9a-fA-F]{64}$/.test(oid))) {
+    throw invalidPrView('gh pr view headRefOid is not a full ' +
+      'commit id; refusing to post a review without commit_id');
+  }
+  return oid.toLowerCase();
 }
 
 // Bounded count: a 400-digit --findings/--round must be invalid
@@ -293,23 +381,12 @@ function gh(args, input) {
 
 function resolveRepoPr(pr) {
   if (!isValidPrArg(String(pr))) {
-    throw new Error('invalid PR argument: ' + pr);
+    throw invalidPrView('invalid PR argument (value redacted)');
   }
   const view = ghJson(['pr', 'view', String(pr), '--json', 'number,url']);
-  const m = String(view.url || '').match(
-    /github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/pull\/(\d+)/i,
-  );
-  if (m) {
-    return { owner: m[1], repo: m[2], number: Number(m[3]), url: view.url };
-  }
-  const r = ghJson(['repo', 'view', '--json', 'nameWithOwner']);
-  const parts = String(r.nameWithOwner).split('/');
-  return {
-    owner: parts[0],
-    repo: parts[1],
-    number: view.number,
-    url: view.url,
-  };
+  // No fallback to the current repo when the URL does not
+  // parse: that fallback wrote to a repo the view never named.
+  return parsePrView(view, pr);
 }
 
 // Paginate: the status comment may sit past the first 100
@@ -410,6 +487,10 @@ function upsertStatus(owner, repo, number, body) {
 function parseArgs(argv) {
   const raw = argv.slice(2);
   if (raw.length === 0) return { help: true };
+  if (hasUnknownFlag(raw,
+      ['--round', '--findings', '--review-url', '--message'])) {
+    return { error: true, exitCode: 64 };
+  }
   const gated = cliGate(raw, {
     valueFlags: ['--round', '--findings', '--review-url', '--message'],
   }, usage());
@@ -563,6 +644,9 @@ module.exports = {
   usage,
   parseArgs,
   ghJson,
+  parsePrView,
+  validatedHeadRefOid,
+  resolveRepoPr,
 };
 
 if (require.main === module) {
@@ -570,6 +654,6 @@ if (require.main === module) {
     main();
   } catch (err) {
     console.error(err.message || err);
-    process.exit(1);
+    process.exit(err.exitCode || 1);
   }
 }

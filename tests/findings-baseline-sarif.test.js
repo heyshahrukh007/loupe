@@ -232,8 +232,10 @@ describe('review-round regressions', () => {
   });
 
   it('rejects non-canonical paths and schemes', () => {
+    // 'src/my file.js' is canonical since round 28 (space/#/%
+    // are ordinary filename characters).
     for (const file of ['./src/a.js', 'src//a.js', 'https://evil.example/x',
-      'file:///etc/passwd', 'src/my file.js', 'C:secret.txt', 'src/%2e%2e/x']) {
+      'file:///etc/passwd', 'C:secret.txt', 'src/%2e%2e/x']) {
       assert.match(validateFindings(doc([finding({ file })])).join('\n'),
         /canonical repository-relative/, file);
     }

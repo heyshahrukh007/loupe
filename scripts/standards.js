@@ -17,7 +17,7 @@
 // CC-BY-SA; see NOTICE for the attribution and license fencing).
 
 const { isPlainObject, CONTROL_OR_BIDI,
-  isPlaceholderText } = require('./lib');
+  isPlaceholderText, cliGate } = require('./lib');
 
 const NOT_APPLICABLE = 'not_applicable';
 
@@ -355,6 +355,17 @@ function standardsSignature(standards) {
     ? [...standards.opencre].sort().join(',') : '';
   return [standards.cwe, standards.owaspTop10, standards.apiTop10 || '',
     standards.llmTop10 || '', asvs, cvss, opencre].join('|');
+}
+
+// Library only: running it directly is invalid usage (64),
+// never a silent exit 0 that reads as a clean check.
+if (require.main === module) {
+  const usage = 'usage: standards.js is a library ' +
+    '(CWE/OWASP tagging); it has no CLI';
+  const gated = cliGate(process.argv.slice(2), {}, usage);
+  process.exitCode = gated.exitCode !== undefined
+    ? gated.exitCode : 64;
+  if (gated.exitCode === undefined) console.error(usage);
 }
 
 module.exports = {

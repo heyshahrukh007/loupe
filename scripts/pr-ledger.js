@@ -47,9 +47,43 @@ const {
   FINGERPRINT_ID, validateVariantFields,
 } = require('./findings');
 const {
-  CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath, unknownKeyErrors,
+  CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
+  unknownKeyErrors: unknownKeyErrorsRaw,
   cliGate, isMatchAllPattern, parseJsonStrict,
 } = require('./lib');
+
+// Unknown field names are attacker-controlled text and may be
+// secret-shaped; report them by count, never echoed (the lib
+// helper names each key, so wrap it here until lib redacts).
+function unknownKeyErrors(record, allowedInput, label) {
+  const raw = unknownKeyErrorsRaw(record, allowedInput, label);
+  if (!raw.length) return raw;
+  const allowed = allowedInput instanceof Set
+    ? allowedInput : new Set(allowedInput);
+  return [label + ': ' + raw.length + ' unknown field(s) ' +
+    '(names redacted; allowed: ' + [...allowed].join(', ') + ')'];
+}
+
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
 
 const CONTROL_OR_BIDI_GLOBAL = new RegExp(CONTROL_OR_BIDI.source, 'gu');
 function cleanName(value) {
@@ -265,6 +299,16 @@ function validateEntry(entry, index, maxRound) {
     });
     const first = entry.history[0];
     const last = entry.history[entry.history.length - 1];
+    // An entry born fixed/rejected/deferred has no open round
+    // recorded: the finding was never on the books as open, so
+    // its disposition is unauditable (a fix/rejection invented
+    // at write time converges exactly like a real one).
+    if (isPlainObject(first) && STATUSES.has(first.status) &&
+        first.status !== 'open') {
+      errors.push(label + ': history must start open; an entry ' +
+        'born ' + first.status + ' records no open round — record ' +
+        'the round it was found open, then its disposition');
+    }
     if (isPlainObject(first) && first.round !== entry.firstSeenRound) {
       errors.push(label + ': firstSeenRound must equal the first history round');
     }
@@ -469,6 +513,10 @@ function analyzeLedger(doc, options = {}) {
       .map(cleanName).sort()
     : [];
   const hiddenFiles = (options.hiddenFiles || []).map(cleanName).sort();
+  const ignoredAll = (options.ignoredFiles || []).map(cleanName).sort();
+  const ignoredFiles = ignoredAll.slice(0, 100);
+  const dirtySubmodules = (options.dirtySubmodules || [])
+    .map(cleanName).sort();
   const openBlocking = doc.entries
     .filter((entry) => entry.status === 'open' && entry.blocking)
     .map((entry) => entry.id);
@@ -526,6 +574,25 @@ function analyzeLedger(doc, options = {}) {
       '--no-assume-unchanged) and re-run — convergence cannot ' +
       'be claimed over files git was told not to look at');
   }
+  if (ignoredAll.length) {
+    gaps.push('gitignored file(s) present that the scope guard ' +
+      'cannot see in git diff, so it cannot tell pre-existing ' +
+      'from modified during the drive: ' +
+      ignoredAll.slice(0, 20).join(', ') +
+      (ignoredAll.length > 20
+        ? ' (+' + (ignoredAll.length - 20) + ' more)' : '') +
+      '; convergence cannot be claimed over uninspected ' +
+      'ignored content (dependency/build artifact trees are ' +
+      'excluded; everything else ignored is named)');
+  }
+  if (dirtySubmodules.length) {
+    gaps.push('submodule(s) with internal changes or ' +
+      'uninitialized/unreadable worktrees the scope guard ' +
+      'cannot inspect: ' + dirtySubmodules.slice(0, 20).join(', ') +
+      (dirtySubmodules.length > 20
+        ? ' (+' + (dirtySubmodules.length - 20) + ' more)' : '') +
+      '; clean or commit inside the submodule and re-run');
+  }
   if (options.ledgerTracked) {
     escalations.push({
       detector: 'ledger-tracked',
@@ -536,11 +603,13 @@ function analyzeLedger(doc, options = {}) {
   const converged = currentRound > 0 && latestBlocking === 0 &&
     !openBlocking.length && !openNonBlocking.length &&
     !escalations.length && !scopeViolations.length &&
-    !hiddenFiles.length && hasBaseRef && hasHeadSha &&
+    !hiddenFiles.length && !ignoredAll.length &&
+    !dirtySubmodules.length && hasBaseRef && hasHeadSha &&
     changedFiles !== null && Boolean(scopeGlobs) && !broadScope.length;
   const capped = !converged && currentRound >= maxRounds;
   const partial = Boolean(deferred.length || waivers.length || gaps.length ||
-    openNonBlocking.length);
+    openNonBlocking.length || ignoredAll.length ||
+    dirtySubmodules.length);
   let exitCode = 0;
   if (escalations.length || scopeViolations.length ||
       openBlocking.length || capped ||
@@ -568,6 +637,9 @@ function analyzeLedger(doc, options = {}) {
     escalations,
     scopeViolations,
     hiddenFiles,
+    ignoredFiles,
+    ignoredCount: ignoredAll.length,
+    dirtySubmodules,
     changedFiles: changedFiles ? changedFiles.length : null,
     openBlocking,
     openNonBlocking,
@@ -601,10 +673,17 @@ function loadLedger(file) {
 
 // The reviewed repo's .git/config is attacker-controlled input:
 // core.fsmonitor / core.hooksPath in a crafted config execute on
-// stock git diff/ls-files. Neutralize the dangerous config keys
+// stock git diff/ls-files, and filter.<driver>.clean executes
+// when git diff hashes a worktree file that .gitattributes
+// assigns to that driver. Neutralize the dangerous config keys
 // on every invocation and scrub environment that could redirect
 // git at another repo/index/config. System config is ignored;
-// the user's global config is left alone (their environment).
+// the user's global config is left alone (their environment) —
+// except filter drivers, which are enumerated from the merged
+// config (local + global + includes) and overridden to `cat`
+// for every invocation, so no config-defined command runs.
+// Reading config does not execute filters; the enumerated
+// values (the commands) are parsed for keys only, never logged.
 const GIT_SAFE_CONFIG = [
   '-c', 'core.fsmonitor=',
   '-c', 'core.hooksPath=',
@@ -613,19 +692,81 @@ const GIT_SAFE_CONFIG = [
   '-c', 'diff.external=',
   '-c', 'core.sshCommand=',
   '-c', 'core.untrackedCache=false',
+  '-c', 'gc.auto=0',
 ];
 function gitEnv() {
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1',
-    GIT_TERMINAL_PROMPT: '0' };
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
   for (const key of Object.keys(env)) {
-    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|NAMESPACE|PREFIX)$/
-      .test(key)) delete env[key];
+    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|PREFIX|ATTR_SOURCE)$/
+        .test(key) || /^GIT_CONFIG(_.*)?$/.test(key)) delete env[key];
   }
+  env.GIT_CONFIG_NOSYSTEM = '1';
   return env;
 }
+// `git config --null --get-regexp` emits "key\nvalue\0" entries.
+function parseFilterDrivers(configOutput) {
+  const drivers = new Set();
+  for (const entry of String(configOutput).split('\0')) {
+    const key = entry.split('\n')[0];
+    const match = /^filter\.(.+)\.(clean|smudge|process)$/.exec(key);
+    if (match) drivers.add(match[1]);
+  }
+  return [...drivers].sort();
+}
+function filterOverrideArgs(drivers) {
+  if (drivers.length > 256) {
+    throw new Error('too many git filter drivers configured; ' +
+      'refusing to run git against an uninspected config');
+  }
+  const args = [];
+  for (const driver of drivers) {
+    // A driver name that cannot be spelled safely in a -c key
+    // cannot be overridden reliably: fail closed rather than
+    // run git with a live filter command.
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(driver) ||
+        /(^|\/)\.\.?(\/|$)/.test(driver) ||
+        driver.endsWith('.') || driver.endsWith('/')) {
+      throw new Error('git filter driver name cannot be ' +
+        'neutralized safely; refusing to run git against this ' +
+        'config');
+    }
+    for (const kind of ['clean', 'smudge', 'process']) {
+      args.push('-c', 'filter.' + driver + '.' + kind + '=cat');
+    }
+    args.push('-c', 'filter.' + driver + '.required=false');
+  }
+  return args;
+}
+function gitSafeArgs(root) {
+  let drivers = [];
+  try {
+    const out = execFileSync('git',
+      [...GIT_SAFE_CONFIG, '-C', root, 'config', '--null',
+        '--get-regexp', '^filter\\.'],
+      { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: gitEnv() });
+    drivers = parseFilterDrivers(out);
+  } catch (error) {
+    // Exit 1 is "no matches". Anything else (not a repo,
+    // malformed config, oversized config) fails closed: git
+    // must not touch the worktree with unenumerated filters.
+    if (error.status !== 1) {
+      throw new Error('could not enumerate git filter drivers ' +
+        'for --root; refusing to run git against an ' +
+        'uninspected config');
+    }
+  }
+  return [...GIT_SAFE_CONFIG, ...filterOverrideArgs(drivers)];
+}
 function gitText(root, args) {
-  return execFileSync('git', [...GIT_SAFE_CONFIG, '-C', root, ...args],
+  return execFileSync('git', [...gitSafeArgs(root), '-C', root, ...args],
     { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
+}
+// execFileSync error messages embed the full command line
+// (filter driver names included); never surface them raw.
+function safeErrorMessage(error) {
+  const message = String((error && error.message) || error);
+  return message.startsWith('Command failed')
+    ? 'git command failed' : message;
 }
 function gitFiles(root, args) {
   return gitText(root, args).split('\0').filter(Boolean);
@@ -641,7 +782,7 @@ function assertRepoToplevel(root) {
     top = gitText(root, ['rev-parse', '--show-toplevel']).trim();
   } catch (error) {
     throw new Error('--root is not inside a git repository: ' +
-      error.message);
+      safeErrorMessage(error));
   }
   const real = (value) => {
     try { return fs.realpathSync(value); } catch (_) {
@@ -697,10 +838,76 @@ function changedFilesSince(root, base) {
   return [...new Set([...diff, ...untracked])].sort();
 }
 
+// Gitignored content is invisible to git diff: a modified
+// ignored file inside (or outside) the declared scope escapes
+// the guard entirely. The guard cannot tell a pre-existing
+// ignored file from one modified during the drive, so ignored
+// files present are named as a gap — except dependency/build
+// artifact trees (node_modules, dist, ...), regenerated output
+// whose presence in every normal repo must not make convergence
+// permanently impossible, and .loupe/ drive state. Everything
+// else ignored (a stray .env, src/generated.js, debug.log) is
+// named: uninspected is incomplete, never clean.
+const IGNORED_ARTIFACT_DIRS = new Set([
+  'node_modules', 'vendor', 'dist', 'build', 'coverage', '.next',
+  '.turbo', '.cache', '__pycache__', '.venv', 'venv', 'target',
+  '.loupe', '.git',
+]);
+function ignoredFiles(root) {
+  const entries = gitFiles(root, ['ls-files', '--others',
+    '--ignored', '--exclude-standard', '--directory', '-z']);
+  // --directory collapses fully-ignored trees to one entry, but
+  // also lists a directory whose only contents are ignored
+  // alongside those files; drop the redundant parent entry.
+  const files = entries.filter((entry) => !entry.endsWith('/'));
+  const kept = entries.filter((entry) =>
+    !(entry.endsWith('/') &&
+      files.some((file) => file.startsWith(entry))));
+  return kept.filter((entry) =>
+    !entry.split('/').some((part) => IGNORED_ARTIFACT_DIRS.has(part)))
+    .sort();
+}
+
+// A dirty submodule's internal changes are invisible to the
+// superproject diff beyond the gitlink path itself: if that
+// path sits inside the declared scope, convergence would claim
+// over uninspected content. Name dirty, uninitialized, or
+// unreadable submodules as a gap. The submodule status runs
+// with the same filter neutralization as every other git call.
+function dirtySubmodules(root) {
+  const entries = gitFiles(root, ['ls-files', '-s', '-z']);
+  const paths = new Set();
+  for (const entry of entries) {
+    const match = /^160000 [0-9a-f]+ \d+\t(.+)$/.exec(entry);
+    if (match) paths.add(match[1]);
+  }
+  const dirty = [];
+  for (const relative of [...paths].sort()) {
+    const subRoot = path.join(root, relative);
+    try {
+      if (!fs.statSync(subRoot).isDirectory()) {
+        dirty.push(relative);
+        continue;
+      }
+      const status = gitText(subRoot,
+        ['status', '--porcelain=v1', '-z',
+          '--untracked-files=normal']);
+      if (status.split('\0').filter(Boolean).length) {
+        dirty.push(relative);
+      }
+    } catch (_) {
+      dirty.push(relative);
+    }
+  }
+  return dirty;
+}
+
 function scopeState(root, base) {
   return {
     changedFiles: changedFilesSince(root, base),
     hiddenFiles: hiddenIndexFiles(root),
+    ignoredFiles: ignoredFiles(root),
+    dirtySubmodules: dirtySubmodules(root),
   };
 }
 
@@ -882,6 +1089,21 @@ function selfTest() {
     ['zero rounds is incomplete, not clean',
       analyzeLedger(ledger({ rounds: [], entries: [] }),
         { changedFiles: [] }).exitCode === 10],
+    ['born-fixed and born-rejected entries are invalid',
+      validateLedger(ledger({ entries: [entry({
+        history: [{ round: 1, status: 'fixed' }] })] })).length > 0 &&
+      validateLedger(ledger({ entries: [entry({
+        status: 'rejected', reason: 'no', fixPin: undefined,
+        history: [{ round: 1, status: 'rejected' }] })] })).length > 0],
+    ['ignored files and dirty submodules block convergence',
+      (() => {
+        const result = analyzeLedger(ledger(),
+          { changedFiles: [], ignoredFiles: ['src/gen.js'],
+            dirtySubmodules: ['vendor/sub'] });
+        return !result.converged && result.exitCode === 10 &&
+          result.gaps.some((gap) => gap.includes('src/gen.js')) &&
+          result.gaps.some((gap) => gap.includes('vendor/sub'));
+      })()],
     ['missing baseRef/headSha never converges',
       (() => {
         const result = analyzeLedger(
@@ -906,6 +1128,10 @@ const USAGE = 'usage: node scripts/pr-ledger.js validate|check ' +
   '<ledger.json> [--root <repo> --base <ref>] | --self-test';
 
 function main(argv) {
+  if (hasUnknownFlag(argv.slice(2), ['--root', '--base'])) {
+    console.error(USAGE);
+    return 64;
+  }
   const gated = cliGate(argv.slice(2),
     { valueFlags: ['--root', '--base'] }, USAGE);
   if (gated.exitCode !== undefined) return gated.exitCode;
@@ -938,24 +1164,35 @@ function main(argv) {
     return 64;
   }
   if (command === 'validate') {
+    // Zero rounds inspected is incomplete, never clean: a
+    // ledger with no rounds has inspected nothing, and
+    // "ledger valid" exit 0 read as a clean bill.
+    if (!doc.rounds.length) {
+      console.error(file + ': ledger incomplete — zero rounds ' +
+        'recorded, nothing inspected');
+      return 10;
+    }
     console.log(file + ': ledger valid (' + doc.entries.length +
       ' entries, ' + doc.rounds.length + ' rounds)');
     return 0;
   }
   let changedFiles = null;
   let hiddenFiles = [];
+  let ignored = [];
+  let dirtySubs = [];
   let ledgerTracked = false;
   if (root && base) {
     if (!BASE_REF.test(base) || base.includes('..') || base.includes('//') ||
         base.endsWith('/') || base.endsWith('.lock')) {
-      console.error('invalid --base ref: ' + base);
+      console.error('invalid --base ref (value redacted)');
       return 64;
     }
     try {
       const stat = fs.statSync(root);
       if (!stat.isDirectory()) throw new Error('--root is not a directory');
       validateBaseAgainstLedger(root, base, doc);
-      ({ changedFiles, hiddenFiles } = scopeState(root, base));
+      ({ changedFiles, hiddenFiles, ignoredFiles: ignored,
+        dirtySubmodules: dirtySubs } = scopeState(root, base));
       // The ledger itself is private drive state, not a scope change
       // (it is gitignored in a set-up repo, but the guard must not
       // flag its own record when it is not). A *tracked* ledger still
@@ -964,14 +1201,16 @@ function main(argv) {
       const ledgerRelative = path.relative(
         path.resolve(root), path.resolve(file)).split(path.sep).join('/');
       changedFiles = changedFiles.filter((changed) => changed !== ledgerRelative);
+      ignored = ignored.filter((name) => name !== ledgerRelative);
       ledgerTracked = ledgerIsTracked(root, file);
     } catch (error) {
-      console.error('scope guard failed: ' + error.message);
+      console.error('scope guard failed: ' + safeErrorMessage(error));
       return 64;
     }
   }
   const result = analyzeLedger(doc,
-    { changedFiles, hiddenFiles, ledgerTracked });
+    { changedFiles, hiddenFiles, ignoredFiles: ignored,
+      dirtySubmodules: dirtySubs, ledgerTracked });
   console.log(JSON.stringify(result, null, 2));
   return result.exitCode;
 }
@@ -988,6 +1227,10 @@ module.exports = {
   normalizeRefName,
   scopeState,
   hiddenIndexFiles,
+  ignoredFiles,
+  dirtySubmodules,
+  parseFilterDrivers,
+  filterOverrideArgs,
   assertRepoToplevel,
   main,
 };
