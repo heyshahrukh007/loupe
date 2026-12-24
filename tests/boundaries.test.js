@@ -250,7 +250,7 @@ describe('boundaries: resolution and coverage honesty', () => {
     const root = tempRepo({
       'src/app.js': "import { b } from './b.js';\nexport const a = b;\n",
       'src/b.js': 'export const b = 1;\n',
-      'src/credentials.js':
+      'src/.env.local.js':
         "import { a } from './app.js';\nexport const secret = a;\n",
     });
     const outside = tempRepo({

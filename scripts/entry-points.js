@@ -58,7 +58,6 @@ const INTERNAL_SIGNAL = /\b(internalOnly|requireInternal|serviceToken|requireSer
 const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth)\b/;
 const PUBLIC_SIGNAL = /\b(publicRoute|noAuth|allowAnonymous|anonymousOnly|skipAuth|isPublic)\b|@Public\s*\(/;
 const SIGNATURE_SIGNAL = /\b(constructEvent|verifySignature|verifyWebhook|validateSignature|timingSafeEqual)\b|createHmac\s*\([^)]*\)\s*\.update/;
-const PUBLIC_PATH = /(^|\/)(login|log-in|signin|sign-in|signup|sign-up|register|health|healthz|ping|public|forgot-password|reset-password|request-otp|verify-otp|verify-email|callback|oauth)(\/|$)/i;
 const SENSITIVE = /(balance|export|admin|invoice|ledger|account|download|statement|transaction|profile|settings|token|secret|billing|payment|wallet|user-data|personal|report)/i;
 const WRITE_WORDS = new Set([
   'create', 'update', 'delete', 'remove', 'add', 'set', 'write', 'purge',
@@ -238,7 +237,15 @@ function globalAuthBefore(lines, index, routeName) {
     // app.use('/admin', requireAdmin) gates only that subtree; treating
     // it as file-wide would mark unrelated routes admin/authenticated.
     const scoped = line.match(/\.(?:use|addHook)\s*\(\s*(['"`])(\/[^'"`]*)\1/);
-    if (scoped && !(routeName || '').startsWith(scoped[2])) continue;
+    if (scoped && routeName !== scoped[2] &&
+        !(routeName || '').startsWith(scoped[2] + '/')) continue;
+    const gateNames = [...masked.matchAll(
+      /\b(requireAuth|authenticate|authMiddleware|verifyToken|authGuard)\b/g)]
+      .map((match) => match[1]);
+    const prefix = lines.slice(0, i + 1).join('\n');
+    if (gateNames.length && gateNames.every((name) =>
+        new RegExp('\\b' + name + '\\s*[:=]\\s*false\\b')
+          .test(prefix))) continue;
     return { line: i + 1, admin: ADMIN_SIGNAL.test(masked), internal: INTERNAL_SIGNAL.test(masked) };
   }
   return null;
@@ -249,9 +256,12 @@ function classify(chunk, context) {
   const admin = ADMIN_SIGNAL.test(chunk);
   const owner = OWNER_SIGNAL.test(chunk);
   const internal = INTERNAL_SIGNAL.test(chunk);
-  const auth = AUTH_SIGNAL.test(chunk) &&
-    !/\b(?:requireAuth|authenticate|authMiddleware|verifyToken|authGuard)\s*=\s*false\b/
-      .test(chunk);
+  const authNames = [...chunk.matchAll(
+    /\b(requireAuth|authenticate|authMiddleware|verifyToken|authGuard)\b/g)]
+    .map((match) => match[1]);
+  const auth = (AUTH_SIGNAL.test(chunk) && !authNames.length) ||
+    authNames.some((name) => !new RegExp(
+      '\\b' + name + '\\s*[:=]\\s*false\\b').test(chunk));
   const isPublic = PUBLIC_SIGNAL.test(chunk);
   const signed = context.kind === 'webhook' && SIGNATURE_SIGNAL.test(chunk);
   if (admin) evidence.push('admin gate visible at registration/handler');
@@ -306,63 +316,122 @@ function classify(chunk, context) {
       'elsewhere is not ruled out — classify by tracing, never assume safe' };
 }
 
-const ROUTE_CALL = /\b(?:app|router|server|fastify|api|routes?|[A-Za-z_$][\w$]*[Rr]outer)\s*(?:(?:\?\.|\.)\s*(get|post|put|patch|delete|all|head|options)|\[\s*['\"`](get|post|put|patch|delete|all|head|options)['\"`]\s*\])\s*\(\s*(['\"`])(\/[^'\"`]*)\3/i;
+const ROUTE_CALL = /\b(?:app|router|server|fastify|api|routes?|[A-Za-z_$][\w$]*[Rr]outer)\s*(?:(?:\?\.|\.)\s*(get|post|put|patch|delete|all|head|options)|(?:\?\.)?\[\s*['\"`](get|post|put|patch|delete|all|head|options)['\"`]\s*\])\s*(?:\?\.)?\s*\(\s*(['\"`])(\/[^'\"`]*)\3/i;
 const ROUTE_CHAIN = /\.route\s*\(\s*(['"`])(\/[^'"`]*)\1\s*\)\s*\.\s*(get|post|put|patch|delete|all)\s*\(/i;
 const NEST_ROUTE = /@(Get|Post|Put|Patch|Delete|All)\s*\(\s*(?:(['"`])([^'"`]*)\2)?\s*\)/;
 const NEXT_HANDLER = /\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bexport\s+const\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*=/;
-const MCP_TOOL = /\b(?:server|mcp|mcpServer)\s*\.\s*(?:tool|registerTool|addTool)\s*\(\s*(['"`])([^'"`]+)\1/;
+const MCP_TOOL = /\b(?:server|mcp|mcpServer)\s*(?:(?:\?\.|\.)\s*(?:tool|registerTool|addTool)|(?:\?\.)?\[\s*['"`](?:tool|registerTool|addTool)['"`]\s*\])\s*(?:\?\.)?\s*\(\s*(['"`])([^'"`]+)\1/;
 const JOB_CALL = /\b(?:cron\.schedule|schedule\.scheduleJob|agenda\.define|queue\.process|worker\.process|boss\.work)\s*\(\s*(?:(['"`])([^'"`]+)\1)?|new\s+(?:CronJob|Worker)\s*\(\s*(['"`])([^'"`]+)\3|@Cron\s*\(\s*(?:(['"`])([^'"`]+)\5|CronExpression\.[A-Z_]+)/;
 const INTERVAL_JOB = /\bsetInterval\s*\(/;
 const JOB_FILE = /(cron|job|worker|schedul|queue)/i;
 
 function maskPhantomText(text) {
-  let out = '';
+  const chars = [...text];
+  const blank = (from, to) => {
+    for (let i = from; i < to && i < chars.length; i++) {
+      if (chars[i] !== '\n') chars[i] = ' ';
+    }
+  };
+  const codeShaped = (content) =>
+    /\b(?:app|router|server|fastify)\s*(?:\?\.)?\s*(?:\.|\[)\s*['"]?(?:get|post|put|patch|delete|use|all|route|tool|registerTool)\b/.test(content) ||
+    /@(Get|Post|Put|Patch|Delete)\s*\(/.test(content) ||
+    /\bcron\.schedule\s*\(/.test(content);
   let i = 0;
-  const blank = (chunk) => chunk.replace(/[^\n]/g, ' ');
   while (i < text.length) {
-    if (text.startsWith('/*', i)) {
-      let end = text.indexOf('*/', i + 2);
-      end = end === -1 ? text.length : end + 2;
-      out += blank(text.slice(i, end));
-      i = end;
-      continue;
-    }
-    const char = text[i];
-    if (char === "'" || char === '"' || char === '`') {
+    const two = text.slice(i, i + 2);
+    if (two === '//') {
+      const end = text.indexOf('\n', i);
+      const stop = end === -1 ? text.length : end;
+      blank(i, stop);
+      i = stop;
+    } else if (two === '/*') {
+      const end = text.indexOf('*/', i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      blank(i, stop);
+      i = stop;
+    } else if (text[i] === '/' && regexLiteralAt(text, i)) {
       let j = i + 1;
-      while (j < text.length && text[j] !== char) {
-        if (text[j] === '\\') j += 1;
-        else if (char !== '`' && text[j] === '\n') break;
-        j += 1;
+      let inClass = false;
+      while (j < text.length && text[j] !== '\n') {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '[') inClass = true;
+        else if (text[j] === ']') inClass = false;
+        else if (text[j] === '/' && !inClass) break;
+        j++;
       }
-      const chunk = text.slice(i, Math.min(j + 1, text.length));
-      const content = chunk.slice(1, -1);
-      const phantom = char === '`' ||
-        /\b(?:app|router|server|fastify|api|routes?|cron|schedule|agenda|queue|worker|boss)\b[^'"]*\(|\.\s*(?:get|post|put|patch|delete|all|tool|registerTool)\s*\(|@(?:Get|Post|Put|Patch|Delete|All|Cron)\s*\(|export\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE)/
-          .test(content);
-      out += phantom && !(char !== '`' &&
-        /^\/[A-Za-z0-9_\/:.-]*$/.test(content))
-        ? char + blank(content) + char : chunk;
-      i = Math.min(j + 1, text.length);
-      continue;
+      blank(i + 1, j);
+      i = j + 1;
+      while (i < text.length && /[a-z]/i.test(text[i])) i++;
+    } else if (text[i] === "'" || text[i] === '"') {
+      const quote = text[i];
+      let j = i + 1;
+      while (j < text.length && text[j] !== quote && text[j] !== '\n') {
+        if (text[j] === '\\') j++;
+        j++;
+      }
+      if (codeShaped(text.slice(i + 1, j))) blank(i + 1, j);
+      i = j + 1;
+    } else if (text[i] === '`') {
+      let j = i + 1;
+      while (j < text.length) {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '$' && text[j + 1] === '{') {
+          let depth = 1;
+          j += 2;
+          while (j < text.length && depth > 0) {
+            if (text[j] === '{') depth++;
+            else if (text[j] === '}') depth--;
+            j++;
+          }
+          continue;
+        }
+        if (text[j] === '`') break;
+        j++;
+      }
+      const content = text.slice(i + 1, j);
+      // Blank code-shaped template literal parts, but keep
+      // interpolation code and path/name-shaped templates.
+      if (codeShaped(content)) {
+        let k = i + 1;
+        while (k < j) {
+          if (text[k] === '$' && text[k + 1] === '{') {
+            let depth = 1;
+            k += 2;
+            const exprStart = k;
+            while (k < j && depth > 0) {
+              if (text[k] === '{') depth++;
+              else if (text[k] === '}') depth--;
+              if (depth > 0) k++;
+            }
+            const masked = maskPhantomText(text.slice(exprStart, k));
+            for (let m = 0; m < masked.length; m++) {
+              chars[exprStart + m] = masked[m];
+            }
+            k++;
+          } else {
+            if (chars[k] !== '\n') chars[k] = ' ';
+            k++;
+          }
+        }
+      }
+      i = j + 1;
+    } else {
+      i++;
     }
-    out += char;
-    i += 1;
   }
-  return out;
+  return chars.join('');
 }
 
 function scanFile(relative, text) {
   const lines = maskPhantomText(text).split('\n');
   const registrations = []; // { index, kind, method, name, stateChanging, sensitiveRead }
-  const maskPhantom = (raw) => raw;
   lines.forEach((line, index) => {
     if (isCommentLine(line)) return;
     // Formatter style: registration call opens on one line, the path or
     // tool name lands on the next. Probe the joined pair only then, so
     // a following registration is never double-counted.
     const probe = /\.\s*(?:get|post|put|patch|delete|all|head|options|tool|registerTool|addTool)\s*\(\s*$/.test(line)
-      ? line + ' ' + maskPhantom(lines[index + 1] || '')
+      ? line + ' ' + maskPhantomText(lines[index + 1] || '')
       : line;
     let match = probe.match(ROUTE_CALL) || probe.match(ROUTE_CHAIN);
     if (match) {
@@ -445,7 +514,16 @@ function scanFile(relative, text) {
       stateChanging = true; // jobs exist to change state; assume so
     }
     const globalAuth = kind === 'job' ? null : globalAuthBefore(lines, reg.index, reg.name);
-    const verdict = classify(chunk, { kind, name: reg.name, globalAuth });
+    let classifyChunk = chunk;
+    const scopedGates = [...lines[reg.index].matchAll(
+      /\.(?:use|addHook)\s*\(\s*(['"`])(\/[^'"`]*)\1/g)];
+    if (scopedGates.some((gate) => reg.name !== gate[2] &&
+        !(reg.name || '').startsWith(gate[2] + '/'))) {
+      classifyChunk = classifyChunk.replace(
+        /\b[\w$]+\s*\.\s*(?:use|addHook)\s*\([^;]*\);?/g, ' ');
+    }
+    const verdict = classify(classifyChunk,
+      { kind, name: reg.name, globalAuth });
     const label = kind === 'http-route' || kind === 'webhook'
       ? reg.method + ' ' + reg.name : reg.name;
     entries.push({

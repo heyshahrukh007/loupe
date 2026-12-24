@@ -58,6 +58,21 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 19 (review round 19)
+
+- Entry-points: template-literal routes inventoried (phantom
+  templates still blanked), scoped gates respect segment
+  boundaries, `requireAuth: false` and false global gates negate,
+  optional/computed registrations captured.
+- OSV: case/whitespace-variant and malformed/empty advisories are
+  matched or undecidable, never clean; versions normalized once.
+- Boundaries: assigned `createRequire` aliases and loader-route
+  variants produce edges; local `_load` helpers do not.
+- Secret names: plural/api-key/password data files secret, while
+  source-code files (`auth-token.js`, `token.py`) are inspected.
+- Scanner `[!s]` negation, bare Unicode property classes, and
+  apparently/seemingly/TBC qualifiers handled.
+
 ### Whole-stack hardening round 18 (review round 18)
 
 - Combined default+named/namespace `node:module` imports and

@@ -278,16 +278,19 @@ function parseOsv(text) {
       id: cleanText(vuln.id || 'unknown'),
       aliases: Array.isArray(vuln.aliases)
         ? vuln.aliases.map(cleanText) : [],
-      affected: (Array.isArray(vuln.affected) ? vuln.affected
-        : vuln.affected === undefined ? [] : [null])
+      affected: (Array.isArray(vuln.affected) &&
+          vuln.affected.length ? vuln.affected : [null])
         .map((entry) => ({
           name: entry && entry.package && typeof entry.package.name ===
-            'string' ? entry.package.name : null,
+            'string' ? entry.package.name.trim().toLowerCase() : null,
           ecosystem: entry && entry.package &&
             typeof entry.package.ecosystem === 'string'
             ? entry.package.ecosystem : null,
           versions: entry && Array.isArray(entry.versions)
-            ? entry.versions.map(String) : null,
+            ? [...new Set(entry.versions.map((version) =>
+                String(version).trim().replace(/^v(?=\d)/, '')))]
+            : entry && entry.versions !== undefined ? 'malformed'
+            : null,
           ranges: entry && Array.isArray(entry.ranges)
             ? entry.ranges.map((range) => ({
               type: range && typeof range.type === 'string'
@@ -402,8 +405,7 @@ function osvMatches(vuln, pkg) {
   let undecidable = false;
   for (const affected of vuln.affected) {
     if (!affected.name) { undecidable = true; continue; }
-    if (affected.name.trim().toLowerCase() !==
-        pkg.name.trim().toLowerCase()) continue;
+    if (affected.name !== pkg.name.trim().toLowerCase()) continue;
     // Ecosystem is identity: a PyPI "requests" advisory says nothing
     // about npm "requests". Trim/case-normalize first ("npm " is
     // npm, not a foreign ecosystem to skip clean); a missing or
@@ -416,16 +418,21 @@ function osvMatches(vuln, pkg) {
       undecidable = true;
       continue;
     }
-    if (affected.versions && pkg.version) {
-      const normalized = affected.versions.map((version) =>
-        version.trim().replace(/^v(?=\d)/, ''));
-      if (normalized.includes(pkg.version)) return true;
-      if (normalized.some((version) => !semverParts(version))) {
+    if (affected.versions === 'malformed' ||
+        (affected.versions && !pkg.version)) {
+      undecidable = true;
+    } else if (affected.versions && pkg.version) {
+      if (affected.versions.includes(pkg.version)) return true;
+      if (affected.versions.some((version) =>
+          !semverParts(version))) {
         undecidable = true;
       }
     }
     if (!affected.ranges.length) {
-      if (!affected.versions) undecidable = true;
+      if (!affected.versions || affected.versions === 'malformed' ||
+          !affected.versions.length || !pkg.version) {
+        undecidable = true;
+      }
       continue;
     }
     for (const range of affected.ranges) {
@@ -697,13 +704,26 @@ function scanSupplyChain(root, options = {}) {
     advisories = { supplied: vulns.length, matched: 0, undecidable: 0 };
     for (const vuln of vulns) {
       const candidateNames = new Set(
-        vuln.affected.map((a) => a.name));
+        vuln.affected.map((a) => a.name).filter(Boolean));
+      const byLowerName = new Map();
+      for (const [name, pkgs] of byName) {
+        byLowerName.set(name.trim().toLowerCase(), pkgs);
+      }
       const candidates = [...candidateNames]
-        .flatMap((name) => byName.get(name) || []);
+        .flatMap((name) => byLowerName.get(name) || []);
+      if (!candidates.length &&
+          vuln.affected.some((a) => !a.name)) {
+        advisories.undecidable += 1;
+        guidance.push({ kind: 'advisory-undecidable', id: vuln.id,
+          package: null, version: null, reachability: 'unknown',
+          detail: 'advisory affected identity is malformed; ' +
+            'check with a full SCA tool, do not assume safe' });
+      }
       for (const pkg of candidates) {
         const match = osvMatches(vuln, pkg);
         if (match === null &&
-            vuln.affected.some((a) => a.name === pkg.name)) {
+            vuln.affected.some((a) => !a.name ||
+              a.name === pkg.name.trim().toLowerCase())) {
           advisories.undecidable += 1;
           guidance.push({ kind: 'advisory-undecidable', id: vuln.id,
             package: pkg.name, version: pkg.version,

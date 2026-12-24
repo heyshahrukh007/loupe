@@ -1204,15 +1204,15 @@ function scanSpecifiers(text) {
                    ['_extensions', 'registerHooks', 'wrap',
                      '_cache', '_pathCache', '_compile', 'load',
                      '_resolveFilename', '_findPath',
-                     '_nodeModulePaths', '_resolveLookupPaths',
-                     'builtinModules'].includes(memberName))) ||
+                     '_nodeModulePaths', '_resolveLookupPaths']
+                    .includes(memberName))) ||
                 (['parent', 'filename', 'id', 'loaded', 'path']
                     .includes(last) &&
                  /^\s*(?:\?\?|\|\||&&|[+\-*/%])?=(?![=>])/
                    .test(text.slice(cursor, cursor + 20)) ||
                  /^\s*(\+\+|--)/.test(text.slice(cursor,
                    cursor + 20))) ||
-                (last === 'exports' &&
+                (['exports', 'children', 'paths', 'parent'].includes(last) &&
                  /\bdelete\s*$/.test(text
                    .slice(Math.max(0, i - 20), i)));
               const iteratorExtract = /^\s*(?:\.\s*(?:values|entries)\s*)?\(\s*\)\s*\.\s*next\s*\(\s*\)\s*\.\s*value\s*(?:\[\s*1\s*\])?/
@@ -1257,8 +1257,10 @@ function scanSpecifiers(text) {
           }
         }
         if (!memberAccess && moduleAliases.has(name)) {
-          const destructureFrom = /\{([^}]*)\}\s*=\s*\(?\s*$/
-            .exec(text.slice(0, i));
+          const destructureFrom =
+            /\{\s*Module\s*:\s*\{([^}]*)\}\s*\}\s*=\s*\(?\s*$/
+              .exec(text.slice(0, i)) ||
+            /\{([^}]*)\}\s*=\s*\(?\s*$/.exec(text.slice(0, i));
           if (destructureFrom &&
               /\b(_load|register|registerHooks)\b/
                 .test(destructureFrom[1])) {

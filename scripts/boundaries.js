@@ -699,10 +699,10 @@ function parseSpecifiers(text) {
     else dynamic.push({ kind: 'require', line: lineAt(match.index) });
   }
   const requireAlias =
-    /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:module\s*\.\s*)?require(?![\w$.])|\{\s*require\s*:\s*([A-Za-z_$][\w$]*)\s*\}\s*=\s*module\b/g;
+    /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:module\s*(?:\?\.)?\s*\.\s*)?require(?![\w$.])|\{\s*require\s*:\s*([A-Za-z_$][\w$]*)\s*\}\s*=\s*module\b|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?createRequire\s*(?:\?\.)?\s*\((?:[^()]|\([^()]*\))*\)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*(?:\.\s*_load|\[\s*\u0001\d+\u0002\s*\])(?![\w$(])|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:module\s*\.\s*)?require\s*\.\s*bind\s*\([^)]*\)/g;
   const aliasNames = new Set();
   while ((match = requireAlias.exec(masked)) !== null) {
-    aliasNames.add(match[1] || match[2]);
+    aliasNames.add(match[1] || match[2] || match[3] || match[4] || match[5]);
   }
   for (const aliasName of aliasNames) {
     const aliasCall = new RegExp(
@@ -717,11 +717,18 @@ function parseSpecifiers(text) {
   while ((match = requireCall.exec(masked)) !== null) {
     add(match[1] || match[2], 'require', match.index, false);
   }
-  const loaderCall =
-    /(?<![\w$.])(?:[A-Za-z_$][\w$]*\s*\.\s*)?_load\s*\(\s*\u0001(\d+)\u0002|(?<![\w$.])createRequire\s*\([^)]*\)\s*\(\s*\u0001(\d+)\u0002|(?<![\w$.])(?:module\s*\.\s*)?require\s*\.\s*(?:call|apply)\s*\([^,)]*,\s*\[?\s*\u0001(\d+)\u0002|(?<![\w$.])Reflect\s*\.\s*apply\s*\(\s*require\s*,[^,)]*,\s*\[\s*\u0001(\d+)\u0002|(?<![\w$.])process\s*\.\s*mainModule\s*(?:\?\.|\.)\s*require\s*\(\s*\u0001(\d+)\u0002|(?<![\w$.])module\s*\.\s*require\s*\.\s*resolve\s*\(\s*\u0001(\d+)\u0002/g;
+  const localLoad = /\bfunction\s+_load\s*\(|\b(?:const|let|var)\s+_load\s*=\s*(?:async\s*)?(?:function|\()/.test(masked);
+  const loaderCall = new RegExp(
+    '(?<![\\w$.])(?:[A-Za-z_$][\\w$]*\\s*(?:\\?\\.|\\.)\\s*(?:_load|\\[\\s*\\u0001\\d+\\u0002\\s*\\])' +
+    (localLoad ? '' : '|_load') +
+    ')\\s*(?:\\?\\.)?\\s*\\(\\s*\\u0001(\\d+)\\u0002' +
+    '|(?<![\\w$.])(?:[A-Za-z_$][\\w$]*\\s*(?:\\?\\.)?\\s*\\.\\s*)?createRequire\\s*(?:\\?\\.)?\\s*\\((?:[^()]|\\([^()]*\\))*\\)\\s*(?:\\?\\.)?\\s*\\(\\s*\\u0001(\\d+)\\u0002' +
+    '|(?<![\\w$.])(?:module\\s*(?:\\?\\.|\\.)\\s*)?require\\s*(?:\\?\\.)?\\s*(?:\\(\\s*\\u0001(\\d+)\\u0002|\\.\\s*(?:call|apply)\\s*\\([^,)]*,\\s*\\[?\\s*\\u0001(\\d+)\\u0002|\\.\\s*bind\\s*\\([^)]*\\)\\s*\\(\\s*\\u0001(\\d+)\\u0002)' +
+    '|(?<![\\w$.])Reflect\\s*\\.\\s*apply\\s*\\(\\s*(?:module\\s*\\.\\s*)?require\\s*,[^,)]*,\\s*\\[\\s*\\u0001(\\d+)\\u0002' +
+    '|(?<![\\w$.])process\\s*(?:\\?\\.|\\.)\\s*mainModule\\s*(?:\\?\\.|\\.)\\s*require\\s*(?:\\?\\.)?\\s*\\(\\s*\\u0001(\\d+)\\u0002' +
+    '|(?<![\\w$.])module\\s*(?:\\?\\.|\\.)\\s*require\\s*\\.\\s*resolve\\s*\\(\\s*\\u0001(\\d+)\\u0002', 'g');
   while ((match = loaderCall.exec(masked)) !== null) {
-    add(match[1] || match[2] || match[3] || match[4] ||
-      match[5] || match[6], 'require', match.index, false);
+    add(match.slice(1).find(Boolean), 'require', match.index, false);
   }
   for (const aliasName of aliasNames) {
     const aliasApply = new RegExp(

@@ -106,7 +106,8 @@ Rules the checker enforces or the review follows:
   promised/delayed/blocked/maybe/probably/possibly/likely/
   presumably/approval/backlog/provisional/upon/following/
   someday/sorta/theory/paper/principle/contingent/depending/
-  barring/theoretically/hypothetically/nominally/allegedly/
+  barring/theoretically/hypothetically/nominally/allegedly/apparently/seemingly/ostensibly/
+  purportedly/reputedly/
   supposedly/presumptively/pipeline/roadmap/hopefully/
   perhaps/appears/seems/believed/assumed/wip/afaik/
   outstanding/

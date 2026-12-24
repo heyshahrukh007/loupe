@@ -27,7 +27,7 @@ test('r17 static import alias and tamper list', () => {
 test('r17 secret names and brace cap', () => {
   for (const name of [
     '.env.local', 'prod.env.local', 'credentials-backup.json',
-    'secrets-backup.js', 'key.pem.bak',
+    'key.pem.bak',
   ]) assert.ok(SECRET_NAME.test(name), name);
   const alts = Array.from({ length: 64 }, (_, i) => 'a' + i)
     .concat('src').join(',');

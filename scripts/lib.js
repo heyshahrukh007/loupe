@@ -13,7 +13,7 @@ const { writeFileAtomic } = require('./atomic-file');
 // credentials(.json), secrets(.json), service-account* as well as the
 // classic .env/key material names. Secret-named files are never read
 // for content by any checker.
-const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|(.*[._-])?(credentials?|secrets?|client[_-]?secret|service[_-]?account|private[_-]?key|token)([._-].*)?|kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|terraform\.tfstate.*|.*\.keytab.*|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|.*\.key($|\.(?!js$|ts$|mjs$|cjs$).*))$/i;
+const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|(.*[._-])?(credentials?|secrets?|tokens?|passwords?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?)(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|terraform\.tfstate.*|.*\.keytab.*|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))$/i;
 
 // Control, bidi-override, zero-width and Unicode tag characters
 // (U+E0000-E007F): invisible text that can hide instructions or
@@ -334,7 +334,16 @@ const TREE_NAMES = [
 // expands to itself.
 function expandBraces(pattern, cap = 4096, nesting = 0) {
   const value = String(pattern);
-  if (nesting > 32 || value.length > 100000) return null;
+  if (value.length > 100000) return null;
+  if (nesting === 0) {
+    let maxDepth = 0;
+    let current = 0;
+    for (const char of value) {
+      if (char === '{') { current += 1; maxDepth = Math.max(maxDepth, current); }
+      else if (char === '}') current = Math.max(0, current - 1);
+    }
+    if (maxDepth > 32) return null;
+  }
   const open = value.indexOf('{');
   if (open === -1) return [value];
   let depth = 0;
@@ -376,10 +385,40 @@ function expandBraces(pattern, cap = 4096, nesting = 0) {
 
 // Does a glob segment (with * / ?) match a literal name?
 function segmentMatchesName(segment, name) {
-  const source = String(segment).split('').map((char) =>
-    char === '*' ? '[^/]*' : char === '?' ? '[^/]'
-      : char.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('');
-  return new RegExp('^' + source + '$').test(name);
+  if (String(segment).includes('*') &&
+      String(segment).includes('[')) return false;
+  let source = '';
+  const text = String(segment);
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '*') source += '[^/]*';
+    else if (char === '?') source += '[^/]';
+    else if (char === '[') {
+      let j = i + 1;
+      if (text[j] === '!' || text[j] === '^') j += 1;
+      if (text[j] === ']') j += 1;
+      while (j < text.length && text[j] !== ']') j += 1;
+      if (j >= text.length) { source += '\\['; continue; }
+      let body = text.slice(i + 1, j);
+      const negated = body.startsWith('!') || body.startsWith('^');
+      if (negated) body = body.slice(1);
+      source += '[' + (negated ? '^' : '') + body + ']';
+      i = j;
+    } else if (char === '\\' && text[i + 1] === 'p' &&
+        text[i + 2] === '{') {
+      const close = text.indexOf('}', i + 3);
+      if (close === -1) { source += '\\\\'; continue; }
+      source += '[\\p{' + text.slice(i + 3, close) + '}]';
+      i = close;
+    } else {
+      source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  try {
+    return new RegExp('^' + source + '$', 'u').test(name);
+  } catch {
+    return false;
+  }
 }
 
 // A segment that matches (nearly) any name: *, **, ?*, *?, ???* ...
@@ -393,7 +432,11 @@ function isWildSegment(segment) {
 // everything under them. Any brace alternative being whole-tree
 // makes the pattern whole-tree (it suppresses that tree).
 function isWholeTreePattern(pattern) {
-  const expansions = expandBraces(String(pattern).trim());
+  const protectedPattern = String(pattern).trim()
+    .replace(/\\p\{[^}]+\}/g, '[\\p{L}]')
+    .replace(/\[\\p\{L\}\]/g, '\u0001');
+  const expansions = expandBraces(protectedPattern)
+    ?.map((expanded) => expanded.replace(/\u0001/g, '[\\p{L}]'));
   if (expansions === null) return true;
   return expansions.some((expanded) => {
     const segments = expanded.replace(/^\.\//, '')
