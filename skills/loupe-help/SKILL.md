@@ -63,3 +63,16 @@ before claiming a skill change helps. `node scripts/stack-classify.js
 --root .` routes review packs deterministically with a covers /
 doesn't-cover matrix. Every skill carries a `SPEC.md` maintenance
 contract. Details: `docs/eval-harness.md`.
+
+## Reliability, C4, contracts
+
+Reliability in scope runs the reliability pack
+(`.loupe/reliability.md`: header gate, FMEA-lite, quota/cost
+cliffs, consistency, migration gate, PRR-lite; no RPN/pillar
+scores). Architecture for the record is C4 L1/L2 notes
+(`.loupe/c4-context.md`, `.loupe/c4-container.md`) plus 3–5
+measurable quality scenarios, validated by
+`node scripts/design-notes.js validate --root .`. Contract
+changes diff with `node scripts/contract-diff.js --old <before>
+--new <after>`; breaking needs a versioning/deprecation/shim
+decision. Details: `docs/reliability-c4-contracts.md`.

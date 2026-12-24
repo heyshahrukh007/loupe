@@ -180,3 +180,26 @@ fixtures, scripts, and wording are original. fast-check is named
 only as a library target repositories may choose themselves; it is
 not bundled, vendored, installed, or required, and no endorsement
 is implied.
+
+Reliability-pack, C4/quality-scenario, and contract-diff mechanisms
+(FMEA-lite rows, capacity/quota cliff tables, expand/backfill/verify/
+switch/contract migration gating, production-readiness checks, C4
+context/container notes, arc42 section headings, ATAM-style quality
+scenarios, and breaking-vs-compatible contract classification) were
+implemented in Loupe's own words from widely used architecture and
+reliability practices. The C4 model concepts are Simon Brown's
+(https://c4model.com/), licensed CC BY 4.0; Loupe follows the
+level-1/level-2 concepts and naming, with original wording, note
+formats, and validator. arc42 (https://arc42.org/) section headings
+are used as a filing drawer only, in Loupe's own words; no arc42
+template text is reproduced and no full arc42 document is generated.
+Cloud-architecture and reliability guidance from Microsoft Azure
+documentation (CC BY 4.0) may be adapted with this attribution;
+Amazon Web Services documentation (CC BY-SA 4.0) and Google SRE
+books/material were read for ideas only and paraphrased, never
+copied, so no ShareAlike or book text is included in this
+MIT-licensed repository. FMEA is used in a qualitative lite form
+only; numeric risk-priority scoring is deliberately not adopted.
+oasdiff is named only as an external tool users may run themselves
+for OpenAPI diffs; it is not bundled, vendored, installed, or
+required, and no endorsement is implied.

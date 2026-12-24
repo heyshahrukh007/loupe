@@ -1,0 +1,157 @@
+# Reliability pack, C4/quality scenarios, contract diff
+
+Three design-review mechanisms that share one idea: architecture
+claims should be written down in a checkable shape, scoped to the
+flows that can actually hurt, and judged qualitatively — no RPN
+multiplication, no pillar/maturity scores, no full arc42 document,
+no full ATAM evaluation, no saga (or any pattern) prescribed by
+default. Catastrophic failure modes are non-compensable: strength
+elsewhere does not average them down. Wording is Loupe's own;
+attribution and license fencing are in NOTICE.
+
+## Reliability pack: `.loupe/reliability.md`
+
+Worked when reliability is in scope (deep analysis, a critical
+flow, a migration, a launch/readiness question); the method lives
+in `skills/loupe-system-design/references/scale-reliability.md`.
+
+- **Header gate first**: Profile, Critical flows, State owner,
+  Invariants, and justified N/As — before any table, so the pack
+  is scoped to what can hurt. A section that cannot apply carries
+  one `N/A: <why this cannot apply here>` line; a bare skip is a
+  silent gap.
+- **FMEA-lite** per critical flow/dependency: one row per failure
+  mode (`Failure mode / Cause / Effect / Prevention / Detection /
+  Recovery / Blast radius`), walking at least dependency
+  down/slow/wrong, quota exhausted, duplicate/replay, partial
+  write, stale cache, bad deploy, and restore failure. Detection
+  is a signal someone actually sees; recovery names its owner. A
+  catastrophic row needs prevention, detection, and a rehearsed
+  recovery, or it is a design finding regardless of felt
+  likelihood. Likelihood is argued in words, never scored.
+- **Capacity, quota and cost cliffs**: hard quotas tabled with
+  limit, current/estimate, time-to-exhaust, and the
+  decision/trigger each estimate ends in — hosted-platform caps,
+  cache/command budgets, database storage/connections, CI
+  minutes, egress, bundle budgets, third-party quotas. What
+  happens *at* the cliff (hard stop, throttle, data loss,
+  surprise bill) is part of the row.
+- **Data-flow and consistency review**: authoritative vs derived
+  stores, transaction boundary, dual writes (a finding without
+  transaction/outbox/reconciliation), ordering, idempotency,
+  reconciliation, deletion propagation, crash-between-steps.
+- **Migration and rollout gate**: expand → dual-write/backfill
+  (resumable, checkpointed, throttled) → verify → switch (flag
+  with owner, kill switch, expiry) → contract, with rollback vs
+  roll-forward decided per step before shipping. No verify step,
+  an unresumable backfill, or contract in the switch release is a
+  `migration-safety` finding.
+- **Operability PRR-lite**: 1–2 SLIs per critical flow, symptom
+  alerts, a runbook per alert, a timed/dated restore drill, quota
+  alerts, a named owner. Missing restore evidence on a flow that
+  owns authoritative state is a recoverability-gate finding.
+
+## C4 L1/L2 notes and the arc42 drawer
+
+- `.loupe/c4-context.md` (level 1: system, users, external
+  systems) and `.loupe/c4-container.md` (level 2: deployable
+  units, technology where evidenced, communication) in Mermaid
+  source, each with `## Elements`, `## Relationships`, and
+  `## Modelling uncertainty`. Levels 3/4 only when a question
+  needs them.
+- **Modelling-uncertainty gate**: every element/relationship is
+  evidence-cited (`evidence: <path:line or document>`) or marked
+  `uncertain: <why>`. Material uncertainty stops the run with a
+  question to the human; unsupported architecture is never drawn
+  as fact.
+- **Incremental diff is a design finding**: a change that adds,
+  removes, or rewires an element/relationship updates the note in
+  the same change, and the delta is reviewed (new external
+  dependency, new synchronous hop on a critical flow, second
+  state owner, boundary crossing). Code diverging from the note
+  without an update is drift; report which side is wrong.
+- `.loupe/architecture-notes.md` may use arc42's twelve headings
+  as a drawer. Sections that do not earn their keep are marked
+  `Omitted: <why>`; decisions stay as ADRs in `.loupe/decisions/`
+  and C4 notes stay the context/building-block/deployment
+  evidence — the drawer links, it does not duplicate. No full
+  arc42 document, no full ATAM.
+
+## Quality scenarios: `.loupe/quality-scenarios.md`
+
+3–5 measurable scenarios in ATAM-lite form — Source, Stimulus,
+Artifact, Environment, Response, Response measure (the measure
+carries a number/bound; "fast enough" is invalid). Chosen from
+critical flows and the non-compensable gates first. Design
+findings name the threatened scenario (`QS-n`) in their
+consequence when one exists; a finding threatening no scenario
+and breaking no invariant is probably a preference. FMEA recovery
+claims no scenario measures are hypotheses.
+
+## Validator: `scripts/design-notes.js`
+
+```bash
+node <loupe>/scripts/design-notes.js validate --root . [--json]
+  [--require context,container,scenarios,reliability]
+  [--allow-partial]
+node <loupe>/scripts/design-notes.js --self-test
+```
+
+Zero-dependency shape/honesty check over the four required notes
+(the arc42 drawer is validated when present): C4 headings,
+Mermaid fence, evidence-or-uncertain on every element and
+relationship, scenario count/fields/measurable measure,
+reliability header gate and labelled sections, justified N/As,
+arc42 headings with omitted sections marked. Numeric RPN and
+pillar/maturity scoring are rejected. Symlinked notes are
+refused, reads are bounded. Exit 0 valid · 10 incomplete
+(required note missing, zero notes inspected; `--allow-partial`
+reports gaps without failing) · 64 invalid shape/usage. The
+validator checks shape, not truth: a cited path still has to
+support the claim, which is the design verifier's job.
+
+## Contract snapshot diff: `scripts/contract-diff.js`
+
+```bash
+node <loupe>/scripts/contract-diff.js --old before.json \
+  --new after.json [--json] [--report-only] [--allow-empty]
+node <loupe>/scripts/contract-diff.js --self-test
+```
+
+Zero-dependency diff of MCP tool manifests (`{tools:[...]}`,
+optionally under `result`, or a bare tool array) and JSON Schema
+snapshots (`{schemas|definitions|$defs:{...}}`,
+`{components:{schemas:{...}}}`, or one bare schema judged
+input-shaped). Changes are classified from existing clients'
+perspective:
+
+| Breaking (needs a decision) | Compatible |
+|---|---|
+| tool/schema/field removed or renamed (identical-schema rename detected) | tool/schema added |
+| newly required input (added or optional → required) | optional input added, input requirement relaxed |
+| narrowed input enum/type/constraints (`additionalProperties` closed, format/pattern/bounds tightened) | widened input enum/type, loosened input constraints |
+| widened output enum/type, output field removed or guarantee weakened, output schema removed | output field added, output guarantee strengthened |
+| changed/added/removed default | description wording (verify semantics) |
+| changed error contract, changed auth scope, read-only/destructive flip | deprecation marking |
+| `$ref`/composition/`propertyNames` change (compatibility unprovable from the snapshot) | |
+
+Direction matters: the same enum edit is compatible on input and
+breaking on output. A breaking change is not automatically wrong;
+it needs a recorded **versioning, deprecation-window, or shim
+decision** (ADR) before shipping, or a compatible redesign. Each
+breaking change is also emitted in the JSON report as a
+`kind:"design"` finding (axis `contract-compatibility`, severity
+`major`, verdict `confirmed`) so it flows through the design
+verifier and baseline; accepting it without a decision record is
+suppression, exactly like any accepted trade-off.
+
+Exit 0 no breaking change (or `--report-only`) · 1 breaking · 10
+incomplete (zero items inspected, or one side empty without
+`--allow-empty` — a broken capture diffs as all-added/all-removed)
+· 64 invalid usage/input. Symlinked or oversized snapshots are
+refused.
+
+This is deliberately not an OpenAPI differ. For OpenAPI
+documents, run **oasdiff** (or an equivalent) externally in the
+target repo's CI; Loupe recommends it and never vendors, bundles,
+or requires it.
