@@ -949,7 +949,8 @@ const SCOPE_NEGATIONS = new Set([
   'incomplete', 'partial', 'wip', 'underway', 'expected',
   'coming', 'progress', 'follow', 'deferred', 'postponed',
   'delayed', 'upcoming', 'anticipated', 'promised', 'blocked',
-  'backlog', 'unstarted', 'zero', 'hold', 'later',
+  'backlog', 'unstarted', 'zero', 'hold', 'later', 'almost',
+  'mostly', 'partially', 'largely', 'eventually',
   'taken', 'kept', 'aside', 'off',
 ]);
 
@@ -1038,7 +1039,15 @@ function scopeCovers(scope, file) {
        (/^(in|within)$/i.test(tokens[after + 1] || '') &&
         /^a$/i.test(tokens[after + 2] || '') &&
         /^(week|month|day)$/i.test(tokens[after + 3] || '')) ||
-       /^except$/i.test(tokens[after + 1] || '')) ||
+       /^except$/i.test(tokens[after + 1] || '') ||
+       /^(partially|mostly|largely|pending|tbd|planned|todo|after|upon|when|once|eventually|post-)/i
+         .test(tokens[after + 1] || '') ||
+       (/^in$/i.test(tokens[after + 1] || '') &&
+        /^q\d$/i.test(tokens[after + 2] || '')) ||
+       (/^at$/i.test(tokens[after + 1] || '') &&
+        /^some$/i.test(tokens[after + 2] || '')) ||
+       (/^for$/i.test(tokens[after + 1] || '') &&
+        /^now$/i.test(tokens[after + 2] || ''))) ||
       /^covered\?$/i.test(tokens[after] || '');
     const bindsForward = isNegation(tokens[after]) &&
       !/^from$/i.test(tokens[after + 1] || '') &&
@@ -1064,7 +1073,10 @@ function scopeCovers(scope, file) {
     const beforeTokens = tokens.slice(0, index);
     let lastInclusion = -1;
     beforeTokens.forEach((token, at) => {
-      if (/^(included|covered|covering|inclusion)$/i.test(token)) {
+      if (/^(included|covered|covering|inclusion)$/i.test(token) &&
+          !isNegation(beforeTokens[at - 1]) &&
+          !(isNegation(beforeTokens[at - 2]) &&
+            /^yet$/i.test(beforeTokens[at - 1] || ''))) {
         lastInclusion = at;
       }
     });

@@ -58,6 +58,30 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 15 (review round 15)
+
+- check-deps/boundaries: division after object/class/function
+  expressions, spread-then-regex, private-name keywords, and
+  postfix `++` no longer hide following loaders/imports.
+- Loader tampering flags: `process.dlopen`, require
+  cache/extensions mutation, `module.paths`/`children` mutation,
+  `Object.defineProperty(module, …)`, `registerHooks`,
+  `_extensions`; paren-wrapped/destructured/aliased
+  `node:module` loaders and `module.constructor.register`
+  capture. Iteration find/filter results alias-flag; conditional
+  element returns and unicode member spellings flag; storage
+  `call`/`bind`/`splice`/`fill` flag; comment windows widened.
+- Baseline: `not covered src/a.js` and adverb/post-covered
+  qualifiers (almost/partially/after release/at some point/TBD/
+  in Q3/for now) cover nothing.
+- Boundaries: `$`/non-ASCII/string-named/long import lists,
+  `require?.()`, `(require)()`, `module.require()`, and
+  unicode-escaped `require` yield edges; template escapes decode.
+- Scanner: anchored/quantified/lowercase path-alphabet classes
+  and extglob alternation are broad. Security model: modal and
+  deferred synonyms (maybe/probably/upon/backlog/provisional,
+  in due course, at some point, post-release) do not confirm.
+
 ### Whole-stack hardening round 14 (review round 14)
 
 - check-deps: keyword-as-property division no longer hides a

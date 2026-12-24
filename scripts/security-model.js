@@ -477,7 +477,9 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'unverified', 'incomplete', 'open', 'expected', 'planned',
   'scheduled', 'forthcoming', 'draft', 'placeholder',
   'deferred', 'postponed', 'hold', 'upcoming', 'anticipated',
-  'promised', 'delayed', 'blocked',
+  'promised', 'delayed', 'blocked', 'maybe', 'probably',
+  'possibly', 'likely', 'presumably', 'approval', 'backlog',
+  'provisional', 'upon', 'following', 'reviewed', 'awaited',
   'outstanding', 'waiting', 'if', 'unless',
   'almost', 'nearly', 'barely', 'mostly', 'temporarily',
   'except', 'subject', 'non', 'half', 'partly', 'largely',
@@ -491,6 +493,8 @@ const CONFIRMATION_QUALIFIER_PHRASES = [
   ['in', 'progress'], ['under', 'review'], ['to', 'follow'],
   ['subject', 'to'], ['in', 'principle'], ['except', 'for'],
   ['for', 'now'], ['in', 'part'], ['with', 'exceptions'],
+  ['in', 'due', 'course'], ['at', 'some', 'point'],
+  ['to', 'come'], ['post', 'release'],
   ['with', 'caveats'], ['provided', 'that'],
 ];
 // A period after one of these (or a single-letter initial, or

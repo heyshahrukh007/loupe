@@ -379,6 +379,8 @@ function maskSource(text) {
   let memberWord = false;
   let pendingControlParen = false;
   const parenStack = [];
+  const braceStack = [];
+  let pendingExprBody = false;
   let i = text.startsWith('#!') ? text.indexOf('\n') : 0;
   if (i === -1) i = text.length;
   masked += ' '.repeat(i);
@@ -451,6 +453,16 @@ function maskSource(text) {
         }
         if (text[j] === '\\') {
           if (depth === 0) {
+            const esc = text.slice(j + 1, j + 8);
+            const hex = /^x([0-9a-fA-F]{2})/.exec(esc) ||
+              /^u\{([0-9a-fA-F]+)\}/.exec(esc) ||
+              /^u([0-9a-fA-F]{4})/.exec(esc);
+            if (hex) {
+              value += String.fromCodePoint(parseInt(hex[1], 16));
+              inner += ' '.repeat(1 + hex[0].length);
+              j += 1 + hex[0].length;
+              continue;
+            }
             value += text[j + 1] || '';
             inner += '  ';
           } else inner += text.slice(j, j + 2);
@@ -463,7 +475,8 @@ function maskSource(text) {
           continue;
         }
         if (depth > 0 && (text[j] === "'" || text[j] === '"' ||
-            text[j] === '`')) {
+            text[j] === '`') &&
+            /(?:^|[(,=:[!&|?{};+\-*%<>^~])\s*$/.test(inner)) {
           innerQuote = text[j];
           inner += text[j];
           j += 1;
@@ -499,7 +512,9 @@ function maskSource(text) {
       continue;
     }
     if (char === '/' && next !== '=' &&
-        (prevSignificant === '' || '(,=:[!&|?{};+-*%<>^~'.includes(prevSignificant))) {
+        (prevSignificant === '' ||
+         '(,=:[!&|?{};+-*%<>^~'.includes(prevSignificant) ||
+         masked.replace(/\s+$/, '').endsWith('...'))) {
       // Regex literal: consume to the closing slash outside a class.
       let j = i + 1;
       let inClass = false;
@@ -521,18 +536,68 @@ function maskSource(text) {
         continue;
       }
     }
+    // Escaped keyword: ret\u0075rn is return.
+    if (char === '\\' && next === 'u') {
+      const esc = /^u\{([0-9a-fA-F]+)\}|^u([0-9a-fA-F]{4})/
+        .exec(text.slice(i + 1, i + 9));
+      if (esc) {
+        const decoded = String.fromCodePoint(
+          parseInt(esc[1] || esc[2], 16));
+        masked += decoded;
+        if (!wordBuffer) {
+          memberWord = prevSignificant === '.' ||
+            prevSignificant === '#';
+        }
+        wordBuffer = (wordBuffer + decoded).slice(-12);
+        prevSignificant = !memberWord &&
+          ['return', 'typeof', 'case', 'delete', 'void',
+            'yield', 'await', 'new', 'in', 'of', 'throw', 'do',
+            'else', 'instanceof', 'extends', 'default',
+            'require', 'import', 'from'].includes(wordBuffer)
+          ? '(' : decoded;
+        i += 1 + esc[0].length;
+        continue;
+      }
+    }
     masked += char;
+    if ((char === '+' && next === '+') ||
+        (char === '-' && next === '-')) {
+      masked += next;
+      prevSignificant = 'x'; // postfix/prefix: value context
+      wordBuffer = '';
+      i += 2;
+      continue;
+    }
+    if (char === '{') {
+      braceStack.push(pendingExprBody ||
+        prevSignificant === '' ||
+        '(,=:[!&|?;+-*%<>^~'.includes(prevSignificant)
+        ? 'expr' : 'block');
+      pendingExprBody = false;
+    } else if (char === '}') {
+      prevSignificant = braceStack.pop() === 'expr' ? 'x' : '}';
+      wordBuffer = '';
+      memberWord = false;
+      i += 1;
+      continue;
+    }
     if (/[\w$]/.test(char)) {
       // Track the trailing word so `return /re/` masks as a regex.
       // Bounded buffer only: slicing the growing masked string here
       // would make masking quadratic on large files. A keyword as
       // a property name (x.return/2) is a value, not an operator.
-      if (!wordBuffer) memberWord = prevSignificant === '.';
+      if (!wordBuffer) memberWord = prevSignificant === '.' ||
+        prevSignificant === '#';
       wordBuffer = (wordBuffer + char).slice(-12);
       if (!memberWord &&
           ['if', 'for', 'while', 'with', 'switch', 'catch']
             .includes(wordBuffer)) {
         pendingControlParen = true;
+      }
+      if (!memberWord &&
+          ['class', 'function'].includes(wordBuffer) &&
+          '(,=:[!&|?;'.includes(prevSignificant)) {
+        pendingExprBody = true;
       }
       prevSignificant = !memberWord &&
         ['return', 'typeof', 'case', 'delete', 'void',
@@ -601,9 +666,10 @@ function parseSpecifiers(text) {
   };
   let match;
   const fromPattern =
-    /(?:^|[;{}])\s*(import|export)\b([\w\s{},*]{0,1000}?)\bfrom\s*\u0001(\d+)\u0002/gm;
+    /(?:^|[;{}])\s*(import|export)\b((?:[^{};\u0001]|\{[^{}]*\}){0,20000}?)\bfrom\s*\u0001(\d+)\u0002/gm;
   while ((match = fromPattern.exec(masked)) !== null) {
     const segment = match[2].trim();
+    if (segment.includes(';')) continue;
     const typeOnly = /^type\b/.test(segment) && !/^type\s*=/.test(segment);
     // match.index is the statement anchor (often the previous line's
     // end); the keyword offset gives the import's own line.
@@ -615,9 +681,9 @@ function parseSpecifiers(text) {
     add(match[1], 'import', match.index, false);
   }
   const requirePattern =
-    /(?<![\w$.])require(?:\s*\.\s*resolve)?\s*\(\s*\u0001(\d+)\u0002/g;
+    /(?<![\w$])(?:\(\s*)?require(?:\s*\.\s*resolve)?\s*(?:\?\.)?\s*\)?\s*\(\s*\u0001(\d+)\u0002|(?<![\w$])module\s*\.\s*require\s*\(\s*\u0001(\d+)\u0002/g;
   while ((match = requirePattern.exec(masked)) !== null) {
-    add(match[1], 'require', match.index, false);
+    add(match[1] || match[2], 'require', match.index, false);
   }
   const dynamicLiteral = /\bimport\s*\(\s*\u0001(\d+)\u0002/g;
   while ((match = dynamicLiteral.exec(masked)) !== null) {
