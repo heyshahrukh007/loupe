@@ -33,10 +33,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const {
-  loadFindings, verdictOf, CONTROL_OR_BIDI, CWE_ID,
-} = require('./findings');
-const { writeFileAtomic } = require('./atomic-file');
+const { loadFindings, verdictOf, CWE_ID } = require('./findings');
+const { CONTROL_OR_BIDI, writeGuarded, cliGate } = require('./lib');
 
 const LANGUAGES = new Set([
   'javascript', 'typescript', 'python', 'go', 'java', 'ruby', 'php',
@@ -230,33 +228,33 @@ function selfTest() {
   return 0;
 }
 
+const USAGE = 'usage: node scripts/semgrep-tripwire.js --findings <file> ' +
+  '--category <cat> --id <slug> --pattern <pattern> --message <msg> ' +
+  '--languages <list> --positive <code> --negative <code> ' +
+  '--out-dir <dir> [--root <repo>] [--force] | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
-  const valueFlags = new Set([
+  const valueFlags = [
     'findings', 'category', 'id', 'pattern', 'message', 'languages',
     'severity', 'cwe', 'positive', 'negative', 'out-dir', 'root',
-  ]);
+  ];
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: valueFlags.map((f) => '--' + f), boolFlags: ['--force'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
   const args = {};
   try {
-    for (let i = 2; i < argv.length; i += 1) {
-      const arg = argv[i];
-      if (arg === '--force') {
-        if (args.force) throw new Error('duplicate flag --force');
-        args.force = true;
-        continue;
-      }
-      const eq = arg.indexOf('=');
-      const key = arg.startsWith('--')
-        ? (eq === -1 ? arg.slice(2) : arg.slice(2, eq)) : null;
-      if (!key || !valueFlags.has(key)) {
+    for (let i = 0; i < gated.args.length; i += 1) {
+      const arg = gated.args[i];
+      if (arg === '--force') { args.force = true; continue; }
+      const key = arg.startsWith('--') ? arg.slice(2) : null;
+      if (!key || !valueFlags.includes(key)) {
         throw new Error('unknown argument: ' + arg);
       }
-      if (args[key] !== undefined) throw new Error('duplicate flag --' + key);
-      const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-      if (value === undefined || value === '') {
-        throw new Error('--' + key + ' needs a value');
-      }
-      args[key] = value;
+      args[key] = gated.args[++i];
     }
     for (const required of ['findings', 'category', 'id', 'pattern',
       'message', 'languages', 'positive', 'negative', 'out-dir']) {
@@ -297,18 +295,6 @@ function main(argv) {
         path.isAbsolute(relative)) {
       throw new Error('--out-dir must stay inside --root');
     }
-    let current = root;
-    for (const part of relative.split(path.sep)) {
-      if (!part || part === '.') continue;
-      current = path.join(current, part);
-      try {
-        if (fs.lstatSync(current).isSymbolicLink()) {
-          throw new Error('refusing to write through symlinked directory: ' + current);
-        }
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-    }
     const targets = [
       [generated.files.rule, generated.yaml],
       [path.join('fixtures', generated.files.positive), generated.positive],
@@ -320,9 +306,10 @@ function main(argv) {
           ' already exists (pass --force to overwrite)');
       }
     }
-    fs.mkdirSync(path.join(outDir, 'fixtures'), { recursive: true });
     for (const [name, content] of targets) {
-      writeFileAtomic(path.join(outDir, name), content);
+      // Guarded: symlinked out-dir or fixtures subdir is refused.
+      writeGuarded(path.join(outDir, name), content,
+        { force: true, root });
     }
     console.log(JSON.stringify({
       tripwire: input.id,

@@ -26,28 +26,39 @@
 // without --allow-empty), 64 invalid usage/input. Zero dependencies.
 
 const fs = require('node:fs');
+const { CONTROL_OR_BIDI, isPlainObject, cliGate } = require('./lib');
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_DEPTH = 40;
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
-
 class Invalid extends Error {}
 
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
+// Memoized by object identity: rename detection and unhandled-key
+// checks compare the same subtrees repeatedly, which was quadratic
+// on large snapshots. Snapshots are parsed once and never mutated.
+const canonicalCache = new WeakMap();
 
 function canonical(value, depth = 0) {
   if (depth > 100) throw new Invalid('snapshot nesting exceeds 100 levels');
-  if (Array.isArray(value)) {
-    return '[' + value.map((v) => canonical(v, depth + 1)).join(',') + ']';
-  }
-  if (isPlainObject(value)) {
-    return '{' + Object.keys(value).sort()
-      .map((k) => JSON.stringify(k) + ':' + canonical(value[k], depth + 1))
-      .join(',') + '}';
+  if (value && typeof value === 'object') {
+    const cached = canonicalCache.get(value);
+    if (cached !== undefined) return cached;
+    const text = Array.isArray(value)
+      ? '[' + value.map((v) => canonical(v, depth + 1)).join(',') + ']'
+      : '{' + Object.keys(value).sort()
+        .map((k) => JSON.stringify(k) + ':' +
+          canonical(value[k], depth + 1)).join(',') + '}';
+    canonicalCache.set(value, text);
+    return text;
   }
   return JSON.stringify(value === undefined ? null : value);
+}
+
+function summarizeList(values) {
+  const shown = values.slice(0, 10).join(', ');
+  const suffix = values.length > 10
+    ? ', … (' + values.length + ' total)' : '';
+  const text = shown + suffix;
+  return text.length > 500 ? text.slice(0, 497) + '...' : text;
 }
 
 // Finding text is built from snapshot-controlled names/values; strip
@@ -159,7 +170,8 @@ function loadSnapshot(file) {
 function push(changes, classification, kind, path, detail) {
   changes.push({
     classification, kind,
-    path: cleanText(path), detail: cleanText(detail),
+    path: cleanText(path).slice(0, 500),
+    detail: cleanText(detail).slice(0, 1000),
   });
 }
 
@@ -294,15 +306,18 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     const added = newEnum.filter((v) => !oldEnum.includes(v));
     if (removed.length) {
       push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
-        'enum-narrowed', path, 'enum value(s) removed: ' + removed.join(', '));
+        'enum-narrowed', path,
+        'enum value(s) removed: ' + summarizeList(removed));
     }
     if (added.length) {
       push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
-        'enum-widened', path, 'enum value(s) added: ' + added.join(', '));
+        'enum-widened', path,
+        'enum value(s) added: ' + summarizeList(added));
     }
   } else if (!oldEnum && newEnum) {
     push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
-      'enum-narrowed', path, 'enum constraint added: ' + newEnum.join(', '));
+      'enum-narrowed', path,
+      'enum constraint added: ' + summarizeList(newEnum));
   } else if (oldEnum && !newEnum) {
     push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
       'enum-widened', path, 'enum constraint removed');
@@ -478,8 +493,14 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
         'additional-properties-closed', path,
         'additionalProperties closed; clients sending extra fields are rejected');
     } else if (oldAdditional === false && newAdditional !== false) {
-      push(changes, 'compatible', 'additional-properties-opened', path,
-        'additionalProperties opened');
+      // Opening additionalProperties widens what may appear: on
+      // output that breaks strict readers, like any widening.
+      push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
+        'additional-properties-opened', path,
+        direction === 'output'
+          ? 'additionalProperties opened on output; responses may ' +
+            'now carry undeclared fields strict readers reject'
+          : 'additionalProperties opened');
     } else if (isPlainObject(oldAdditional) && isPlainObject(newAdditional)) {
       diffSchema(oldAdditional, newAdditional,
         path + '.*', direction, changes, depth + 1);
@@ -837,7 +858,17 @@ function selfTest() {
   return { ok: failed.length === 0, checks };
 }
 
+const USAGE = 'usage: contract-diff.js --old <old.json> ' +
+  '--new <new.json> [--json] [--report-only] [--allow-empty] ' +
+  '| --self-test';
+
 function main(argv) {
+  const gated = cliGate(argv, {
+    valueFlags: ['--old', '--new'],
+    boolFlags: ['--json', '--report-only', '--allow-empty'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  argv = gated.args;
   const positional = [];
   let oldFile = null;
   let newFile = null;
@@ -846,7 +877,7 @@ function main(argv) {
   let allowEmpty = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--self-test') {
+    if (arg === '--self-test' && argv.length === 1) {
       const result = selfTest();
       console.log(JSON.stringify(result, null, 2));
       return result.ok ? 0 : 1;
@@ -854,17 +885,11 @@ function main(argv) {
     else if (arg === '--report-only') reportOnly = true;
     else if (arg === '--allow-empty') allowEmpty = true;
     else if (arg === '--old' || arg === '--new') {
-      if (i + 1 >= argv.length) {
-        console.error('contract-diff: ' + arg + ' needs a value');
-        return 64;
-      }
       if (arg === '--old') oldFile = argv[i + 1];
       else newFile = argv[i + 1];
       i += 1;
     } else if (arg.startsWith('--')) {
-      console.error('usage: contract-diff.js --old <old.json> ' +
-        '--new <new.json> [--json] [--report-only] [--allow-empty] ' +
-        '| --self-test');
+      console.error(USAGE);
       return 64;
     } else positional.push(arg);
   }
@@ -872,9 +897,7 @@ function main(argv) {
     [oldFile, newFile] = positional;
   }
   if (!oldFile || !newFile || positional.length > 2) {
-    console.error('usage: contract-diff.js --old <old.json> ' +
-      '--new <new.json> [--json] [--report-only] [--allow-empty] ' +
-      '| --self-test');
+    console.error(USAGE);
     return 64;
   }
   try {
@@ -898,5 +921,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  diffContracts, loadSnapshot, normalize, renderText, selfTest, Invalid,
+  diffContracts, loadSnapshot, normalize, renderText, canonical,
+  selfTest, Invalid, main,
 };

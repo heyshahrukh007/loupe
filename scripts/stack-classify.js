@@ -21,11 +21,12 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { skipDirs, cliGate } = require('./lib');
 
 const MAX_FILES = 5000;
 const MAX_DEPTH = 10;
 const MAX_MANIFEST_BYTES = 512 * 1024;
-const SKIP_DIRS = new Set(['.git', 'node_modules', 'vendor', '.loupe', 'dist', 'build', 'coverage']);
+const SKIP_DIRS = skipDirs('vendor');
 
 // Each pack: what it covers, what it explicitly does not, and the
 // signals that route to it. The matrix is the honesty contract: a
@@ -388,31 +389,34 @@ function selfTest() {
   return { ok: failed.length === 0, checks };
 }
 
+const USAGE = 'usage: stack-classify.js --root <dir> [--json] | --self-test';
+
 function main(argv) {
+  const gated = cliGate(argv, {
+    valueFlags: ['--root'], boolFlags: ['--json'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  argv = gated.args;
   let root = null;
   let json = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--self-test') {
+    if (arg === '--self-test' && argv.length === 1) {
       const result = selfTest();
       console.log(JSON.stringify(result, null, 2));
       return result.ok ? 0 : 1;
     }
     if (arg === '--json') json = true;
     else if (arg === '--root') {
-      if (i + 1 >= argv.length) {
-        console.error('stack-classify: --root needs a value');
-        return 64;
-      }
       root = argv[i + 1];
       i += 1;
     } else {
-      console.error('usage: stack-classify.js --root <dir> [--json] | --self-test');
+      console.error(USAGE);
       return 64;
     }
   }
   if (!root) {
-    console.error('usage: stack-classify.js --root <dir> [--json] | --self-test');
+    console.error(USAGE);
     return 64;
   }
   try {
@@ -432,4 +436,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { classify, renderText, selfTest, PACKS, Invalid };
+module.exports = { classify, renderText, selfTest, PACKS, Invalid, main };

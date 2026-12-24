@@ -12,6 +12,7 @@ const {
   MARK_URL,
   buildFindingsReviewBody,
 } = require('./pr-status');
+const { cliGate } = require('./lib');
 
 function usage() {
   return [
@@ -33,10 +34,16 @@ function ghJson(args, input) {
 }
 
 function parseArgs(argv) {
-  const args = argv.slice(2);
-  if (!args.length || args[0] === '-h' || args[0] === '--help') {
-    return { help: true };
+  const raw = argv.slice(2);
+  if (!raw.length) return { help: true };
+  const gated = cliGate(raw, {
+    valueFlags: ['--findings', '--round', '--comments-file'],
+  }, usage());
+  if (gated.exitCode !== undefined) {
+    return gated.exitCode === 0 ? { help: true }
+      : { error: true, exitCode: gated.exitCode };
   }
+  const args = gated.args;
   const out = {
     cmd: args[0],
     pr: args[1],
@@ -46,9 +53,10 @@ function parseArgs(argv) {
   };
   for (let i = 2; i < args.length; i++) {
     const a = args[i];
-    if (a === '--findings' && args[i + 1]) out.findings = Number(args[++i]);
-    else if (a === '--round' && args[i + 1]) out.round = Number(args[++i]);
-    else if (a === '--comments-file' && args[i + 1]) out.commentsFile = args[++i];
+    if (a === '--findings') out.findings = Number(args[++i]);
+    else if (a === '--round') out.round = Number(args[++i]);
+    else if (a === '--comments-file') out.commentsFile = args[++i];
+    else return { error: true, exitCode: 64 };
   }
   return out;
 }
@@ -59,9 +67,10 @@ function main() {
     console.log(usage());
     process.exit(0);
   }
+  if (opts.error) process.exit(opts.exitCode || 64);
   if (opts.cmd !== 'post' || !opts.pr) {
     console.error(usage());
-    process.exit(1);
+    process.exit(64);
   }
 
   const view = ghJson([

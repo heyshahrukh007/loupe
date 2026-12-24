@@ -35,9 +35,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { designFingerprint } = require('./design-findings');
+const { CONTROL_OR_BIDI, cliGate } = require('./lib');
 
 const MAX_BYTES = 256 * 1024;
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
 
 class Invalid extends Error {}
 
@@ -383,7 +383,11 @@ function validateArc42(label, text, errors) {
 //   - Mode: blocking        (or tracked: reported, never gates)
 //   - Owner: platform       (optional)
 //
-// Validation never executes anything. With --run-fitness, only
+// Validation never executes anything. --run-fitness EXECUTES repo
+// scripts named by the registry: that is running code from the repo
+// under audit, so it requires the explicit acknowledgement flag
+// --i-trust-this-repo, prints a loud warning, and runs with a
+// scrubbed environment. Only run it on repos you trust. With it, only
 // `command: node <repo-relative .js> [safe args]` checks execute
 // (no shell, bounded); every other check is referenced — its target
 // must exist — and reported not-executed, never silently passed.
@@ -625,10 +629,16 @@ function parseFitness(root, text, options = {}) {
             'the safe set; refusing to execute');
         } else {
           try {
+            // Scrubbed environment: no inherited tokens/secrets.
+            const env = {};
+            for (const key of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TZ',
+              'SystemRoot', 'TEMP', 'TMP']) {
+              if (process.env[key] !== undefined) env[key] = process.env[key];
+            }
             execFileSync(process.execPath,
               [path.join(root, nodeMatch[1]), ...args],
               { cwd: root, timeout: 120000, maxBuffer: 4 * 1024 * 1024,
-                stdio: ['ignore', 'pipe', 'pipe'] });
+                env, stdio: ['ignore', 'pipe', 'pipe'] });
             if (entry.status !== 'drift') entry.status = 'passed';
           } catch (error) {
             entry.status = 'failed';
@@ -942,37 +952,57 @@ function selfTest() {
   return { ok: failed.length === 0, checks };
 }
 
+const USAGE = 'usage: design-notes.js validate --root <dir> ' +
+  '[--json] [--require context,container,scenarios,reliability,' +
+  'arc42,fitness] [--allow-partial] ' +
+  '[--run-fitness --i-trust-this-repo] | --self-test';
+
 function main(argv) {
   let root = '.';
   let json = false;
   let allowPartial = false;
   let runFitness = false;
+  let trustRepo = false;
   let required = DEFAULT_REQUIRED;
-  const args = [...argv];
+  const gated = cliGate(argv, {
+    valueFlags: ['--root', '--require'],
+    boolFlags: ['--json', '--allow-partial', '--run-fitness',
+      '--i-trust-this-repo'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  const args = [...gated.args];
   if (args[0] === 'validate') args.shift();
+  if (args.length === 1 && args[0] === '--self-test') {
+    const result = selfTest();
+    console.log(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === '--self-test') {
-      const result = selfTest();
-      console.log(JSON.stringify(result, null, 2));
-      return result.ok ? 0 : 1;
-    } else if (arg === '--json') json = true;
+    if (arg === '--json') json = true;
     else if (arg === '--allow-partial') allowPartial = true;
     else if (arg === '--run-fitness') runFitness = true;
-    else if (arg === '--root' || arg === '--require') {
-      if (i + 1 >= args.length) {
-        console.error('design-notes: ' + arg + ' needs a value');
-        return 64;
-      }
-      if (arg === '--root') root = args[i + 1];
-      else required = args[i + 1].split(',').map((s) => s.trim()).filter(Boolean);
+    else if (arg === '--i-trust-this-repo') trustRepo = true;
+    else if (arg === '--root') { root = args[i + 1]; i += 1; }
+    else if (arg === '--require') {
+      required = args[i + 1].split(',').map((s) => s.trim())
+        .filter(Boolean);
       i += 1;
     } else {
-      console.error('usage: design-notes.js validate --root <dir> ' +
-        '[--json] [--require context,container,scenarios,reliability] ' +
-        '[--allow-partial] [--run-fitness] | --self-test');
+      console.error(USAGE);
       return 64;
     }
+  }
+  if (runFitness && !trustRepo) {
+    console.error('design-notes: --run-fitness executes scripts ' +
+      'named by this repo\'s fitness registry. Re-run with ' +
+      '--i-trust-this-repo only if you trust this repo\'s code.');
+    return 64;
+  }
+  if (runFitness) {
+    console.error('design-notes: WARNING executing fitness checks ' +
+      'from ' + path.resolve(root) + ' (trusted-repo mode, ' +
+      'scrubbed environment)');
   }
   try {
     const report = validateNotes(root, { required, runFitness });
@@ -1008,5 +1038,5 @@ if (require.main === module) {
 
 module.exports = {
   validateNotes, parseFitness, selfTest, NOTES, DEFAULT_REQUIRED,
-  ARC42_SECTIONS, Invalid,
+  ARC42_SECTIONS, Invalid, main,
 };

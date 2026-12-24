@@ -43,15 +43,22 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   incomplete (exit 10) and never gates. Tracked is for checks a
   team is still earning trust in — it is not a silent skip, because
   tracked drift is never reported clean.
-- `--run-fitness` executes only `command: node <repo-relative .js>
-  [safe args]` checks (no shell, bounded time/output). Every other
-  command is referenced and reported `not-executed`, never silently
-  passed: arbitrary shell from a registry file is not something a
-  validator runs.
+- `--run-fitness` **executes code from the repo under audit** — the
+  registry names the scripts, so a hostile repo's registry is a code
+  execution vector. It therefore requires the explicit acknowledgement
+  `--i-trust-this-repo`, prints a loud warning, and runs with a
+  scrubbed environment (no inherited tokens/secrets). Only use it on
+  repos you trust; validation without it never executes anything.
+  With it, only `command: node <repo-relative .js> [safe args]` checks
+  execute (no shell, bounded time/output). Every other command is
+  referenced and reported `not-executed`, never silently passed:
+  arbitrary shell from a registry file is not something a validator
+  runs.
 
 ```bash
 node scripts/design-notes.js validate --root . --require fitness
-node scripts/design-notes.js validate --root . --require fitness --run-fitness
+# trusted repos only: executes the registry's node checks
+node scripts/design-notes.js validate --root . --require fitness --run-fitness --i-trust-this-repo
 ```
 
 Drift — a missing check target, a failed run, an ADR that is
@@ -69,12 +76,14 @@ a `scripts/...` path, a `node <path>` command, or an
 must still exist, or the confirmation is stale and the decision is
 effectively unchecked. Prose-only confirmation stays valid there;
 the fitness registry is where it must gain a runnable or referenced
-check. Loupe ships its own `.loupe/fitness.md` (zero-dependency,
-boundaries, design-notes, ruleset sync) and passes it with checks
-executed.
+check. Loupe ships its own `.loupe/fitness.md` whose entries run real
+repo checks (zero-dependency assertion via `scripts/check-deps.js`,
+the boundaries check on this repo, registry self-validation, ruleset
+sync) — not tool self-tests — and passes it with checks executed.
 
 Incremental runs: when a diff touches a component an ADR or
-invariant protects, run the registry (`--run-fitness`) for the
+invariant protects, run the registry (`--run-fitness
+--i-trust-this-repo`, trusted repos only) for the
 affected entries and treat new drift findings like any new design
 finding — fix, or supersede the decision in the same change.
 Weakening the registry inside the change under review (deleting an
@@ -283,9 +292,11 @@ they disagree, the trace decides, not the arithmetic:
 ## Adoption program completeness
 
 Cross-reference for merge review: every P1/P2/P3 item in the
-adoption report shipped across the stacked slices. Slices are the
-stacked PRs in order; each is independently reviewable and the
-merge order is the stack order.
+adoption report shipped across the stacked slices. Slice ids (S1–S13)
+are program-internal labels, **not PR numbers**: the stack landed as
+PRs #4–#17 (S1 spans the P0 baseline PR and the policy/invariant PR;
+from S2 on, roughly one slice per PR in stack order). Each PR is
+independently reviewable and the merge order is the stack order.
 
 | Slice | Shipped |
 |---|---|

@@ -24,6 +24,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { cliGate } = require('./lib');
 
 const MAX_FILES = 2000;
 const MAX_DEPTH = 12;
@@ -41,7 +42,7 @@ const SCRIPT_EXT = new Set([
 ]);
 // Zero-width, bidi-control, and BOM characters: invisible instruction
 // carriers in prose a human reviewer reads as clean.
-const HIDDEN_CHARS = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u00ad\u061c]/;
+const HIDDEN_CHARS = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u00ad\u061c\u{e0000}-\u{e007f}]/u;
 // Load-time shell injection in skill markdown (dynamic context): the
 // command runs when the skill is loaded, before any user intent.
 const SHELL_INJECTION = /!`[^`\n]+`/;
@@ -85,7 +86,7 @@ const TIER_BY_KIND = {
 // Report paths are attacker-influenced too: a filename carrying bidi
 // or control characters must not steer whoever reads the report.
 function safePath(relative) {
-  return relative.replace(/[\0-\x1f\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '?');
+  return relative.replace(/[\0-\x1f\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu, '?');
 }
 
 function isInside(root, target) {
@@ -480,23 +481,25 @@ function selfTest() {
   }
 }
 
+const USAGE = 'usage: node scripts/skill-audit.js scan --root <skill-dir> | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
-  if (argv[2] !== 'scan') {
-    console.error('usage: node scripts/skill-audit.js scan --root <skill-dir>');
+  const gated = cliGate(argv.slice(2),
+    { valueFlags: ['--root'] }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
+  if (gated.args[0] !== 'scan') {
+    console.error(USAGE);
     return 64;
   }
   let root = '.';
-  for (let i = 3; i < argv.length; i += 1) {
-    if (argv[i] === '--root') {
-      const value = argv[++i];
-      if (!value || value.startsWith('--')) {
-        console.error('--root needs a value');
-        return 64;
-      }
-      root = value;
+  for (let i = 1; i < gated.args.length; i += 1) {
+    if (gated.args[i] === '--root') {
+      root = gated.args[++i];
     } else {
-      console.error('unknown argument ' + argv[i]);
+      console.error(USAGE);
       return 64;
     }
   }

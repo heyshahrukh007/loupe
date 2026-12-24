@@ -22,6 +22,10 @@
 // (baseline + decisions), and findings-to-sarif.js (design run).
 
 const crypto = require('node:crypto');
+const {
+  CONTROL_OR_BIDI, isPlainObject, validCalendarDate,
+  expiryWithinHorizon, unknownKeyErrors,
+} = require('./lib');
 
 const DESIGN_AXES = new Set([
   'correctness', 'boundaries-ownership', 'data-consistency',
@@ -66,12 +70,7 @@ const DESIGN_GATES = new Set([
 const RULE_ID = /^[a-z][a-z0-9-]{2,80}$/;
 const DECISION_REF = /^ADR-\d{1,6}$/;
 const MAX_STRING = 10000;
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?)?$/;
-
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 function normalizeForFingerprint(value) {
   return String(value || '').normalize('NFC').toLowerCase()
@@ -94,13 +93,6 @@ function optionalString(errors, finding, field, label, max = MAX_STRING) {
   if (finding[field] !== undefined) {
     requireString(errors, finding, field, label, max);
   }
-}
-
-function validCalendarDate(ymd) {
-  const [y, m, d] = ymd.split('-').map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
-  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 &&
-    date.getUTCDate() === d;
 }
 
 function isIsoDate(value) {
@@ -154,10 +146,18 @@ function isGatingDesignFinding(finding, now = new Date()) {
     DESIGN_SEVERITY_RANK[finding.severity] >= DESIGN_SEVERITY_RANK.major;
 }
 
-function validateDesignFinding(finding, index) {
+const DESIGN_FINDING_FIELDS = new Set([
+  'kind', 'id', 'title', 'flow', 'component', 'invariant',
+  'consequence', 'smallestFix', 'ruleId', 'axis', 'severity',
+  'confidence', 'evidenceKind', 'reversibility', 'blastRadius',
+  'status', 'gate', 'verdict', 'decisionRef', 'revisitWhen',
+  'expiresAt', 'location', 'fitnessMode', 'fingerprint',
+]);
+
+function validateDesignFinding(finding, index, options = {}) {
   const label = 'findings[' + index + ']';
   if (!isPlainObject(finding)) return [label + ' must be an object'];
-  const errors = [];
+  const errors = unknownKeyErrors(finding, DESIGN_FINDING_FIELDS, label);
   if (finding.kind !== 'design') {
     errors.push(label + ': kind must be "design"');
   }
@@ -191,6 +191,8 @@ function validateDesignFinding(finding, index) {
       [...DESIGN_CONFIDENCES].join(', '));
   }
   const evidenceKind = finding.evidenceKind;
+  errors.push(...unknownKeyErrors(evidenceKind,
+    new Set(['state', 'source', 'strength']), label + '.evidenceKind'));
   if (!isPlainObject(evidenceKind) ||
       !EVIDENCE_STATES.has(evidenceKind.state) ||
       !EVIDENCE_SOURCES.has(evidenceKind.source) ||
@@ -274,6 +276,11 @@ function validateDesignFinding(finding, index) {
   optionalString(errors, finding, 'revisitWhen', label, 1000);
   if (finding.expiresAt !== undefined && !isIsoDate(finding.expiresAt)) {
     errors.push(label + ': expiresAt must be an ISO date or date-time');
+  } else if (finding.expiresAt !== undefined &&
+      !expiryWithinHorizon(finding.expiresAt.slice(0, 10),
+        options.now || new Date())) {
+    errors.push(label + ': expiresAt is more than 2 years out; an ' +
+      'acceptance that far away is suppression without a review date');
   }
   // Severity calibration, enforced where it is mechanical:
   // - a confirmed blocker/major rests on documented or observed
@@ -299,6 +306,8 @@ function validateDesignFinding(finding, index) {
   // stays in the report/baseline, out of code scanning.
   if (finding.location !== undefined) {
     const location = finding.location;
+    errors.push(...unknownKeyErrors(location,
+      new Set(['file', 'lineStart', 'lineEnd']), label + '.location'));
     if (!isPlainObject(location) ||
         typeof location.file !== 'string' || !location.file ||
         location.file.startsWith('/') || location.file.includes('\\') ||

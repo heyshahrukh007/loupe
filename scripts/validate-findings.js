@@ -14,6 +14,7 @@
 // reject a bad one (a checker that inspects zero items must fail).
 
 const { loadFindings, validateFindings, gapsOf, isIncomplete } = require('./findings');
+const { cliGate } = require('./lib');
 
 function selfTest() {
   const valid = {
@@ -66,7 +67,7 @@ function selfTest() {
         invariant: 'one authoritative store', consequence: 'divergence',
         smallestFix: 'derive the copy', reversibility: 'hard-to-reverse',
         blastRadius: 'system', status: 'accepted-tradeoff',
-        revisitWhen: 'later', expiresAt: '2999-01-01',
+        revisitWhen: 'later', expiresAt: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10),
       }] }).length > 0],
     ['deferred coverage unit makes a document incomplete, not invalid',
       validateFindings({ ...valid, coverage: { units: [{
@@ -85,11 +86,16 @@ function selfTest() {
   return 0;
 }
 
+const USAGE = 'usage: node scripts/validate-findings.js <findings.json> | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
-  const file = argv[2];
-  if (!file || argv.length > 3) {
-    console.error('usage: node scripts/validate-findings.js <findings.json>');
+  const gated = cliGate(argv.slice(2), {}, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  const args = gated.args;
+  if (args.length === 1 && args[0] === '--self-test') return selfTest();
+  const file = args[0];
+  if (!file || args.length > 1 || file.startsWith('--')) {
+    console.error(USAGE);
     return 64;
   }
   const { doc, errors } = loadFindings(file);

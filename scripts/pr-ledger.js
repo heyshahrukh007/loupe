@@ -39,9 +39,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
-  CONTROL_OR_BIDI, FINGERPRINT_ID, isRepoRelativePath,
-  validateVariantFields,
+  FINGERPRINT_ID, validateVariantFields,
 } = require('./findings');
+const {
+  CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath, unknownKeyErrors,
+  cliGate,
+} = require('./lib');
 
 const STATUSES = new Set(['open', 'fixed', 'rejected', 'deferred']);
 const SEVERITIES = new Set([
@@ -63,10 +66,6 @@ const TRANSITIONS = {
   deferred: new Set(['deferred', 'open', 'fixed', 'rejected']),
 };
 
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
 function checkString(errors, value, label, max = 10000) {
   if (typeof value !== 'string' || !value.trim()) {
     errors.push(label + ' must be a non-empty string');
@@ -78,7 +77,9 @@ function checkString(errors, value, label, max = 10000) {
 }
 
 function isScopeGlob(value) {
-  if (typeof value !== 'string' || !value || value.length > 1024) return false;
+  if (typeof value !== 'string' || !value || value.length > 500) return false;
+  // Bound glob->regex complexity like boundaries: few ** segments.
+  if ((value.match(/\*\*/g) || []).length > 4) return false;
   if (/[\0-\x20\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\\]/.test(value)) {
     return false;
   }
@@ -125,7 +126,12 @@ function matchGlob(glob, file) {
 function validateEntry(entry, index, maxRound) {
   const label = 'entries[' + index + ']';
   if (!isPlainObject(entry)) return [label + ' must be an object'];
-  const errors = [];
+  const errors = unknownKeyErrors(entry, new Set([
+    'id', 'title', 'blocking', 'severity', 'status', 'fingerprint',
+    'file', 'reason', 'revisitWhen', 'firstSeenRound', 'lastSeenRound',
+    'history', 'fixPin', 'fixPinWaiver', 'variantOf', 'family',
+    'variant_query',
+  ]), label);
   if (typeof entry.id !== 'string' || !ENTRY_ID.test(entry.id) ||
       entry.id.split('/').some((part) => !part || part === '.' || part === '..')) {
     errors.push(label + ': id must be a stable slug (lowercase letters, ' +
@@ -134,6 +140,11 @@ function validateEntry(entry, index, maxRound) {
   checkString(errors, entry.title, label + ': title', 1000);
   if (typeof entry.blocking !== 'boolean') {
     errors.push(label + ': blocking must be true or false');
+  } else if (!entry.blocking &&
+      ['CRITICAL', 'HIGH', 'Must', 'blocker', 'major']
+        .includes(entry.severity)) {
+    errors.push(label + ': a ' + entry.severity + ' entry cannot be ' +
+      'blocking: false; severity that high blocks by definition');
   }
   if (entry.severity !== undefined && !SEVERITIES.has(entry.severity)) {
     errors.push(label + ': severity must be one of ' + [...SEVERITIES].join(', '));
@@ -187,6 +198,8 @@ function validateEntry(entry, index, maxRound) {
         errors.push(stepLabel + ' must be an object');
         return;
       }
+      errors.push(...unknownKeyErrors(step, new Set(
+        ['round', 'status', 'note', 'newEvidence']), stepLabel));
       if (!Number.isInteger(step.round) || step.round < 1 ||
           step.round > maxRound) {
         errors.push(stepLabel + ': round must be a recorded round (1-' +
@@ -251,6 +264,8 @@ function validateEntry(entry, index, maxRound) {
     if (!isPlainObject(entry.fixPin)) {
       errors.push(label + ': fixPin must be an object {test, failsOnPreFix}');
     } else {
+      errors.push(...unknownKeyErrors(entry.fixPin, new Set(
+        ['test', 'failsOnPreFix', 'command']), label + '.fixPin'));
       checkString(errors, entry.fixPin.test, label + ': fixPin.test', 1000);
       if (entry.fixPin.failsOnPreFix !== true) {
         errors.push(label + ': fixPin.failsOnPreFix must be true — run ' +
@@ -276,7 +291,9 @@ function validateEntry(entry, index, maxRound) {
 
 function validateLedger(doc) {
   if (!isPlainObject(doc)) return ['ledger document must be a JSON object'];
-  const errors = [];
+  const errors = unknownKeyErrors(doc, new Set([
+    'version', 'maxRounds', 'pr', 'scope', 'rounds', 'entries',
+  ]), 'ledger document');
   if (doc.version !== 1) errors.push('version must be 1');
   if (doc.maxRounds !== undefined &&
       (!Number.isInteger(doc.maxRounds) || doc.maxRounds < 1 ||
@@ -287,6 +304,8 @@ function validateLedger(doc) {
     if (!isPlainObject(doc.pr)) {
       errors.push('pr must be an object');
     } else {
+      errors.push(...unknownKeyErrors(doc.pr, new Set(
+        ['number', 'url', 'baseRef', 'headRef']), 'pr'));
       if (doc.pr.number !== undefined &&
           (!Number.isInteger(doc.pr.number) || doc.pr.number < 1)) {
         errors.push('pr.number must be a positive integer');
@@ -306,6 +325,8 @@ function validateLedger(doc) {
       errors.push('scope.globs must be 1-200 unique repository-relative ' +
         'globs (** crosses directories, * stays in one segment)');
     }
+    errors.push(...unknownKeyErrors(doc.scope, new Set(['globs', 'note']),
+      'scope'));
     if (isPlainObject(doc.scope) && doc.scope.note !== undefined) {
       checkString(errors, doc.scope.note, 'scope.note');
     }
@@ -320,6 +341,8 @@ function validateLedger(doc) {
       errors.push(label + ' must be an object');
       return;
     }
+    errors.push(...unknownKeyErrors(round, new Set(
+      ['round', 'blocking', 'headSha']), label));
     if (round.round !== index + 1) {
       errors.push(label + ': round must be ' + (index + 1) +
         ' (rounds are sequential from 1, never renumbered)');
@@ -429,6 +452,14 @@ function analyzeLedger(doc, options = {}) {
       entry.history.some((step) => step.status === 'fixed'))
     .map((entry) => entry.id);
   const gaps = [];
+  const broadScope = scopeGlobs
+    ? scopeGlobs.filter((glob) => ['**', '**/*', '*'].includes(glob))
+    : [];
+  if (broadScope.length) {
+    gaps.push('scope glob "' + broadScope.join('", "') + '" matches ' +
+      'everything; a scope guard that cannot fail is not a guard — ' +
+      'declare the actual scope');
+  }
   if (!currentRound) gaps.push('no rounds recorded — nothing inspected');
   if (changedFiles === null) {
     gaps.push('scope guard not run (pass --root and --base)');
@@ -445,7 +476,7 @@ function analyzeLedger(doc, options = {}) {
   const converged = currentRound > 0 && latestBlocking === 0 &&
     !openBlocking.length && !openNonBlocking.length &&
     !escalations.length && !scopeViolations.length &&
-    changedFiles !== null && Boolean(scopeGlobs);
+    changedFiles !== null && Boolean(scopeGlobs) && !broadScope.length;
   const capped = !converged && currentRound >= maxRounds;
   const partial = Boolean(deferred.length || waivers.length || gaps.length ||
     openNonBlocking.length);
@@ -462,8 +493,8 @@ function analyzeLedger(doc, options = {}) {
     capped,
     header: converged
       ? (partial
-          ? 'converged with deferrals/waivers — partial, name them; ' +
-            'never report as fully clean'
+          ? 'rounds complete but NOT fully converged — deferrals/' +
+            'waivers outstanding, name them; never report as clean'
           : 'converged — latest round zero blocking, no open entries, ' +
             'scope clean')
       : capped
@@ -516,7 +547,22 @@ function gitFiles(root, args) {
 // (residue included — a stray scratch file is a scope violation until
 // it is declared or deleted). The gitignored ledger never appears.
 function changedFilesSince(root, base) {
-  const diff = gitFiles(root, ['diff', '--name-only', '-z', base, '--']);
+  // --name-status so a rename contributes BOTH paths: renaming a file
+  // out of scope (or into it) must not escape the scope guard.
+  const raw = gitFiles(root, ['diff', '--name-status', '-z',
+    '--no-textconv', '--no-ext-diff', base, '--']);
+  const diff = [];
+  for (let i = 0; i < raw.length; i++) {
+    const status = raw[i];
+    if (/^[RC]/.test(status)) {
+      if (raw[i + 1]) diff.push(raw[i + 1]);
+      if (raw[i + 2]) diff.push(raw[i + 2]);
+      i += 2;
+    } else if (raw[i + 1]) {
+      diff.push(raw[i + 1]);
+      i += 1;
+    }
+  }
   const untracked = gitFiles(root,
     ['ls-files', '--others', '--exclude-standard', '-z']);
   return [...new Set([...diff, ...untracked])].sort();
@@ -595,28 +641,34 @@ function selfTest() {
   return 0;
 }
 
+const USAGE = 'usage: node scripts/pr-ledger.js validate|check ' +
+  '<ledger.json> [--root <repo> --base <ref>] | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
-  const command = argv[2];
+  const gated = cliGate(argv.slice(2),
+    { valueFlags: ['--root', '--base'] }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
+  const command = gated.args[0];
   let file = null;
   let root = null;
   let base = null;
-  for (let i = 3; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--root' && !root) root = argv[++i];
-    else if (arg === '--base' && !base) base = argv[++i];
+  for (let i = 1; i < gated.args.length; i += 1) {
+    const arg = gated.args[i];
+    if (arg === '--root') root = gated.args[++i];
+    else if (arg === '--base') base = gated.args[++i];
     else if (!arg.startsWith('--') && !file) file = arg;
     else {
-      console.error('usage: node scripts/pr-ledger.js validate|check ' +
-        '<ledger.json> [--root <repo> --base <ref>]');
+      console.error(USAGE);
       return 64;
     }
   }
   if (!['validate', 'check'].includes(command) || !file ||
       (command === 'validate' && (root || base)) ||
       Boolean(root) !== Boolean(base)) {
-    console.error('usage: node scripts/pr-ledger.js validate|check ' +
-      '<ledger.json> [--root <repo> --base <ref>]');
+    console.error(USAGE);
     return 64;
   }
   const { doc, errors } = loadLedger(file);
@@ -667,6 +719,7 @@ module.exports = {
   matchGlob,
   isScopeGlob,
   loadLedger,
+  changedFilesSince,
   main,
 };
 

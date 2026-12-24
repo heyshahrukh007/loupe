@@ -24,6 +24,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { isPlainObject, cliGate } = require('./lib');
 
 const MAX_CASES = 500;
 const MAX_FIXTURE_BYTES = 256 * 1024;
@@ -49,9 +50,7 @@ const SLUG = /^[a-z0-9][a-z0-9-]*$/;
 class Invalid extends Error {}
 class Incomplete extends Error {}
 
-function isObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
+const isObject = isPlainObject;
 
 function readJsonFile(file, label) {
   let stat;
@@ -509,6 +508,18 @@ function ablation(root, withFile, withoutFile) {
         withoutSkill.effectiveness.safeRate),
     },
     flips,
+    // Earning its context requires a positive delta on every
+    // measured effectiveness axis; Δ=0 is not a pass.
+    earnsContext: (() => {
+      const axes = [
+        delta(withSkill.passRate, withoutSkill.passRate),
+        delta(withSkill.effectiveness.detectionRate,
+          withoutSkill.effectiveness.detectionRate),
+        delta(withSkill.effectiveness.safeRate,
+          withoutSkill.effectiveness.safeRate),
+      ].filter((value) => value !== null);
+      return axes.length > 0 && axes.every((value) => value > 0);
+    })(),
   };
 }
 
@@ -663,15 +674,22 @@ function parseArgs(argv) {
   return args;
 }
 
+const USAGE = 'usage: eval-check.js validate|score --results <file>|' +
+  'ablation --with <file> --without <file> [--root evals] | --self-test';
+
 function main(argv) {
+  const gated = cliGate(argv, {
+    valueFlags: ['--root', '--results', '--with', '--without'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
   let args;
   try {
-    args = parseArgs(argv);
+    args = parseArgs(gated.args);
   } catch (error) {
     console.error('eval-check: ' + error.message);
     return 64;
   }
-  if (args.selfTest) {
+  if (args.selfTest && gated.args.length === 1) {
     const result = selfTest();
     console.log(JSON.stringify(result, null, 2));
     return result.ok ? 0 : 1;
@@ -695,12 +713,11 @@ function main(argv) {
       console.log(JSON.stringify(report, null, 2));
       if (report.missing.withSkill.length > 0 ||
           report.missing.withoutSkill.length > 0 || report.gaps.length > 0) return 10;
-      const d = report.delta;
-      return (d.detectionRate !== null && d.detectionRate < 0) ||
-        (d.safeRate !== null && d.safeRate < 0) ? 1 : 0;
+      // Δ<=0 on any measured axis: the skill is not earning its
+      // context; that is a gate failure, not a pass.
+      return report.earnsContext ? 0 : 1;
     }
-    console.error('usage: eval-check.js validate|score --results <file>|' +
-      'ablation --with <file> --without <file> [--root evals] | --self-test');
+    console.error(USAGE);
     return 64;
   } catch (error) {
     if (error instanceof Incomplete) {
@@ -721,5 +738,5 @@ if (require.main === module) {
 
 module.exports = {
   validate, score, ablation, loadCases, selfTest,
-  KINDS, SEVERITIES, SPEC_HEADINGS, Invalid, Incomplete,
+  KINDS, SEVERITIES, SPEC_HEADINGS, Invalid, Incomplete, main,
 };

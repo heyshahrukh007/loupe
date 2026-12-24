@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { isShellSafe } = require('../hooks/loupe-config');
 const { withFileLock, writeFileAtomic } = require('./atomic-file');
+const { cliGate } = require('./lib');
 
 const ROOT = path.join(__dirname, '..');
 const LOUPE_TEMPLATE = path.join(ROOT, 'hooks', 'cursor-hooks.json');
@@ -164,9 +165,17 @@ function uninstallPonytail(scope) {
 }
 
 if (require.main === module) {
-  const args = process.argv.slice(2);
+  const gated = cliGate(process.argv.slice(2), {
+    boolFlags: ['--project'],
+  }, 'usage: node scripts/cursor-hooks.js install|uninstall [--project]');
+  if (gated.exitCode !== undefined) process.exit(gated.exitCode);
+  const args = gated.args;
   const action = args[0];
   const scope = args.includes('--project') ? 'project' : 'user';
+  if (args.some((arg) => arg !== action && arg !== '--project')) {
+    console.error('usage: node scripts/cursor-hooks.js install|uninstall [--project]');
+    process.exit(64);
+  }
   try {
     if (action === 'install') {
       const file = install(scope);
@@ -177,7 +186,7 @@ if (require.main === module) {
       console.log(file ? 'Removed Loupe hooks from ' + file : 'No Loupe hooks in ' + hooksPath(scope));
     } else {
       console.error('usage: node scripts/cursor-hooks.js install|uninstall [--project]');
-      process.exit(1);
+      process.exit(64);
     }
   } catch (error) {
     console.error(error.message || error);

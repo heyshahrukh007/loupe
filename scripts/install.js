@@ -9,6 +9,7 @@ const {
   setLoupeManagedDefaultMode,
 } = require('./ponytail-config');
 const { uninstall: uninstallLoupeHooks, installPonytail, uninstallPonytail } = require('./cursor-hooks');
+const { cliGate } = require('./lib');
 
 const ROOT = path.join(__dirname, '..');
 const PONYTAIL_HOOKS = path.join(ROOT, 'vendor', 'ponytail', 'scripts', 'cursor-hooks.js');
@@ -68,8 +69,23 @@ function installPonytailAndConfigure(scope, dependencies = {}) {
   }
 }
 
+const USAGE = 'usage: install.js [--project] [--skip-skills]';
+
 function main() {
-  const args = process.argv.slice(2);
+  const gated = cliGate(process.argv.slice(2), {
+    boolFlags: ['--project', '--skip-skills'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) {
+    process.exitCode = gated.exitCode;
+    return;
+  }
+  const args = gated.args;
+  if (args.some((arg) =>
+    !['--project', '--skip-skills'].includes(arg))) {
+    console.error(USAGE);
+    process.exitCode = 64;
+    return;
+  }
   const project = args.includes('--project');
   const skipSkills = args.includes('--skip-skills');
   const scope = project ? 'project:' + process.cwd() : 'user';

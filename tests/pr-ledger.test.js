@@ -364,6 +364,7 @@ describe('pr-ledger check: detectors, scope, convergence', () => {
   it('deferrals make convergence partial', () => {
     const doc = ledger({ entries: [entry(), entry({
       id: 'nice-copy', title: 'Copy tweak', blocking: false,
+      severity: 'LOW',
       status: 'deferred', reason: 'product call pending',
       revisitWhen: 'copy review lands', fixPin: undefined,
       history: [{ round: 1, status: 'open' },
@@ -372,7 +373,7 @@ describe('pr-ledger check: detectors, scope, convergence', () => {
     const result = analyzeLedger(doc, { changedFiles: [] });
     assert.equal(result.converged, true);
     assert.equal(result.exitCode, 10);
-    assert.match(result.header, /partial/);
+    assert.match(result.header, /NOT fully converged/);
   });
 });
 

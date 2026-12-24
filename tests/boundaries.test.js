@@ -401,7 +401,9 @@ describe('boundaries: CLI and Loupe self-check', () => {
     assert.equal(report.exitCode, 0);
     assert.equal(report.findings.length, 0);
     assert.equal(report.gaps.length, 0);
-    assert.ok(report.allowed.length >= 1);
+    // The coverage->findings cycle is gone (coverage-ledger leaf),
+    // so no allowlist exception is needed or shipped.
+    assert.equal(report.allowed.length, 0);
     assert.ok(report.filesInspected > 20);
   });
 });

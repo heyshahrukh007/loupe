@@ -112,8 +112,10 @@ generating an opt-in tripwire rule from a recurring confirmed class)
 were implemented in Loupe's own words from widely used
 scanner-triage and static-analysis practices surveyed in public
 security-review skills and scanner documentation (including
-Anthropic's claude-security and Trail of Bits' static-analysis /
-semgrep-rule-creator skills, CC-BY-SA-4.0, read for ideas only). No
+Anthropic's claude-security material (Anthropic, proprietary/no
+open license — read for ideas only, nothing copied) and Trail of
+Bits' static-analysis / semgrep-rule-creator skills, CC-BY-SA-4.0,
+read for ideas only). No
 code, rule corpora, or text was copied. Semgrep, Gitleaks,
 osv-scanner, and zizmor are named only as tools users may run
 themselves; none is bundled, vendored, installed, or required, and
@@ -129,7 +131,8 @@ per-repo guidance files with precedence and symlink refusal, effort
 tiers with invariant verification, and panel-reviewed patch-file mode
 were implemented in Loupe's own words from widely used
 security-review practices surveyed in public skills (including
-Anthropic's claude-security and security-guidance material and Trail
+Anthropic's claude-security and security-guidance material
+(Anthropic, proprietary/no open license — ideas only) and Trail
 of Bits' post-patch-validation / fp-check skills, CC-BY-SA-4.0, read
 for ideas only; no hooks or SDK machinery was adopted). No code, key
 pattern corpora, or text was copied; Loupe's patterns, schema, and
@@ -174,7 +177,8 @@ Trail of Bits' skills (https://github.com/trailofbits/skills),
 CC-BY-SA-4.0, read for ideas only. The dual-OR hunter mode (two
 independent hunters whose findings are unioned for high-stakes
 audits at roughly twice the cost) follows the pattern described in
-Anthropic's claude-security material. No code, fixture, checklist
+Anthropic's claude-security material (Anthropic, proprietary/no
+open license — ideas only). No code, fixture, checklist
 text, or corpus was copied from any of them; Loupe's cases,
 fixtures, scripts, and wording are original. fast-check is named
 only as a library target repositories may choose themselves; it is
@@ -190,9 +194,12 @@ implemented in Loupe's own words from widely used architecture and
 reliability practices. The C4 model concepts are Simon Brown's
 (https://c4model.com/), licensed CC BY 4.0; Loupe follows the
 level-1/level-2 concepts and naming, with original wording, note
-formats, and validator. arc42 (https://arc42.org/) section headings
-are used as a filing drawer only, in Loupe's own words; no arc42
-template text is reproduced and no full arc42 document is generated.
+formats, and validator. arc42 (https://arc42.org/, template licensed
+CC BY-SA 4.0): Loupe uses the twelve arc42 section heading names as a
+filing drawer only — the heading names themselves are the sole arc42
+text carried; no arc42 template body text, guidance, or examples are
+reproduced, all drawer content is Loupe's own words, and no full
+arc42 document is generated.
 Cloud-architecture and reliability guidance from Microsoft Azure
 documentation (CC BY 4.0) may be adapted with this attribution;
 Amazon Web Services documentation (CC BY-SA 4.0) and Google SRE

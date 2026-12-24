@@ -443,7 +443,7 @@ describe('design SARIF run', () => {
         severity: 'minor' }),
       designFinding({ id: 'D-4', component: 'cache-api',
         status: 'accepted-tradeoff', verdict: 'tradeoff-accepted',
-        decisionRef: 'ADR-0001', revisitWhen: 'x', expiresAt: '2999-01-01' }),
+        decisionRef: 'ADR-0001', revisitWhen: 'x', expiresAt: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10) }),
       designFinding({ id: 'D-5', component: 'queue-api',
         status: 'needs-evidence', verdict: 'needs-evidence' }),
       designFinding({ id: 'D-6', component: 'report-api',

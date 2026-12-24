@@ -46,17 +46,17 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {
+  SECRET_NAME, skipDirs, relPosix, isPlainObject, unknownKeyErrors,
+  writeGuarded, cliGate,
+} = require('./lib');
 
 const DEFAULT_SKILL_DIR = path.join(
   __dirname, '..', 'skills', 'review-insecure-defaults');
 
-const SKIP_DIRS = new Set([
-  '.git', 'node_modules', '.loupe', 'dist', 'build', '.next', 'coverage',
-  '.turbo', 'vendor', 'out', '.cache',
-]);
+const SKIP_DIRS = skipDirs('vendor', 'out', '.cache');
 const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|json|ya?ml|toml)$/i;
 const DECL_FILE = /\.d\.ts$/i;
-const SECRET_NAME = /^(\.env($|\.)|.*\.env$|\.envrc$|\.npmrc$|\.netrc$|\.git-credentials$|auth\.json$|id_(rsa|ed25519|ecdsa|dsa)|credentials|secrets?\.|service-account|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars))$/i;
 const TEST_OR_EXAMPLE = /(^|\/)(__tests__|__mocks__|tests?|spec|fixtures?|examples?|samples?|docs?)(\/|$)|\.(test|spec)\.[^.]+$/i;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_FILES = 20000;
@@ -92,16 +92,68 @@ function fencedBlockAfter(markdown, heading) {
   return null;
 }
 
+const MAX_PATTERN_CHARS = 500;
+const MAX_DERIVED_PATTERNS = 100;
+
+// Reject the classic catastrophic shapes: a quantified group whose
+// body itself contains a quantifier ((a+)+, (a*)*, (\w+\s?)*) and
+// backreferences. Seed/derived patterns are candidate probes, not a
+// regex programming language; a pattern needing these is rewritten.
+function hasNestedQuantifier(regex) {
+  const stack = [];
+  let inClass = false;
+  for (let i = 0; i < regex.length; i++) {
+    const char = regex[i];
+    if (char === '\\') {
+      if (/[1-9]/.test(regex[i + 1] || '')) return true; // backreference
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (char === ']') inClass = false;
+      continue;
+    }
+    if (char === '[') { inClass = true; continue; }
+    if (char === '(') { stack.push({ quantified: false }); continue; }
+    if (char === ')') {
+      const group = stack.pop();
+      const next = regex[i + 1] || '';
+      const quantified = next === '*' || next === '+' ||
+        (next === '{' && /^\{\d+(,\d*)?\}/.test(regex.slice(i + 1)));
+      if (quantified && group && group.quantified) return true;
+      if (quantified && stack.length) {
+        stack[stack.length - 1].quantified = true;
+      }
+      continue;
+    }
+    if (char === '*' || char === '+' ||
+        (char === '{' && /^\{\d+(,\d*)?\}/.test(regex.slice(i)))) {
+      if (stack.length) stack[stack.length - 1].quantified = true;
+    }
+  }
+  return false;
+}
+
 function compilePattern(entry, errors, where) {
-  if (!entry || typeof entry !== 'object') {
+  if (!isPlainObject(entry)) {
     errors.push(where + ': pattern must be an object');
     return null;
   }
+  errors.push(...unknownKeyErrors(entry, new Set(
+    ['id', 'category', 'regex', 'flags', 'note']), where));
   if (typeof entry.id !== 'string' || !SLUG.test(entry.id)) {
     errors.push(where + ': pattern id must be a slug');
   }
-  if (typeof entry.regex !== 'string' || entry.regex.length === 0) {
-    errors.push(where + ': pattern regex must be a non-empty string');
+  if (typeof entry.regex !== 'string' || entry.regex.length === 0 ||
+      entry.regex.length > MAX_PATTERN_CHARS) {
+    errors.push(where + ': pattern regex must be a non-empty string <=' +
+      MAX_PATTERN_CHARS + ' chars');
+    return null;
+  }
+  if (hasNestedQuantifier(entry.regex)) {
+    errors.push(where + ': pattern regex has a nested quantifier or ' +
+      'backreference (catastrophic-backtracking shape); rewrite it ' +
+      'without quantifying a group that contains a quantifier');
     return null;
   }
   const flags = entry.flags === undefined ? '' : entry.flags;
@@ -111,7 +163,8 @@ function compilePattern(entry, errors, where) {
       '(stateful g/y flags are not allowed)');
     return null;
   }
-  if (typeof entry.note !== 'string' || entry.note.trim().length === 0) {
+  if (typeof entry.note !== 'string' || entry.note.trim().length === 0 ||
+      entry.note.length > 1000) {
     errors.push(where + ': pattern note is required (why this is a candidate)');
   }
   try {
@@ -176,7 +229,8 @@ function validateCorpus(skillDir) {
     errors.push('seed-patterns.json is not valid JSON: ' + error.message);
     return result(true, []);
   }
-  if (!seed || typeof seed !== 'object' || !Array.isArray(seed.categories)) {
+  if (!isPlainObject(seed) || !Array.isArray(seed.categories) ||
+      seed.categories.length > 100) {
     errors.push('seed-patterns.json must be an object with a categories array');
     return result(true, []);
   }
@@ -198,7 +252,8 @@ function validateCorpus(skillDir) {
     if (typeof entry.cwe !== 'string' || !/^CWE-\d+$/.test(entry.cwe)) {
       errors.push(where + ': cwe must look like CWE-<n>');
     }
-    if (!Array.isArray(entry.patterns) || entry.patterns.length === 0) {
+    if (!Array.isArray(entry.patterns) || entry.patterns.length === 0 ||
+        entry.patterns.length > 100) {
       errors.push(where + ': patterns must be a non-empty array');
       categories.push({ id: entry.id, cwe: entry.cwe, patterns: [] });
       continue;
@@ -299,9 +354,10 @@ function parseDerived(raw, knownCategoryIds) {
     throw new InvalidInput('derived patterns file is not valid JSON: ' + error.message);
   }
   const list = Array.isArray(parsed) ? parsed : parsed && parsed.patterns;
-  if (!Array.isArray(list)) {
+  if (!Array.isArray(list) || list.length > MAX_DERIVED_PATTERNS) {
     throw new InvalidInput(
-      'derived patterns must be {"patterns":[...]} or an array');
+      'derived patterns must be {"patterns":[...]} or an array of at ' +
+      'most ' + MAX_DERIVED_PATTERNS + ' patterns');
   }
   const errors = [];
   const patterns = [];
@@ -336,14 +392,15 @@ function parseDerived(raw, knownCategoryIds) {
   return patterns;
 }
 
-function relPosix(root, absolute) {
-  return path.relative(root, absolute).split(path.sep).join('/');
-}
-
 function collectFiles(root, excludeAbsolute) {
   const files = [];
   const gaps = [];
-  const walk = (dir) => {
+  const walk = (dir, depth = 0) => {
+    if (depth > 100) {
+      gaps.push({ scope: relPosix(root, dir) || '.',
+        reason: 'directory tree deeper than 100 levels; not traversed' });
+      return;
+    }
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -367,7 +424,7 @@ function collectFiles(root, excludeAbsolute) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
       } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
           !DECL_FILE.test(entry.name) && !SECRET_NAME.test(entry.name) &&
           entry.name !== 'seed-patterns.json' &&
@@ -468,6 +525,7 @@ function scanDefaults(root, options) {
   }
 
   const byKey = new Map();
+  let matchBudget = 50000000;
   let truncatedLines = 0;
   let totalBytes = 0;
   let capped = false;
@@ -513,6 +571,7 @@ function scanDefaults(root, options) {
       const probe = line.length > MAX_LINE_CHARS
         ? line.slice(0, MAX_LINE_CHARS) : line;
       for (const matcher of matchers) {
+        if (matchBudget-- <= 0) break;
         if (!matcher.compiled.test(probe)) continue;
         const key = matcher.category + ':' + relative + ':' + (index + 1);
         let candidate = byKey.get(key);
@@ -530,6 +589,12 @@ function scanDefaults(root, options) {
           candidate.sources.push(matcher.source);
         }
       }
+    });
+  }
+  if (matchBudget <= 0) {
+    report.gaps.push({
+      scope: '.',
+      reason: 'pattern-match budget reached; remaining lines not probed',
     });
   }
   if (truncatedLines > 0) {
@@ -573,8 +638,7 @@ function writeReport(report, outPath, summaryLine) {
   const json = JSON.stringify(report, null, 2) + '\n';
   if (outPath) {
     try {
-      fs.mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
-      fs.writeFileSync(outPath, json, 'utf8');
+      writeGuarded(outPath, json, { force: true });
     } catch (error) {
       console.error('cannot write --out: ' + error.message);
       return 64;
@@ -668,12 +732,9 @@ function parseArgs(argv) {
     '--root': 'root', '--skill-dir': 'skillDir',
     '--derived': 'derivedPath', '--out': 'outPath',
   };
-  for (let i = 2; i < argv.length; i += 1) {
+  for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--self-test') args.selfTest = true;
-    else if (arg === '--help' || arg === '-h') args.help = true;
-    else if (valueFlags[arg]) {
-      if (i + 1 >= argv.length) throw new InvalidInput(arg + ' needs a value');
+    if (valueFlags[arg]) {
       args[valueFlags[arg]] = argv[i + 1];
       i += 1;
     } else if (!arg.startsWith('-') && args.command === null) {
@@ -686,18 +747,20 @@ function parseArgs(argv) {
 }
 
 function main(argv) {
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: ['--root', '--skill-dir', '--derived', '--out'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
   let args;
   try {
-    args = parseArgs(argv);
+    args = parseArgs(gated.args);
   } catch (error) {
     console.error(error.message + '\n' + USAGE);
     return 64;
   }
-  if (args.help) {
-    console.log(USAGE);
-    return 0;
-  }
-  if (args.selfTest) return selfTest();
   const skillDir = args.skillDir
     ? path.resolve(args.skillDir) : DEFAULT_SKILL_DIR;
 
@@ -762,5 +825,5 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   validateCorpus, scanDefaults, parseDerived, fencedBlockAfter,
-  DEFAULT_SKILL_DIR, main,
+  hasNestedQuantifier, DEFAULT_SKILL_DIR, main,
 };

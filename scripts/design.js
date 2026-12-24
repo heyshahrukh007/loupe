@@ -30,7 +30,11 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadFindings, gapsOf } = require('./findings');
+const { loadFindings, gapsOf, isIncomplete } = require('./findings');
+const {
+  isPlainObject, unknownKeyErrors, pickFields, writeGuarded, cliGate,
+  assertNotBackdated,
+} = require('./lib');
 const {
   DESIGN_SEVERITY_RANK, CONFIDENCE_RANK, REVERSIBILITY_RANK, BLAST_RANK,
   isIsoDate, validateDesignFinding, designFingerprint, designVerdictOf,
@@ -40,7 +44,6 @@ const {
 const {
   inside, assertNoSymlinkDirs, isTracked, isIgnored,
 } = require('./baseline');
-const { writeFileAtomic } = require('./atomic-file');
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const ADR_STATUSES = new Set(
@@ -90,7 +93,8 @@ function createDesignBaseline(doc, options = {}) {
         invariant: finding.invariant,
         consequence: finding.consequence,
         smallestFix: finding.smallestFix,
-        evidenceKind: finding.evidenceKind,
+        evidenceKind: pickFields(finding.evidenceKind,
+          ['state', 'source', 'strength']),
         reversibility: finding.reversibility,
         blastRadius: finding.blastRadius,
         ...(finding.gate ? { gate: finding.gate } : {}),
@@ -101,11 +105,13 @@ function createDesignBaseline(doc, options = {}) {
   };
 }
 
-function validateDesignBaseline(baseline) {
-  const errors = [];
-  if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) {
+function validateDesignBaseline(baseline, options = {}) {
+  if (!isPlainObject(baseline)) {
     return ['design baseline must be a JSON object'];
   }
+  const errors = unknownKeyErrors(baseline, new Set([
+    'version', 'kind', 'generatedAt', 'findings',
+  ]), 'design baseline');
   if (baseline.version !== 1) errors.push('design baseline version must be 1');
   if (baseline.kind !== 'design-baseline') {
     errors.push('design baseline kind must be "design-baseline"');
@@ -123,14 +129,21 @@ function validateDesignBaseline(baseline) {
   const seen = new Set();
   baseline.findings.forEach((record, index) => {
     const label = 'design baseline findings[' + index + ']';
-    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    if (!isPlainObject(record)) {
       errors.push(label + ' must be an object');
       return;
     }
+    errors.push(...unknownKeyErrors(record, new Set([
+      'id', 'findingId', 'ruleId', 'axis', 'severity', 'confidence',
+      'verdict', 'status', 'title', 'flow', 'component', 'invariant',
+      'consequence', 'smallestFix', 'evidenceKind', 'reversibility',
+      'blastRadius', 'gate', 'decisionRef', 'revisitWhen', 'expiresAt',
+    ]), label));
     // Reuse the finding validator on the stored record (id is the
     // fingerprint here; findingId carries the original id).
-    const probe = { ...record, kind: 'design', id: record.findingId || 'x' };
-    for (const error of validateDesignFinding(probe, index)) {
+    const { findingId, ...rest } = record;
+    const probe = { ...rest, kind: 'design', id: findingId || 'x' };
+    for (const error of validateDesignFinding(probe, index, options)) {
       errors.push(error.replace('findings[' + index + ']',
         'design baseline findings[' + index + ']'));
     }
@@ -176,13 +189,23 @@ function worsenedReasons(prior, finding, now) {
       ['tradeoff-accepted', 'debt-recorded'].includes(prior.verdict)) {
     reasons.push('verifier now confirms what was accepted/recorded');
   }
-  // Extending an acceptance expiry under the same ADR is silent
-  // renewal: it un-knows the finding until a human re-decides.
-  if (status === 'accepted-tradeoff' && prior.status === 'accepted-tradeoff' &&
-      finding.decisionRef === prior.decisionRef &&
-      isIsoDate(finding.expiresAt) && isIsoDate(prior.expiresAt) &&
-      Date.parse(finding.expiresAt) > Date.parse(prior.expiresAt)) {
-    reasons.push('acceptance expiry extended without a new ADR');
+  // Any expiry extension is silent renewal — accepted-tradeoff or
+  // deferred-debt, same ADR or not: it un-knows the finding until a
+  // human re-decides with the extension visible.
+  if (isIsoDate(finding.expiresAt) && isIsoDate(prior.expiresAt) &&
+      Date.parse(finding.expiresAt) > Date.parse(prior.expiresAt) &&
+      ['accepted-tradeoff', 'deferred-debt'].includes(prior.status)) {
+    reasons.push('acceptance expiry extended (silent renewal)');
+  }
+  // Any acceptance-status change vs the baseline un-knows: flipping
+  // accepted -> deferred (or open -> accepted) is a new decision that
+  // must be seen, not absorbed as known.
+  const acceptance = ['accepted-tradeoff', 'deferred-debt'];
+  if (status !== prior.status &&
+      (acceptance.includes(status) || acceptance.includes(prior.status)) &&
+      !(status === 'open' && isExpiredAcceptance(finding, now))) {
+    reasons.push('acceptance status changed from ' + prior.status +
+      ' to ' + status);
   }
   if (status === 'accepted-tradeoff' &&
       finding.decisionRef !== prior.decisionRef) {
@@ -473,10 +496,11 @@ function loadDecisions(dir, options = {}) {
 }
 
 function validateDebtRegister(register) {
-  const errors = [];
-  if (!register || typeof register !== 'object' || Array.isArray(register)) {
+  if (!isPlainObject(register)) {
     return ['debt register must be a JSON object'];
   }
+  const errors = unknownKeyErrors(register, new Set(['version', 'debts']),
+    'debt register');
   if (register.version !== 1) errors.push('debt register version must be 1');
   if (!Array.isArray(register.debts)) {
     errors.push('debt register debts must be an array');
@@ -488,10 +512,14 @@ function validateDebtRegister(register) {
   const seen = new Set();
   register.debts.forEach((debt, index) => {
     const label = 'debts[' + index + ']';
-    if (!debt || typeof debt !== 'object' || Array.isArray(debt)) {
+    if (!isPlainObject(debt)) {
       errors.push(label + ' must be an object');
       return;
     }
+    errors.push(...unknownKeyErrors(debt, new Set([
+      'id', 'title', 'interest', 'trigger', 'principal', 'frequency',
+      'status', 'dueDate', 'findingIds',
+    ]), label));
     for (const field of ['id', 'title', 'interest', 'trigger']) {
       if (typeof debt[field] !== 'string' || !debt[field].trim() ||
           debt[field].length > 10000 || CONTROL_OR_BIDI.test(debt[field])) {
@@ -624,6 +652,7 @@ function baselineCommand(action, args) {
     console.error('--now must be an ISO date or date-time');
     return 64;
   }
+  if (args.now) assertNotBackdated('--now', args.now);
   const linkErrors = decisionLinkErrors(root, doc);
   if (linkErrors.length) {
     for (const error of linkErrors.slice(0, 50)) console.error(error);
@@ -669,17 +698,13 @@ function baselineCommand(action, args) {
       throw new Error('refusing to write a baseline check would reject: ' +
         selfErrors.slice(0, 5).join('; '));
     }
-    if (fs.existsSync(out) && !args.force) {
-      throw new Error('design baseline already exists at ' + out +
-        ' (pass --force to overwrite)');
-    }
     if (!args['allow-unignored'] && !isIgnored(root, out)) {
       throw new Error(out + ' is not gitignored. It lists unfixed design ' +
         'defects — add .loupe/ to .gitignore first, or pass ' +
         '--allow-unignored if you accept the risk.');
     }
-    fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
-    writeFileAtomic(out, JSON.stringify(baseline, null, 2) + '\n');
+    writeGuarded(out, JSON.stringify(baseline, null, 2) + '\n',
+      { force: Boolean(args.force), root, dirMode: 0o700 });
     fs.chmodSync(out, 0o600);
     console.log('design baseline written: ' + out + ' (' +
       baseline.findings.length + ' findings)');
@@ -710,9 +735,19 @@ function baselineCommand(action, args) {
     return 64;
   }
   const result = compareDesignBaseline(baseline, doc, { now });
-  console.log(JSON.stringify(result, null, 2));
+  // Known-only is not clean when coverage did not happen: gaps /
+  // not_inspected / unfinished units make the check incomplete (10),
+  // aligned with the security baseline.
+  const incomplete = isIncomplete(doc, now);
+  console.log(JSON.stringify({
+    ...result,
+    ...(gapsOf(doc).length ? { gaps: gapsOf(doc).map((gap) =>
+      pickFields(gap, ['scope', 'reason', 'id'])) } : {}),
+    incomplete,
+  }, null, 2));
   if (args['fail-on-new'] && result.gating.length) return 1;
-  if (result.needsEvidence.length || result.expiredAcceptances.length) {
+  if (result.needsEvidence.length || result.expiredAcceptances.length ||
+      incomplete) {
     return 10;
   }
   return 0;
@@ -789,7 +824,7 @@ function selfTest() {
       revisitWhen: 'second writer appears', expiresAt: '2020-01-01',
     };
     const expired = compareDesignBaseline(
-      createDesignBaseline({ version: 1, findings: [{ ...accepted, expiresAt: '2999-01-01' }] }),
+      createDesignBaseline({ version: 1, findings: [{ ...accepted, expiresAt: '2027-06-01' }] }),
       { version: 1, findings: [accepted] },
       { now: new Date('2026-01-01T00:00:00Z') });
     fs.mkdirSync(path.join(root, '.loupe', 'decisions'), { recursive: true });
@@ -834,11 +869,22 @@ function selfTest() {
   }
 }
 
+const USAGE = 'usage: node scripts/design.js baseline create|check ' +
+  '--root <repo> --findings <findings.json> | decisions validate ' +
+  '--root <repo> | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: [...VALUE_FLAGS].map((f) => '--' + f),
+    boolFlags: [...BOOL_FLAGS].map((f) => '--' + f),
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
   let args;
   try {
-    args = parseArgs(argv);
+    args = parseArgs([argv[0], argv[1], ...gated.args]);
   } catch (error) {
     console.error(error.message);
     return 64;
@@ -849,9 +895,7 @@ function main(argv) {
     (command === 'decisions' && action === 'validate' &&
       args._.length === 2);
   if (!valid) {
-    console.error('usage: node scripts/design.js baseline create|check ' +
-      '--root <repo> --findings <findings.json> | decisions validate ' +
-      '--root <repo>');
+    console.error(USAGE);
     return 64;
   }
   try {

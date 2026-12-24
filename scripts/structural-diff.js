@@ -33,10 +33,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { inventoryEntryPoints } = require('./entry-points');
 const { checkBoundaries, couplingTrend } = require('./boundaries');
-const { writeFileAtomic } = require('./atomic-file');
+const {
+  CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
+  unknownKeyErrors, pickFields, writeGuarded, cliGate,
+} = require('./lib');
 
 const MAX_BYTES = 16 * 1024 * 1024;
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
 // Stronger classification = higher rank; a drop is a weakening
 // trigger. review-required ranks with unauthenticated: unknown auth
 // is not stronger than none.
@@ -97,6 +99,10 @@ function validateSnapshot(doc, label) {
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     return [label + ': snapshot must be a JSON object'];
   }
+  errors.push(...unknownKeyErrors(doc,
+    ['version', 'kind', 'generatedAt', 'filesInspected',
+      'entryPoints', 'boundaryFindings', 'modules', 'gaps'],
+    label + ' snapshot'));
   if (doc.version !== 1) errors.push(label + ': version must be 1');
   if (doc.kind !== 'structural-baseline') {
     errors.push(label + ': kind must be "structural-baseline"');
@@ -125,20 +131,54 @@ function validateSnapshot(doc, label) {
   }
   if (Array.isArray(doc.entryPoints)) {
     for (const entry of doc.entryPoints) {
-      if (!entry || typeof entry.label !== 'string' ||
+      if (!isPlainObject(entry) ||
+          unknownKeyErrors(entry,
+            ['label', 'kind', 'classification', 'file'],
+            label + ' entryPoint').length ||
+          typeof entry.label !== 'string' || !entry.label ||
+          typeof entry.kind !== 'string' || !entry.kind ||
+          typeof entry.file !== 'string' ||
+          !isRepoRelativePath(entry.file) ||
           typeof entry.classification !== 'string' ||
           !Object.hasOwn(CLASS_RANK, entry.classification)) {
-        errors.push(label + ': entryPoints need label + a known ' +
-          'classification');
+        errors.push(label + ': entryPoints need label + kind + ' +
+          'repo-relative file + a known classification, no ' +
+          'unknown fields');
         break;
       }
     }
+  }
+  if (Array.isArray(doc.gaps) && doc.gaps.some((gap) =>
+    !isPlainObject(gap) ||
+    unknownKeyErrors(gap, ['scope', 'reason'], label + ' gap').length ||
+    typeof gap.scope !== 'string' || typeof gap.reason !== 'string')) {
+    errors.push(label + ': gaps need scope/reason strings, no ' +
+      'unknown fields');
+  }
+  if (Array.isArray(doc.modules) && doc.modules.some((mod) =>
+    !isPlainObject(mod) ||
+    unknownKeyErrors(mod, ['module', 'ca', 'ce', 'instability'],
+      label + ' module').length ||
+    typeof mod.module !== 'string' ||
+    ![mod.ca, mod.ce, mod.instability]
+      .every((n) => typeof n === 'number' && Number.isFinite(n)))) {
+    errors.push(label + ': modules need module + numeric ' +
+      'ca/ce/instability, no unknown fields');
+  }
+  if (Array.isArray(doc.boundaryFindings) &&
+      doc.boundaryFindings.some((f) => isPlainObject(f) &&
+        unknownKeyErrors(f, ['ruleId', 'component', 'invariant'],
+          label + ' boundaryFinding').length)) {
+    errors.push(label + ': boundaryFindings carry unknown fields');
   }
   return errors;
 }
 
 function entryKey(entry) {
-  return entry.kind + '|' + entry.label;
+  // Identity includes the file: the same route label in two files is
+  // two entry points; keying on kind+label alone collapsed them and
+  // hid the second one's auth classification.
+  return entry.file + '|' + entry.kind + '|' + entry.label;
 }
 function crossingKey(finding) {
   return finding.ruleId + '|' + finding.component + '|' +
@@ -153,10 +193,12 @@ function diffStructural(oldDoc, newDoc) {
     [entryKey(e), e]));
   const newEntries = new Map(newDoc.entryPoints.map((e) =>
     [entryKey(e), e]));
+  const pickEntry = (e) => pickFields(e,
+    ['label', 'kind', 'classification', 'file']);
   const newEntryPoints = [...newEntries.entries()]
-    .filter(([key]) => !oldEntries.has(key)).map(([, e]) => e);
+    .filter(([key]) => !oldEntries.has(key)).map(([, e]) => pickEntry(e));
   const removedEntryPoints = [...oldEntries.entries()]
-    .filter(([key]) => !newEntries.has(key)).map(([, e]) => e);
+    .filter(([key]) => !newEntries.has(key)).map(([, e]) => pickEntry(e));
   const weakened = [];
   const strengthened = [];
   for (const [key, entry] of newEntries) {
@@ -178,10 +220,14 @@ function diffStructural(oldDoc, newDoc) {
     [crossingKey(f), f]));
   const newCrossings = new Map(newDoc.boundaryFindings.map((f) =>
     [crossingKey(f), f]));
+  const pickCrossing = (f) => pickFields(f,
+    ['ruleId', 'component', 'invariant']);
   const addedCrossings = [...newCrossings.entries()]
-    .filter(([key]) => !oldCrossings.has(key)).map(([, f]) => f);
+    .filter(([key]) => !oldCrossings.has(key))
+    .map(([, f]) => pickCrossing(f));
   const resolvedCrossings = [...oldCrossings.entries()]
-    .filter(([key]) => !newCrossings.has(key)).map(([, f]) => f);
+    .filter(([key]) => !newCrossings.has(key))
+    .map(([, f]) => pickCrossing(f));
   const trend = couplingTrend(oldDoc.modules, newDoc.modules);
   const triggers = [
     ...newEntryPoints.map((entry) => ({ kind: 'new-entry-point',
@@ -198,8 +244,11 @@ function diffStructural(oldDoc, newDoc) {
       action: 'incremental design review: the crossing is a ' +
         'confirmed design finding until fixed or accepted via ADR' })),
   ];
-  const gaps = [...oldDoc.gaps.map((g) => ({ ...g, snapshot: 'old' })),
-    ...newDoc.gaps.map((g) => ({ ...g, snapshot: 'new' }))];
+  const gaps = [
+    ...oldDoc.gaps.map((g) => ({ scope: cleanText(g.scope),
+      reason: cleanText(g.reason), snapshot: 'old' })),
+    ...newDoc.gaps.map((g) => ({ scope: cleanText(g.scope),
+      reason: cleanText(g.reason), snapshot: 'new' }))];
   const zeroInspected = [oldDoc, newDoc].some((doc) =>
     !doc.filesInspected ||
     (doc.filesInspected.entryPoints === 0 &&
@@ -221,9 +270,9 @@ function diffStructural(oldDoc, newDoc) {
     zeroInspected,
     exitCode,
     limits: [
-      'Entry-point identity is kind+label from a heuristic ' +
-        'inventory; a renamed route reads as removed+new, which ' +
-        'errs toward re-audit, never toward silence.',
+      'Entry-point identity is file+kind+label from a heuristic ' +
+        'inventory; a renamed or moved route reads as removed+new, ' +
+        'which errs toward re-audit, never toward silence.',
       'Coupling trend is evidence, not a gate; only new surface, ' +
         'weakened classification, and new crossings trigger.',
     ],
@@ -308,14 +357,21 @@ function selfTest() {
   }
 }
 
+const USAGE = 'usage: structural-diff.js snapshot --root <repo> ' +
+  '[--out <file>] | diff --old <before.json> --new <after.json> ' +
+  '[--json] | --self-test';
+
 function main(argv) {
-  const args = [...argv];
+  const gated = cliGate(argv, {
+    valueFlags: ['--root', '--out', '--old', '--new'],
+    boolFlags: ['--json'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  const args = gated.args;
   const command = args[0];
-  if (command === '--self-test') return selfTest();
+  if (command === '--self-test' && args.length === 1) return selfTest();
   if (!['snapshot', 'diff'].includes(command)) {
-    console.error('usage: structural-diff.js snapshot --root <repo> ' +
-      '[--out <file>] | diff --old <before.json> --new <after.json> ' +
-      '[--json] | --self-test');
+    console.error(USAGE);
     return 64;
   }
   const options = {};
@@ -324,7 +380,7 @@ function main(argv) {
     if (arg === '--json') { options.json = true; continue; }
     const key = { '--root': 'root', '--out': 'out', '--old': 'old',
       '--new': 'new' }[arg];
-    if (!key || i + 1 >= args.length) {
+    if (!key) {
       console.error('structural-diff: unknown or valueless flag ' + arg);
       return 64;
     }
@@ -334,22 +390,18 @@ function main(argv) {
   try {
     if (command === 'snapshot') {
       const root = path.resolve(options.root || '.');
-      if (!fs.statSync(root).isDirectory()) {
-        throw new Invalid('root is not a directory: ' + root);
+      let rootStat;
+      try { rootStat = fs.statSync(root); } catch (_) {
+        throw new Invalid('--root does not exist: ' + root);
+      }
+      if (!rootStat.isDirectory()) {
+        throw new Invalid('--root is not a directory: ' + root);
       }
       const snapshot = snapshotStructural(root);
       const text = JSON.stringify(snapshot, null, 2) + '\n';
       if (options.out) {
         const target = path.resolve(options.out);
-        try {
-          if (fs.lstatSync(target).isSymbolicLink()) {
-            throw new Invalid('refusing to write through a symlink');
-          }
-        } catch (error) {
-          if (error instanceof Invalid) throw error;
-        }
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        writeFileAtomic(target, text);
+        writeGuarded(target, text, { force: true, root });
         console.error('structural-diff: snapshot ' +
           snapshot.entryPoints.length + ' entry point(s), ' +
           snapshot.boundaryFindings.length + ' crossing(s), ' +
@@ -388,7 +440,8 @@ function main(argv) {
     }
     return diff.exitCode;
   } catch (error) {
-    if (error instanceof Invalid) {
+    if (error instanceof Invalid ||
+        /symlink|refusing/.test(error.message)) {
       console.error('structural-diff: invalid: ' + error.message);
       return 64;
     }
@@ -401,6 +454,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  snapshotStructural, diffStructural, validateSnapshot, selfTest,
-  Invalid,
+  snapshotStructural, diffStructural, validateSnapshot, entryKey,
+  selfTest, Invalid, main,
 };

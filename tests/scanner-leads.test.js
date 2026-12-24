@@ -79,7 +79,7 @@ function fpFinding(overrides = {}) {
     title: 'Eval reachable without owner check',
     outcome: 'false-positive',
     outcomeReason: 'requireOwner runs before the handler',
-    outcomeExpiresAt: '2999-01-01',
+    outcomeExpiresAt: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10),
     control: { file: 'src/guard.js', lineStart: 1 },
     scannerEvidence: [{
       tool: 'semgrep', ruleId: 'js/code-injection', cwe: 'CWE-94',
@@ -392,7 +392,7 @@ describe('SARIF suppressions export', () => {
         title: 'Other claim' }),
       finding({ id: 'F-4', title: 'Accepted eval', outcome: 'accepted-risk',
         outcomeReason: 'internal tool, owner accepted',
-        outcomeExpiresAt: '2999-01-01' }),
+        outcomeExpiresAt: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10) }),
     ] });
     const results = sarif.runs[0].results;
     assert.equal(results.length, 2);

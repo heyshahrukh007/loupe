@@ -33,7 +33,15 @@ One document per audit/review run:
       "evidenceLevel": "source",
       "attackPath": "GET /invoices/:id without ownership check",
       "impact": "Cross-tenant invoice disclosure",
-      "fix": "Check ownership on the server before returning the invoice"
+      "fix": "Check ownership on the server before returning the invoice",
+      "poc": {
+        "artifact": ".loupe/poc/F-1.js",
+        "bounded": true,
+        "usesLiveCredentials": false,
+        "usesRealData": false,
+        "marker": "LOUPE-POC-F1 other-tenant-invoice-read",
+        "reproducesOnBaseline": true
+      }
     }
   ]
 }
@@ -54,8 +62,26 @@ One document per audit/review run:
 | `evidenceLevel` | Optional: how far the evidence went — `source` (code read), `build` (built/harness run locally), `runtime` (observed deployed). A pass claim names its level; source evidence never proves runtime behaviour |
 | `id` `category` `title` `attackPath` `impact` `fix` | Required non-empty strings |
 | `verdict` | Second-check result `confirmed`/`unclear`/`conditional`/`refuted`; required at MEDIUM+, LOW/INFO may omit (treated as `unchecked`) |
+| `poc` | CRITICAL/HIGH `confirmed` requires a bounded PoC `{artifact, bounded: true, usesLiveCredentials: false, usesRealData: false, marker, reproducesOnBaseline: true}` (private `.loupe/poc/`, synthetic only) — or a `pocWaiver` |
+| `pocWaiver` | `{reason}`: why no bounded PoC is possible. A waiver demotes confidence below `CONFIRMED` (LIKELY at best); `poc` and `pocWaiver` are alternatives, never both |
+| `trace` | MEDIUM/LOW `confirmed` requires `{source, sink, precondition}` naming the exact path |
+| `fixVerification` | Closure evidence for a baselined CRITICAL/HIGH finding: `{pocBefore, pocAfter, marker, variantsTried, siblingPathsChecked, regressionTest}`; absence never closes (see [poc-fix-verification.md](./poc-fix-verification.md)) |
+| `outcome` / `outcomeReason` / `outcomeScope` / `outcomeExpiresAt` | Refuted-lead disposition: `false-positive` / `accepted-risk` / `mitigated` / `used-in-tests`, with reason, scope, and expiry (≤2 years out). Expired outcomes stop suppressing — in the baseline and in SARIF export |
+| `control` | `{file, lineStart, lineEnd?}` citation of the control that refutes/mitigates; its content hash gates suppression |
+| `scannerEvidence` | Array of `{tool, ruleId, cwe?, file, lineStart}` leads attached only after a Loupe trace (see [scanner-leads-fp-loop.md](./scanner-leads-fp-loop.md)) |
+| `variant_query` | Variant sweep record `{patterns, axes, filesScanned, outcome}` (≤40 files) |
+| `variantOf` / `family` | Variant link to the original finding's fingerprint family |
+| `specVerdict` | `{verdict, requirement, source}` spec-to-code verdict; `undecidable` cannot be `confirmed` |
+| `standards.asvs` / `standards.cvss` / `standards.opencre` | Optional ASVS chapter tag (identifiers only, no conformance claim), evidence-justified CVSS v4.0 vector, OpenCRE ids — see [standards-coverage.md](./standards-coverage.md) and [fitness-supply-chain-structural.md](./fitness-supply-chain-structural.md) |
 
-Unknown extra fields are ignored. Fingerprint identity is
+Unknown extra fields are **rejected** — at document, finding, and
+nested-record level. An unrecognized field is either a typo silently
+dropping intent or payload an exporter would copy verbatim; exporters
+(SARIF, baseline) additionally pick known fields only, so unknown keys
+cannot ride into output even if a validator missed them. Every expiry
+(`outcomeExpiresAt`, design `expiresAt`, allowlist/control/registry
+expiries) is capped at **2 years from validation**: an expiry further
+out suppresses without a review date and is invalid. Fingerprint identity is
 category + file + sink-or-title: line moves keep identity, but rewording
 the title or adding a `sink` later creates a new finding (old one shows
 as resolved). Keep sink phrases specific — two findings with the same
@@ -128,11 +154,17 @@ node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json
 ```
 
 The baseline records a content hash per file (streamed; executable bit
-and symlink targets included; `.git`, `node_modules`, `.loupe`, `dist`,
-`build`, `.next`, `coverage`, `.turbo`, and secret files such as
-`.env*`, `*.pem`, `*.key`, `credentials*` are not hashed — a finding in
+included; symlinks are recorded by presence only — `link:present`,
+never a hash of the target path, which would leak where the link
+points; `.git`, `node_modules`, `.loupe`, `dist`,
+`build`, `.next`, `coverage`, `.turbo`, and secret-named files such as
+`.env*`, `*.pem`, `*.key`, `credentials*`, `secrets*`,
+`service-account*` are not hashed — a finding in
 an unhashed file cannot be baselined, since its changes could never be
-detected) plus each finding's stable
+detected). **Residual risk:** name-based exclusion cannot see a secret
+inside an innocuously named file (`config.js` with a hardcoded key is
+hashed like any source file — only its hash is stored, never its
+content, but treat the baseline as sensitive regardless). Plus each finding's stable
 fingerprint (category + file + sink/title — line moves do not change
 it). **Keep it private: it lists unfixed defects. Gitignore `.loupe/`**
 (already the convention for generated Loupe notes) and never commit or
@@ -212,7 +244,11 @@ conditional findings carry their verdict and condition in
 `standards` when present. Recorded coverage gaps ride along in the
 run's `properties.loupeCoverageGaps`, the coverage summary in
 `properties.loupeCoverage`, and either makes the export exit 10
-(exported, but incomplete). See
+(exported, but incomplete). Outcome findings (false-positive /
+accepted-risk / mitigated / used-in-tests) export with a SARIF
+`suppressions[]` entry only while `outcomeExpiresAt` is in the future;
+an expired outcome exports **unsuppressed** — expiry means the
+suppression decision is due for review, not silently renewed. See
 [standards-coverage.md](./standards-coverage.md). findings.json and the
 SARIF file contain attack paths — keep both under `.loupe/` (private)
 like the baseline; publish SARIF only to code scanning you control.

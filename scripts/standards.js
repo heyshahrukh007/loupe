@@ -16,6 +16,8 @@
 // words. No OWASP/CWE descriptive text is reproduced (OWASP material is
 // CC-BY-SA; see NOTICE for the attribution and license fencing).
 
+const { isPlainObject, CONTROL_OR_BIDI } = require('./lib');
+
 const NOT_APPLICABLE = 'not_applicable';
 
 // Curated subset of CWE ids Loupe findings actually cite, with short
@@ -144,10 +146,6 @@ const CVSS_BANDS = {
   LOW: [0.1, 3.9], INFO: [0.0, 0.0],
 };
 
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isCweId(value) {
   return typeof value === 'string' && CWE_ID.test(value);
 }
@@ -263,9 +261,12 @@ function validateStandards(standards, label, severity) {
     } else {
       if (cvss.version !== '4.0') bad('version must be "4.0"');
       if (typeof cvss.justification !== 'string' ||
-          cvss.justification.trim().length < 12) {
+          cvss.justification.trim().length < 12 ||
+          cvss.justification.length > 1000 ||
+          CONTROL_OR_BIDI.test(cvss.justification)) {
         bad('needs a justification naming the evidence behind the ' +
-          'vector (a score without evidence is decoration)');
+          'vector (12-1000 chars, no control/bidi characters; a score ' +
+          'without evidence is decoration)');
       }
       if (typeof cvss.baseScore !== 'number' ||
           !Number.isFinite(cvss.baseScore) ||

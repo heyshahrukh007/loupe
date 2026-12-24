@@ -36,11 +36,11 @@ const {
   cweIdsOf, cweName, standardsSignature,
   OWASP_TOP10_2025, OWASP_API_TOP10_2023, OWASP_LLM_TOP10_2025,
 } = require('./standards');
-const { summarizeCoverage, coverageOf } = require('./coverage');
+const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
 const {
   designFingerprint, designVerdictOf, effectiveStatus,
 } = require('./design-findings');
-const { writeFileAtomic } = require('./atomic-file');
+const { pickFields, writeGuarded, cliGate, todayUtc } = require('./lib');
 const { execFileSync } = require('node:child_process');
 
 // level + GitHub security-severity per Loupe severity. Rules are per
@@ -178,7 +178,8 @@ function designRun(doc, version) {
         severity: finding.severity,
         confidence: finding.confidence,
         verdict: designVerdictOf(finding),
-        evidenceKind: finding.evidenceKind,
+        evidenceKind: pickFields(finding.evidenceKind,
+          ['state', 'source', 'strength']),
         flow: finding.flow,
         component: finding.component,
         invariant: finding.invariant,
@@ -195,8 +196,12 @@ const SUPPRESSING_OUTCOMES = new Set([
   'false-positive', 'used-in-tests', 'mitigated', 'accepted-risk',
 ]);
 
-function suppressionOf(finding) {
+function suppressionOf(finding, now = new Date()) {
   if (!SUPPRESSING_OUTCOMES.has(finding.outcome)) return undefined;
+  // An expired outcome suppresses nothing: it exports unsuppressed so
+  // code scanning re-raises it for a fresh decision.
+  if (typeof finding.outcomeExpiresAt === 'string' &&
+      finding.outcomeExpiresAt < todayUtc(now)) return undefined;
   const justification = [finding.outcome + ': ' +
     (finding.outcomeReason || finding.verdictReason || ''),
   finding.control
@@ -207,11 +212,13 @@ function suppressionOf(finding) {
   return [{ kind: 'external', status: 'accepted', justification }];
 }
 
-function toSarif(doc, version) {
+function toSarif(doc, version, options = {}) {
+  const now = options.now || new Date();
   const included = doc.findings.filter((finding) =>
     finding.kind !== 'design' &&
     verdictOf(finding) !== 'unclear' &&
-    (verdictOf(finding) !== 'refuted' || suppressionOf(finding)));
+    (verdictOf(finding) !== 'refuted' ||
+     SUPPRESSING_OUTCOMES.has(finding.outcome)));
   const rules = new Map();
   const taxa = new Map();
   for (const finding of included) {
@@ -253,7 +260,10 @@ function toSarif(doc, version) {
   }
   const extraRun = designRun(doc, version);
   const runProperties = {};
-  if (gapsOf(doc).length) runProperties.loupeCoverageGaps = gapsOf(doc);
+  if (gapsOf(doc).length) {
+    runProperties.loupeCoverageGaps = gapsOf(doc).map((gap) =>
+      pickFields(gap, ['scope', 'reason', 'id']));
+  }
   if (coverageOf(doc)) runProperties.loupeCoverage = summarizeCoverage(doc);
   return {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
@@ -296,8 +306,8 @@ function toSarif(doc, version) {
           },
         }],
         partialFingerprints: { loupeFindingId: fingerprint(finding) },
-        ...(suppressionOf(finding)
-          ? { suppressions: suppressionOf(finding) } : {}),
+        ...(suppressionOf(finding, now)
+          ? { suppressions: suppressionOf(finding, now) } : {}),
         properties: {
           severity: finding.severity,
           confidence: finding.confidence,
@@ -306,10 +316,13 @@ function toSarif(doc, version) {
             outcome: finding.outcome,
             outcomeReason: finding.outcomeReason,
             outcomeExpiresAt: finding.outcomeExpiresAt,
-            ...(finding.control ? { control: finding.control } : {}),
+            ...(finding.control ? { control: pickFields(finding.control,
+              ['file', 'lineStart', 'lineEnd', 'name']) } : {}),
           } : {}),
-          ...(finding.scannerEvidence
-            ? { scannerEvidence: finding.scannerEvidence } : {}),
+          ...(finding.scannerEvidence ? { scannerEvidence:
+            finding.scannerEvidence.map((lead) => pickFields(lead,
+              ['tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId'])) }
+            : {}),
           ...(finding.poc ? { poc: {
             bounded: finding.poc.bounded,
             usesLiveCredentials: finding.poc.usesLiveCredentials,
@@ -318,14 +331,17 @@ function toSarif(doc, version) {
           } } : {}),
           ...(finding.pocWaiver
             ? { pocWaiver: { reason: finding.pocWaiver.reason } } : {}),
-          ...(finding.trace ? { trace: finding.trace } : {}),
+          ...(finding.trace ? { trace: pickFields(finding.trace,
+            ['source', 'sink', 'precondition']) } : {}),
           ...(finding.fixVerification ? { fixVerification: {
             pocBefore: finding.fixVerification.pocBefore,
             pocAfter: finding.fixVerification.pocAfter,
             variantsTried: finding.fixVerification.variantsTried,
             siblingPathsChecked: finding.fixVerification.siblingPathsChecked,
             ...(finding.fixVerification.regressionTest
-              ? { regressionTest: finding.fixVerification.regressionTest }
+              ? { regressionTest: pickFields(
+                  finding.fixVerification.regressionTest,
+                  ['file', 'failsOnPreFix', 'name']) }
               : {}),
           } } : {}),
           ...(finding.condition ? { condition: finding.condition } : {}),
@@ -334,9 +350,19 @@ function toSarif(doc, version) {
           ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
           ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
           ...(finding.family ? { family: finding.family } : {}),
-          ...(finding.standards ? { standards: finding.standards } : {}),
-          ...(finding.specVerdict
-            ? { specVerdict: finding.specVerdict } : {}),
+          ...(finding.standards ? { standards: {
+            ...pickFields(finding.standards, ['cwe', 'cweSecondary',
+              'owaspTop10', 'apiTop10', 'llmTop10', 'opencre']),
+            ...(Array.isArray(finding.standards.asvs) ? { asvs:
+              finding.standards.asvs.map((tag) => pickFields(tag,
+                ['version', 'chapter', 'requirement'])) } : {}),
+            ...(finding.standards.cvss ? { cvss: pickFields(
+              finding.standards.cvss,
+              ['version', 'vector', 'baseScore', 'justification']) } : {}),
+          } } : {}),
+          ...(finding.specVerdict ? { specVerdict: pickFields(
+            finding.specVerdict, ['verdict', 'requirement', 'source']) }
+            : {}),
           attackPath: finding.attackPath,
           fix: finding.fix,
         },
@@ -377,7 +403,7 @@ function selfTest() {
     invariant: 'one store', consequence: 'divergence',
     smallestFix: 'derive copy', reversibility: 'hard-to-reverse',
     blastRadius: 'system', status: 'accepted-tradeoff',
-    decisionRef: 'ADR-0001', revisitWhen: 'later', expiresAt: '2999-01-01',
+    decisionRef: 'ADR-0001', revisitWhen: 'later', expiresAt: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10),
     location: { file: 'src/billing.js', lineStart: 3 },
   }] };
   const designSarif = toSarif(designDoc, '0.0.0');
@@ -386,11 +412,21 @@ function selfTest() {
     verdictReason: 'guard on path', category: 'authz', title: 'x',
     file: 'src/a.js', lineStart: 1, attackPath: 'a', impact: 'i', fix: 'f',
     outcome: 'false-positive', outcomeReason: 'guard kills it',
-    outcomeExpiresAt: '2999-01-01',
+    outcomeExpiresAt: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10),
     control: { file: 'src/guard.js', lineStart: 3 },
+  }] }, '0.0.0').runs[0].results;
+  const expired = toSarif({ version: 1, findings: [{
+    id: 'F-4', severity: 'HIGH', confidence: 'LIKELY', verdict: 'refuted',
+    verdictReason: 'guard on path', category: 'authz', title: 'x',
+    file: 'src/a.js', lineStart: 1, attackPath: 'a', impact: 'i', fix: 'f',
+    outcome: 'false-positive', outcomeReason: 'guard kills it',
+    outcomeExpiresAt: '2020-01-01',
+    control: { file: 'src/guard.js', lineStart: 3, secret: 'nope' },
   }] }, '0.0.0').runs[0].results;
   const checks = [
     sarif.runs[0].results.length === 0,
+    expired.length === 1 && !expired[0].suppressions &&
+      !JSON.stringify(expired).includes('nope'),
     suppressed.length === 1 &&
       suppressed[0].suppressions[0].status === 'accepted' &&
       suppressed[0].suppressions[0].justification
@@ -417,34 +453,32 @@ function selfTest() {
   return 0;
 }
 
+const USAGE = 'usage: node scripts/findings-to-sarif.js <findings.json> ' +
+  '[--out <file.sarif>] [--force] [--allow-unignored] | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: ['--out'], boolFlags: ['--force', '--allow-unignored'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  const args = gated.args;
+  if (args.length === 1 && args[0] === '--self-test') return selfTest();
   let file = null;
   let out = null;
   let force = false;
   let allowUnignored = false;
-  for (let i = 2; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--out') {
-      if (out !== null) { console.error('duplicate --out'); return 64; }
-      out = argv[++i];
-      if (!out || out.startsWith('--')) {
-        console.error('--out needs a value');
-        return 64;
-      }
-    }
-    else if (arg.startsWith('--out=')) {
-      if (out !== null) { console.error('duplicate --out'); return 64; }
-      out = arg.slice('--out='.length);
-    } else if (arg === '--force') force = true;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--out') out = args[++i];
+    else if (arg === '--force') force = true;
     else if (arg === '--allow-unignored') allowUnignored = true;
     else if (arg.startsWith('--') || file) {
-      console.error('usage: node scripts/findings-to-sarif.js <findings.json> [--out <file.sarif>]');
+      console.error(USAGE);
       return 64;
     } else file = arg;
   }
-  if (!file || out === undefined || out === '') {
-    console.error('usage: node scripts/findings-to-sarif.js <findings.json> [--out <file.sarif>]');
+  if (!file) {
+    console.error(USAGE);
     return 64;
   }
   const { doc, errors } = loadFindings(file);
@@ -457,21 +491,6 @@ function main(argv) {
   const sarif = JSON.stringify(toSarif(doc, version), null, 2) + '\n';
   try {
     if (out) {
-      // Refuse writing through a symlinked directory component.
-      let current = path.parse(path.resolve(out)).root;
-      for (const part of path.resolve(out).split(path.sep).slice(1, -1)) {
-        current = path.join(current, part);
-        try {
-          if (fs.lstatSync(current).isSymbolicLink()) {
-            throw new Error('refusing to write through symlinked directory: ' + current);
-          }
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
-      }
-      if (!force && fs.existsSync(out)) {
-        throw new Error(out + ' already exists (pass --force to overwrite)');
-      }
       if (!allowUnignored) {
         // SARIF contains attack paths: refuse an unignored in-repo target.
         // Resolve from the nearest existing ancestor (the output dir may
@@ -496,7 +515,7 @@ function main(argv) {
           }
         }
       }
-      writeFileAtomic(out, sarif);
+      writeGuarded(out, sarif, { force });
     }
     else process.stdout.write(sarif);
   } catch (error) {

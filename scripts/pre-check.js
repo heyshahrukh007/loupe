@@ -28,6 +28,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { SECRET_NAME, CONTROL_OR_BIDI, cliGate } = require('./lib');
 
 const MAX_DIFF_BYTES = 5 * 1024 * 1024;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -36,7 +37,6 @@ const MAX_FILES = 500;
 const MAX_LINES = 200000;
 const GUIDANCE_FILE_BUDGET = 16 * 1024;
 const GUIDANCE_TOTAL_BUDGET = 32 * 1024;
-const CONTROL_OR_BIDI = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/;
 
 // Inclusion taxonomy. included: may be read by the model. secret:
 // never sent to a model, still key-scanned locally. excluded: not
@@ -46,13 +46,8 @@ function classifyPath(relative) {
   const rel = String(relative).split(path.sep).join('/');
   const name = rel.split('/').pop().toLowerCase();
   const lowerRel = rel.toLowerCase();
-  if (/^\.env($|\.)/.test(name) || name.endsWith('.env') ||
-      ['.envrc', '.npmrc', '.netrc', '.git-credentials', '.pypirc',
-        'auth.json'].includes(name) ||
-      /^(id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials|secrets?\.|service-account)/
-        .test(name) ||
+  if (SECRET_NAME.test(name) ||
       name.includes('credentials') ||
-      /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/.test(name) ||
       name.startsWith('terraform.tfstate') ||
       /(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|secrets|credentials)\//
         .test(lowerRel)) {
@@ -195,10 +190,64 @@ function parseAddedLines(diffText) {
   return files;
 }
 
+// Sections with no added lines are not automatically clean: a binary
+// change, a mode-only change, or a rename carries no scannable text,
+// so it is named in skipped (incomplete), never silently clean.
+function diffSectionSkips(diffText) {
+  const skips = [];
+  let section = null;
+  const flush = () => {
+    if (!section) return;
+    if (section.binary) {
+      skips.push({ file: section.file,
+        reason: 'binary diff; content not inspected' });
+    } else if (!section.hasHunk && section.modeChange) {
+      skips.push({ file: section.file,
+        reason: 'mode-only change; no content inspected' });
+    } else if (!section.hasHunk && section.rename) {
+      skips.push({ file: section.file,
+        reason: 'rename-only change from ' + section.rename +
+          '; content not inspected' });
+    } else if (!section.hasHunk && section.newOrDeleted) {
+      skips.push({ file: section.file,
+        reason: 'empty file added/deleted; no content inspected' });
+    }
+    section = null;
+  };
+  for (const raw of diffText.split('\n')) {
+    const header = raw.match(/^diff --git a\/(.+) b\/(.+)$/);
+    if (header) {
+      flush();
+      section = { file: header[2], binary: false, hasHunk: false,
+        modeChange: false, rename: null, newOrDeleted: false };
+      continue;
+    }
+    if (!section) {
+      const binary = raw.match(/^Binary files a\/(.+) and b\/(.+) differ$/);
+      if (binary) {
+        skips.push({ file: binary[2],
+          reason: 'binary diff; content not inspected' });
+      }
+      continue;
+    }
+    if (/^Binary files .* differ$/.test(raw) || raw === 'GIT binary patch') {
+      section.binary = true;
+    } else if (/^@@ /.test(raw)) section.hasHunk = true;
+    else if (/^(old mode|new mode) /.test(raw)) section.modeChange = true;
+    else if (/^rename from /.test(raw)) section.rename = raw.slice(12);
+    else if (/^rename to /.test(raw)) section.file = raw.slice(10);
+    else if (/^(new file mode|deleted file mode) /.test(raw)) {
+      section.newOrDeleted = true;
+    }
+  }
+  flush();
+  return skips;
+}
+
 function scanDiff(diffText) {
   const added = parseAddedLines(diffText);
   const findings = [];
-  const skipped = [];
+  const skipped = diffSectionSkips(diffText);
   let linesScanned = 0;
   let truncated = false;
   if (added.size > MAX_FILES) truncated = true;
@@ -315,7 +364,7 @@ function resolveGuidance(root, forPath) {
     // root-most files first: nearer guidance wins on conflict, so it
     // is the last to be dropped, and every drop is named.
     const text = fs.readFileSync(absolute, 'utf8');
-    if (CONTROL_OR_BIDI.test(text)) {
+    if (CONTROL_OR_BIDI.test(text.replace(/[\n\r\t]/g, ''))) {
       problems.push({ file: rel, problem: 'guidance contains control or bidi characters; refused' });
       continue;
     }
@@ -468,6 +517,15 @@ function selfTest() {
         !JSON.stringify(scanned).includes(fakeKey)],
       ['excluded vendor path skipped visibly',
         scanned.skipped.some((entry) => entry.file === 'vendor/x.js')],
+      ['binary diff is skipped, never clean',
+        scanDiff('diff --git a/.env b/.env\n' +
+          'Binary files a/.env and b/.env differ\n')
+          .skipped.some((entry) => entry.file === '.env')],
+      ['mode-only and rename-only diffs are skipped',
+        scanDiff('diff --git a/run.sh b/run.sh\nold mode 100644\n' +
+          'new mode 100755\n').skipped.length === 1 &&
+        scanDiff('diff --git a/old.js b/new.js\nsimilarity index 100%\n' +
+          'rename from old.js\nrename to new.js\n').skipped.length === 1],
       ['guidance resolves root, symlink guidance refused',
         guidance.files.length === 1 && guidance.problems.length === 1],
       ['patch applies-check passes and nothing was applied',
@@ -486,22 +544,28 @@ function selfTest() {
   }
 }
 
+const USAGE = 'usage: node scripts/pre-check.js ' +
+  'diff|files|guidance|patch-check [--root <repo>] [--staged] ' +
+  '[--base <ref>] [--diff-file <file>] [--for <path>] | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
-  const command = argv[2];
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: ['--root', '--base', '--diff-file', '--for'],
+    boolFlags: ['--staged'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
+  const command = gated.args[0];
   const args = { _: [] };
-  for (let i = 3; i < argv.length; i += 1) {
-    const arg = argv[i];
+  for (let i = 1; i < gated.args.length; i += 1) {
+    const arg = gated.args[i];
     if (arg === '--staged') args.staged = true;
     else if (['--root', '--base', '--diff-file', '--for'].includes(arg)) {
-      const value = argv[++i];
-      if (!value || value.startsWith('--')) {
-        console.error(arg + ' needs a value');
-        return 64;
-      }
-      args[arg.slice(2)] = value;
+      args[arg.slice(2)] = gated.args[++i];
     } else if (arg.startsWith('--')) {
-      console.error('unknown flag ' + arg);
+      console.error(USAGE);
       return 64;
     } else args._.push(arg);
   }
@@ -524,7 +588,8 @@ function main(argv) {
         }
         diffText = fs.readFileSync(args['diff-file'], 'utf8');
       } else {
-        const gitArgs = ['-C', root, 'diff', '--no-color', '--unified=0'];
+        const gitArgs = ['-C', root, 'diff', '--no-color', '--unified=0',
+          '--no-textconv', '--no-ext-diff'];
         if (args.staged) gitArgs.push('--cached');
         if (args.base) {
           if (!/^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/.test(args.base) ||
@@ -572,7 +637,7 @@ function main(argv) {
       return result.sensitivePaths.length ||
         result.sensitiveModes.length ? 10 : 0;
     }
-    console.error('usage: node scripts/pre-check.js diff|files|guidance|patch-check [--root <repo>]');
+    console.error(USAGE);
     return 64;
   } catch (error) {
     console.error(error.message);
@@ -584,6 +649,7 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   classifyPath, scanLines, scanDiff, scanFiles, parseAddedLines,
+  diffSectionSkips,
   resolveGuidance, checkPatch, main,
   GUIDANCE_FILE_BUDGET, GUIDANCE_TOTAL_BUDGET,
 };

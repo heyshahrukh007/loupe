@@ -33,15 +33,14 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {
+  SECRET_NAME, skipDirs, relPosix, writeGuarded, cliGate,
+} = require('./lib');
 
-const SKIP_DIRS = new Set([
-  '.git', 'node_modules', '.loupe', 'dist', 'build', '.next', 'coverage',
-  '.turbo', 'vendor', '__tests__', '__mocks__', 'fixtures',
-]);
+const SKIP_DIRS = skipDirs('vendor', '__tests__', '__mocks__', 'fixtures');
 const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
 const TEST_FILE = /\.(test|spec)\.[^.]+$/i;
 const DECL_FILE = /\.d\.ts$/i;
-const SECRET_NAME = /^(\.env($|\.)|.*\.env$|\.envrc$|\.npmrc$|\.netrc$|\.git-credentials$|auth\.json$|id_(rsa|ed25519|ecdsa|dsa)|credentials|secrets?\.|service-account|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars))$/i;
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -73,10 +72,6 @@ function isWriteName(name) {
     .some((token) => WRITE_WORDS.has(token.toLowerCase()));
 }
 
-function relPosix(root, absolute) {
-  return path.relative(root, absolute).split(path.sep).join('/');
-}
-
 // Collect candidate source files. Symlinks are never followed (a
 // committed link must not pull outside code into the inventory, and
 // linked directories are reported as gaps, not silently skipped).
@@ -84,7 +79,12 @@ function relPosix(root, absolute) {
 function collectFiles(root) {
   const files = [];
   const gaps = [];
-  const walk = (dir) => {
+  const walk = (dir, depth = 0) => {
+    if (depth > 100) {
+      gaps.push({ scope: relPosix(root, dir) || '.',
+        reason: 'directory tree deeper than 100 levels; not traversed' });
+      return;
+    }
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -104,7 +104,7 @@ function collectFiles(root) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
       } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
           !TEST_FILE.test(entry.name) && !DECL_FILE.test(entry.name) &&
           !SECRET_NAME.test(entry.name)) {
@@ -115,6 +115,47 @@ function collectFiles(root) {
   walk(root);
   files.sort();
   return { files, gaps };
+}
+
+// Length-preserving mask of comments and string contents, so auth
+// signals are matched on code only: `// requireAuth TODO` or a
+// "requireAuth" string must not classify a route as authenticated.
+// The literal 'admin' survives (hasRole('admin') is a real signal).
+function maskCommentsAndStrings(text) {
+  const chars = [...text];
+  const blank = (from, to) => {
+    for (let i = from; i < to && i < chars.length; i++) {
+      if (chars[i] !== '\n') chars[i] = ' ';
+    }
+  };
+  let i = 0;
+  while (i < text.length) {
+    const two = text.slice(i, i + 2);
+    if (two === '//') {
+      const end = text.indexOf('\n', i);
+      blank(i, end === -1 ? text.length : end);
+      i = end === -1 ? text.length : end;
+    } else if (two === '/*') {
+      const end = text.indexOf('*/', i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      blank(i, stop);
+      i = stop;
+    } else if (text[i] === "'" || text[i] === '"' || text[i] === '`') {
+      const quote = text[i];
+      let j = i + 1;
+      while (j < text.length && text[j] !== quote) {
+        if (text[j] === '\\') j++;
+        else if (text[j] === '\n' && quote !== '`') break;
+        j++;
+      }
+      const content = text.slice(i + 1, j);
+      if (content !== 'admin') blank(i + 1, j);
+      i = j + 1;
+    } else {
+      i++;
+    }
+  }
+  return chars.join('');
 }
 
 function isCommentLine(line) {
@@ -151,15 +192,16 @@ function globalAuthBefore(lines, index, routeName) {
   for (let i = 0; i < index; i += 1) {
     const line = lines[i];
     if (isCommentLine(line)) continue;
-    if (!/\.(use|addHook)\s*\(/.test(line) ||
-        !(AUTH_SIGNAL.test(line) || ADMIN_SIGNAL.test(line) || INTERNAL_SIGNAL.test(line))) {
+    const masked = maskCommentsAndStrings(line);
+    if (!/\.(use|addHook)\s*\(/.test(masked) ||
+        !(AUTH_SIGNAL.test(masked) || ADMIN_SIGNAL.test(masked) || INTERNAL_SIGNAL.test(masked))) {
       continue;
     }
     // app.use('/admin', requireAdmin) gates only that subtree; treating
     // it as file-wide would mark unrelated routes admin/authenticated.
     const scoped = line.match(/\.(?:use|addHook)\s*\(\s*(['"`])(\/[^'"`]*)\1/);
     if (scoped && !(routeName || '').startsWith(scoped[2])) continue;
-    return { line: i + 1, admin: ADMIN_SIGNAL.test(line), internal: INTERNAL_SIGNAL.test(line) };
+    return { line: i + 1, admin: ADMIN_SIGNAL.test(masked), internal: INTERNAL_SIGNAL.test(masked) };
   }
   return null;
 }
@@ -296,9 +338,11 @@ function scanFile(relative, text) {
   const registrationLines = registrations.map((r) => r.index).sort((a, b) => a - b);
   const entries = [];
   for (const reg of registrations) {
-    const chunk = windowText(lines, reg.index, registrationLines);
+    const chunk = maskCommentsAndStrings(
+      windowText(lines, reg.index, registrationLines));
     const isWebhook = /webhook/i.test(reg.name || '') ||
-      (reg.kind === 'http-route' && /webhook/i.test(lines[reg.index]));
+      (reg.kind === 'http-route' &&
+        /webhook/i.test(maskCommentsAndStrings(lines[reg.index])));
     const kind = isWebhook && reg.kind === 'http-route' ? 'webhook' : reg.kind;
     let stateChanging = false;
     let sensitiveRead = false;
@@ -423,6 +467,8 @@ function selfTest() {
       '  const event = stripe.webhooks.constructEvent(req.body, sig, secret);',
       '});',
       "router" + ".post('/mystery', async (req, res) => {});",
+      "router" + ".post('/transfer2', handler); // requireAuth TODO",
+      "router" + ".post('/transfer3', handler, 'requireAdmin');",
       "router" + ".get('/health', async (req, res) => {});",
       '',
     ].join('\n'));
@@ -449,6 +495,10 @@ function selfTest() {
       ['signed webhook is internal', byLabel['POST /webhooks/payments']?.kind === 'webhook' &&
         byLabel['POST /webhooks/payments']?.classification === 'internal'],
       ['ambiguous auth is review-required', byLabel['POST /mystery']?.classification === 'review-required'],
+      ['comment auth signal does not authenticate',
+        byLabel['POST /transfer2']?.classification === 'review-required'],
+      ['string auth signal does not authenticate',
+        byLabel['POST /transfer3']?.classification === 'review-required'],
       ['plain health read out of scope', !byLabel['GET /health']],
       ['MCP write tool scope-gated', byLabel.ledger_create_entry?.classification === 'authenticated'],
       ['MCP sensitive read review-required', byLabel.ledger_get_balance?.classification === 'review-required'],
@@ -468,23 +518,24 @@ function selfTest() {
   }
 }
 
+const USAGE = 'usage: node scripts/entry-points.js [--root <repo>] ' +
+  '[--out <file.json>] | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const gated = cliGate(argv.slice(2),
+    { valueFlags: ['--root', '--out'] }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
   const args = {};
-  for (let i = 2; i < argv.length; i += 1) {
-    const arg = argv[i];
-    const eq = arg.indexOf('=');
-    const key = arg.startsWith('--') ? (eq === -1 ? arg.slice(2) : arg.slice(2, eq)) : null;
-    if (!key || !['root', 'out'].includes(key) || Object.hasOwn(args, key)) {
-      console.error('usage: node scripts/entry-points.js [--root <repo>] [--out <file.json>]');
+  for (let i = 0; i < gated.args.length; i += 1) {
+    const arg = gated.args[i];
+    if (!['--root', '--out'].includes(arg)) {
+      console.error(USAGE);
       return 64;
     }
-    const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-    if (!value || value.startsWith('--')) {
-      console.error('--' + key + ' needs a value');
-      return 64;
-    }
-    args[key] = value;
+    args[arg.slice(2)] = gated.args[++i];
   }
   const root = path.resolve(args.root || '.');
   try {
@@ -497,8 +548,9 @@ function main(argv) {
   const json = JSON.stringify(report, null, 2) + '\n';
   if (args.out) {
     try {
-      fs.mkdirSync(path.dirname(path.resolve(args.out)), { recursive: true });
-      fs.writeFileSync(args.out, json, 'utf8');
+      // Inventory is regenerated in place (overwrite), but never
+      // through a symlinked file or directory.
+      writeGuarded(args.out, json, { force: true, root });
     } catch (error) {
       console.error('cannot write --out: ' + error.message);
       return 64;
@@ -514,4 +566,7 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv);
 
-module.exports = { inventoryEntryPoints, scanFile, classify, CLASSIFICATIONS, main };
+module.exports = {
+  inventoryEntryPoints, scanFile, classify, CLASSIFICATIONS, main,
+  maskCommentsAndStrings,
+};

@@ -7,6 +7,7 @@
 //   node scripts/pr-status.js fail <pr> [--message "..."] [--round N]
 
 const { spawnSync } = require('child_process');
+const { cliGate } = require('./lib');
 
 const MARKER = '<!-- loupe:status -->';
 const MARK_URL =
@@ -207,25 +208,33 @@ function upsertStatus(owner, repo, number, body) {
 }
 
 function parseArgs(argv) {
-  const args = argv.slice(2);
-  if (args.length === 0 || args[0] === '-h' || args[0] === '--help') {
-    return { help: true };
+  const raw = argv.slice(2);
+  if (raw.length === 0) return { help: true };
+  const gated = cliGate(raw, {
+    valueFlags: ['--round', '--findings', '--review-url', '--message'],
+  }, usage());
+  if (gated.exitCode !== undefined) {
+    return gated.exitCode === 0 ? { help: true }
+      : { error: true, exitCode: gated.exitCode };
   }
+  const args = gated.args;
   const cmd = args[0];
   const pr = args[1];
   const out = { cmd, pr, round: 1, stage: 'source', findings: 0, reviewUrl: '', message: '' };
   for (let i = 2; i < args.length; i++) {
     const a = args[i];
-    if (a === '--round' && args[i + 1]) {
+    if (a === '--round') {
       out.round = Number(args[++i]);
-    } else if (a === '--findings' && args[i + 1]) {
+    } else if (a === '--findings') {
       out.findings = Number(args[++i]);
-    } else if (a === '--review-url' && args[i + 1]) {
+    } else if (a === '--review-url') {
       out.reviewUrl = args[++i];
-    } else if (a === '--message' && args[i + 1]) {
+    } else if (a === '--message') {
       out.message = args[++i];
     } else if (STAGES.includes(a)) {
       out.stage = a;
+    } else {
+      return { error: true, exitCode: 64 };
     }
   }
   if (cmd === 'stage' && args[2] && STAGES.includes(args[2])) {
@@ -240,13 +249,14 @@ function main() {
     console.log(usage());
     process.exit(0);
   }
+  if (opts.error) process.exit(opts.exitCode || 64);
   if (!opts.pr || !['start', 'stage', 'complete', 'fail'].includes(opts.cmd)) {
     console.error(usage());
-    process.exit(1);
+    process.exit(64);
   }
   if (opts.cmd === 'stage' && !STAGES.includes(opts.stage)) {
     console.error('stage must be source|evidence|finding');
-    process.exit(1);
+    process.exit(64);
   }
 
   let state = 'reviewing';

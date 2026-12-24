@@ -3,6 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { cliGate } = require('./lib');
 
 const ROOT = path.join(__dirname, '..');
 const SOURCE = path.join(ROOT, 'content', 'ruleset.md');
@@ -59,6 +60,14 @@ function sync(checkOnly) {
   if (checkOnly && drifted) process.exit(1);
 }
 
-const checkOnly = process.argv.includes('--check');
+const gated = cliGate(process.argv.slice(2), {
+  boolFlags: ['--check'],
+}, 'usage: sync-adapters.js [--check]');
+if (gated.exitCode !== undefined) process.exit(gated.exitCode);
+if (gated.args.some((arg) => arg !== '--check')) {
+  console.error('usage: sync-adapters.js [--check]');
+  process.exit(64);
+}
+const checkOnly = gated.args.includes('--check');
 sync(checkOnly);
 if (checkOnly) console.log('sync-adapters: ok');

@@ -22,34 +22,23 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { CONTROL_OR_BIDI, validCalendarDate } = require('./findings');
+const {
+  CONTROL_OR_BIDI, validCalendarDate, SECRET_NAME, skipDirs, relPosix,
+  inside, expiryWithinHorizon, cliGate, assertNotBackdated,
+} = require('./lib');
 
 const MODEL_NAME = 'SECURITY_MODEL.md';
-const SKIP_DIRS = new Set([
-  '.git', 'node_modules', '.loupe', 'dist', 'build', '.next', 'coverage',
-  '.turbo', 'vendor',
-]);
+const SKIP_DIRS = skipDirs('vendor');
 const MAX_MODEL_BYTES = 1024 * 1024;
 const MAX_CORPUS_FILES = 20000;
 const MAX_CORPUS_BYTES = 64 * 1024 * 1024;
 const MAX_CORPUS_FILE_BYTES = 1024 * 1024;
 const MAX_SYMBOLS_CHECKED = 1000;
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tar|woff2?|ttf|eot|mp[34]|mov|wasm|so|dll|dylib|class|jar)$/i;
-const SECRET_NAME = /^(\.env($|\.)|.*\.env$|\.envrc$|\.npmrc$|\.netrc$|\.git-credentials$|\.pypirc$|auth\.json$|id_(rsa|ed25519|ecdsa|dsa)|credentials|secrets?\.|service-account|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars))$/i;
 const PATH_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|json|md|ya?ml|toml|py|go|rs|java|rb|php|sql|sh|html|css|lock)$/i;
 const REVIEW_BY = /review[-\s]by[:\s]*(\d{4}-\d{2}-\d{2})/i;
 const EXPIRES = /expires?[:\s]*(\d{4}-\d{2}-\d{2})/i;
 const OWNER = /owner[:\s]+([^.;\n]+)/i;
-
-function relPosix(root, absolute) {
-  return path.relative(root, absolute).split(path.sep).join('/');
-}
-
-function inside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..' + path.sep) &&
-    relative !== '..' && !path.isAbsolute(relative));
-}
 
 // Walk the tree once: collect model files, warnings, and (lazily, only
 // when a symbol reference needs it) a text corpus for symbol lookup.
@@ -61,7 +50,12 @@ function walkTree(root) {
   const warnings = [];
   const gaps = [];
   const files = [];
-  const walk = (dir) => {
+  const walk = (dir, depth = 0) => {
+    if (depth > 100) {
+      gaps.push({ scope: relPosix(root, dir) || '.',
+        reason: 'directory tree deeper than 100 levels; not traversed' });
+      return;
+    }
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -101,7 +95,7 @@ function walkTree(root) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
       } else if (entry.isFile()) {
         files.push(relative);
         if (entry.name === MODEL_NAME) models.push(relative);
@@ -391,15 +385,33 @@ function exclusionScope(entry) {
   return { paths, categories };
 }
 
+const PLACEHOLDER_OWNER = /^(none|tbd|n\/?a|unknown|unassigned|pending|-+|\?+)$/i;
+
+function validOwner(owner) {
+  return typeof owner === 'string' && owner.trim().length > 0 &&
+    !PLACEHOLDER_OWNER.test(owner.trim());
+}
+
+// Negation-aware: "not confirmed", "unconfirmed", "to be confirmed"
+// must not read as confirmed just because the substring is present.
+function isConfirmedText(text) {
+  if (/\b(not|never|no|non|un)[-\s]?confirmed\b|\bunconfirmed\b|to be confirmed|pending confirmation|needs confirmation|awaiting confirmation/i
+    .test(text)) return false;
+  return /\bconfirmed\b/i.test(text);
+}
+
 function exclusionState(entry, today) {
   const reasons = [];
   if (/\bunresolved\b|\btbd\b|pending confirmation|needs confirmation/i.test(entry.text)) {
     reasons.push('marked unresolved');
   }
-  if (!/\bconfirmed\b/i.test(entry.text)) reasons.push('not marked confirmed');
-  if (!entry.owner) reasons.push('no owner');
+  if (!isConfirmedText(entry.text)) reasons.push('not marked confirmed');
+  if (!validOwner(entry.owner)) reasons.push('no owner');
   if (!entry.reviewBy) reasons.push('no valid review-by date');
   else if (entry.reviewBy < today) reasons.push('review-by date passed (' + entry.reviewBy + ')');
+  else if (!expiryWithinHorizon(entry.reviewBy, today)) {
+    reasons.push('review-by date more than 2 years out (' + entry.reviewBy + ')');
+  }
   const scope = exclusionScope(entry);
   if (!scope.paths.length && !scope.categories.length) reasons.push('no scope');
   return { resolved: reasons.length === 0, reasons, scope };
@@ -552,6 +564,13 @@ function checkSecurityModel(root, options = {}) {
           message: 'accepted risk ' + (risk.id || '(no id)') +
             ' has no valid review-by date; acceptance without expiry is permanent suppression',
         });
+      } else if (!expiryWithinHorizon(risk.reviewBy, today)) {
+        problems.push({
+          kind: 'accepted-risk-review-by-too-far', file: risk.file, line: risk.line,
+          message: 'accepted risk ' + (risk.id || '(no id)') +
+            ' review-by date (' + risk.reviewBy + ') is more than 2 ' +
+            'years out; that is permanent suppression wearing a date',
+        });
       } else if (risk.reviewBy < today) {
         expiredAcceptedRisks.push({
           id: risk.id, file: risk.file, line: risk.line, reviewBy: risk.reviewBy,
@@ -568,7 +587,7 @@ function checkSecurityModel(root, options = {}) {
             risk.reviewBy,
         });
       }
-      if (!risk.owner) {
+      if (!validOwner(risk.owner)) {
         warnings.push({
           kind: 'accepted-risk-without-owner', file: risk.file, line: risk.line,
           message: 'accepted risk ' + (risk.id || '(no id)') + ' has no owner',
@@ -664,7 +683,7 @@ function selfTest() {
       '- **INV-1** Only the owner reads a record. Enforced by `src/authz.js` (`requireOwner`).',
       '- **INV-2** Stale path. Enforced by `src/gone.js`.',
       '## Exclusions',
-      '- **EXC-1** Scope: `src/authz.js` category: authz — legacy. Owner: team. Review by: 2999-01-01. Status: unresolved',
+      '- **EXC-1** Scope: `src/authz.js` category: authz — legacy. Owner: team. Review by: 2027-06-01. Status: unresolved',
       '## Accepted risks',
       '- **AR-1** Old risk. Owner: team. Review by: 2000-01-01.',
       '',
@@ -677,8 +696,8 @@ function selfTest() {
       ['unresolved exclusion suppresses nothing',
         report.unresolvedExclusions.length === 1 &&
         !exclusionSuppresses(
-          { text: 'Scope: `src/authz.js` category: authz. Owner: t. Review by: 2999-01-01. Status: unresolved',
-            owner: 't', reviewBy: '2999-01-01' },
+          { text: 'Scope: `src/authz.js` category: authz. Owner: t. Review by: 2027-06-01. Status: unresolved',
+            owner: 't', reviewBy: '2027-06-01' },
           { file: 'src/authz.js', category: 'authz' }, '2026-12-24')],
       ['zero-model repo is incomplete, not clean', (() => {
         const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-empty-'));
@@ -718,11 +737,20 @@ function parseArgs(argv) {
   return args;
 }
 
+const USAGE = 'usage: node scripts/security-model.js check|resolve ' +
+  '--root <repo> [--for <repo-relative-path>] [--today YYYY-MM-DD] | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const gated = cliGate(argv.slice(2),
+    { valueFlags: ['--root', '--for', '--today'] }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
   let args;
   try {
-    args = parseArgs(argv);
+    args = parseArgs([argv[0], argv[1], ...gated.args]);
+    if (args.today) assertNotBackdated('--today', args.today);
   } catch (error) {
     console.error(error.message);
     return 64;
@@ -735,8 +763,7 @@ function main(argv) {
       (args.today && (!/^\d{4}-\d{2}-\d{2}$/.test(args.today) ||
         !validCalendarDate(args.today))) ||
       (forPath && (path.isAbsolute(forPath) || forPath.split('/').includes('..')))) {
-    console.error('usage: node scripts/security-model.js check|resolve --root <repo> ' +
-      '[--for <repo-relative-path>] [--today YYYY-MM-DD]');
+    console.error(USAGE);
     return 64;
   }
   try {
@@ -773,5 +800,7 @@ module.exports = {
   applicableModels,
   exclusionSuppresses,
   exclusionState,
+  validOwner,
+  isConfirmedText,
   main,
 };

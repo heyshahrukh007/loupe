@@ -4,6 +4,7 @@
 
 const { uninstall: uninstallLoupeHooks, uninstallPonytail } = require('./cursor-hooks');
 const { restoreLoupeManagedDefaultMode } = require('./ponytail-config');
+const { cliGate } = require('./lib');
 
 function completePonytailUninstall(scope, keepPonytail, dependencies = {}) {
   const removeHooks = dependencies.uninstallPonytail || uninstallPonytail;
@@ -12,8 +13,23 @@ function completePonytailUninstall(scope, keepPonytail, dependencies = {}) {
   return restoreMode(scope, keepPonytail ? { keepPonytail: true } : {});
 }
 
+const USAGE = 'usage: uninstall.js [--project] [--keep-ponytail]';
+
 function main() {
-  const args = process.argv.slice(2);
+  const gated = cliGate(process.argv.slice(2), {
+    boolFlags: ['--project', '--keep-ponytail'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) {
+    process.exitCode = gated.exitCode;
+    return;
+  }
+  const args = gated.args;
+  if (args.some((arg) =>
+    !['--project', '--keep-ponytail'].includes(arg))) {
+    console.error(USAGE);
+    process.exitCode = 64;
+    return;
+  }
   const project = args.includes('--project');
   const keepPonytail = args.includes('--keep-ponytail');
   const scope = project ? 'project:' + process.cwd() : 'user';

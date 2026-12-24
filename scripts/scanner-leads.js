@@ -38,11 +38,14 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  loadFindings, verdictOf, isIncomplete, isRepoRelativePath,
-  CONTROL_OR_BIDI, CWE_ID, validCalendarDate, SEVERITIES,
+  loadFindings, verdictOf, isIncomplete, CWE_ID, SEVERITIES,
 } = require('./findings');
-const { writeFileAtomic } = require('./atomic-file');
-const { inside, assertNoSymlinkDirs } = require('./baseline');
+const {
+  CONTROL_OR_BIDI, SEVERITY_RANK, isPlainObject, isRepoRelativePath,
+  validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
+  writeGuarded, cliGate, inside,
+} = require('./lib');
+const { assertNoSymlinkDirs } = require('./baseline');
 
 const MAX_SARIF_BYTES = 10 * 1024 * 1024;
 const MAX_RUNS = 50;
@@ -53,15 +56,10 @@ const KNOWN_SCANNERS = ['semgrep', 'gitleaks', 'osv-scanner', 'zizmor'];
 const TRIAGE_STATES = new Set([
   'untriaged', 'scanner-suppressed', 'confirmed', 'refuted',
 ]);
-const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
 const CONTROL_KINDS = new Set([
   'sanitizer', 'encoder', 'validator', 'authz-guard', 'authn-guard',
   'rate-limit', 'other',
 ]);
-
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 // Scanner output is untrusted input: a hostile SARIF (or a scanner run
 // over hostile code) can carry terminal escapes, bidi spoofing, and the
@@ -79,9 +77,24 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '[redacted-private-key]')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[redacted-aws-key]')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
+    .replace(/\b[rs]k_(?:live|test)_[A-Za-z0-9]{12,}\b/g, '[redacted-token]')
+    .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g, '[redacted-token]')
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[redacted-token]')
+    .replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, '[redacted-token]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+      '[redacted-jwt]')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+):[^\s/@]+@/gi,
+      '$1:[redacted]@')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [redacted]')
     .replace(/\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+/gi,
-      '$1=[redacted]');
+      '$1=[redacted]')
+    // Bare secret-shaped blobs: long hex, and long base64 with mixed
+    // case + digits. Over-redacting a hash in a lead message is fine;
+    // storing a live secret in the leads file is not.
+    .replace(/\b[0-9a-fA-F]{32,}\b/g, '[redacted-hex]')
+    .replace(/\b(?=[A-Za-z0-9+/=_-]*[a-z])(?=[A-Za-z0-9+/=_-]*[A-Z])(?=[A-Za-z0-9+/=_-]*[0-9])[A-Za-z0-9+/=_-]{40,}\b/g,
+      '[redacted-blob]');
   return text.length > max ? text.slice(0, max) + '…' : text;
 }
 
@@ -347,7 +360,10 @@ function detectScanners(envPath = process.env.PATH || '') {
 const CONFIG_FILES = [
   '.gitleaks.toml', '.gitleaksignore', '.semgrep.yml', '.semgrep.yaml',
   '.semgrepignore', 'osv-scanner.toml', 'zizmor.yml', '.github/zizmor.yml',
-  '.trufflehog.yml', '.trufflehog.yaml',
+  '.trufflehog.yml', '.trufflehog.yaml', '.trivyignore', '.snyk',
+  'codeql-config.yml', 'codeql-config.yaml',
+  '.github/codeql/codeql-config.yml', '.github/codeql/codeql-config.yaml',
+  '.checkov.yml', '.checkov.yaml',
 ];
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
@@ -356,7 +372,29 @@ const CONFIG_PATTERNS = [
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
 ];
-const BROAD_RE = /(\.\*|\*\*|^\s*["']?\/?(?:src|app|lib|packages|services)\/?\*?\*?["']?\s*,?\s*$|^\s*["']\*["'])/;
+// Broad = matches (nearly) everything: .*, .+, ^.*$, **, *, whole
+// source-tree prefixes (src, src/, src/**, ./src/**), root itself.
+function isBroadPattern(token) {
+  const value = String(token).trim().replace(/^['"]|['"],?$/g, '');
+  if (['.*', '.+', '^.*$', '^.+$', '**', '*', '**/*', '.', './', '/',
+    '.*.*'].includes(value)) return true;
+  if (/^\^?\.\*[+$]?\$?$/.test(value)) return true;
+  if (/^(?:\.\/)?(?:src|app|lib|packages|services)(?:\/\*\*)?\/?$/
+    .test(value)) return true;
+  if (/^(?:\.\/)?\*\*\//.test(value) &&
+      !/[a-z0-9]/i.test(value.slice(value.indexOf('**/') + 3)
+        .replace(/\*/g, ''))) return true;
+  return false;
+}
+
+function isBroadLine(line) {
+  const quoted = [...line.matchAll(/["']([^"']+)["']/g)]
+    .map((match) => match[1]);
+  if (quoted.some(isBroadPattern)) return true;
+  return line.split(/[\s,=:[\]]+/).some(isBroadPattern);
+}
+
+const BROAD_RE = { test: (line) => isBroadLine(line) };
 
 function auditScannerConfigs(root) {
   const findings = [];
@@ -428,7 +466,14 @@ function auditScannerConfigs(root) {
       }
     });
   }
-  return { inspected, findings };
+  return {
+    inspected,
+    findings,
+    notInspected: [
+      'scanner configs outside the audited file list (custom paths, ' +
+        'CI-embedded scanner flags) are not inspected',
+    ],
+  };
 }
 
 // --- Controls registry -------------------------------------------------
@@ -437,9 +482,10 @@ function auditScannerConfigs(root) {
 // It is a committed policy file like .loupe/boundaries.json (add a
 // gitignore exception); a stale entry (file gone, line past EOF,
 // expired) is worse than none, because hunters will trust it.
-function validateControls(doc) {
-  const errors = [];
+function validateControls(doc, options = {}) {
   if (!isPlainObject(doc)) return ['controls registry must be a JSON object'];
+  const errors = unknownKeyErrors(doc, new Set(['version', 'controls']),
+    'controls registry');
   if (doc.version !== 1) errors.push('controls version must be 1');
   if (!Array.isArray(doc.controls)) {
     errors.push('controls must be an array');
@@ -453,6 +499,10 @@ function validateControls(doc) {
       errors.push(label + ' must be an object');
       return;
     }
+    errors.push(...unknownKeyErrors(control, new Set([
+      'id', 'name', 'kind', 'file', 'lineStart', 'lineEnd', 'protects',
+      'scope', 'expiresAt',
+    ]), label));
     if (typeof control.id !== 'string' ||
         !/^[a-z][a-z0-9-]{2,80}$/.test(control.id)) {
       errors.push(label + ': id must be a lowercase slug');
@@ -497,6 +547,9 @@ function validateControls(doc) {
          !/^\d{4}-\d{2}-\d{2}$/.test(control.expiresAt) ||
          !validCalendarDate(control.expiresAt))) {
       errors.push(label + ': expiresAt must be a YYYY-MM-DD date when present');
+    } else if (control.expiresAt !== undefined &&
+        !expiryWithinHorizon(control.expiresAt, options.now || new Date())) {
+      errors.push(label + ': expiresAt is more than 2 years out');
     }
   });
   return errors;
@@ -528,6 +581,23 @@ function checkControls(root, doc, now = new Date()) {
         reason: control.file + ':' + end + ' is past end of file (' +
           lines.length + ' lines); the control moved or was deleted',
       });
+      continue;
+    }
+    // The named control must actually be at the citation: its name
+    // appears within a small window of lineStart. A line number that
+    // merely exists proves nothing.
+    if (typeof control.name === 'string' && control.name.trim()) {
+      const window = lines.slice(
+        Math.max(0, control.lineStart - 6),
+        Math.min(lines.length, end + 5)).join('\n');
+      if (!window.includes(control.name)) {
+        stale.push({
+          id: control.id,
+          reason: control.file + ':' + control.lineStart +
+            ' does not name "' + control.name + '" within 5 lines; ' +
+            'the citation is stale (the control moved)',
+        });
+      }
     }
   }
   return stale;
@@ -749,13 +819,28 @@ function selfTest() {
   return 0;
 }
 
+const USAGE = 'usage: node scripts/scanner-leads.js ' +
+  'ingest|detect|config-audit|canary|canary-fixture|controls|gate ' +
+  '[--root .] | --self-test (see docs/scanner-leads-fp-loop.md)';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
-  const command = argv[2];
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: ['--root', '--out', '--sarif', '--expect-file',
+      '--expect-cwe', '--expect-rule', '--file', '--min-severity'],
+    boolFlags: ['--allow-no-evidence', '--force', '--fail-on-unclear',
+      '--allow-incomplete'],
+    repeatable: ['--sarif'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
+  const command = gated.args[0];
+  const rest = gated.args;
   try {
     if (command === 'ingest' || command === 'detect' ||
         command === 'config-audit' || command === 'canary-fixture') {
-      const args = parseFlags(argv, 3,
+      const args = parseFlags(rest, 1,
         new Set(['root', 'out']),
         new Set(['allow-no-evidence', 'force']),
         new Set(['sarif']));
@@ -801,9 +886,9 @@ function main(argv) {
         if (fs.existsSync(out) && !args.force) {
           throw new Error(out + ' already exists (pass --force to overwrite)');
         }
-        fs.mkdirSync(out, { recursive: true, mode: 0o700 });
         for (const [name, content] of Object.entries(CANARY_FILES)) {
-          writeFileAtomic(path.join(out, name), content);
+          writeGuarded(path.join(out, name), content,
+            { force: true, root, dirMode: 0o700 });
         }
         console.log('canary fixture written: ' + out +
           ' (known-bad; run your scanner over it, verify with the canary ' +
@@ -826,8 +911,8 @@ function main(argv) {
         if (fs.existsSync(out) && !args.force) {
           throw new Error(out + ' already exists (pass --force to overwrite)');
         }
-        fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
-        writeFileAtomic(out, serialized);
+        writeGuarded(out, serialized,
+          { force: true, root, dirMode: 0o700 });
         console.log('scanner leads written: ' + out + ' (' +
           report.leads.length + ' leads, ' + report.dropped.length +
           ' dropped)');
@@ -839,7 +924,7 @@ function main(argv) {
         .some((finding) => finding.broad) ? 1 : 0;
     }
     if (command === 'canary') {
-      const args = parseFlags(argv, 3,
+      const args = parseFlags(rest, 1,
         new Set(['sarif', 'expect-file', 'expect-cwe', 'expect-rule', 'root']),
         new Set());
       if (args._.length || !args.sarif || !args['expect-file']) {
@@ -872,7 +957,7 @@ function main(argv) {
       return verdict.ok ? 0 : 1;
     }
     if (command === 'controls') {
-      const args = parseFlags(argv, 3,
+      const args = parseFlags(rest, 1,
         new Set(['root', 'file']), new Set());
       if (args._.length !== 1 || args._[0] !== 'validate') {
         throw new Error('usage: scanner-leads.js controls validate ' +
@@ -907,7 +992,7 @@ function main(argv) {
       return stale.length ? 10 : 0;
     }
     if (command === 'gate') {
-      const args = parseFlags(argv, 3,
+      const args = parseFlags(rest, 1,
         new Set(['min-severity']),
         new Set(['fail-on-unclear', 'allow-incomplete']));
       if (args._.length !== 1) {
@@ -939,9 +1024,7 @@ function main(argv) {
       }, null, 2));
       return gate.exitCode;
     }
-    console.error('usage: node scripts/scanner-leads.js ' +
-      'ingest|detect|config-audit|canary|canary-fixture|controls|gate ' +
-      '[--root .] (see docs/scanner-leads-fp-loop.md)');
+    console.error(USAGE);
     return 64;
   } catch (error) {
     console.error(error.message);
@@ -955,5 +1038,6 @@ module.exports = {
   sanitizeText, normalizeUri, cweFromRule, leadsFromSarif, dedupeLeads,
   discoverSarif, detectScanners, auditScannerConfigs, validateControls,
   checkControls, canaryVerdict, gateFindings, ingest, CANARY_FILES,
+  isBroadPattern, isBroadLine,
   KNOWN_SCANNERS, TRIAGE_STATES, main,
 };

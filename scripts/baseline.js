@@ -49,16 +49,17 @@ const {
   validatePocFields, fixVerificationGaps, validateSpecVerdict,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
-const { summarizeCoverage, coverageOf } = require('./coverage');
+const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
 const { checkSecurityModel } = require('./security-model');
-const { writeFileAtomic } = require('./atomic-file');
+const {
+  SECRET_NAME, SEVERITY_RANK, skipDirs, isPlainObject, inside,
+  expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
+  cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
+} = require('./lib');
 
-const SKIP_DIRS = new Set([
-  '.git', 'node_modules', '.loupe', 'dist', 'build', '.next', 'coverage', '.turbo',
-]);
+const SKIP_DIRS = skipDirs();
 const MAX_BASELINE_BYTES = 10 * 1024 * 1024;
 const CONFIDENCE_RANK = { POSSIBLE: 0, LIKELY: 1, CONFIRMED: 2 };
-const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
 const VERDICT_RANK = { conditional: 1, confirmed: 2 };
 const VALUE_FLAGS = new Set(['root', 'findings', 'out', 'files', 'baseline']);
 const BOOL_FLAGS = new Set(['fail-on-new', 'fail-on-unclear', 'force', 'allow-unignored', 'allow-tracked-baseline', 'allow-gaps', 'allow-incomplete']);
@@ -87,10 +88,7 @@ function hashFile(absolute) {
 function isSecretFile(relative, name) {
   const lowerName = name.toLowerCase();
   const lowerRel = relative.toLowerCase();
-  return /^\.env($|\.)/.test(lowerName) || lowerName.endsWith('.env') ||
-    ['.envrc', '.npmrc', '.netrc', '.git-credentials', '.pypirc', 'auth.json']
-      .includes(lowerName) ||
-    /^(id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials|secrets?\.|service-account)/.test(lowerName) ||
+  return SECRET_NAME.test(name) ||
     lowerName.includes('credentials') ||
     /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/.test(lowerName) ||
     lowerName.startsWith('terraform.tfstate') ||
@@ -104,10 +102,19 @@ function skipFile(relative, name) {
 
 // Map of repo-relative path -> content hash. Symlinks are skipped so a
 // baseline never follows a link outside the audited tree.
+const MAX_HASH_FILES = 200000;
+const MAX_HASH_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_HASH_DEPTH = 100;
+
 function hashTree(root, only, exclude) {
   const files = Object.create(null);
   const wanted = only ? new Set(only) : null;
-  const walk = (dir) => {
+  let hashedBytes = 0;
+  const walk = (dir, depth = 0) => {
+    if (depth > MAX_HASH_DEPTH) {
+      throw new Error('directory tree deeper than ' + MAX_HASH_DEPTH +
+        ' levels at ' + dir + '; refusing to hash unbounded depth');
+    }
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -121,15 +128,27 @@ function hashTree(root, only, exclude) {
         // Record the link itself (never follow it): adding or retargeting
         // a symlink is a change incremental audit must re-review.
         if (!wanted || wanted.has(relative)) {
-          files[relative] = 'link:' + crypto.createHash('sha256')
-            .update(fs.readlinkSync(absolute)).digest('hex');
+          // Presence+type only: hashing the target string would let a
+          // baseline reader guess link targets offline.
+          files[relative] = 'link:present';
         }
         continue;
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
       } else if (relative !== exclude && (!wanted || wanted.has(relative))) {
+        if (Object.keys(files).length >= MAX_HASH_FILES) {
+          throw new Error('tree exceeds ' + MAX_HASH_FILES +
+            ' files; use --files to scope the baseline');
+        }
         if (entry.isFile() && !skipFile(relative, entry.name)) {
+          if (!isSecretFile(relative, entry.name)) {
+            hashedBytes += fs.lstatSync(absolute).size;
+            if (hashedBytes > MAX_HASH_BYTES) {
+              throw new Error('tree exceeds ' + MAX_HASH_BYTES +
+                ' hashed bytes; use --files to scope the baseline');
+            }
+          }
           // Secret files get a content-free presence marker: add/remove is
           // detected, but no hash of secret content rides in the baseline.
           files[relative] = isSecretFile(relative, entry.name)
@@ -157,6 +176,16 @@ function controlHash(root, control) {
       control.file + ' (its hash must not ride in the baseline)');
   }
   const absolute = path.join(root, control.file);
+  // Component-wise: a symlinked parent directory must not redirect
+  // the hash outside the repo.
+  let current = path.resolve(root);
+  for (const part of control.file.split('/').slice(0, -1)) {
+    current = path.join(current, part);
+    if (fs.lstatSync(current).isSymbolicLink()) {
+      throw new Error('control citation traverses a symlinked ' +
+        'directory: ' + control.file);
+    }
+  }
   const stat = fs.lstatSync(absolute);
   if (!stat.isFile()) throw new Error('control file is not a regular file: ' + control.file);
   if (stat.size > MAX_BASELINE_BYTES) {
@@ -197,6 +226,26 @@ function falsePositiveShare(baseline) {
       known, rejected,
       share: total ? Math.round((rejected / total) * 1000) / 1000 : 0,
     },
+  };
+}
+
+function pickStandards(standards) {
+  return {
+    ...pickFields(standards, ['cwe', 'cweSecondary', 'owaspTop10',
+      'apiTop10', 'llmTop10', 'opencre']),
+    ...(Array.isArray(standards.asvs) ? { asvs: standards.asvs.map(
+      (tag) => pickFields(tag, ['version', 'chapter', 'requirement'])) } : {}),
+    ...(standards.cvss ? { cvss: pickFields(standards.cvss,
+      ['version', 'vector', 'baseScore', 'justification']) } : {}),
+  };
+}
+
+function pickFixVerification(fv) {
+  return {
+    ...pickFields(fv, ['pocBefore', 'pocAfter', 'marker',
+      'variantsTried', 'siblingPathsChecked']),
+    ...(fv.regressionTest ? { regressionTest: pickFields(
+      fv.regressionTest, ['file', 'failsOnPreFix', 'name']) } : {}),
   };
 }
 
@@ -244,21 +293,28 @@ function createBaseline(root, doc, options = {}) {
         ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
         ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
         ...(finding.family ? { family: finding.family } : {}),
-        ...(finding.standards ? { standards: finding.standards } : {}),
-        ...(finding.specVerdict ? { specVerdict: finding.specVerdict } : {}),
-        ...(finding.scannerEvidence
-          ? { scannerEvidence: finding.scannerEvidence } : {}),
-        ...(finding.poc ? { poc: finding.poc } : {}),
-        ...(finding.pocWaiver ? { pocWaiver: finding.pocWaiver } : {}),
-        ...(finding.trace ? { trace: finding.trace } : {}),
+        ...(finding.standards ? { standards: pickStandards(finding.standards) } : {}),
+        ...(finding.specVerdict ? { specVerdict: pickFields(
+          finding.specVerdict, ['verdict', 'requirement', 'source']) } : {}),
+        ...(finding.scannerEvidence ? { scannerEvidence:
+          finding.scannerEvidence.map((lead) => pickFields(lead,
+            ['tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId'])) } : {}),
+        ...(finding.poc ? { poc: pickFields(finding.poc, [
+          'artifact', 'bounded', 'usesLiveCredentials', 'usesRealData',
+          'marker', 'reproducesOnBaseline']) } : {}),
+        ...(finding.pocWaiver ? { pocWaiver: pickFields(
+          finding.pocWaiver, ['reason']) } : {}),
+        ...(finding.trace ? { trace: pickFields(finding.trace,
+          ['source', 'sink', 'precondition']) } : {}),
         ...(finding.fixVerification
-          ? { fixVerification: finding.fixVerification } : {}),
+          ? { fixVerification: pickFixVerification(finding.fixVerification) } : {}),
         ...(finding.outcome ? {
           outcome: finding.outcome,
           outcomeReason: finding.outcomeReason,
           outcomeExpiresAt: finding.outcomeExpiresAt,
           ...(finding.outcomeScope ? { outcomeScope: finding.outcomeScope } : {}),
-          ...(finding.control ? { control: finding.control } : {}),
+          ...(finding.control ? { control: pickFields(finding.control,
+            ['file', 'lineStart', 'lineEnd', 'name']) } : {}),
         } : {}),
         status: 'known',
       })),
@@ -280,9 +336,10 @@ function createBaseline(root, doc, options = {}) {
         file: finding.file,
         category: finding.category,
         ...(finding.sink ? { sink: finding.sink } : {}),
-        ...(finding.standards ? { standards: finding.standards } : {}),
-        ...(finding.scannerEvidence
-          ? { scannerEvidence: finding.scannerEvidence } : {}),
+        ...(finding.standards ? { standards: pickStandards(finding.standards) } : {}),
+        ...(finding.scannerEvidence ? { scannerEvidence:
+          finding.scannerEvidence.map((lead) => pickFields(lead,
+            ['tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId'])) } : {}),
         outcome: finding.outcome,
         refutation: finding.verdictReason,
         outcomeReason: finding.outcomeReason,
@@ -301,11 +358,13 @@ function createBaseline(root, doc, options = {}) {
   };
 }
 
-function validateBaseline(baseline) {
-  const errors = [];
-  if (!baseline || typeof baseline !== 'object' || Array.isArray(baseline)) {
+function validateBaseline(baseline, options = {}) {
+  if (!isPlainObject(baseline)) {
     return ['baseline must be a JSON object'];
   }
+  const errors = unknownKeyErrors(baseline, new Set([
+    'version', 'scope', 'generatedAt', 'files', 'findings', 'rejected',
+  ]), 'baseline');
   if (baseline.version !== 1) errors.push('baseline version must be 1');
   if (typeof baseline.generatedAt !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(baseline.generatedAt) ||
@@ -327,7 +386,7 @@ function validateBaseline(baseline) {
         errors.push('baseline file path escapes repository: ' + file);
       }
       if (typeof hash !== 'string' ||
-          !/^([0-9a-f]{64}(:[0-7]{3,4})?|link:[0-9a-f]{64}|secret:present|special:present)$/.test(hash)) {
+          !/^([0-9a-f]{64}(:[0-7]{3,4})?|link:([0-9a-f]{64}|present)|secret:present|special:present)$/.test(hash)) {
         errors.push('baseline hash for ' + file + ' is malformed');
       }
     }
@@ -342,10 +401,18 @@ function validateBaseline(baseline) {
     const seen = new Set();
     baseline.findings.forEach((finding, index) => {
       const label = 'baseline findings[' + index + ']';
-      if (!finding || typeof finding !== 'object') {
+      if (!isPlainObject(finding)) {
         errors.push(label + ' must be an object');
         return;
       }
+      errors.push(...unknownKeyErrors(finding, new Set([
+        'id', 'severity', 'confidence', 'verdict', 'title', 'file',
+        'category', 'sink', 'condition', 'invariants', 'evidenceLevel',
+        'entryPoint', 'variantOf', 'family', 'standards', 'specVerdict',
+        'scannerEvidence', 'poc', 'pocWaiver', 'trace',
+        'fixVerification', 'outcome', 'outcomeReason',
+        'outcomeExpiresAt', 'outcomeScope', 'control', 'status',
+      ]), label));
       if (!SEVERITIES.has(finding.severity)) errors.push(label + ': bad severity');
       if (!Object.hasOwn(CONFIDENCE_RANK, finding.confidence)) {
         errors.push(label + ': bad confidence');
@@ -407,6 +474,26 @@ function validateBaseline(baseline) {
            !validCalendarDate(finding.outcomeExpiresAt))) {
         errors.push(label + ': outcome must be a known outcome with a ' +
           'YYYY-MM-DD outcomeExpiresAt');
+      } else if (finding.outcome !== undefined &&
+          !expiryWithinHorizon(finding.outcomeExpiresAt,
+            options.now || new Date())) {
+        errors.push(label + ': outcomeExpiresAt is more than 2 years out');
+      }
+      if (finding.outcomeScope !== undefined &&
+          (typeof finding.outcomeScope !== 'string' ||
+           !finding.outcomeScope.trim() ||
+           finding.outcomeScope.length > 500 ||
+           CONTROL_OR_BIDI.test(finding.outcomeScope))) {
+        errors.push(label + ': outcomeScope must be a non-empty string <=500 chars');
+      }
+      errors.push(...unknownKeyErrors(finding.control, new Set(
+        ['file', 'lineStart', 'lineEnd', 'name']), label + '.control'));
+      if (Array.isArray(finding.scannerEvidence)) {
+        finding.scannerEvidence.forEach((lead, leadIndex) => {
+          errors.push(...unknownKeyErrors(lead, new Set([
+            'tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId',
+          ]), label + '.scannerEvidence[' + leadIndex + ']'));
+        });
       }
       if (finding.status !== 'known') errors.push(label + ': status must be "known"');
       if (typeof finding.file !== 'string' || !finding.file ||
@@ -443,9 +530,25 @@ function validateBaseline(baseline) {
       } else {
         baseline.rejected.forEach((finding, index) => {
           const label = 'baseline rejected[' + index + ']';
-          if (!finding || typeof finding !== 'object') {
+          if (!isPlainObject(finding)) {
             errors.push(label + ' must be an object');
             return;
+          }
+          errors.push(...unknownKeyErrors(finding, new Set([
+            'id', 'severity', 'confidence', 'verdict', 'title', 'file',
+            'category', 'sink', 'standards', 'scannerEvidence',
+            'outcome', 'refutation', 'outcomeReason', 'scope',
+            'expiresAt', 'control', 'status',
+          ]), label));
+          errors.push(...unknownKeyErrors(finding.control, new Set(
+            ['file', 'lineStart', 'lineEnd', 'name', 'hash']),
+            label + '.control'));
+          if (Array.isArray(finding.scannerEvidence)) {
+            finding.scannerEvidence.forEach((lead, leadIndex) => {
+              errors.push(...unknownKeyErrors(lead, new Set([
+                'tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId',
+              ]), label + '.scannerEvidence[' + leadIndex + ']'));
+            });
           }
           if (!SEVERITIES.has(finding.severity)) errors.push(label + ': bad severity');
           if (!Object.hasOwn(CONFIDENCE_RANK, finding.confidence)) {
@@ -473,6 +576,9 @@ function validateBaseline(baseline) {
               !validCalendarDate(finding.expiresAt)) {
             errors.push(label + ': expiresAt must be a YYYY-MM-DD date ' +
               '(rejections expire; they never suppress forever)');
+          } else if (!expiryWithinHorizon(finding.expiresAt,
+              options.now || new Date())) {
+            errors.push(label + ': expiresAt is more than 2 years out');
           }
           if (!isRepoRelativePath(finding.file)) {
             errors.push(label + ': bad file path');
@@ -563,6 +669,11 @@ function compareBaseline(root, baseline, doc, options = {}) {
     }
     if (refiled.has(rejected.id)) {
       reasons.push('re-filed as confirmed/conditional with new evidence');
+    }
+    if (!scopeCovers(rejected.scope, rejected.file)) {
+      reasons.push('rejection scope "' + rejected.scope +
+        '" does not cover ' + rejected.file +
+        '; a rejection scoped elsewhere suppresses nothing here');
     }
     if (reasons.length) {
       result.rejectedReraise.push({
@@ -664,6 +775,8 @@ function compareBaseline(root, baseline, doc, options = {}) {
       (prior.poc !== undefined && finding.poc === undefined) ||
       // Adding a spec verdict is annotation; changing or dropping a
       // recorded one re-judges the requirement, so it un-knows.
+      (prior.outcomeScope !== undefined &&
+        !scopeCovers(prior.outcomeScope, prior.file)) ||
       (prior.specVerdict !== undefined &&
         (!finding.specVerdict ||
          finding.specVerdict.verdict !== prior.specVerdict.verdict ||
@@ -734,27 +847,21 @@ function parseArgs(argv) {
   return args;
 }
 
-function inside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..' + path.sep) &&
-    relative !== '..' && !path.isAbsolute(relative));
+// Refuse to write/read the private baseline through a symlinked
+// directory inside the repo (a committed symlink could redirect it).
+function assertNoSymlinkDirs(root, target) {
+  assertNoSymlinkDirsBelow(target, root);
 }
 
-// Refuse to write the private baseline through a symlinked directory
-// inside the repo (a committed symlink could redirect it into tracked files).
-function assertNoSymlinkDirs(root, target) {
-  let current = root;
-  for (const part of path.relative(root, path.dirname(target)).split(path.sep)) {
-    if (!part || part === '.') continue;
-    current = path.join(current, part);
-    try {
-      if (fs.lstatSync(current).isSymbolicLink()) {
-        throw new Error('refusing to write through symlinked directory: ' + current);
-      }
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-  }
+// Does an outcome scope cover this finding file? Exact file, a
+// directory prefix, or a scope sentence naming the file. Anything
+// else is scoped to somewhere else and suppresses nothing here.
+function scopeCovers(scope, file) {
+  if (typeof scope !== 'string' || !scope.trim()) return false;
+  const trimmed = scope.trim();
+  return trimmed === file ||
+    file.startsWith(trimmed.replace(/\/+$/, '') + '/') ||
+    trimmed.includes(file);
 }
 
 function isTracked(root, file) {
@@ -812,7 +919,7 @@ function selfTest() {
       file: 'src/a.js', lineStart: 1,
       attackPath: 'GET /records/:id', impact: 'disclosure', fix: 'none',
       outcome: 'false-positive', outcomeReason: 'guard kills the claim',
-      outcomeExpiresAt: '2999-01-01',
+      outcomeExpiresAt: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10),
       control: { file: 'src/guard.js', lineStart: 1 },
     }] };
     const baseline = createBaseline(root, fpDoc);
@@ -856,11 +963,22 @@ function selfTest() {
   }
 }
 
+const USAGE = 'usage: node scripts/baseline.js create|check --root <repo> ' +
+  '[--findings <findings.json>] [--out <file>] [--baseline <file>] ' +
+  '[--files a.js,b.js] [--force] [--fail-on-new] | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: [...VALUE_FLAGS].map((f) => '--' + f),
+    boolFlags: [...BOOL_FLAGS].map((f) => '--' + f),
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
   let args;
   try {
-    args = parseArgs(argv);
+    args = parseArgs([argv[0], argv[1], ...gated.args]);
   } catch (error) {
     console.error(error.message);
     return 64;
@@ -878,7 +996,7 @@ function main(argv) {
     if ((args['fail-on-new'] || args['fail-on-unclear']) && !args.findings) {
       console.error('--fail-on-new/--fail-on-unclear need --findings (files-only check gates nothing)');
     }
-    console.error('usage: node scripts/baseline.js create|check --root <repo> [--findings <findings.json>]');
+    console.error(USAGE);
     return 64;
   }
   try {
@@ -917,9 +1035,6 @@ function main(argv) {
           ? args.files.split(',').map((file) => file.trim().replace(/^\.\//, '')).filter(Boolean)
           : undefined,
       });
-      if (fs.existsSync(out) && !args.force) {
-        throw new Error('baseline already exists at ' + out + ' (pass --force to overwrite)');
-      }
       if (!args['allow-unignored'] && !isIgnored(root, out)) {
         throw new Error(out + ' is not gitignored. It lists unfixed defects — ' +
           'add .loupe/ to .gitignore first, or pass --allow-unignored if you accept the risk.');
@@ -934,8 +1049,8 @@ function main(argv) {
           Buffer.byteLength(serialized) > MAX_BASELINE_BYTES) {
         throw new Error('baseline exceeds size caps; use --files to scope it');
       }
-      fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
-      writeFileAtomic(out, serialized);
+      writeGuarded(out, serialized,
+        { force: Boolean(args.force), root, dirMode: 0o700 });
       fs.chmodSync(out, 0o600);
       console.log('baseline written: ' + out + ' (' + baseline.findings.length +
         ' findings, ' + baseline.rejected.length + ' rejected, ' +
@@ -1012,10 +1127,12 @@ function main(argv) {
         ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
         ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
         ...(finding.family ? { family: finding.family } : {}),
-        ...(finding.standards ? { standards: finding.standards } : {}),
-        ...(finding.specVerdict ? { specVerdict: finding.specVerdict } : {}),
+        ...(finding.standards ? { standards: pickStandards(finding.standards) } : {}),
+        ...(finding.specVerdict ? { specVerdict: pickFields(
+          finding.specVerdict, ['verdict', 'requirement', 'source']) } : {}),
       })),
-      ...(doc && gapsOf(doc).length ? { gaps: gapsOf(doc) } : {}),
+      ...(doc && gapsOf(doc).length ? { gaps: gapsOf(doc).map((gap) =>
+        pickFields(gap, ['scope', 'reason', 'id'])) } : {}),
       ...(doc && coverageOf(doc) ? { coverage: summarizeCoverage(doc) } : {}),
       ...(securityModel ? { securityModel } : {}),
       resolved: result.resolved,
@@ -1055,7 +1172,8 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   createBaseline, compareBaseline, validateBaseline, hashTree, main,
-  controlHash, falsePositiveShare, REJECTED_OUTCOMES,
+  controlHash, falsePositiveShare, REJECTED_OUTCOMES, scopeCovers,
+  pickStandards, pickFixVerification,
   // Shared private-baseline file protections for scripts/design.js.
   inside, assertNoSymlinkDirs, isTracked, isIgnored,
 };

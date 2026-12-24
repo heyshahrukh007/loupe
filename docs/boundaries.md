@@ -40,7 +40,9 @@ in the separate "Loupe Design" SARIF run with no security-severity.
 
 Boundary rules are policy, like `SECURITY_MODEL.md`: commit the file
 (the rest of `.loupe/` stays gitignored; Loupe's own `.gitignore`
-carves out exactly this file), review changes to it as policy
+carves out exactly four committed policy files — `boundaries.json`,
+`controls.json`, `guidance.md`, and `fitness.md` — everything else
+under `.loupe/` is private), review changes to it as policy
 changes, and never let a change under review loosen its own rules to
 suppress its findings. A symlinked config is refused — policy must
 not be redirectable.

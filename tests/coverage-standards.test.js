@@ -243,7 +243,14 @@ describe('coverage honesty semantics', () => {
       unit({ status: 'not_applicable', reason: 'n/a' }),
     ] } }));
     assert.equal(na.coveragePercent, null);
-    assert.equal(na.partial, false);
+    // Zero covered units is partial (SS7): all-not_applicable must
+    // not read as complete without an explicit opt-out.
+    assert.equal(na.partial, true);
+    assert.ok(na.reasons.includes('no_covered_units'));
+    const optedOut = summarizeCoverage(doc([], { coverage: { units: [
+      unit({ status: 'not_applicable', reason: 'n/a' }),
+    ] } }), { allowNoCovered: true });
+    assert.equal(optedOut.partial, false);
   });
 
   it('no ledger is incomplete for the coverage gate, valid as findings', () => {

@@ -84,15 +84,15 @@ const path = require('node:path');
 const { isIsoDate, DESIGN_SEVERITIES } = require('./design-findings');
 const { validateFindings, isRepoRelativePath } = require('./findings');
 const { toSarif } = require('./findings-to-sarif');
-const { writeFileAtomic } = require('./atomic-file');
+const {
+  SECRET_NAME, CONTROL_OR_BIDI, skipDirs, relPosix, isPlainObject,
+  expiryWithinHorizon, unknownKeyErrors, writeGuarded, cliGate,
+  assertNotBackdated,
+} = require('./lib');
 
-const SKIP_DIRS = new Set([
-  '.git', 'node_modules', '.loupe', 'dist', 'build', '.next', 'coverage',
-  '.turbo', 'vendor', '__mocks__', 'fixtures',
-]);
+const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
 const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
 const DECL_FILE = /\.d\.(ts|mts|cts)$/i;
-const SECRET_NAME = /^(\.env($|\.)|.*\.env$|\.envrc$|\.npmrc$|\.netrc$|\.git-credentials$|auth\.json$|id_(rsa|ed25519|ecdsa|dsa)|credentials(\..*)?|secrets?(\..*)?|service-account.*|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars))$/i;
 const ASSET_EXT = /\.(json|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf|eot|md|txt|wasm|node)$/i;
 const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 const MAX_FILES = 20000;
@@ -101,22 +101,13 @@ const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const MAX_EDGES = 200000;
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const RULE_ID = /^[a-z][a-z0-9-]{2,80}$/;
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/;
-
-function relPosix(root, absolute) {
-  return path.relative(root, absolute).split(path.sep).join('/');
-}
-
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 // Paths and specifiers come from the audited repo; control/bidi
 // characters in them must not break (or spoof) the findings envelope.
+const CONTROL_OR_BIDI_GLOBAL = new RegExp(CONTROL_OR_BIDI.source, 'gu');
+
 function cleanText(value) {
-  return String(value).replace(
-    /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g,
-    '\ufffd');
+  return String(value).replace(CONTROL_OR_BIDI_GLOBAL, '\ufffd');
 }
 
 function locationOf(file, line) {
@@ -187,7 +178,7 @@ function validPattern(value) {
 
 // --- Config ---
 
-function validateConfig(config) {
+function validateConfig(config, options = {}) {
   const errors = [];
   if (!isPlainObject(config)) return ['boundaries config must be a JSON object'];
   if (config.version !== 1) errors.push('boundaries config version must be 1');
@@ -208,6 +199,8 @@ function validateConfig(config) {
   }
   if (config.cycles !== undefined && config.cycles !== false &&
       config.cycles !== true) {
+    errors.push(...unknownKeyErrors(config.cycles,
+      new Set(['enabled', 'severity']), 'cycles'));
     if (!isPlainObject(config.cycles) ||
         (config.cycles.severity !== undefined &&
          !DESIGN_SEVERITIES.has(config.cycles.severity)) ||
@@ -287,12 +280,17 @@ function validateConfig(config) {
       if (!isIsoDate(entry.expires)) {
         errors.push(label + ': expires must be an ISO date (an exception ' +
           'without an expiry never gets re-decided)');
+      } else if (!expiryWithinHorizon(entry.expires.slice(0, 10),
+          options.now || new Date())) {
+        errors.push(label + ': expires is more than 2 years out; an ' +
+          'exception that far away suppresses without a review date');
       }
     });
   }
   if (config.modules !== undefined) {
     if (!Array.isArray(config.modules) || config.modules.length > 200 ||
         config.modules.some((mod) => !isPlainObject(mod) ||
+          Object.keys(mod).some((k) => !['name', 'pattern'].includes(k)) ||
           typeof mod.name !== 'string' || !mod.name.trim() ||
           mod.name.length > 200 || CONTROL_OR_BIDI.test(mod.name) ||
           !validPattern(mod.pattern))) {
@@ -301,6 +299,10 @@ function validateConfig(config) {
   }
   if (config.metrics !== undefined) {
     const zone = isPlainObject(config.metrics) ? config.metrics.zoneOfPain : undefined;
+    errors.push(...unknownKeyErrors(config.metrics,
+      new Set(['zoneOfPain']), 'metrics'));
+    errors.push(...unknownKeyErrors(zone,
+      new Set(['minCa', 'maxInstability']), 'metrics.zoneOfPain'));
     if (!isPlainObject(config.metrics) ||
         (zone !== undefined && (!isPlainObject(zone) ||
           (zone.minCa !== undefined &&
@@ -634,9 +636,18 @@ function loadTsConfig(root, gaps) {
 
 // --- File collection ---
 
+function configPathScope() {
+  return '.loupe/boundaries.json';
+}
+
 function collectFiles(root, config, gaps) {
   const files = [];
-  const walk = (dir) => {
+  const walk = (dir, depth = 0) => {
+    if (depth > 100) {
+      gaps.push({ scope: relPosix(root, dir) || '.',
+        reason: 'directory tree deeper than 100 levels; not traversed' });
+      return;
+    }
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -654,7 +665,7 @@ function collectFiles(root, config, gaps) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
       } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
           !DECL_FILE.test(entry.name) && !SECRET_NAME.test(entry.name)) {
         files.push(relative);
@@ -665,9 +676,26 @@ function collectFiles(root, config, gaps) {
   files.sort();
   const include = config && config.include;
   const exclude = (config && config.exclude) || [];
-  return files.filter((file) =>
+  const kept = files.filter((file) =>
     (!include || include.some((pattern) => matchPattern(pattern, file))) &&
     !exclude.some((pattern) => matchPattern(pattern, file)));
+  // Excluding a rule's target (or source) silently disables the rule
+  // for those files: name it as a gap, never a clean pass.
+  const rules = (config && config.rules) || [];
+  if (exclude.length && rules.length) {
+    const keptSet = new Set(kept);
+    const excludedTargets = files.filter((file) => !keptSet.has(file) &&
+      exclude.some((pattern) => matchPattern(pattern, file)) &&
+      rules.some((rule) => matchPattern(rule.to, file) ||
+        matchPattern(rule.from, file)));
+    if (excludedTargets.length) {
+      gaps.push({ scope: configPathScope(config),
+        reason: 'exclude patterns remove ' + excludedTargets.length +
+          ' file(s) that boundary rules name as source/target (e.g. ' +
+          excludedTargets[0] + '); those crossings are not checked' });
+    }
+  }
+  return kept;
 }
 
 // --- Resolution ---
@@ -889,7 +917,7 @@ function checkBoundaries(root, options = {}) {
     configPath = loaded.configPath;
   }
   if (config) {
-    const errors = validateConfig(config);
+    const errors = validateConfig(config, { now });
     if (errors.length) throw new Error('boundaries config: ' + errors.join('; '));
   }
   const rules = (config && config.rules) || [];
@@ -905,6 +933,23 @@ function checkBoundaries(root, options = {}) {
     (isPlainObject(config.cycles) && config.cycles.enabled !== false);
   const cycleSeverity = config && isPlainObject(config.cycles) &&
     config.cycles.severity ? config.cycles.severity : 'major';
+  if (config && !cyclesEnabled) {
+    gaps.push({ scope: configPath || '.loupe/boundaries.json',
+      reason: 'cycle detection is disabled in config (cycles: false); ' +
+        'import cycles are not checked' });
+  }
+  for (const entry of allowlist) {
+    const broad = (pattern) => ['**', '*', '**/*'].includes(pattern);
+    if (!entry.expired &&
+        ((entry.rule === '*' && (broad(entry.from) || broad(entry.to))) ||
+         (broad(entry.from) && broad(entry.to)))) {
+      gaps.push({ scope: configPath || '.loupe/boundaries.json',
+        reason: 'broad allowlist entry (rule "' + entry.rule + '", from "' +
+          entry.from + '", to "' + entry.to + '") suppresses crossings ' +
+          'wholesale until ' + entry.expires + '; narrow it to the ' +
+          'specific crossing it means' });
+    }
+  }
 
   const files = collectFiles(root, config, gaps);
   const fileSet = new Set(files);
@@ -1401,7 +1446,7 @@ function selfTest() {
         allowlist: [{
           rule: 'domain-no-infra', from: 'src/domain/order.js',
           to: 'src/infrastructure/db.js', reason: 'tracked migration',
-          expires: '2999-01-01',
+          expires: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10),
         }],
       },
     });
@@ -1470,35 +1515,31 @@ function selfTest() {
   }
 }
 
+const USAGE = 'usage: node scripts/boundaries.js [--root <repo>] ' +
+  '[--config .loupe/boundaries.json] [--out <report.json>] ' +
+  '[--findings-out <findings.json>] [--sarif-out <file.sarif>] ' +
+  '[--dependency-cruiser-out <.dependency-cruiser.js>] [--force] ' +
+  '[--now <ISO date>] [--trend <old-report.json>] | --self-test';
+
 function main(argv) {
-  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
-  const valueFlags = new Set(['root', 'config', 'out', 'findings-out',
-    'sarif-out', 'dependency-cruiser-out', 'now', 'trend']);
+  const valueFlags = ['root', 'config', 'out', 'findings-out',
+    'sarif-out', 'dependency-cruiser-out', 'now', 'trend'];
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: valueFlags.map((f) => '--' + f), boolFlags: ['--force'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.length === 1 && gated.args[0] === '--self-test') {
+    return selfTest();
+  }
   const args = {};
-  for (let i = 2; i < argv.length; i += 1) {
-    const arg = argv[i];
-    const eq = arg.indexOf('=');
-    const key = arg.startsWith('--') ? (eq === -1 ? arg.slice(2) : arg.slice(2, eq)) : null;
-    if (!key || (!valueFlags.has(key) && key !== 'force') ||
-        Object.hasOwn(args, key)) {
-      console.error('usage: node scripts/boundaries.js [--root <repo>] ' +
-        '[--config .loupe/boundaries.json] [--out <report.json>] ' +
-        '[--findings-out <findings.json>] [--sarif-out <file.sarif>] ' +
-        '[--dependency-cruiser-out <.dependency-cruiser.js>] [--force] ' +
-        '[--now <ISO date>] [--trend <old-report.json>]');
+  for (let i = 0; i < gated.args.length; i += 1) {
+    const arg = gated.args[i];
+    if (arg === '--force') { args.force = true; continue; }
+    if (!valueFlags.includes(arg.slice(2))) {
+      console.error(USAGE);
       return 64;
     }
-    if (key === 'force') {
-      if (eq !== -1) { console.error('--force takes no value'); return 64; }
-      args.force = true;
-      continue;
-    }
-    const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-    if (!value || value.startsWith('--')) {
-      console.error('--' + key + ' needs a value');
-      return 64;
-    }
-    args[key] = value;
+    args[arg.slice(2)] = gated.args[++i];
   }
   const root = path.resolve(args.root || '.');
   try {
@@ -1513,6 +1554,12 @@ function main(argv) {
   if (args.now) {
     if (!isIsoDate(args.now)) {
       console.error('--now must be an ISO date or date-time');
+      return 64;
+    }
+    try {
+      assertNotBackdated('--now', args.now);
+    } catch (error) {
+      console.error(error.message);
       return 64;
     }
     now = new Date(args.now.length === 10 ? args.now + 'T00:00:00Z' : args.now);
@@ -1548,16 +1595,7 @@ function main(argv) {
     }
   }
   const writeOut = (file, text) => {
-    const absolute = path.resolve(file);
-    try {
-      if (fs.lstatSync(absolute).isSymbolicLink()) {
-        throw new Error('refusing to write through a symlink: ' + file);
-      }
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-    fs.mkdirSync(path.dirname(absolute), { recursive: true });
-    writeFileAtomic(absolute, text);
+    writeGuarded(file, text, { force: true, root });
   };
   try {
     if (args['dependency-cruiser-out']) {

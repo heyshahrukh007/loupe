@@ -5,8 +5,8 @@
       "id": "repo-relative-path",
       "name": "isRepoRelativePath",
       "kind": "validator",
-      "file": "scripts/findings.js",
-      "lineStart": 66,
+      "file": "scripts/lib.js",
+      "lineStart": 85,
       "protects": [
         "CWE-22",
         "path-traversal"
@@ -18,7 +18,7 @@
       "name": "validateOutcomeFields",
       "kind": "validator",
       "file": "scripts/findings.js",
-      "lineStart": 158,
+      "lineStart": 171,
       "protects": [
         "false-positive-suppression"
       ],
@@ -29,7 +29,7 @@
       "name": "sanitizeText",
       "kind": "sanitizer",
       "file": "scripts/scanner-leads.js",
-      "lineStart": 72,
+      "lineStart": 71,
       "protects": [
         "CWE-200",
         "CWE-79"

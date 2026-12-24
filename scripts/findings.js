@@ -11,7 +11,11 @@ const {
   validateDesignFinding, designFingerprint, designVerdictOf,
   effectiveStatus, normalizeForFingerprint, CONTROL_OR_BIDI,
 } = require('./design-findings');
-const { validateCoverage, isPartial } = require('./coverage');
+const { validateCoverage, isPartial } = require('./coverage-ledger');
+const {
+  isPlainObject, isRepoRelativePath, validCalendarDate,
+  expiryWithinHorizon, unknownKeyErrors,
+} = require('./lib');
 
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
 const CONFIDENCES = new Set(['CONFIRMED', 'LIKELY', 'POSSIBLE']);
@@ -76,20 +80,6 @@ const MAX_STRING = 10000;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-// Canonical repository-relative POSIX path only: no schemes, drive
-// letters, dot segments, duplicate slashes, percent-encoding, or
-// whitespace — one spelling per file, so fingerprints and SARIF URIs match.
-function isRepoRelativePath(value) {
-  if (typeof value !== 'string' || !value || value.length > 1024) return false;
-  if (/[\0-\x20\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\\:%#]/.test(value)) return false;
-  if (value.startsWith('/') || value.endsWith('/')) return false;
-  return value.split('/').every((part) => part && part !== '.' && part !== '..');
-}
-
 function requireString(errors, finding, field, label, max = MAX_STRING) {
   const value = finding[field];
   if (typeof value !== 'string' || !value.trim()) {
@@ -135,6 +125,9 @@ function validateVariantFields(record, label, ownFingerprint) {
       errors.push(label + ': variant_query must be an object with ' +
         'patterns, axes, filesScanned, and outcome');
     } else {
+      errors.push(...unknownKeyErrors(query, new Set(
+        ['patterns', 'axes', 'filesScanned', 'outcome']),
+        label + '.variant_query'));
       if (!Array.isArray(query.patterns) || !query.patterns.length ||
           query.patterns.length > 20 ||
           query.patterns.some((pattern) => typeof pattern !== 'string' ||
@@ -175,7 +168,7 @@ function validateVariantFields(record, label, ownFingerprint) {
 // scannerEvidence only after a Loupe source->sink trace confirms (or
 // refutes) them: an untriaged lead is never a finding, and scanner
 // output alone never upgrades a verdict.
-function validateOutcomeFields(finding, label, verdict) {
+function validateOutcomeFields(finding, label, verdict, options = {}) {
   const errors = [];
   if (finding.outcome !== undefined && !OUTCOMES.has(finding.outcome)) {
     errors.push(label + ': outcome must be one of ' + [...OUTCOMES].join(', ') +
@@ -215,6 +208,10 @@ function validateOutcomeFields(finding, label, verdict) {
       errors.push(label + ': outcomeExpiresAt must be a YYYY-MM-DD date ' +
         '(accepted risks and recorded rejections expire; they never ' +
         'suppress forever)');
+    } else if (!expiryWithinHorizon(finding.outcomeExpiresAt,
+        options.now || new Date())) {
+      errors.push(label + ': outcomeExpiresAt is more than 2 years out; ' +
+        'an expiry that far away suppresses without a review date');
     }
   }
   if (finding.outcomeScope !== undefined &&
@@ -232,6 +229,8 @@ function validateOutcomeFields(finding, label, verdict) {
       errors.push(label + ': control must be an object {file, lineStart} ' +
         'naming the control that justifies the outcome, at file:line');
     } else {
+      errors.push(...unknownKeyErrors(control, new Set(
+        ['file', 'lineStart', 'lineEnd', 'name']), label + '.control'));
       if (!isRepoRelativePath(control.file) ||
           /^(?:\.loupe|\.git)\//.test(control.file)) {
         errors.push(label + ': control.file must be a canonical ' +
@@ -284,6 +283,9 @@ function validateOutcomeFields(finding, label, verdict) {
           errors.push(leadLabel + ' must be an object {tool, ruleId, file, lineStart}');
           return;
         }
+        errors.push(...unknownKeyErrors(lead, new Set(
+          ['tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId']),
+          leadLabel));
         for (const field of ['tool', 'ruleId']) {
           if (typeof lead[field] !== 'string' || !lead[field].trim() ||
               lead[field].length > 200 || CONTROL_OR_BIDI.test(lead[field])) {
@@ -333,6 +335,11 @@ function validateFixVerification(fv, label) {
     return [label + ' must be an object {pocBefore, pocAfter, ' +
       'variantsTried, siblingPathsChecked, regressionTest}'];
   }
+  // `finding` is the top-level closure key; embedded records omit it.
+  errors.push(...unknownKeyErrors(fv, new Set([
+    'finding', 'pocBefore', 'pocAfter', 'marker', 'variantsTried',
+    'siblingPathsChecked', 'regressionTest',
+  ]), label));
   if (!POC_BEFORE.has(fv.pocBefore)) {
     errors.push(label + ': pocBefore must be one of ' + [...POC_BEFORE].join(', ') +
       ' (the PoC re-run on the pre-fix baseline)');
@@ -363,6 +370,8 @@ function validateFixVerification(fv, label) {
   }
   const test = fv.regressionTest;
   if (test !== undefined && test !== null) {
+    errors.push(...unknownKeyErrors(test, new Set(
+      ['file', 'failsOnPreFix', 'name']), label + '.regressionTest'));
     if (!isPlainObject(test) || !isRepoRelativePath(test.file) ||
         /^(?:\.loupe|\.git)\//.test(test.file) ||
         !TEST_PATH.test(test.file)) {
@@ -410,6 +419,10 @@ function validatePocFields(finding, label, verdict) {
       errors.push(label + ': poc must be an object {artifact, bounded, ' +
         'usesLiveCredentials, usesRealData, marker, reproducesOnBaseline}');
     } else {
+      errors.push(...unknownKeyErrors(poc, new Set([
+        'artifact', 'bounded', 'usesLiveCredentials', 'usesRealData',
+        'marker', 'reproducesOnBaseline',
+      ]), label + '.poc'));
       if (!isRepoRelativePath(poc.artifact) ||
           /(?:^|\/)(?:\.env[^/]*|[^/]*\.(?:pem|key|p12|pfx))$/.test(poc.artifact)) {
         errors.push(label + ': poc.artifact must be a canonical ' +
@@ -447,6 +460,8 @@ function validatePocFields(finding, label, verdict) {
   }
   const waiver = finding.pocWaiver;
   if (waiver !== undefined) {
+    errors.push(...unknownKeyErrors(waiver, new Set(['reason']),
+      label + '.pocWaiver'));
     if (!isPlainObject(waiver) || typeof waiver.reason !== 'string' ||
         !waiver.reason.trim() || waiver.reason.length > 1000 ||
         CONTROL_OR_BIDI.test(waiver.reason)) {
@@ -476,6 +491,8 @@ function validatePocFields(finding, label, verdict) {
     if (!isPlainObject(trace)) {
       errors.push(label + ': trace must be an object {source, sink, precondition}');
     } else {
+      errors.push(...unknownKeyErrors(trace, new Set(
+        ['source', 'sink', 'precondition']), label + '.trace'));
       for (const field of ['source', 'sink', 'precondition']) {
         if (typeof trace[field] !== 'string' || !trace[field].trim() ||
             trace[field].length > 1000 || CONTROL_OR_BIDI.test(trace[field])) {
@@ -542,10 +559,20 @@ function validateSpecVerdict(specVerdict, label, verdict) {
   return errors;
 }
 
-function validateFinding(finding, index) {
+const FINDING_FIELDS = new Set([
+  'id', 'kind', 'category', 'title', 'attackPath', 'impact', 'fix',
+  'severity', 'confidence', 'verdict', 'verdictReason', 'condition',
+  'file', 'lineStart', 'lineEnd', 'sink', 'invariants', 'entryPoint',
+  'evidenceLevel', 'variantOf', 'family', 'variant_query', 'standards',
+  'specVerdict', 'outcome', 'outcomeReason', 'outcomeExpiresAt',
+  'outcomeScope', 'control', 'scannerEvidence', 'poc', 'pocWaiver',
+  'trace', 'fixVerification',
+]);
+
+function validateFinding(finding, index, options = {}) {
   const label = 'findings[' + index + ']';
   if (!isPlainObject(finding)) return [label + ' must be an object'];
-  const errors = [];
+  const errors = unknownKeyErrors(finding, FINDING_FIELDS, label);
   for (const field of ['id', 'category', 'title', 'attackPath', 'impact', 'fix']) {
     requireString(errors, finding, field, label, field === 'category' ? 200 : MAX_STRING);
   }
@@ -621,16 +648,9 @@ function validateFinding(finding, index) {
   errors.push(...validateStandards(finding.standards, label,
     finding.severity));
   errors.push(...validateSpecVerdict(finding.specVerdict, label, verdict));
-  errors.push(...validateOutcomeFields(finding, label, verdict));
+  errors.push(...validateOutcomeFields(finding, label, verdict, options));
   errors.push(...validatePocFields(finding, label, verdict));
   return errors;
-}
-
-function validCalendarDate(ymd) {
-  const [y, m, d] = ymd.split('-').map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
-  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 &&
-    date.getUTCDate() === d;
 }
 
 function verdictOf(finding) {
@@ -638,9 +658,12 @@ function verdictOf(finding) {
 }
 
 // Returns a list of human-readable errors; empty means valid.
-function validateFindings(doc) {
+function validateFindings(doc, options = {}) {
   if (!isPlainObject(doc)) return ['findings document must be a JSON object'];
-  const errors = [];
+  const errors = unknownKeyErrors(doc, new Set([
+    'version', 'generatedAt', 'gaps', 'coverage', 'fixVerifications',
+    'findings',
+  ]), 'findings document');
   if (doc.version !== 1) errors.push('version must be 1');
   if (doc.generatedAt !== undefined &&
       (typeof doc.generatedAt !== 'string' || !ISO_DATE.test(doc.generatedAt) ||
@@ -661,6 +684,8 @@ function validateFindings(doc) {
           errors.push(label + ' must be an object with scope and reason');
           return;
         }
+        errors.push(...unknownKeyErrors(gap,
+          new Set(['scope', 'reason', 'id']), label));
         requireString(errors, gap, 'scope', label, 1000);
         requireString(errors, gap, 'reason', label);
         if (gap.id !== undefined) requireString(errors, gap, 'id', label, 200);
@@ -718,8 +743,8 @@ function validateFindings(doc) {
       errors.push('findings[' + index + ']: kind must be "security" or "design"');
     }
     errors.push(...(isDesign
-      ? validateDesignFinding(finding, index)
-      : validateFinding(finding, index)));
+      ? validateDesignFinding(finding, index, options)
+      : validateFinding(finding, index, options)));
     if (!isPlainObject(finding)) return;
     if (typeof finding.id === 'string') {
       if (seenIds.has(finding.id)) errors.push('findings[' + index + ']: duplicate id');
@@ -796,7 +821,7 @@ function fingerprint(finding) {
 }
 
 // Read + parse + validate a findings file. Returns { doc, errors }.
-function loadFindings(file) {
+function loadFindings(file, options = {}) {
   let raw;
   try {
     const stat = fs.lstatSync(file);
@@ -814,7 +839,7 @@ function loadFindings(file) {
   } catch (error) {
     return { doc: null, errors: [error.message] };
   }
-  return { doc, errors: validateFindings(doc) };
+  return { doc, errors: validateFindings(doc, options) };
 }
 
 function gapsOf(doc) {
