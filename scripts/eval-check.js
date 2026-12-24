@@ -14,7 +14,10 @@
 // when it should not) and effectiveness (did it find the real defect,
 // at a severity inside the expected band, without inventing one on
 // safe code). Ablation runs the same cases with and without the skill
-// and reports the delta; a skill that adds nothing shows up as Δ<=0.
+// and reports the delta per axis: a skill earns its context only
+// when at least one effectiveness axis improves (Δ>0) and none
+// regresses (Δ<0); a ceiling-equal axis (100% both ways, Δ=0) is
+// neutral, and all-Δ<=0 means it is not earning its context.
 //
 // Exit codes (shared Loupe checker contract): 0 pass, 1 gate failure,
 // 10 incomplete (zero cases, missing results, missing case kinds),
@@ -497,8 +500,10 @@ function ablation(root, withFile, withoutFile) {
       detectionRate: withoutSkill.effectiveness.detectionRate,
       safeRate: withoutSkill.effectiveness.safeRate,
     },
-    // Δ = with-skill minus without-skill. Δ<=0 on effectiveness means
-    // the skill is not earning its context on this case set.
+    // Δ = with-skill minus without-skill, per axis. Earning its
+    // context (earnsContext below) needs an improvement on at
+    // least one axis and a regression on none; a ceiling-equal
+    // axis (Δ=0 at 100% both ways) is neutral.
     delta: {
       passRate: delta(withSkill.passRate, withoutSkill.passRate),
       triggerRate: delta(withSkill.triggerRate.rate, withoutSkill.triggerRate.rate),

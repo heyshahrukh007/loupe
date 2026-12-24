@@ -92,9 +92,13 @@ Rules the checker enforces or the review follows:
   `Review by:` date.
   Review-by dates (exclusions and accepted risks alike) must be
   **within 2 years**: further out is permanent suppression wearing
-  a date. Confirmation is negation-aware — "not yet confirmed",
-  "confirmed: no", "isn't confirmed" never read as confirmed — and
-  placeholder owners ("none yet", "n/a - pending") are no owner. Acceptance without expiry is permanent
+  a date. Confirmation is negation/future/question-aware — "not
+  yet confirmed", "confirmed: no", "isn't confirmed", "will be
+  confirmed", "confirmed later", "confirmed? No", "confirmed — no"
+  never read as confirmed — and placeholder owners ("none yet",
+  "n/a - pending", "nobody", "no one", "unowned", "ownerless",
+  "vacant", "to be assigned", "awaiting assignment", "—", "(none)",
+  "[none]", "n.a.", "nil", "unclaimed") are no owner. Acceptance without expiry is permanent
   suppression, so a missing date is a problem and a passed date is
   surfaced on every incremental/baseline run until the owner
   re-decides; it never silently renews.

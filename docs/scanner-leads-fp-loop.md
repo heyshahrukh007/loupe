@@ -95,8 +95,10 @@ every allowlist/exclusion/ignored-vuln/stopword/inline-suppression
 entry at file:line. A **broad** entry — `.*`, `**`, a whole source
 tree — trips the gate (exit 1); a narrow entry is reported for a human
 to judge. Rules that follow from this:
-  Broad spellings include `(?s:.*)`, `.+.*`, `./**`, `**/src/**`,
-  and `src/*`. Configs outside the audited file list are a named
+  Broad spellings include `(?s:.*)`, `(?:.*)`, `(?s:.*)+`, `(.)*`,
+  `.+.*`, lazy `.*?`/`.+?`, `.{0,}`, universal classes
+  `[\s\S]*`/`[\d\D]*`/`[^]*`, `./**`, `**/src/**`, `src/*`,
+  and `src/**/**`. Configs outside the audited file list are a named
   `not_inspected` gap, so `config-audit` exits **10** (incomplete)
   even when nothing broad is found — it never reports clean for
   configs it did not look at. Outcome/control expiries and

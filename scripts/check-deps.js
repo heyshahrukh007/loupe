@@ -18,106 +18,224 @@ const { cliGate } = require('./lib');
 const BUILTINS = new Set(builtinModules.flatMap((name) =>
   [name, name.replace(/^node:/, '')]));
 
-// Comment/string-aware specifier scan, so scanning sees code only: an apostrophe in a comment ("don't") must not flip
-// quote parity and hide a later require, and a require spelled
-// inside a string fixture is not a dependency. Specifiers are
-// captured before masking from the same scan.
+// Comment/string/regex/template-aware specifier scan, so scanning
+// sees code only: an apostrophe in a comment ("don't") or a quote
+// inside a regex literal (/'/) must not flip quote parity and hide
+// a later require, and a require spelled inside a string fixture
+// is not a dependency. Comments are whitespace everywhere a
+// specifier can hide behind one (require /*c*/ ('x'),
+// require//c\n('x'), import x from/*c*/'x'), template
+// interpolations are code (`${require('x')}`), and
+// module.require('x') is a require. Specifiers are captured from
+// the same scan.
+const REGEX_ALLOWED_AFTER = new Set([
+  'return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void',
+  'instanceof', 'yield', 'await', 'do', 'else', 'throw',
+]);
 function scanSpecifiers(text) {
   const specs = [];
-  let i = 0;
-  const readString = (quote) => {
-    // text[i] is the opening quote; returns {value, end} or null
-    // for a template with interpolation (not a literal specifier).
+  const skipWsComments = (start) => {
+    let i = start;
+    for (;;) {
+      while (i < text.length && /\s/.test(text[i])) i += 1;
+      if (text.startsWith('//', i)) {
+        const end = text.indexOf('\n', i);
+        i = end === -1 ? text.length : end;
+        continue;
+      }
+      if (text.startsWith('/*', i)) {
+        const end = text.indexOf('*/', i + 2);
+        i = end === -1 ? text.length : end + 2;
+        continue;
+      }
+      return i;
+    }
+  };
+  // text[start] is the opening quote. Returns { value, end } for a
+  // literal string/template, or { interpolated: true, end } where
+  // end is just past the first ${ of a template.
+  const readString = (start) => {
+    const quote = text[start];
     let value = '';
-    let j = i + 1;
+    let j = start + 1;
     while (j < text.length) {
       const char = text[j];
       if (char === '\\') { value += text[j + 1] || ''; j += 2; continue; }
       if (char === quote) return { value, end: j + 1 };
       if (quote === '`' && char === '$' && text[j + 1] === '{') {
-        return null;
+        return { interpolated: true, end: j + 2 };
       }
-      if (char === '\n' && quote !== '`') return null;
+      if (char === '\n' && quote !== '`') return { end: j };
       value += char;
       j += 1;
     }
-    return null;
+    return { end: j };
   };
-  while (i < text.length) {
-    const two = text.slice(i, i + 2);
-    if (two === '//') {
-      const end = text.indexOf('\n', i);
-      i = end === -1 ? text.length : end;
-      continue;
-    }
-    if (two === '/*') {
-      const end = text.indexOf('*/', i + 2);
-      i = end === -1 ? text.length : end + 2;
-      continue;
-    }
-    const char = text[i];
-    if (char === "'" || char === '"' || char === '`') {
-      const read = readString(char);
-      i = read ? read.end : i + 1;
-      if (!read && char === '`') {
-        // Interpolated template: skip to its close, expressions
-        // inside are not specifier positions we judge here.
-        let depth = 0;
-        while (i < text.length) {
-          if (text[i] === '\\') { i += 2; continue; }
-          if (text[i] === '$' && text[i + 1] === '{') { depth += 1; i += 2; continue; }
-          if (text[i] === '}' && depth > 0) { depth -= 1; i += 1; continue; }
-          if (text[i] === '`' && depth === 0) { i += 1; break; }
-          i += 1;
+  // Scan code from start; with stopAtBrace, stop after the matching
+  // } of a template interpolation. Returns the index past the
+  // scanned code. prev tracks whether a '/' opens a regex literal
+  // ('operator') or divides ('value').
+  const scanCode = (start, stopAtBrace) => {
+    let i = start;
+    let prev = 'operator';
+    let braceDepth = 0;
+    const captureAt = (quoteAt) => {
+      // Capture a literal specifier at quoteAt; returns the index
+      // to continue from, scanning interpolations as code.
+      const read = readString(quoteAt);
+      if (read.value !== undefined) {
+        specs.push(read.value);
+        return read.end;
+      }
+      if (read.interpolated) return scanTemplate(quoteAt);
+      return read.end;
+    };
+    const scanTemplate = (quoteAt) => {
+      let j = quoteAt + 1;
+      while (j < text.length) {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '`') return j + 1;
+        if (text[j] === '$' && text[j + 1] === '{') {
+          j = scanCode(j + 2, true);
+          continue;
+        }
+        j += 1;
+      }
+      return j;
+    };
+    // After require/import/module.require: optional .resolve, then
+    // a parenthesised literal specifier. Returns continue index or
+    // null when the shape is not a specifier call.
+    const scanCall = (afterWord, allowResolve) => {
+      let j = skipWsComments(afterWord);
+      if (allowResolve && text[j] === '.') {
+        const member = /^[A-Za-z_$][\w$]*/.exec(
+          text.slice(skipWsComments(j + 1)));
+        if (member && member[0] === 'resolve') {
+          j = skipWsComments(skipWsComments(j + 1) + member[0].length);
         }
       }
-      continue;
-    }
-    const call = /^(?:require(?:\.resolve)?|import)\s*\(\s*/.exec(text.slice(i));
-    if (call && !/[\w$.]/.test(text[i - 1] || '')) {
-      const quoteAt = i + call[0].length;
-      const quote = text[quoteAt];
-      if (quote === "'" || quote === '"' || quote === '`') {
-        const saved = i;
-        i = quoteAt;
-        const read = readString(quote);
-        if (read) specs.push(read.value);
-        i = read ? read.end : saved + call[0].length;
+      if (text[j] !== '(') return null;
+      j = skipWsComments(j + 1);
+      if (text[j] === "'" || text[j] === '"' || text[j] === '`') {
+        return captureAt(j);
+      }
+      return j; // non-literal specifier: keep scanning its code
+    };
+    while (i < text.length) {
+      const char = text[i];
+      if (/\s/.test(char)) { i += 1; continue; }
+      if (text.startsWith('//', i) || text.startsWith('/*', i)) {
+        i = skipWsComments(i);
         continue;
       }
-      // Non-literal specifier: not judgeable here, never counted
-      // as a clean literal.
-      i += call[0].length;
-      continue;
-    }
-    // Side-effect import: import 'spec'
-    const sideEffect = /^import\s+/.exec(text.slice(i));
-    if (sideEffect && !/[\w$.]/.test(text[i - 1] || '')) {
-      const quoteAt = i + sideEffect[0].length;
-      const quote = text[quoteAt];
-      if (quote === "'" || quote === '"' || quote === '`') {
-        i = quoteAt;
-        const read = readString(quote);
-        if (read) specs.push(read.value);
-        i = read ? read.end : quoteAt + 1;
+      if (char === '{') { braceDepth += 1; prev = 'operator'; i += 1; continue; }
+      if (char === '}') {
+        if (stopAtBrace && braceDepth === 0) return i + 1;
+        braceDepth = Math.max(0, braceDepth - 1);
+        prev = 'operator';
+        i += 1;
         continue;
       }
-    }
-    // Static import/export-from: import x from 'spec'
-    const from = /^from\s+/.exec(text.slice(i));
-    if (from && !/[\w$]/.test(text[i - 1] || '')) {
-      const quoteAt = i + from[0].length;
-      const quote = text[quoteAt];
-      if (quote === "'" || quote === '"' || quote === '`') {
-        i = quoteAt;
-        const read = readString(quote);
-        if (read) specs.push(read.value);
-        i = read ? read.end : quoteAt + 1;
+      if (char === "'" || char === '"') {
+        i = readString(i).end;
+        prev = 'value';
         continue;
       }
+      if (char === '`') {
+        i = scanTemplate(i);
+        prev = 'value';
+        continue;
+      }
+      if (char === '/') {
+        if (prev === 'operator') {
+          // Regex literal: consume to the closing /, honouring
+          // escapes and character classes, then flags.
+          let j = i + 1;
+          let inClass = false;
+          while (j < text.length && text[j] !== '\n') {
+            if (text[j] === '\\') { j += 2; continue; }
+            if (text[j] === '[') inClass = true;
+            else if (text[j] === ']') inClass = false;
+            else if (text[j] === '/' && !inClass) { j += 1; break; }
+            j += 1;
+          }
+          while (j < text.length && /[a-z]/i.test(text[j])) j += 1;
+          i = j;
+          prev = 'value';
+        } else {
+          i += text[i + 1] === '=' ? 2 : 1; // division
+          prev = 'operator';
+        }
+        continue;
+      }
+      const word = /^[A-Za-z_$][\w$]*/.exec(text.slice(i));
+      if (word) {
+        const name = word[0];
+        const after = i + name.length;
+        const memberAccess = prev === 'dot';
+        if (!memberAccess && name === 'module') {
+          const dotAt = skipWsComments(after);
+          if (text[dotAt] === '.') {
+            const memberAt = skipWsComments(dotAt + 1);
+            const member = /^[A-Za-z_$][\w$]*/
+              .exec(text.slice(memberAt));
+            if (member && member[0] === 'require') {
+              const end = scanCall(memberAt + member[0].length, true);
+              if (end !== null) { i = end; prev = 'value'; continue; }
+            }
+          }
+        }
+        if (!memberAccess && (name === 'require' || name === 'import')) {
+          const end = scanCall(after, name === 'require');
+          if (end !== null) { i = end; prev = 'value'; continue; }
+          if (name === 'import') {
+            // Side-effect import: import /*c*/ 'spec'
+            const quoteAt = skipWsComments(after);
+            if (text[quoteAt] === "'" || text[quoteAt] === '"' ||
+                text[quoteAt] === '`') {
+              i = captureAt(quoteAt);
+              prev = 'value';
+              continue;
+            }
+          }
+        }
+        if (!memberAccess && name === 'from') {
+          // Static import/export-from: from /*c*/ 'spec'. A bare
+          // identifier named from followed by a string is the
+          // import shape; anything else falls through as a value.
+          const quoteAt = skipWsComments(after);
+          if (text[quoteAt] === "'" || text[quoteAt] === '"' ||
+              text[quoteAt] === '`') {
+            i = captureAt(quoteAt);
+            prev = 'value';
+            continue;
+          }
+        }
+        prev = REGEX_ALLOWED_AFTER.has(name) ? 'operator' : 'value';
+        i = after;
+        continue;
+      }
+      if (/[0-9]/.test(char)) {
+        const number = /^[\w.]+/.exec(text.slice(i));
+        i += number ? number[0].length : 1;
+        prev = 'value';
+        continue;
+      }
+      if ((char === '+' && text[i + 1] === '+') ||
+          (char === '-' && text[i + 1] === '-')) {
+        // Postfix ++/-- keeps value-ness; prefix is an operator.
+        if (prev !== 'value') prev = 'operator';
+        i += 2;
+        continue;
+      }
+      prev = (char === ')' || char === ']') ? 'value'
+        : char === '.' ? 'dot' : 'operator';
+      i += 1;
     }
-    i += 1;
-  }
+    return i;
+  };
+  scanCode(0, false);
   return specs;
 }
 

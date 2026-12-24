@@ -50,13 +50,15 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   scrubbed environment (no inherited tokens/secrets). Only use it on
   repos you trust; validation without it never executes anything.
   With it, only `command: node <repo-relative .js> [safe args]` checks
-  execute (no shell, bounded time/output). Every other command is
-  referenced and reported `not-executed`, never silently passed:
-  arbitrary shell from a registry file is not something a validator
-  runs. That includes `npm run <name>` / `npm test` checks: under
-  `--run-fitness` they are `not-executed` and the run exits **10**
-  (incomplete) — write the check as `command: node <script>` to
-  have it executed. Unknown fields in snapshot/report documents
+  execute (no shell, bounded time/output). Every other check is
+  reported `not-executed`, never silently passed: arbitrary shell
+  from a registry file is not something a validator runs. That
+  includes `npm run <name>` / `npm test` checks and
+  `script:`/`reference:` entries: under `--run-fitness` they are
+  `not-executed` and the run exits **10** (incomplete) — write
+  the check as `command: node <script>` to have it executed.
+  Without `--run-fitness`, `script:`/`reference:`/npm entries
+  stay `referenced` (target existence proven, nothing run). Unknown fields in snapshot/report documents
   are rejected, not ignored.
 
 ```bash

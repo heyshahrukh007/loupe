@@ -95,17 +95,292 @@ function fencedBlockAfter(markdown, heading) {
 const MAX_PATTERN_CHARS = 500;
 const MAX_DERIVED_PATTERNS = 100;
 
+// Sequential overlapping quantifiers are the other catastrophic
+// shape: a*a*a*...b, .*.*.*x, \w+\w+\w+ partition one run of
+// characters exponentially many ways even with no group at all.
+// Bound them conservatively: within a run separated by no required
+// atom, at most two unbounded quantifiers (*, +, {n,}, wide
+// {n,m}) may overlap each other (a third partitions the run
+// exponentially; merge them into one — two stays legal for the
+// \s*\[?\s* idiom), an optional atom (? or narrow {n,m}) may
+// overlap at most one unbounded atom and at most three may
+// overlap each other, and a
+// pattern may carry at most MAX_UNBOUNDED_QUANTIFIERS unbounded
+// quantifiers in total. Disjoint neighbours (\w*\s*, a*b*) and
+// required separators (\w+\s+\w+) stay legal. Overlap is judged
+// conservatively: '.' overlaps everything, negated classes overlap
+// everything, \w overlaps \d and word literals, and so on.
+const MAX_UNBOUNDED_QUANTIFIERS = 12;
+const ESCAPE_CATS = { d: 'd', w: 'w', s: 's', D: 'D', W: 'W', S: 'S' };
+function catMatches(cat, char) {
+  if (cat === 'd') return /[0-9]/.test(char);
+  if (cat === 'w') return /[A-Za-z0-9_]/.test(char);
+  if (cat === 's') return /\s/.test(char);
+  if (cat === 'D') return !/[0-9]/.test(char);
+  if (cat === 'W') return !/[A-Za-z0-9_]/.test(char);
+  return !/\s/.test(char); // S
+}
+function catsOverlap(a, b) {
+  if (a === b) return true;
+  const pair = [a, b].sort().join('');
+  // Disjoint pairs only: \d/\s, \w/\s, \d/\W, \w/\W, \s/\S,
+  // \d/\D, \w/\w handled above. Everything else shares a char.
+  return !['ds', 'sw', 'Wd', 'Ww', 'Ss', 'Dd'].includes(pair);
+}
+function atomOverlap(a, b) {
+  if (a.kind === 'dot' || b.kind === 'dot') return true;
+  if (a.kind === 'group' || b.kind === 'group') {
+    const group = a.kind === 'group' ? a : b;
+    const other = a.kind === 'group' ? b : a;
+    if (other.kind === 'group') return group.body === other.body ||
+      group.body.includes(other.body) || other.body.includes(group.body);
+    if (other.kind === 'lit') return group.body.includes(other.value);
+    if (other.kind === 'escape') {
+      return [...group.body.matchAll(/\\([dwsDWS])/g)]
+        .some((m) => catsOverlap(m[1], other.value));
+    }
+    if (other.kind === 'class') {
+      if (other.negated) return true;
+      return [...other.chars].some((char) => group.body.includes(char)) ||
+        [...other.cats].some((cat) =>
+          [...group.body.matchAll(/\\([dwsDWS])/g)]
+            .some((m) => catsOverlap(m[1], cat)));
+    }
+    return true;
+  }
+  if (a.kind === 'lit' && b.kind === 'lit') {
+    return a.value.toLowerCase() === b.value.toLowerCase();
+  }
+  if (a.kind === 'lit' && b.kind === 'escape') {
+    return catMatches(b.value, a.value);
+  }
+  if (a.kind === 'escape' && b.kind === 'lit') {
+    return catMatches(a.value, b.value);
+  }
+  if (a.kind === 'escape' && b.kind === 'escape') {
+    return catsOverlap(a.value, b.value);
+  }
+  const cls = a.kind === 'class' ? a : b;
+  const other = a.kind === 'class' ? b : a;
+  if (cls.negated || cls.wildcard) return true;
+  if (other.kind === 'class') {
+    if (other.negated || other.wildcard) return true;
+    if ([...cls.chars].some((char) => other.chars.has(char))) return true;
+    if ([...cls.chars].some((char) =>
+      [...other.cats].some((cat) => catMatches(cat, char)))) return true;
+    if ([...other.chars].some((char) =>
+      [...cls.cats].some((cat) => catMatches(cat, char)))) return true;
+    return [...cls.cats].some((cat) =>
+      [...other.cats].some((otherCat) => catsOverlap(cat, otherCat)));
+  }
+  if (other.kind === 'lit') {
+    return cls.chars.has(other.value) ||
+      [...cls.cats].some((cat) => catMatches(cat, other.value));
+  }
+  if (other.kind === 'escape') {
+    return [...cls.chars].some((char) => catMatches(other.value, char)) ||
+      [...cls.cats].some((cat) => catsOverlap(cat, other.value));
+  }
+  return true;
+}
+function parseClassAtom(regex, start) {
+  // regex[start] === '['; returns { atom, end } past the closing ].
+  let i = start + 1;
+  const negated = regex[i] === '^';
+  if (negated) i += 1;
+  let content = '';
+  if (regex[i] === ']' && !negated) { content = ']'; i += 1; }
+  while (i < regex.length && regex[i] !== ']') {
+    if (regex[i] === '\\') { content += regex.slice(i, i + 2); i += 2; }
+    else { content += regex[i]; i += 1; }
+  }
+  const chars = new Set();
+  const cats = new Set();
+  let wildcard = false;
+  for (let j = 0; j < content.length; j += 1) {
+    let char;
+    if (content[j] === '\\') {
+      const esc = content[j + 1] || '';
+      j += 1;
+      if (ESCAPE_CATS[esc]) { cats.add(esc); continue; }
+      char = { n: '\n', r: '\r', t: '\t', f: '\f', v: '\v', 0: '\0' }[esc] ||
+        esc;
+    } else char = content[j];
+    if (content[j + 1] === '-' && j + 2 < content.length &&
+        content[j + 2] !== ']') {
+      let hi = content[j + 2];
+      let consumed = 2;
+      if (hi === '\\') { hi = content[j + 3] || ''; consumed = 3; }
+      const loCode = char.codePointAt(0);
+      const hiCode = hi.codePointAt(0);
+      if (hiCode - loCode > 512 || hiCode < loCode) wildcard = true;
+      else {
+        for (let code = loCode; code <= hiCode; code += 1) {
+          chars.add(String.fromCodePoint(code));
+        }
+      }
+      j += consumed;
+    } else chars.add(char);
+  }
+  return { atom: { kind: 'class', negated, chars, cats, wildcard },
+    end: Math.min(i + 1, regex.length) };
+}
+function hasSequentialQuantifiers(regex) {
+  let unboundedTotal = 0;
+  const newFrame = (bodyStart) => ({
+    run: [], branches: [[]], bodyStart, lookahead: false,
+  });
+  const stack = [newFrame(0)];
+  const frame = () => stack[stack.length - 1];
+  // Returns true when the atom makes the pattern catastrophic.
+  const addAtom = (atom, quantifier) => {
+    const current = frame();
+    const min = quantifier ? quantifier.min : (atom.min ?? 1);
+    current.branches[current.branches.length - 1].push(min);
+    if (!quantifier) {
+      if (min === 0) {
+        // Maybe-empty group: it can be skipped, so it joins the
+        // run as an optional atom instead of resetting it.
+        if (current.run.filter((prev) => prev.unbounded &&
+            atomOverlap(prev.atom, atom)).length >= 2) return true;
+        current.run.push({ atom, unbounded: false });
+      } else current.run = [];
+      return false;
+    }
+    if (quantifier.cls === 'exact') { current.run = []; return false; }
+    if (quantifier.cls === 'unbounded') {
+      unboundedTotal += 1;
+      if (unboundedTotal > MAX_UNBOUNDED_QUANTIFIERS) return true;
+      if (current.run.filter((prev) =>
+          atomOverlap(prev.atom, atom)).length >= 2) {
+        return true;
+      }
+      current.run.push({ atom, unbounded: true });
+      return false;
+    }
+    // optional / narrow bounded
+    if (current.run.filter((prev) => prev.unbounded &&
+        atomOverlap(prev.atom, atom)).length >= 2) return true;
+    if (current.run.filter((prev) => !prev.unbounded &&
+        atomOverlap(prev.atom, atom)).length >= 3) return true;
+    current.run.push({ atom, unbounded: false });
+    return false;
+  };
+  const readQuantifier = (i) => {
+    const char = regex[i];
+    let quantifier = null;
+    let end = i;
+    if (char === '*') { quantifier = { cls: 'unbounded', min: 0 }; end = i + 1; }
+    else if (char === '+') { quantifier = { cls: 'unbounded', min: 1 }; end = i + 1; }
+    else if (char === '?') { quantifier = { cls: 'optional', min: 0 }; end = i + 1; }
+    else if (char === '{') {
+      const match = /^\{(\d+)(,(\d*))?\}/.exec(regex.slice(i));
+      if (match) {
+        const lo = Number(match[1]);
+        const hi = match[2] === undefined ? lo
+          : (match[3] === '' ? Infinity : Number(match[3]));
+        quantifier = {
+          min: lo,
+          cls: hi === lo ? 'exact'
+            : (hi === Infinity || hi - lo >= 4 || hi >= 16)
+              ? 'unbounded' : 'optional',
+        };
+        end = i + match[0].length;
+      }
+    }
+    if (quantifier && regex[end] === '?') end += 1; // lazy marker
+    return { quantifier, end };
+  };
+  let i = 0;
+  while (i < regex.length) {
+    const char = regex[i];
+    if (char === '(') {
+      const prefix = /^\((?:\?<[A-Za-z_$][\w$]*>|\?<[=!]|\?[:=!]|\?[a-z]+[:)])/
+        .exec(regex.slice(i));
+      if (prefix && prefix[0].endsWith(')')) {
+        i += prefix[0].length; // standalone (?flags): zero-width
+        continue;
+      }
+      const child = newFrame(i + (prefix ? prefix[0].length : 1));
+      child.lookahead = Boolean(prefix) &&
+        /^\(\?[=!<]/.test(prefix[0]);
+      stack.push(child);
+      i = child.bodyStart;
+      continue;
+    }
+    if (char === ')') {
+      const done = stack.length > 1 ? stack.pop() : frame();
+      const body = regex.slice(done.bodyStart, i);
+      i += 1;
+      if (done.lookahead) continue; // zero-width: no atom
+      const maybeEmpty = done.branches.some((branch) =>
+        branch.every((min) => min === 0));
+      const { quantifier, end } = readQuantifier(i);
+      i = end;
+      if (addAtom({ kind: 'group', body, min: maybeEmpty ? 0 : 1 },
+        quantifier)) return true;
+      continue;
+    }
+    if (char === '|') {
+      frame().run = [];
+      frame().branches.push([]);
+      i += 1;
+      continue;
+    }
+    if (char === '^' || char === '$') { i += 1; continue; }
+    let atom;
+    if (char === '\\') {
+      const esc = regex[i + 1] || '';
+      if (esc === 'b' || esc === 'B') { i += 2; continue; }
+      if (ESCAPE_CATS[esc]) atom = { kind: 'escape', value: esc };
+      else if (esc === 'x' && /^[0-9a-fA-F]{2}/.test(regex.slice(i + 2))) {
+        atom = { kind: 'lit',
+          value: String.fromCharCode(parseInt(regex.slice(i + 2, i + 4), 16)) };
+        i += 2;
+      } else if (esc === 'u' && /^[0-9a-fA-F]{4}/.test(regex.slice(i + 2))) {
+        atom = { kind: 'lit',
+          value: String.fromCharCode(parseInt(regex.slice(i + 2, i + 6), 16)) };
+        i += 4;
+      } else {
+        atom = { kind: 'lit',
+          value: { n: '\n', r: '\r', t: '\t', f: '\f', v: '\v', 0: '\0' }[esc] || esc };
+      }
+      i += 2;
+    } else if (char === '[') {
+      const parsed = parseClassAtom(regex, i);
+      atom = parsed.atom;
+      i = parsed.end;
+    } else if (char === '.') {
+      atom = { kind: 'dot' };
+      i += 1;
+    } else if (char === '*' || char === '+' || char === '?') {
+      i += 1; // quantifier with no atom: invalid regex, judged elsewhere
+      continue;
+    } else {
+      atom = { kind: 'lit', value: char };
+      i += 1;
+    }
+    const { quantifier, end } = readQuantifier(i);
+    i = end;
+    if (addAtom(atom, quantifier)) return true;
+  }
+  return false;
+}
+
 // Reject the classic catastrophic shapes: a quantified group whose
 // body contains, at any nesting depth, a quantifier ((a+)+,
 // ((a+))+, (a?)+, (\w+\s?)*) or an alternation ((a|aa)+, (a|a)+ —
 // overlapping branches backtrack exponentially, and disjointness
 // cannot be proven cheaply, so alternation inside a quantified
 // group is rejected conservatively even when branches look disjoint
-// like (a|b)*), plus backreferences. Seed/derived patterns are
-// auditor-authored candidate probes, not a regex programming
+// like (a|b)*), plus backreferences and sequential overlapping
+// quantifiers (hasSequentialQuantifiers above). Seed/derived
+// patterns are auditor-authored candidate probes, not a regex
+// programming
 // language; a pattern needing these is rewritten (hoist the
 // alternation out of the repetition, or bound the repetition).
 function hasNestedQuantifier(regex) {
+  if (hasSequentialQuantifiers(regex)) return true;
   const stack = [];
   let inClass = false;
   // A ? is a quantifier only when it does not open a group prefix
@@ -196,9 +471,11 @@ function compilePattern(entry, errors, where) {
   }
   if (hasNestedQuantifier(entry.regex)) {
     errors.push(where + ': pattern regex has a nested quantifier or ' +
-      'backreference (catastrophic-backtracking shape); rewrite it ' +
-      'without quantifying a group that contains a quantifier or ' +
-      'an alternation at any nesting depth');
+      'backreference, or sequential overlapping quantifiers ' +
+      '(catastrophic-backtracking shape); rewrite it without ' +
+      'quantifying a group that contains a quantifier or an ' +
+      'alternation at any nesting depth, and merge consecutive ' +
+      'quantifiers over overlapping classes into one');
     return null;
   }
   const flags = entry.flags === undefined ? '' : entry.flags;

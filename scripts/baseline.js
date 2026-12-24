@@ -134,7 +134,8 @@ function linkClassHash(root, linkDir, target) {
     .digest('hex');
 }
 
-function hashTree(root, only, exclude) {
+function hashTree(root, only, exclude, limits = {}) {
+  const maxFiles = limits.maxFiles || MAX_HASH_FILES;
   const files = Object.create(null);
   const wanted = only ? new Set(only) : null;
   let hashedBytes = 0;
@@ -158,6 +159,10 @@ function hashTree(root, only, exclude) {
         // or retargeting it across target classes, is a change
         // incremental audit must re-review (see linkClassHash).
         if (!wanted || wanted.has(relative)) {
+          if (fileCount >= maxFiles) {
+            throw new Error('tree exceeds ' + maxFiles +
+              ' files; use --files to scope the baseline');
+          }
           let target = '';
           try { target = fs.readlinkSync(absolute); } catch (_) {
             target = '';
@@ -171,8 +176,8 @@ function hashTree(root, only, exclude) {
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
       } else if (relative !== exclude && (!wanted || wanted.has(relative))) {
-        if (fileCount >= MAX_HASH_FILES) {
-          throw new Error('tree exceeds ' + MAX_HASH_FILES +
+        if (fileCount >= maxFiles) {
+          throw new Error('tree exceeds ' + maxFiles +
             ' files; use --files to scope the baseline');
         }
         if (entry.isFile() && !skipFile(relative, entry.name)) {
@@ -873,8 +878,10 @@ function parseArgs(argv) {
       if (eq !== -1) throw new Error('--' + key + ' takes no value');
       args[key] = true;
     } else if (VALUE_FLAGS.has(key)) {
+      // argv is cliGate-normalized: a --value here came
+      // from --flag=--value and is consumed as the value.
       const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-      if (!value || (eq === -1 && value.startsWith('--'))) throw new Error('--' + key + ' needs a value');
+      if (!value) throw new Error('--' + key + ' needs a value');
       args[key] = value;
     } else {
       throw new Error('unknown flag --' + key);
@@ -896,8 +903,20 @@ function assertNoSymlinkDirs(root, target) {
 // covers nothing. Anything else suppresses nothing here.
 function scopeCovers(scope, file) {
   if (typeof scope !== 'string' || !scope.trim()) return false;
-  if (/\b(not|never|no|excludes?|excluding|except|doesn'?t|isn'?t)\b/i
-    .test(scope)) return false;
+  // Negation counts only as a separate word outside a path token:
+  // "does NOT cover src/a.js" and "except src/a.js" cover nothing,
+  // but the path src/no/a.js is a path, not a negation.
+  const negated = scope.split(/[\s,;]+/).some((rawToken) => {
+    const token = rawToken.replace(/^[`'"(\[]+|[`'")\].:]+$/g, '');
+    if (/^(not|never|no|excludes?|excluding|except|doesn'?t|isn'?t)$/i
+      .test(token)) return true;
+    if (/^(not|never|no|except)[:=]/i.test(token)) return true;
+    // Hyphenated prose ("does-not-cover") negates; a hyphenated
+    // path segment (src/no-cover/a.js) does not.
+    return !token.includes('/') && token.split('-').some((part) =>
+      /^(not|never|no|except)$/i.test(part));
+  });
+  if (negated) return false;
   const tokens = scope.split(/[\s,;]+/)
     .map((token) => token.replace(/^[`'"(\[]+|[`'")\].:]+$/g, ''))
     .filter(Boolean);

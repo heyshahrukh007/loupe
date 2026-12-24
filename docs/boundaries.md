@@ -88,7 +88,10 @@ not be redirectable.
   The expiry must be **within 2 years** of the validation date: a
   far-future expiry is permanent suppression wearing a date, and is
   a config error. A broad allowlist entry (either side matching
-  everything — `**`, `**/**`, `*/**` — whatever the rule id) and an
+  everything — `**`, `**/**`, `*/**` — whatever the rule id, or
+  whole-tree on both sides such as `src/**` → `src/**` /
+  `src/**` → `lib/**`, which suppresses every crossing between
+  the trees) and an
   `include` set that narrows rule sources/targets out of the scan
   are named gaps (exit 10), never a clean pass. Unknown config,
   rule, allowlist, module, and metrics fields are rejected.

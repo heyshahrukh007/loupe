@@ -590,6 +590,14 @@ function parseFitness(root, text, options = {}) {
           'Restore the check, repoint the entry, or retire it with ' +
           'the decision it protected.');
       }
+      // script:/reference: entries are never executed (only
+      // command: node <script> runs): under --run-fitness they are
+      // not-executed and the run is incomplete (exit 10), exactly
+      // like npm checks — never a silent referenced pass. Without
+      // --run-fitness they stay referenced.
+      if (entry.status !== 'drift' && options.runFitness) {
+        entry.status = 'not-executed';
+      }
       continue;
     }
     // command checks
@@ -928,8 +936,11 @@ function selfTest() {
     check('fitness registry validates referenced',
       validateNotes(root, fitOpts).ok);
     const ran = validateNotes(root, { ...fitOpts, runFitness: true });
-    check('--run-fitness executes node checks',
-      ran.ok && ran.fitness.entries[0].status === 'passed');
+    check('--run-fitness executes node checks; reference entries ' +
+      'are not-executed (exit 10), never a silent pass',
+      ran.fitness.entries[0].status === 'passed' &&
+      ran.fitness.entries[1].status === 'not-executed' &&
+      ran.exitCode === 10);
     fs.writeFileSync(path.join(root, 'scripts', 'fitness-check.js'),
       'process.exit(3);\n');
     const failedRun = validateNotes(root,

@@ -246,13 +246,12 @@ function normalizeCliArgs(argv, spec = {}) {
         if (inlineValue === '') {
           throw new CliUsageError(name + ' requires a non-empty value');
         }
-        // --flag=--value stays atomic: splitting it would make the
-        // value look like a new flag to downstream parsers, which
-        // reject it. Parsers that accept = form (baseline, design,
-        // scanner-leads, security-model) consume it as the value;
-        // other parsers reject it as before, never misread it.
-        if (inlineValue.startsWith('--')) out.push(arg);
-        else out.push(name, inlineValue);
+        // --flag=--value splits like any = form: the = spelling is
+        // the explicit "this is a value" signal, and every checker
+        // parser consumes the token after a value flag as its
+        // value (the space form above still rejects a following
+        // flag, so a forgotten value cannot swallow the next flag).
+        out.push(name, inlineValue);
       } else {
         const next = argv[i + 1];
         if (next === undefined || next.startsWith('--')) {

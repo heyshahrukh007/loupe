@@ -894,7 +894,6 @@ module.exports = {
   validatePocFields,
   validateFixVerification,
   fixVerificationGaps,
-  isRepoRelativePath,
   normalizeForFingerprint,
   validateFindings,
   verdictOf,
@@ -902,6 +901,4 @@ module.exports = {
   isIncomplete,
   fingerprint,
   loadFindings,
-  CONTROL_OR_BIDI,
-  validCalendarDate,
 };

@@ -3,7 +3,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { cliGate, writeGuarded } = require('./lib');
+const { cliGate, writeGuarded, assertNoSymlinkDirs } =
+  require('./lib');
 
 const ROOT = path.join(__dirname, '..');
 const SOURCE = path.join(ROOT, 'content', 'ruleset.md');
@@ -38,41 +39,85 @@ const TARGETS = [
   },
 ];
 
-function sync(checkOnly) {
-  const body = fs.readFileSync(SOURCE, 'utf8');
-  let drifted = false;
-  for (const target of TARGETS) {
-    const abs = path.join(ROOT, target.file);
-    const next = target.wrap(body);
-    if (checkOnly) {
+function sync(checkOnly, root = ROOT) {
+  const body = fs.readFileSync(
+    path.join(root, 'content', 'ruleset.md'), 'utf8');
+  const plans = TARGETS.map((target) => ({
+    file: target.file,
+    abs: path.join(root, target.file),
+    next: target.wrap(body),
+  }));
+  if (checkOnly) {
+    let drifted = false;
+    for (const plan of plans) {
       let current = null;
       try {
-        current = fs.lstatSync(abs).isSymbolicLink()
-          ? null : fs.readFileSync(abs, 'utf8');
+        current = fs.lstatSync(plan.abs).isSymbolicLink()
+          ? null : fs.readFileSync(plan.abs, 'utf8');
       } catch (_) { current = null; }
-      if (current !== next) {
-        console.error('drift: ' + target.file);
+      if (current !== plan.next) {
+        console.error('drift: ' + plan.file);
         drifted = true;
       }
-    } else {
-      // Guarded: a committed symlink (AGENTS.md -> /elsewhere, or a
-      // symlinked rules directory) must not redirect the sync write
-      // outside the repo.
-      writeGuarded(abs, next, { force: true, root: ROOT });
-      console.log('wrote ' + target.file);
+    }
+    return drifted;
+  }
+  // Pre-check every target before writing any: a symlinked target
+  // or parent directory late in the list must not leave a partial
+  // sync behind. Guarded writes below re-check at write time.
+  for (const plan of plans) {
+    assertNoSymlinkDirs(plan.abs, root);
+    let existing = null;
+    try {
+      existing = fs.lstatSync(plan.abs);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (existing && existing.isSymbolicLink()) {
+      throw new Error('refusing to replace a symbolic-link file: ' +
+        plan.abs);
+    }
+    if (existing && !existing.isFile()) {
+      throw new Error('output destination is not a regular file: ' +
+        plan.abs);
     }
   }
-  if (checkOnly && drifted) process.exit(1);
+  for (const plan of plans) {
+    // Guarded: a committed symlink (AGENTS.md -> /elsewhere, or a
+    // symlinked rules directory) must not redirect the sync write
+    // outside the repo.
+    writeGuarded(plan.abs, plan.next, { force: true, root });
+    console.log('wrote ' + plan.file);
+  }
+  return false;
 }
 
-const gated = cliGate(process.argv.slice(2), {
-  boolFlags: ['--check'],
-}, 'usage: sync-adapters.js [--check]');
-if (gated.exitCode !== undefined) process.exit(gated.exitCode);
-if (gated.args.some((arg) => arg !== '--check')) {
-  console.error('usage: sync-adapters.js [--check]');
-  process.exit(64);
+function main(argv, root = ROOT) {
+  const gated = cliGate(argv, {
+    boolFlags: ['--check'],
+  }, 'usage: sync-adapters.js [--check]');
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  if (gated.args.some((arg) => arg !== '--check')) {
+    console.error('usage: sync-adapters.js [--check]');
+    return 64;
+  }
+  const checkOnly = gated.args.includes('--check');
+  try {
+    const drifted = sync(checkOnly, root);
+    if (checkOnly && drifted) return 1;
+    if (checkOnly) console.log('sync-adapters: ok');
+    return 0;
+  } catch (error) {
+    // Clean one-line error, never an uncaught stack: a refused
+    // sync is invalid input/state (64), and the pre-check above
+    // means nothing was partially written.
+    console.error('sync-adapters: ' + error.message);
+    return 64;
+  }
 }
-const checkOnly = gated.args.includes('--check');
-sync(checkOnly);
-if (checkOnly) console.log('sync-adapters: ok');
+
+if (require.main === module) {
+  process.exitCode = main(process.argv.slice(2));
+}
+
+module.exports = { sync, main, TARGETS };

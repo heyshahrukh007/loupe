@@ -33,9 +33,13 @@ Categories are derived for TS/Node/Mongo/MCP stacks:
   stateful `g`/`y` flags, and has no catastrophic-backtracking
   shape: a quantified group containing a quantifier or an
   alternation at any nesting depth (`((a+))+$`, `(a|aa)+$`,
-  `(a?)+$`) and backreferences are rejected conservatively —
-  patterns are auditor-authored probes, so rewrite rather than
-  argue disjointness;
+  `(a?)+$`), backreferences, and sequential overlapping
+  quantifiers (more than two unbounded quantifiers over
+  overlapping classes with no required separator, `a*a*a*b`,
+  `.*.*.*x`, `\w+\w+\w+`; at most 12 unbounded quantifiers
+  per pattern) are rejected conservatively — patterns are
+  auditor-authored probes, so merge overlapping quantifiers
+  into one rather than argue disjointness;
 - every reference has Report-when / Skip-when / Vulnerable / Secure
   sections;
 - the vulnerable example matches at least one of its category's seed

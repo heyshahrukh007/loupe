@@ -272,8 +272,10 @@ Skill changes are claims: trigger-rate and effectiveness are
 separate, measured on `evals/` fixture pairs (real finding vs safe
 look-alike, conditional below High, no-trigger, known-defect canary,
 clean control) with `scripts/eval-check.js validate|score|ablation`.
-A skill with no seeded case, or an ablation delta at/below zero, is
-a named gap — not evidence it works. Every skill's `SPEC.md` is its
+A skill with no seeded case is a named gap, and an ablation earns
+its context only when at least one effectiveness axis improves
+(Δ>0) and none regresses (Δ<0) — a ceiling-equal axis (Δ=0 at
+100% both ways) is neutral, all-Δ≤0 is not evidence it works. Every skill's `SPEC.md` is its
 maintenance contract.
 
 ## Rationalizations to Reject

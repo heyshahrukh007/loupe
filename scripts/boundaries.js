@@ -965,15 +965,32 @@ function checkBoundaries(root, options = {}) {
     // Broad = matches everything: **, *, **/*, **/**, */**, ./ **
     // (segments all wildcards), on either side. A specific-rule
     // entry from **/** to **/**, or any entry to **, suppresses
-    // crossings wholesale even when the rule id is narrow.
+    // crossings wholesale even when the rule id is narrow. So does
+    // a whole-tree entry on both sides (src/** to src/**, src/**
+    // to lib/**): every crossing between the trees is suppressed,
+    // which is the scanner-leads broad class in boundary form.
+    const segmentsOf = (pattern) => String(pattern)
+      .replace(/^\.\//, '').split('/').filter((part) => part !== '');
     const broad = (pattern) => {
-      const segments = String(pattern).replace(/^\.\//, '')
-        .split('/').filter((part) => part !== '');
+      const segments = segmentsOf(pattern);
       return segments.length > 0 &&
         segments.every((part) => part === '*' || part === '**');
     };
+    const treeNames = ['src', 'app', 'lib', 'packages', 'services',
+      'scripts', 'tests', 'hooks'];
+    const wholeTree = (pattern) => {
+      const segments = segmentsOf(pattern);
+      const wildRest = (parts) =>
+        parts.every((part) => part === '*' || part === '**');
+      return (segments.length > 0 && treeNames.includes(segments[0]) &&
+          wildRest(segments.slice(1))) ||
+        (segments.length >= 2 && segments[0] === '**' &&
+          treeNames.includes(segments[1]) &&
+          wildRest(segments.slice(2)));
+    };
     if (!entry.expired &&
-        (broad(entry.from) || broad(entry.to))) {
+        (broad(entry.from) || broad(entry.to) ||
+          (wholeTree(entry.from) && wholeTree(entry.to)))) {
       gaps.push({ scope: configPath || '.loupe/boundaries.json',
         reason: 'broad allowlist entry (rule "' + entry.rule + '", from "' +
           entry.from + '", to "' + entry.to + '") suppresses crossings ' +

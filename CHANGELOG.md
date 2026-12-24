@@ -41,12 +41,13 @@ below can change exit codes or invalidate previously accepted input:
 - **Backdated `--now`/`--today` are refused**; **eval ablation**
   fails when no effectiveness axis improves or any regresses (a
   ceiling-equal axis is neutral); **boundaries** `cycles: false`,
-  broad allowlists (either side matching everything), and
+  broad allowlists (either side matching everything, or whole-tree on both sides), and
   exclude/include-of-target are gaps, never clean;
   **scanner-leads `config-audit`** exits 10 while configs outside
   the audited list are uninspected (never clean), and
-  **fitness `npm` checks** under `--run-fitness` are not-executed
-  (exit 10) — only `command: node <script>` executes; **contract-diff** opening `additionalProperties` on
+  **fitness `npm`/`script:`/`reference:` checks** under
+  `--run-fitness` are not-executed (exit 10) — only
+  `command: node <script>` executes; **contract-diff** opening `additionalProperties` on
   output is breaking; **supply-chain** OSV matching now honors
   ecosystem and event order (some previously matched advisories no
   longer match, some reintroduced-range ones now do).
@@ -106,6 +107,29 @@ an executable node command with npm checks not-executed (exit 10)
 under `--run-fitness`. Regression tests:
 `tests/whole-stack-r2.test.js`; round-1 tests that could not fail
 were repaired to assert the real guard/verdict.
+
+
+Whole-stack review round 3 hardened the same surfaces again:
+security-model placeholder-owner synonyms (`nobody`, `unowned`,
+`—`, `(none)`, `to be assigned`, …) and future/question/negated
+confirmation (`will be confirmed`, `confirmed later`,
+`confirmed? No`) no longer resolve an exclusion; corpus patterns
+with sequential overlapping quantifiers (`a*a*a*b`, `.*.*.*x`,
+`\w+\w+\w+`) are rejected; scanner-config broad spellings
+(`(?:.*)`, `[\s\S]*`, `[^]*`, `.*?`, `(?s:.*)+`, `(.)*`,
+`src/**/**`, `.{0,}`) trip `config-audit`; the zero-dependency
+check scans through comments (`require /*c*/ ('x')`), template
+interpolations, `module.require`, and regex literals;
+boundaries whole-tree allowlists on both sides (`src/**` →
+`src/**`) are gaps; pre-check names new symlink/gitlink diff
+sections as skipped (incomplete); skill-audit no longer leads on
+CRLF files; `--flag=--value` is consumed by every checker CLI,
+not just four; fitness `script:`/`reference:` entries are
+not-executed under `--run-fitness` (exit 10); and the eval
+ablation delta rule (improvement on ≥1 axis, regression on none,
+ceiling-equal neutral) is stated consistently in the ruleset,
+audit skill, and checker headers. Regression tests:
+`tests/whole-stack-r3.test.js`.
 
 - Fitness/MADR confirmation + supply-chain subset + structural diff + ASVS/CVSS (final adoption slice): accepted decisions get executable checks via the committed `.loupe/fitness.md` registry (`FF-n` entries protecting an `ADR-####`, `INV-n`, or free-text invariant, with a `command:`/`script:`/`reference:` check and `Mode: blocking|tracked`), validated by `scripts/design-notes.js validate --require fitness [--run-fitness --i-trust-this-repo]` — validation never executes, `--run-fitness` runs only `command: node <repo-relative .js>` checks with no shell and reports everything else not-executed, never silently passed; drift (missing/failed check, stale ADR/invariant, an accepted ADR no fitness entry protects) is a fingerprinted `kind:"design"` finding for the design baseline (blocking exit 1, tracked 10, malformed 64), and `scripts/design.js decisions validate` stale-checks ADR confirmation references (backticked paths, `scripts/...`, `node <path>`, `npm run <script>` must still exist). Loupe ships its own fitness registry and passes it with checks executed. New zero-dependency offline `scripts/supply-chain.js scan --root . [--lockfile] [--osv <osv.json>] [--boundaries-report]` parses package-lock v1/v2/v3 and a documented pnpm-lock subset itself: install/build scripts, missing integrity, non-registry sources, publisher concentration from offline `node_modules` metadata (absent metadata is `not_inspected`, not zero), duplicate versions, measured counts separated from narrative judgement; advisories arrive only as user-supplied OSV JSON (never a network query by default, absence is a named gap) and are judged by direct-imported / direct-declared / transitive-only reachability (direct flagged for the reachable-path trace, transitive-only guidance, never dismissed); verdicts clean/flagged/unassessable with zero measured refusing clean (exit 0/1/10/64, fixture lockfiles in tests). Structural growth triggers incremental audit via `scripts/structural-diff.js snapshot|diff` (private snapshot composing entry-point inventory + boundary report; new entry points, weakened auth classification, and new boundary crossings gate at exit 1, gaps/zero-inspected incomplete at 10) and Ca/Ce/Instability trend via `boundaries.js --trend <old-report.json>` (evidence, never a gate); bounded context packets for subagents documented. Findings gain optional strict `standards.asvs` chapter tags (`{version: "4.0.3"|"5.0", chapter: "V<n>", requirement: null|<id>}`, no level/conformance fields), evidence-justified `standards.cvss` v4.0 (`{version, vector, baseScore, justification}`; base-vector shape + severity-band consistency validated, score deliberately not recomputed), and `standards.opencre` ids (identifiers only, no crosswalk claim); SARIF exports ASVS tags and the full standards block while `security-severity` stays the fixed Loupe band map, retagging un-knows baselined findings, and severity calibration anchors are documented. Architecture/system-design/supply-config/audit/help skills and the ruleset wired. `docs/fitness-supply-chain-structural.md` cross-references the complete adoption program (S1–S13) for merge review. Ideas in Loupe's own words; see NOTICE for MADR (MIT/CC0), OWASP ASVS CC-BY-SA fencing, and FIRST CVSS attribution.
 

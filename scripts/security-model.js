@@ -386,27 +386,44 @@ function exclusionScope(entry) {
 }
 
 // Placeholder owners, including qualified forms ("none yet",
-// "n/a - pending", "tbd (assign later)"): a placeholder word at the
-// start means nobody owns it, whatever trails after.
+// "n/a - pending", "tbd (assign later)") and bracketed/dash forms
+// ("(none)", "[none]", "—"): a placeholder word or phrase at the
+// start means nobody owns it, whatever trails after. Conservative:
+// a suppression needs a named owner, so every synonym for "no one
+// yet" is a placeholder, never an owner.
 const PLACEHOLDER_OWNER =
-  /^(none|tbd|n\/?a|unknown|unassigned|pending|no owner|not assigned|-+|\?+)(\b|\s|[-–—(:]|$)/i;
+  /^[\[(]?\s*(none|tbd|n\/?a|n\.a\.|unknown|unassigned|pending|no owner|no one|no-one|nobody|unowned|ownerless|unclaimed|vacant|nil|not assigned|to be assigned|awaiting assignment|assign later|-+|[—–]+|\?+)(\b|\s|[-–—(:)\]]|$)/i;
 
 function validOwner(owner) {
   return typeof owner === 'string' && owner.trim().length > 0 &&
     !PLACEHOLDER_OWNER.test(owner.trim());
 }
 
-// Negation-aware: "not confirmed", "not yet confirmed",
-// "confirmed: no", "isn't confirmed", "never been confirmed",
-// "unconfirmed", "to be confirmed" must not read as confirmed just
-// because the substring is present. A negation word within a small
-// window before "confirmed", or a no/false value after it, wins.
+// Negation/future/question-aware: "not confirmed", "not yet
+// confirmed", "confirmed: no", "isn't confirmed", "never been
+// confirmed", "unconfirmed", "to be confirmed", "will be
+// confirmed", "confirmed later", "confirmed? No", "confirmed — no",
+// "confirmed (no)" must not read as confirmed just because the
+// substring is present. A negation word within a small window
+// before "confirmed", a no/false value after it, a future marker
+// on either side, or a question mark after it wins. Conservative:
+// a suppression needs an unqualified present confirmation.
 function isConfirmedText(text) {
   if (/\bconfirmed\s*[:=]\s*(no|false|not|never|pending|tbd)\b/i
     .test(text)) return false;
+  // Negated answer after the word, alone or bracketed/dashed:
+  // "confirmed — no", "confirmed (no)", "confirmed? No." (a
+  // following noun, as in "confirmed — no issues", is not this).
+  if (/\bconfirmed\s*[?—–\-(:]*\s*(no|not|never|false)\s*[)..!]?\s*($|[.;])/i
+    .test(text)) return false;
+  if (/\bconfirmed\s*\?/i.test(text)) return false;
   if (/\b(not|never|no|non|un|isn'?t|hasn'?t|haven'?t|wasn'?t|weren'?t|ain'?t)[-\s]+(?:\w+[-\s]+){0,2}?confirmed\b/i
     .test(text)) return false;
-  if (/\b(not|never|no|non|un)[-\s]?confirmed\b|\bunconfirmed\b|to be confirmed|pending confirmation|needs confirmation|awaiting confirmation|confirmation pending/i
+  if (/\b(not|never|no|non|un)[-\s]?confirmed\b|\bunconfirmed\b|to be confirmed|will be confirmed|shall be confirmed|going to be confirmed|yet to be confirmed|pending confirmation|needs confirmation|awaiting confirmation|confirmation pending|confirmation to follow/i
+    .test(text)) return false;
+  if (/\bconfirmed\s+(later|soon|tomorrow|next|after|once|when|pending)\b/i
+    .test(text)) return false;
+  if (/\b(will|shall|must|needs? to|going to)\s+confirm\b/i
     .test(text)) return false;
   return /\bconfirmed\b/i.test(text);
 }
@@ -741,8 +758,10 @@ function parseArgs(argv) {
     const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
     if (Object.hasOwn(args, key)) throw new Error('duplicate flag --' + key);
     if (!valueFlags.has(key)) throw new Error('unknown flag --' + key);
+    // argv is cliGate-normalized: a --value here came
+    // from --flag=--value and is consumed as the value.
     const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-    if (!value || (eq === -1 && value.startsWith('--'))) throw new Error('--' + key + ' needs a value');
+    if (!value) throw new Error('--' + key + ' needs a value');
     args[key] = value;
   }
   return args;

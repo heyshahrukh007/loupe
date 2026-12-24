@@ -616,8 +616,10 @@ function parseArgs(argv) {
       if (eq !== -1) throw new Error('--' + key + ' takes no value');
       args[key] = true;
     } else if (VALUE_FLAGS.has(key)) {
+      // argv is cliGate-normalized: a --value here came
+      // from --flag=--value and is consumed as the value.
       const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-      if (!value || (eq === -1 && value.startsWith('--'))) {
+      if (!value) {
         throw new Error('--' + key + ' needs a value');
       }
       args[key] = value;

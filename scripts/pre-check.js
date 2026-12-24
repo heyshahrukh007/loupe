@@ -232,7 +232,10 @@ function diffHeaderPaths(raw) {
 // scannable text, so it is named in skipped (incomplete), never
 // silently clean. A mode change is named even when content hunks
 // follow: an exec-bit escalation riding a content change is still
-// a change no line scan inspected.
+// a change no line scan inspected. A new symlink (mode 120000) or
+// gitlink/submodule (mode 160000, "Subproject commit") is named
+// too: its one added line is a target/commit, not content, and
+// what later reads follow through it was not inspected.
 function diffSectionSkips(diffText) {
   const skips = [];
   let section = null;
@@ -241,6 +244,13 @@ function diffSectionSkips(diffText) {
     if (section.binary) {
       skips.push({ file: section.file,
         reason: 'binary diff; content not inspected' });
+    }
+    if (section.specialMode) {
+      skips.push({ file: section.file,
+        reason: 'new ' + (section.specialMode === '120000'
+          ? 'symlink (mode 120000); its target was not inspected'
+          : 'gitlink/submodule (mode 160000); the subproject ' +
+            'commit was not inspected') });
     }
     if (section.modeChange) {
       skips.push({ file: section.file,
@@ -269,7 +279,7 @@ function diffSectionSkips(diffText) {
       flush();
       section = { file: header[1], binary: false, hasHunk: false,
         modeChange: false, rename: null, copy: null,
-        newOrDeleted: false };
+        newOrDeleted: false, specialMode: null };
       continue;
     }
     if (!section) {
@@ -296,6 +306,10 @@ function diffSectionSkips(diffText) {
     }
     else if (/^(new file mode|deleted file mode) /.test(raw)) {
       section.newOrDeleted = true;
+      const special = /^new file mode (120000|160000)$/.exec(raw);
+      if (special) section.specialMode = special[1];
+    } else if (/^\+Subproject commit [0-9a-f]+$/.test(raw)) {
+      section.specialMode = '160000';
     }
   }
   flush();

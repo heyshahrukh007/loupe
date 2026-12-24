@@ -161,7 +161,10 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   lockfiles, private `.loupe/` state) is not scanned and is named in
   `skipped` when a diff touches it. Anything skipped for size, binary
   content, or symlink reasons is named and makes the run incomplete
-  (exit 10), never silently clean.
+  (exit 10), never silently clean — including a diff section that
+  adds a symlink (mode 120000) or a gitlink/submodule (mode
+  160000, `Subproject commit`), whose target/commit was not
+  inspected.
 
 Run it at the start of a review/audit/PR round and in CI as a gate:
 it is cheaper than a model call and catches the one class of mistake
