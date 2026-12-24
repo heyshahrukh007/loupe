@@ -60,3 +60,13 @@ structure of MADR (Markdown Architectural Decision Records,
 https://github.com/adr/madr), dual-licensed MIT OR CC0-1.0, which
 permits following its template; Loupe's wording and validator are
 original.
+
+The boundary/cycle checker (declared dependency rules, cycle
+detection, allowlist exceptions) follows the model of
+dependency-cruiser (https://github.com/sverweij/dependency-cruiser),
+MIT License. It is not bundled, vendored, or required; Loupe's
+zero-dependency implementation is original, and the optional
+generated .dependency-cruiser.js config is for users who install
+that tool themselves. Coupling metrics (Ca, Ce, Instability) are
+Robert C. Martin's published formulas, implemented from their
+definitions; no text was copied.

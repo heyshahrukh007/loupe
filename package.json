@@ -51,6 +51,7 @@
     "security-model": "node scripts/security-model.js",
     "entry-points": "node scripts/entry-points.js",
     "coverage": "node scripts/coverage.js",
-    "design": "node scripts/design.js"
+    "design": "node scripts/design.js",
+    "boundaries": "node scripts/boundaries.js"
   }
 }

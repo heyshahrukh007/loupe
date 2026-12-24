@@ -1,0 +1,175 @@
+# Boundary / cycle checker
+
+`scripts/boundaries.js` is the deterministic half of system-design
+review: it parses import / export-from / `require` / dynamic-import
+specifiers in JS/TS sources (`.js .mjs .cjs .jsx .ts .tsx .mts .cts`),
+builds the module graph, detects import cycles, checks declared
+boundary rules, and reports coupling metrics. A boundary crossing or
+cycle is observed in the graph, not inferred, so findings are
+`kind:"design"` with verdict `confirmed` (see
+[design-findings.md](./design-findings.md)) — the verifier's job is
+deciding what to do about a crossing, not whether it exists.
+
+```bash
+node scripts/boundaries.js --root .
+node scripts/boundaries.js --root . --out .loupe/boundaries-report.json \
+  --findings-out .loupe/findings.json --sarif-out .loupe/loupe.sarif
+node scripts/boundaries.js --self-test
+```
+
+Exit codes follow the shared Loupe checker contract: **0** clean
+(zone-of-pain guidance may still be present; it never blocks), **1**
+confirmed boundary/cycle findings, **10** incomplete (zero
+files/modules inspected, or coverage gaps), **64** invalid
+usage/input. A confirmed finding outranks incompleteness: exit 1 is
+reported even when gaps also exist, and the gaps stay in the report.
+
+The report JSON is findings.json-compatible (`version`, `findings`,
+`gaps`) and adds the graph summary, allowed exceptions, expired and
+unused allowlist entries, external dependencies, and trend-ready
+coupling metrics, plus a `configHash` so incremental runs can tell
+when the policy itself changed. `--findings-out` writes the plain findings envelope
+for the design baseline (`scripts/design.js baseline check
+--fail-on-new` gates only new/worsened crossings, which is the
+incremental mode: a **new boundary crossing is a design finding**,
+known ones are counted, not re-reported). `--sarif-out` exports
+through the existing exporter, so confirmed locatable findings land
+in the separate "Loupe Design" SARIF run with no security-severity.
+
+## Declaring rules: `.loupe/boundaries.json`
+
+Boundary rules are policy, like `SECURITY_MODEL.md`: commit the file
+(the rest of `.loupe/` stays gitignored; Loupe's own `.gitignore`
+carves out exactly this file), review changes to it as policy
+changes, and never let a change under review loosen its own rules to
+suppress its findings. A symlinked config is refused — policy must
+not be redirectable.
+
+```json
+{
+  "version": 1,
+  "include": ["src/**"],
+  "exclude": ["**/*.generated.ts"],
+  "cycles": { "severity": "major" },
+  "rules": [
+    { "id": "domain-no-infra", "from": "src/domain/**",
+      "to": "src/infrastructure/**", "severity": "major" },
+    { "id": "games-peer-isolation", "from": "games/*/**",
+      "to": "games/*/**", "peer": true },
+    { "id": "mcp-no-web", "from": "src/mcp/**", "to": "src/web/**" }
+  ],
+  "allowlist": [
+    { "rule": "domain-no-infra", "from": "src/domain/legacy.js",
+      "to": "src/infrastructure/db.js",
+      "reason": "migration tracked in ADR-0007",
+      "expires": "2026-12-31" }
+  ],
+  "modules": [{ "name": "domain", "pattern": "src/domain/**" }]
+}
+```
+
+- Patterns are glob-ish: `*` stays within a path segment, `**`
+  crosses segments, `?` is one non-separator character, `{a,b}`
+  alternates. A pattern also matches everything under it
+  (`src/domain` covers `src/domain/order.js`), and a slash-free
+  pattern matches that segment anywhere (`domain` covers
+  `src/domain/order.js`).
+- A **peer rule** forbids crossing between different values of the
+  first `*` capture: `games/*/**` with `"peer": true` lets a game
+  import itself but no sibling game.
+- Rule severity is on the design scale (`blocker|major|minor|note`,
+  default `major`). The checker exits 1 on any confirmed crossing;
+  severity calibrates the design-baseline gate (only confirmed
+  blocker/major gates there).
+- **Allowlist exceptions require a reason and an expiry.** An
+  exception without either is a config error, not a suppression.
+  Expired exceptions stop suppressing and the violation returns —
+  acceptance never silently renews — and expired/unused entries are
+  listed in the report for re-decision. `"rule": "cycle"` allowlists
+  one import cycle (name a `from`/`to` pair inside it); `"rule": "*"`
+  matches any rule. Loupe's own config carries one such exception:
+  `scripts/coverage.js` lazily requires `scripts/findings.js`, so
+  there is no load-time cycle; the exception expires and names the
+  extraction that removes it.
+- `cycles: false` disables cycle detection (say why in the commit;
+  a disabled check is a coverage decision). With no config file at
+  all, only cycles and metrics run, and the report says so.
+
+## Coupling metrics and the zone of pain
+
+Per top-level module (declared via `modules`, else `src/<segment>`
+or the first path segment) the report carries trend-ready JSON:
+**Ca** (modules that depend on this one), **Ce** (modules this one
+depends on), and **Instability** `Ce / (Ca + Ce)`. Trend them against
+the design baseline; a module drifting stable-and-depended-upon is a
+conversation, not a gate.
+
+A module with many dependents and low instability (defaults
+`Ca >= 3`, `instability <= 0.2`, tunable under
+`metrics.zoneOfPain`) is a **zone-of-pain candidate**: if it is
+concrete and still changing, every change ripples; if it is a stable
+abstraction or deliberately frozen, it is fine. The metric cannot
+tell which, so the finding is `minor` + `needs-evidence` guidance
+for a human to judge — it never affects the exit code and never
+reaches SARIF. **Abstractness and Distance are deliberately not
+computed**: in TypeScript, structural interfaces make abstractness
+ill-defined, and a distance threshold would be exactly the numeric
+scorecard gate Loupe rejects.
+
+## Resolution and honest limits
+
+Relative specifiers resolve with extension and `/index` probing,
+including the TypeScript ESM convention (`./foo.js` naming
+`./foo.ts`) and a simple `package.json` `main`/`module` directory
+entry. Bare specifiers resolve through root `tsconfig.json` /
+`jsconfig.json` `paths` + `baseUrl` (simple `extends` chains
+followed); anything else bare is an external dependency, counted and
+listed, never a gap. Asset specifiers (`.json`, `.css`, images, …)
+are leaves.
+
+This is a specifier scanner, not a compiler. Named limits, also
+carried in every report:
+
+- Non-literal dynamic specifiers (`import(name)`,
+  `` import(`./${x}`) ``, `require(expr)`) and unresolved specifiers
+  are **named gaps** (exit 10 when nothing worse): their edges are
+  not checked, and the run is partial, never clean.
+- Re-export barrels contribute only the edges they declare; the
+  checker does not chase re-exports to their origin, so a boundary
+  rule sees the barrel crossing, which is usually the crossing that
+  matters.
+- Bundler aliases beyond tsconfig paths/baseUrl and package
+  `exports` maps are not resolved; monorepo aliases may read as
+  external dependencies. Per-package tsconfigs in a monorepo are not
+  read (root config only).
+- Type-only imports (`import type`, `export type … from`) count as
+  boundary edges but are excluded from cycle detection — they are
+  erased at runtime.
+- `node_modules`, vendored code, build output, `fixtures/`,
+  declaration files, and secret-named files are not inspected;
+  symlinks are never followed (a symlinked directory is a named
+  gap). Scan caps (files, per-file bytes, total bytes, edges) are
+  named gaps when hit, never silent truncation.
+- `import`/`export … from` declarations are recognized at statement
+  starts (top level, as the language requires); specifier-shaped text
+  inside comments, strings, templates, and
+  regex literals is masked out before scanning; JSX text containing
+  apostrophes can mask the rest of its line (imports do not live
+  there in practice).
+
+## Optional: full dependency-cruiser
+
+dependency-cruiser (MIT) is the model for this check, **not a
+dependency** — Loupe stays zero-dependency and implements the subset
+above itself. Repos that want the full external tool can generate a
+starting config from the same rules:
+
+```bash
+node scripts/boundaries.js --root . \
+  --dependency-cruiser-out .dependency-cruiser.js
+```
+
+Peer-isolation rules and allowlist exceptions are not translated
+(the generated file says so); express exceptions with
+`from.pathNot` / `to.pathNot` if you adopt the tool. The generator
+refuses to overwrite an existing config without `--force`.
