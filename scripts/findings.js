@@ -240,6 +240,10 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'unauthorised',
   // Round 32: Jane unapproved/unpermitted/unconsented.
   'unapproved', 'unpermitted', 'unconsented',
+  // Round 33: Jane unsanctioned/unblessed/unwarranted/
+  // unwaived/unnamed/unidentified/redacted is no owner.
+  'unsanctioned', 'unblessed', 'unwarranted', 'unwaived',
+  'unnamed', 'unidentified', 'redacted',
 ]);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
@@ -362,6 +366,21 @@ const ROLE_OWNER_TOKENS = new Set([
   'cohort', 'kft', 'kk', 'gk', 'strategy', 'innovation',
   'delivery', 'change', 'cert', 'psirt', 'disclosure',
   'vuln', 'securityteam', 'purple',
+  // Round 33 collectives (Payments Syndicate/Association/
+  // Society/Union/League/Assembly/Panel/Commission/
+  // Bureau/Authority/Institute/Foundation), titles
+  // (Chairman, Problem Manager, Enterprise Architect,
+  // Head of AI), and role mailboxes (info@/contact@/
+  // hello@/all@/list@/blueteam@/redteam@/threat-intel@/
+  // triage@/escalation@). A separated named person stays
+  // valid; role-word surnames beside a name stay names.
+  'syndicate', 'association', 'society', 'union',
+  'league', 'assembly', 'panel', 'commission', 'bureau',
+  'authority', 'institute', 'foundation', 'chairman',
+  'chairwoman', 'chairperson', 'problem', 'enterprise',
+  'ai', 'info', 'contact', 'hello', 'all', 'list',
+  'blueteam', 'redteam', 'threat', 'intel', 'triage',
+  'escalation',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -381,6 +400,9 @@ const PLACEHOLDER_NUMERIC_STEMS = [
   // and the unapproved/unpermitted/unconsented kin.
   'unauthorised', 'unauthorized', 'unapproved',
   'unpermitted', 'unconsented',
+  // Round 33 numeric stems: the unsanctioned kin.
+  'unsanctioned', 'unblessed', 'unwarranted', 'unwaived',
+  'unnamed', 'unidentified', 'redacted',
 ];
 
 function ownerTokens(owner) {
@@ -440,7 +462,17 @@ function validOwner(owner) {
   if (coreForSuffix.length >= 3 &&
       (/(^| )d o o$/.test(suffixTail) ||
        /(^| )sp z o o$/.test(suffixTail) ||
-       /(^| )z o o$/.test(suffixTail))) {
+       /(^| )z o o$/.test(suffixTail) ||
+       /(^| )e v$/.test(suffixTail))) {
+    return false;
+  }
+  // Round 33 company suffixes in their legal spelling
+  // (Foobar SARL/SpA/AS/ApS/LP/PC/KG/SE): case carries
+  // the suffix, so a lowercase surname (Alice As/Se)
+  // stays a name while the uppercase form is a company.
+  if (coreForSuffix.length >= 2 &&
+      /\s(?:SARL|SpA|AS|ApS|LP|PC|KG|SE)\.?\s*$/
+        .test(owner.split('(')[0].trim())) {
     return false;
   }
   if (coreForSuffix.length >= 2 &&
@@ -450,7 +482,8 @@ function validOwner(owner) {
        'solutions', 'labs', 'holdings', 'group', 'partners',
        'associates', 'consulting', 'software', 'security',
        'llp', 'sas', 'nv', 'ab', 'oy', 'dmcc', 'bhd',
-       'kft', 'kk', 'gk', 'acme'].includes(
+       'kft', 'kk', 'gk', 'sarl', 'spa', 'aps', 'kg',
+       'acme'].includes(
         coreForSuffix[coreForSuffix.length - 1])) {
     return false;
   }
@@ -469,9 +502,13 @@ function validOwner(owner) {
     'chapter', 'tribe', 'unit', 'function', 'collective',
     'squad', 'squads', 'pod', 'pods', 'committee',
     'committees', 'department', 'departments', 'division',
-    'divisions', 'alliance', 'coalition', 'consortium',
+    'alliance', 'coalition', 'consortium',
     'federation', 'network', 'community', 'forum', 'clan',
-    'circle', 'cohort'];
+    'circle', 'cohort',
+    // Round 33 collectives, same judgement.
+    'syndicate', 'association', 'society', 'union',
+    'league', 'assembly', 'panel', 'commission', 'bureau',
+    'authority', 'institute', 'foundation'];
   if (tokens.some((token) => COLLECTIVES.includes(token))) {
     if (!namedTokens(tokens).length) return false;
   }
@@ -492,7 +529,7 @@ function validOwner(owner) {
     'technologies', 'group', 'partners', 'associates',
     'consulting', 'software', 'security', 'llp', 'sas',
     'nv', 'ab', 'oy', 'sdn', 'bhd', 'dmcc', 'kft', 'kk',
-    'gk', 'global',
+    'gk', 'sarl', 'spa', 'aps', 'kg', 'global',
     'international', 'industries', 'enterprises',
     'ventures', 'capital'];
   if (!/^\S+@\S+$/.test(owner.trim())) {

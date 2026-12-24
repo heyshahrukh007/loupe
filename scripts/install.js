@@ -147,6 +147,20 @@ function parseTemplateCommand(command) {
   let quote = null;
   for (let i = 0; i < command.length; i += 1) {
     const char = command[i];
+    // Backslash escapes the next character outside single
+    // quotes (shell rules): \" is a literal quote that
+    // opens nothing, so node "$PONYTAIL_DIR/hooks/a.js" \";
+    // curl evil; echo \" is three segments, the middle one
+    // uninspected — not one quoted extra argument. The
+    // single-quote spelling (\'; curl evil; echo \') splits
+    // the same way. Inside single quotes a backslash is
+    // literal and the quote still closes.
+    if (char === '\\' && quote !== "'" &&
+        i + 1 < command.length) {
+      current += char + command[i + 1];
+      i += 1;
+      continue;
+    }
     if (quote) {
       current += char;
       if (char === quote) quote = null;
@@ -442,22 +456,62 @@ function ensureVendor(root = ROOT) {
     const loaders = [
       [/\bnew\s+Worker\s*\(/, 'starts a Worker'],
       [/\.\s*fork\s*\(/, 'forks a child process'],
-      [/\bvm\s*\.\s*(?:runInThisContext|runInNewContext|runInContext|compileFunction|Script)\b/,
+      // vm under any receiver name: const v = require('vm');
+      // v.runInThisContext(...) executes the same code as
+      // vm.runInThisContext(...).
+      [/\.\s*(?:runInThisContext|runInNewContext|runInContext|compileFunction)\s*\(/,
         'executes code through vm'],
       [/(?<![\w$.])(?:runInThisContext|runInNewContext|compileFunction)\s*\(/,
         'executes code through vm'],
       [/\bnew\s+Script\s*\(/, 'executes code through vm.Script'],
-      [/(?<![\w$.])eval\s*\(/, 'uses eval'],
-      [/\bFunction\s*\(/, 'uses the Function constructor'],
+      // eval / Function as values, not only direct calls:
+      // (0,eval)('code'), const e = eval, and
+      // Reflect.construct(Function, [...]) all reach the
+      // same code generation. Strings/comments are masked,
+      // so prose naming them does not refuse.
+      [/(?<![\w$.])eval\b/, 'uses eval'],
+      [/(?<![\w$.])Function\b/,
+        'uses the Function constructor'],
       [/\.\s*dlopen\s*\(/, 'loads a native addon via dlopen'],
+      // Module._load / require('node:module')._load loads a
+      // module no specifier scan inspected.
+      [/\.\s*_load\s*\(/, 'loads code through Module._load'],
+      // process.binding / internalBinding reach internal
+      // loaders and native bindings directly.
+      [/\bprocess\s*\.\s*(?:binding|internalBinding|_linkedBinding)\b/,
+        'reaches internal bindings via process.binding'],
+      // A string timer is eval with a delay:
+      // setTimeout('code') / setInterval('code'). A function
+      // argument (the legit spelling) is untouched.
+      [/\bset(?:Timeout|Interval)\s*\(\s*\u0001/,
+        'executes a string timer (setTimeout code string)'],
+      // execSync/exec run a shell string no scan inspected,
+      // under any receiver (cp.execSync, destructured below).
+      [/\.\s*execSync\s*\(/,
+        'runs a shell string via child_process.execSync'],
     ];
     for (const [pattern, what] of loaders) {
       if (pattern.test(code)) uninspected(what);
     }
-    if (strings.some((value) =>
-        /^(?:node:)?child_process$/.test(value)) &&
-        /(?<![\w$.])fork\s*\(/.test(code)) {
-      uninspected('forks a child process');
+    const childProcess = strings.some((value) =>
+      /^(?:node:)?child_process$/.test(value));
+    if (childProcess &&
+        /(?<![\w$.])(?:fork|exec|execSync)\s*\(/.test(code)) {
+      uninspected('forks or shell-executes a child process');
+    }
+    // spawn of a named command (spawn('sh', ...),
+    // cp.spawn('curl', ...)) runs a program no scan
+    // inspected; spawn(process.execPath, [vendored script])
+    // is the legit hook spelling and stays. A shell:true
+    // option turns any spawn/execFile into a shell string.
+    for (const match of code.matchAll(
+        /(?<![\w$])spawn\s*\(\s*([^,)]*)/g)) {
+      if (!/^process\s*\.\s*execPath\s*$/.test(match[1])) {
+        uninspected('spawns a child process by name');
+      }
+    }
+    if (/\bshell\s*:\s*true\b/.test(code) && childProcess) {
+      uninspected('spawns a child process through a shell');
     }
     const dynamic = /\b(?:require|import)\s*(?:\.\s*resolve\s*)?\(\s*(?!\u0001)\S/;
     if (dynamic.test(code)) {
@@ -484,6 +538,17 @@ function ensureVendor(root = ROOT) {
       }
     }
     for (const spec of specs.keys()) {
+      // vm and worker_threads execute code no specifier scan
+      // inspected, however the binding is renamed
+      // ({ Script: S } / new S(...), { Worker: W } / new
+      // W(...)): the specifier itself is the loader.
+      // child_process stays allowed for the legit
+      // execFileSync/spawn(process.execPath, ...) hook
+      // spelling; its shell forms are refused above.
+      if (/^(?:node:)?(?:vm|worker_threads)$/.test(spec)) {
+        uninspected('loads ' + spec +
+          ', which executes uninspected code');
+      }
       if (!spec.startsWith('.')) {
         const bare = spec.replace(/^node:/, '');
         if (spec.startsWith('/') || spec.startsWith('file:') ||

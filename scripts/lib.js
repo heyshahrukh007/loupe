@@ -81,7 +81,7 @@ const { writeFileAtomic } = require('./atomic-file');
 // same way; secretary/keyboard/monkey/tokenizer stay citable.
 const SOURCE_EXTS = 'js|mjs|cjs|jsx|ts|tsx|mts|cts|vue|svelte|' +
   'astro|mdx|html|htm|css|scss|sass|less|md|markdown|py|pyi|pyw|' +
-  'rb|go|java|php|rs|cs|kt|kts|scala|fs|c|h|cpp|cc|hpp|swift|' +
+  'rb|go|java|php|asp|aspx|rs|cs|kt|kts|scala|fs|c|h|cpp|cc|hpp|swift|' +
   'sh|bash|zsh|fish|ex|exs|erl|hrl|lua|pl|pm|hs|ml|dart|' +
   'groovy|clj|cljs|sql|sol|vb|r|jl|nim|zig|proto|graphql|' +
   'coffee|litcoffee|ps1|psm1|bat|cmd|m|mm|v|sv|cr|elm|hx|' +
@@ -104,12 +104,13 @@ const DESIGN_TOKEN_EXCEPTION =
   '(?!(?:(?:design|my|brand|colou?r|spacing|theme|ui|' +
   'style|font|typography|layout|app|base|core|global|' +
   'semantic|component|palette|auth)[_-])?tokens?\\.' +
-  '(?:css|scss|sass|less)(?:\\.map)?$)' +
-  '(?!(?:(?:design|theme)[_-])?tokens\\.' +
+  '(?:css|scss|sass|less|stylus|postcss)(?:\\.map)?$)' +
+  '(?!(?:(?:design|theme|my|brand|colou?r)[_-])?tokens\\.' +
   '(?:json|ya?ml|toml)$)';
 const BARE_STEM_DATA = DESIGN_TOKEN_EXCEPTION +
   '(?!(?:forgot|reset|change|login|signin|enter|create|' +
-  'set|update|confirm|new)[_-]passwords?\\.html?$)' +
+  'set|update|confirm|new|recover|recovery)[_-]passwords?' +
+  '\\.(?:html?|aspx?)$)' +
   '(?!(?:signup[_-]auth|auth[_-]login)\\.html?$)' +
   '(.*[._-])?(credentials?|passwords?|secrets?|tokens?|' +
   'api[_-]?keys?|apikeys?|passwd|htpasswd|private[_-]?keys?|' +
@@ -120,10 +121,15 @@ const BARE_STEM_DATA = DESIGN_TOKEN_EXCEPTION +
   'keys?|seed|bearer|shadow|totp|mfa|2fa|passcodes?|' +
   'private|salt|signing[_-]?keys?|encryption[_-]?keys?|' +
   'master[_-]?keys?|auth[_-]?keys?|key[_-]?pairs?|' +
-  'ssh[_-]?keys?|deploy[_-]?keys?)\\.' +
+  'ssh[_-]?keys?|deploy[_-]?keys?|' +
+  '(?:verification|confirmation|otp|one[_-]?time|security|' +
+  'access|login|pass|mfa|2fa|totp|sms|email|reset|device|' +
+  'pairing|invite|activation|unlock|authenticator|phone|' +
+  'two[_-]?factor)[_-]?codes?)\\.' +
   '(md|mdx|markdown|html|htm|css|scss|sass|less|sql|sh|bash|' +
   'zsh|fish|ps1|psm1|bat|cmd|txt|json|ya?ml|xml|toml|ini|cfg|' +
-  'conf|properties|rst|adoc)' +
+  'conf|properties|rst|adoc|bak|old|orig|log|csv|tsv|zip|' +
+  'tar|gz|config|db|sqlite|asp|aspx)' +
   '([._-].*)?';
 const SECRET_NAME = new RegExp(
   '^\\s*' + DESIGN_TOKEN_EXCEPTION +
@@ -303,6 +309,11 @@ const REVOKED_QUALIFIERS = new Set([
   // Round 32 scope states: mothballed/dormant/inactive
   // scopes and confirmations revoke like decommissioned.
   'mothballed', 'dormant', 'inactive',
+  // Round 33 scope states: quarantined/hibernating/bare
+  // caretaker/unmaintained/unsupported/readonly (the
+  // run-on spelling of read-only) revoke likewise.
+  'quarantined', 'hibernating', 'caretaker',
+  'unmaintained', 'unsupported', 'readonly',
 ]);
 // The full shared qualifier set: weak negation/future/modal
 // tokens plus every strong revocation token above.
@@ -404,6 +415,11 @@ const QUALIFIER_PHRASES = [
   ['in', 'maintenance'], ['under', 'maintenance'],
   ['maintenance', 'window'], ['read', 'only'],
   ['caretaker', 'mode'],
+  // Round 33 scope phrases: upkeep/servicing/repair/
+  // overhaul/cold-storage/mothballs states.
+  ['in', 'upkeep'], ['under', 'servicing'],
+  ['in', 'repair'], ['in', 'overhaul'],
+  ['cold', 'storage'], ['in', 'mothballs'],
 ];
 
 // Benign trailing clauses, predicate-position binding: a
@@ -460,6 +476,9 @@ const CLAIM_NOUNS = new Set([
   // warrant/exemption/approbation/blessing is disposing
   // of the claim itself.
   'warrant', 'exemption', 'approbation', 'blessing',
+  // Round 33: disposing of a concession is disposing of
+  // the claim itself, like a warrant/sanction/dispensation.
+  'concession',
 ]);
 // Plurals of every claim noun are claim nouns too ("revoked
 // approvals/decisions/findings/files/paths/reviews/signoffs/
@@ -1020,6 +1039,9 @@ const PLACEHOLDER_PHRASES = (() => {
   ]) {
     phrases.push(make(['sign', 'off']));
     phrases.push(make(['go', 'ahead']));
+    // Round 33: green-light in every template position
+    // (needs green-light, green-light required/outstanding).
+    phrases.push(make(['green', 'light']));
   }
   for (const noun of ['approval', 'proof', 'evidence',
     'verification', 'decision', 'review', 'confirmation',
@@ -1063,7 +1085,16 @@ const PLACEHOLDER_PHRASES = (() => {
   for (const noun of ['attestation', 'ratification',
     'authorization', 'authorisation', 'permission',
     'consent', 'clearance', 'endorsement', 'sanction',
-    'blessing', 'approbation', 'warrant', 'exemption']) {
+    'blessing', 'approbation', 'warrant', 'exemption',
+    // Round 33 deferral placeholders: waiver/greenlight/
+    // nod/assent/concurrence/vetting/dispensation join the
+    // attestation nouns (needs waiver, waiver required,
+    // greenlight outstanding, concurrence required ...).
+    // A granted waiver ("waiver granted by Alice Chen
+    // until migration completes") matches no template and
+    // stays a real reason.
+    'waiver', 'greenlight', 'nod', 'assent', 'concurrence',
+    'vetting', 'dispensation']) {
     add('needs', noun); add('requires', noun);
     add('need', noun); add('require', noun);
     add('needs', 'a', noun); add('needs', 'an', noun);
@@ -1077,7 +1108,7 @@ const PLACEHOLDER_PHRASES = (() => {
   }
   for (const verb of ['attest', 'ratify', 'authorize',
     'authorise', 'permit', 'consent', 'clear', 'endorse',
-    'approve']) {
+    'approve', 'waive', 'vet']) {
     add('will', verb); add('shall', verb);
     add('must', verb); add('should', verb);
     add('yet', 'to', verb); add('to', verb);
@@ -1085,7 +1116,7 @@ const PLACEHOLDER_PHRASES = (() => {
   }
   for (const verb of ['attested', 'ratified', 'authorized',
     'authorised', 'permitted', 'consented', 'cleared',
-    'endorsed', 'approved']) {
+    'endorsed', 'approved', 'waived', 'vetted']) {
     add('yet', 'to', 'be', verb);
     add('to', 'be', verb);
     add('will', 'be', verb);
@@ -1301,13 +1332,46 @@ const CLAUSE_NOUN_S = new Set([
 const FAKE_SUBJECTS = ['unknown', 'nobody', 'fake',
   'imaginary', 'nonexistent', 'nonexisting', 'fictional',
   'hypothetical', 'invented', 'phantom', 'illusory',
-  'unreal'];
+  'unreal',
+  // Round 33 fake subjects: pretend/sham/mock/dummy/
+  // placeholder/bogus/fabricated/fictitious guards name
+  // no control either.
+  'pretend', 'sham', 'mock', 'dummy', 'placeholder',
+  'bogus', 'fabricated', 'fictitious'];
 function hasFakeSubject(tokens) {
-  if (FAKE_SUBJECTS.includes(tokens[0]) &&
-      GENERIC_NOUNS.has(tokens[1])) return true;
-  return tokens[0] === 'non' &&
-    ['existent', 'existing'].includes(tokens[1]) &&
-    GENERIC_NOUNS.has(tokens[2]);
+  // A determiner does not launder a fake subject ("the/an/
+  // our/this/my/some imaginary guard rejects ..."), and
+  // neither does an intervening evidence noun ("imaginary
+  // ownership guard ...", "nonexistent ownership check
+  // ..."): after an optional determiner and the fake word
+  // (incl. two-token made-up / make-believe / non-existent),
+  // a control noun within the next three tokens, preceded
+  // only by evidence nouns, is a fake subject.
+  let at = 0;
+  if (['the', 'an', 'a', 'our', 'this', 'my', 'some',
+      'that', 'these', 'those', 'your', 'his', 'her',
+      'their', 'its'].includes(tokens[at])) at += 1;
+  let fake = FAKE_SUBJECTS.includes(tokens[at]);
+  if (!fake && ((tokens[at] === 'made' &&
+        tokens[at + 1] === 'up') ||
+      (tokens[at] === 'make' &&
+        tokens[at + 1] === 'believe') ||
+      (tokens[at] === 'non' &&
+        ['existent', 'existing'].includes(tokens[at + 1])))) {
+    fake = true;
+    at += 1;
+  }
+  if (!fake) return false;
+  at += 1;
+  for (let near = at; near <= Math.min(at + 2,
+      tokens.length - 1); near += 1) {
+    if (GENERIC_NOUNS.has(tokens[near]) ||
+        ['check', 'checks'].includes(tokens[near])) {
+      return true;
+    }
+    if (!CONCRETE_NOUNS.has(tokens[near])) return false;
+  }
+  return false;
 }
 function isFullClause(tokens) {
   if (hasFakeSubject(tokens)) return false;
@@ -1371,6 +1435,32 @@ function isFullClause(tokens) {
     .some(evidence);
   const objectEvidence = tokens.slice(verbAt + 1)
     .some(evidence);
+  // A control-action verb (rejects/blocks/enforces/
+  // throttles/prevents/denies/...) predicated of a
+  // non-control subject states nothing: "banana rejects
+  // ownership requests in staging" and "coffee blocks
+  // tenant requests in staging" name no control that
+  // could reject or block anything, however concrete the
+  // object. System subjects (server/api/service/firewall/
+  // gateway/proxy/router/controller/validator/policy)
+  // are control subjects; a verification verb by a person
+  // ("Alice verified ownership ...") and "we accept this
+  // risk ..." keep the rule below.
+  const CONTROL_SUBJECTS = ['server', 'servers', 'api',
+    'apis', 'app', 'application', 'service', 'services',
+    'system', 'firewall', 'gateway', 'proxy', 'router',
+    'controller', 'validator', 'policy', 'policies',
+    'protection', 'authentication', 'authorization',
+    'authorisation'];
+  const controlSubject = subjectEvidence ||
+    tokens.slice(0, verbAt)
+      .some((token) => CONTROL_SUBJECTS.includes(token));
+  if (['rejects', 'blocks', 'enforces', 'throttles',
+      'prevents', 'denies', 'forbids', 'allows', 'leaks',
+      'exposes', 'returns', 'handles']
+      .includes(tokens[verbAt]) && !controlSubject) {
+    return false;
+  }
   return (subjectEvidence || objectEvidence) &&
     (subjectEvidence || EVIDENCE_VERBS.has(tokens[verbAt]));
 }
@@ -1641,12 +1731,14 @@ function isSecretCitationPath(file) {
     // credentials.css and friends still trip below.
     // Round 32: the source-tree parent is any known
     // source root (app/lib/frontend/src/components/
-    // packages/ui), at any depth (x/src/auth/...); an
-    // arbitrary parent (x/auth/tokens.css) stays secret.
+    // packages/ui, round 33 web/client), at any depth
+    // (x/src/auth/...); an arbitrary parent
+    // (x/auth/tokens.css) stays secret.
     const srcAuthDesignTokens = at > 0 &&
       ['src', 'app', 'lib', 'frontend', 'components',
-       'packages', 'ui'].includes(lower[at - 1]) &&
-      /^(?:(?:design|my|brand|colou?r|spacing|theme|ui|style|font|typography|layout|app|base|core|global|semantic|component|palette|auth)[_-])?tokens?\.(?:css|scss|sass|less)(?:\.map)?$/
+       'packages', 'ui', 'web', 'client']
+        .includes(lower[at - 1]) &&
+      /^(?:(?:design|my|brand|colou?r|spacing|theme|ui|style|font|typography|layout|app|base|core|global|semantic|component|palette|auth)[_-])?tokens?\.(?:css|scss|sass|less|stylus|postcss)(?:\.map)?$/
         .test(lower[at + 1]);
     if (lower[at] === 'auth' && !srcAuthDesignTokens &&
         /^(?:value|values|config|data|creds|credentials?|store|secrets?|tokens?|passwords?|auth)(?:[._-].*)?$/
@@ -1759,13 +1851,25 @@ function codeOnlyLines(lines) {
       if (char === "'" || char === '"' || char === '`') {
         // An empty string literal is a falsy constant, not
         // blank space: emit 0 (same width) so dead-code
-        // folding sees if ("") / if ('') / if (``) as dead,
-        // while a non-empty string blanks to unknown.
+        // folding sees if ("") / if ('') / if (``) as dead.
+        // A non-empty string literal is a truthy constant:
+        // emit 1 so folding sees "x" ? null : function ...
+        // as the dead branch it is (the content itself
+        // still blanks, so a name inside a string is never
+        // a definition). A template opening with an
+        // interpolation could still evaluate empty, so it
+        // blanks to unknown.
         if (line[at + 1] === char) {
           out += '0 '; at += 2; continue;
         }
         state = char === '`' ? 'template' : char;
-        blank(at, at + 1); at += 1; continue;
+        if (char === '`' && line[at + 1] === '$' &&
+            line[at + 2] === '{') {
+          blank(at, at + 1);
+        } else {
+          out += '1';
+        }
+        at += 1; continue;
       }
       if (char === '/') {
         // Regex literal (after an operator/keyword), blanked
@@ -1995,12 +2099,14 @@ function controlDefinitionAt(code, name, following = '') {
     'Object\\s*\\.\\s*assign\\s*\\(|' +
     '[A-Za-z_$][\\w$.]*\\s*\\([^)]*\\)\\s*\\.\\s*' +
     escaped + '\\b)';
-  // Wrapper-arg alias (round 32): wrap/identity/memoize/
-  // bind(guard.NAME) wraps an existing guard exactly like
+  // Wrapper-arg alias (rounds 32-33): wrap/identity/
+  // memoize/bind/compose/pipe/curry/debounce/mock/
+  // wrapper(guard.NAME) wraps an existing guard exactly like
   // the bare member RHS; wrapping a factory call
   // (wrap(makeGuard())) remains a definition.
   const wrapperRhs = '(?:[A-Za-z_$][\\w$]*\\s*\\.\\s*)?' +
-    '(?:wrap|identity|memoize|bind)\\s*\\(\\s*' +
+    '(?:wrap|identity|memoize|bind|compose|pipe|curry|' +
+    'debounce|mock|wrapper)\\s*\\(\\s*' +
     '[A-Za-z_$][\\w$]*(?:\\s*\\.\\s*[A-Za-z_$][\\w$]*)*' +
     '\\s*(?:,|\\))';
   const aliasPatterns = [

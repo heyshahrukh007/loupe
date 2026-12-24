@@ -368,9 +368,9 @@ test('r27c S2 cursor ownership foreign compounds', () => {
   assert.equal(pony(
     'node "/old/loupe/vendor/ponytail/hooks/' +
     'ponytail-activate.js" extra'), false);
-  // Legit controls: plain own hook, ';' suffix, Windows drive.
+  // Legit controls: plain own hook, Windows drive.
   assert.equal(loupe(own), true);
-  assert.equal(loupe(own + '; echo hi'), true);
+  assert.equal(loupe(own + '; echo hi'), false); // r33 foreign segment
   assert.equal(pony(
     'node "C:/old/loupe/vendor/ponytail/hooks/' +
     'ponytail-activate.js"'), true);

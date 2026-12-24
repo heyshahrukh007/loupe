@@ -934,11 +934,30 @@ function isConfirmedText(text, today) {
         joined.includes(' under maintenance ') ||
         joined.includes(' maintenance window ') ||
         joined.includes(' caretaker mode ') ||
+        // Round 33 scope phrases revoke a confirmation
+        // like the maintenance phrases.
+        joined.includes(' in upkeep ') ||
+        joined.includes(' under servicing ') ||
+        joined.includes(' in repair ') ||
+        joined.includes(' in overhaul ') ||
+        joined.includes(' cold storage ') ||
+        joined.includes(' in mothballs ') ||
         joined.includes(' on ice ') ||
         joined.includes(' back burner ') ||
         /\bno longer (valid|applies|in effect)\b/.test(joined)) {
       return true;
     }
+    // A bare read-only sentence revokes ("Status:
+    // confirmed. read-only." confirms nothing), while a
+    // structured exclusion rationale mentioning read-only
+    // ("category: authz \u2014 read-only. Owner: ... Status:
+    // confirmed") still confirms: only the bare/predicate
+    // form binds, exactly like "confirmed, read-only".
+    const bareWords = words.filter((word) =>
+      !['it', 'this', 'that', 'is', 'was', 'are', 'were',
+        'now', 'currently'].includes(word));
+    if (bareWords.join(' ') === 'read only' ||
+        bareWords.join(' ') === 'readonly') return true;
     if (!hasStrong) return false;
     // Functional guard predicate: "the guard denies
     // cross-tenant reads" / "control rejects ..." predicates

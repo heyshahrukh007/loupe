@@ -28,15 +28,28 @@ const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json')
 // /tmp/evil/.nvm/versions/node/.../bin/node (quoted or not)
 // and D:/evil/AppData/Roaming/nvm/.../node.exe wear a known
 // layout's tail under a foreign root and survive, as do
-// /tmp/evil/node and C:/nodejs/node.exe. The script path
+// /tmp/evil/node and C:/nodejs/node.exe. A '..' segment in
+// the interpreter path (/home/../.volta/bin/node,
+// C:/Users/../AppData/Roaming/nvm/.../node.exe) breaks the
+// anchor and is foreign, however the tail is spelled.
+// Legit spellings of an anchored layout stay own: a
+// doubled leading slash (//usr/local/bin/node), nodenv
+// (~/.nodenv/versions/<v>/bin/node), the GitHub Actions
+// hostedtoolcache (/opt/hostedtoolcache/node/<v>/x64/bin/
+// node and kin), and a value-free node flag before the
+// script (node --no-warnings /x/loupe/hooks/...); a flag
+// that loads code (node --require evil.js ...) is foreign.
+// The script path
 // may be double- or single-quoted or bare,
 // Windows-backslashed, and spelled with /./, //, or a
 // trailing slash; it is normalized before the ownership
 // suffix check. A loupe/ponytail path appearing as a later
 // argument (node evil.js "/old/loupe/hooks/..."), in an echo,
 // behind an env assignment, or with extra arguments / a
-// compound tail is someone else's hook and must survive. A
-// trailing ';' suffix after our own hook still recognises it.
+// compound tail is someone else's hook and must survive: a
+// '; <command>' tail (node /x/loupe/hooks/loupe-activate.js;
+// /usr/bin/notify-done) is a user segment stripping must not
+// eat. Only a bare trailing ';' still recognises our hook.
 // Residual: a plain moved-checkout spelling (node
 // "/anywhere/loupe[-rNN]/hooks/loupe-activate.js") is
 // indistinguishable from a foreign tree with that name; that
@@ -60,14 +73,22 @@ const PATHED_NODE = [
   /^[A-Za-z]:\/Users\/[^/]+\/AppData\/Roaming\/nvm\/[^/]+\/node\.exe$/i,
   /^[A-Za-z]:\/Users\/[^/]+\/scoop\/apps\/nodejs(?:-lts)?\/current\/node\.exe$/i,
   /^[A-Za-z]:\/scoop\/apps\/nodejs(?:-lts)?\/current\/node\.exe$/i,
+  new RegExp('^' + HOME_NODE +
+    '/\.nodenv/(?:versions/[^/]+/bin|shims)/node$'),
+  /^\/(?:opt|home\/[^/]+|Users\/[^/]+)\/hostedtoolcache\/(?:windows\/)?node\/[^/]+\/[^/]+\/bin\/node$/,
+  /^[A-Za-z]:\/hostedtoolcache\/(?:windows\/)?node\/[^/]+\/[^/]+\/(?:bin\/)?node\.exe$/i,
 ];
 function hookScriptPath(entry) {
   if (!entry || typeof entry.command !== 'string') return null;
-  const match = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&'"]+))/
+  const match = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:--no-warnings\s+)*(?:"([^"]+)"|'([^']+)'|([^\s;|&'"]+))/
     .exec(entry.command);
   if (!match) return null;
   const interpreter = (match[1] || match[2] || match[3] || '')
-    .replace(/\\/g, '/');
+    .replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  // A '..' segment breaks the install-layout anchor: the
+  // path only wears a known layout's tail after traversal
+  // (/home/../.volta/bin/node), so it is foreign.
+  if (interpreter.split('/').includes('..')) return null;
   // A quoted bare interpreter ("node" ...) is a spelling
   // the template never emits and survives; quoting is only
   // recognized around a pathed install layout (Program
@@ -83,13 +104,14 @@ function hookScriptPath(entry) {
   }
   const script = match[4] || match[5] || match[6] || '';
   const rest = entry.command.slice(match[0].length).trim();
-  // A trailing ';' suffix still recognises our own hook; every
-  // other rest — an '&&'/'||'/'|' chain, a $(...) substitution,
-  // an extra argument, a newline compound — is a compound
-  // command whose other half is not ours to strip: foreign, it
+  // Only a bare trailing ';' still recognises our own hook;
+  // every other rest — a '; <command>' user segment, an
+  // '&&'/'||'/'|' chain, a $(...) substitution, an extra
+  // argument, a newline compound — is a compound command
+  // whose other half is not ours to strip: foreign, it
   // survives. A substitution inside the script path itself
   // ($(evil)/loupe/hooks/...) is likewise not a moved checkout.
-  if (rest && !rest.startsWith(';')) return null;
+  if (rest && rest !== ';') return null;
   if (/[$`;&|<>\n\r]/.test(script)) return null;
   // Relative traversal (../loupe/...) is not a moved checkout:
   // ownership needs an absolute script path.
@@ -384,7 +406,12 @@ if (require.main === module) {
   const args = gated.args;
   const action = args[0];
   const scope = args.includes('--project') ? 'project' : 'user';
-  if (args.some((arg) => arg !== action && arg !== '--project')) {
+  // Exact shape only: a duplicate action (install install)
+  // or duplicate --project is invalid usage (64), never a
+  // silently deduplicated install.
+  if (!['install', 'uninstall'].includes(action) ||
+      args.length > 2 ||
+      (args.length === 2 && args[1] !== '--project')) {
     console.error('usage: node scripts/cursor-hooks.js install|uninstall [--project]');
     process.exit(64);
   }

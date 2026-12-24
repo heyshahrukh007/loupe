@@ -406,6 +406,22 @@ function isPlaceholderOrDeferral(value) {
 // repeated single character, and not placeholder or
 // deferral vocabulary ("x", "TODO", "someday", "when
 // needed" record no debt).
+// CJK placeholder/deferral phrases: 待定事项 (matters to be
+// determined), 占位符 (placeholder), 待办事项 (todo items)
+// and kin name no event, however many characters they carry.
+const CJK_STUB_PHRASES = [
+  '待办事项以后再写', '待定事项以后再写', '敬请期待',
+  '以后再写', '占位符文本', '占位符', '待办事项清单',
+  '待办事项', '待定事项', '未定事项', '待确定事项',
+  '待定', '占位', '待办', '暂定', '未定', '待确定',
+];
+function stripCjkStubs(value) {
+  let rest = String(value || '');
+  for (const phrase of CJK_STUB_PHRASES) {
+    rest = rest.split(phrase).join(' ');
+  }
+  return rest;
+}
 function isSubstantiveText(value) {
   if (typeof value !== 'string') return false;
   const compact = value.replace(/[^\p{L}\p{N}]/gu, '');
@@ -419,12 +435,7 @@ function isSubstantiveText(value) {
   // stub phrases (待定 to-be-determined, 占位符 placeholder,
   // 待办 todo) are a real name, unless a Latin placeholder
   // word rides along.
-  let rest = value;
-  for (const phrase of ['待办事项以后再写', '敬请期待',
-    '以后再写', '占位符', '待办事项', '待定', '占位',
-    '待办', '暂定', '未定']) {
-    rest = rest.split(phrase).join(' ');
-  }
+  const rest = stripCjkStubs(value);
   const cjk = rest.match(
     /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu);
   const latinPlaceholder = value.toLowerCase()
@@ -449,7 +460,10 @@ function isSubstantiveText(value) {
 // ("2029-01-01") name no event and do not unlock.
 function isLongHorizonTrigger(value) {
   if (!isSubstantiveText(value)) return false;
-  const cjk = value.match(
+  // Count CJK substance outside stub phrases: 待定事项 is
+  // four characters of placeholder and must not unlock the
+  // 5-year horizon on length alone (平台迁移 still does).
+  const cjk = stripCjkStubs(value).match(
     /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu);
   if (cjk && cjk.length >= 4) return true;
   const words = value.toLowerCase()

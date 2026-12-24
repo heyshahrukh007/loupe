@@ -374,11 +374,11 @@ test('r25c M12 cursor-hooks foreign paths survive, own ; suffix', () => {
     'node "/x/evil.js" ' +
     '"/old/loupe/vendor/ponytail/hooks/ponytail-activate.js"'),
     false);
-  // Legit controls, including ; suffix.
+  // Legit controls, compound ; segment foreign (r33).
   assert.equal(loupe(
-    'node "/old/loupe/hooks/loupe-activate.js"; echo hi'), true);
+    'node "/old/loupe/hooks/loupe-activate.js"; echo hi'), false) // r33 foreign segment;
   assert.equal(loupe(
-    'node /old/loupe/hooks/loupe-activate.js; echo hi'), true);
+    'node /old/loupe/hooks/loupe-activate.js; echo hi'), false) // r33 foreign segment;
   assert.equal(loupe(
     'node "/old/loupe/hooks/loupe-activate.js"'), true);
   assert.equal(pony(

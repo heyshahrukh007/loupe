@@ -83,10 +83,12 @@ below can change exit codes or invalidate previously accepted input:
   status comments exist, all but the PATCHed one are
   deleted (best-effort; failures are reported in
   `cleanup.failed` and on stderr, never silently).
-- **Cursor hooks**: foreign pathed-node hook commands
-  mimicking the Loupe layout are stripped on install;
-  only anchored home/system/brew/scoop node layouts are
-  recognized as own.
+- **Cursor hooks**: only anchored home/system/brew/scoop
+  node layouts are recognized as own and stripped on
+  install/uninstall; foreign pathed-node commands
+  mimicking the Loupe layout are NOT recognized and
+  survive — check for duplicates after reinstalling from
+  a moved checkout.
 - **Sync adapters** refuse stub/non-body rulesets
   (TODO/lorem/placeholder heads, fenced stubs, bare
   pipe-to-shell) with 64 instead of syncing them.
@@ -96,6 +98,73 @@ below can change exit codes or invalidate previously accepted input:
 - **pr-ledger canonical exception** is a closed grammar:
   suspicious-token or non-canonical files inside artifact
   trees are named gaps even under `dist/`/`build/`.
+
+### Whole-stack hardening round 33 (review round 33)
+
+- Group A: fake-subject rescues reject with determiners/
+  intervening nouns/new adjectives, nonsense subjects
+  with control verbs rescue nothing; waiver/greenlight/
+  nod/assent/concurrence/vetting/dispensation deferrals
+  are placeholders; collective/company/title/mailbox/
+  un-approved owners reject; upkeep/servicing/repair/
+  quarantine/hibernation/cold-storage/caretaker/readonly
+  scope states revoke, bare confirmed+read-only does not
+  confirm; redaction covers body/payload/bytes suffixes,
+  discussion-colon/was forms, or/&/followed-by lists and
+  plural heads; backup/data-tail and code-stem secret
+  names are secret, more design-token/auth pages citable;
+  any wrapper-arg control alias and truthy-string dead
+  ternary reject. Tests: `tests/whole-stack-r33a.test.js`.
+- Group B: sync stub phrases raise the substance bar,
+  bare pipe-to-shell/sh-c/irm lines are not body wherever
+  they sit (prose exemption kept, fenced bare curl
+  documented); pr-status credential URL parameters match
+  by component/suffix with `;` pair parsing in validation
+  and redaction; cursor compound hooks with a foreign
+  segment are foreign (user segment never stripped),
+  `..` breaks pathed-node anchors, nodenv/hostedtoolcache/
+  `--no-warnings` layouts own, duplicate CLI action 64;
+  `docs/pr-status.md` documents `cleanup.failed`.
+  Tests: `tests/whole-stack-r33b.test.js`.
+- Group C: entry 401-fallthrough spellings (else-if/
+  ternary/&&/||/switch/deny/comma/writeHead/next(err)),
+  JS Map/nullish/await/Reflect/Function/eval/prototype/
+  Proxy/optional/bracket/globalThis binding laundering,
+  and Python get/getattr/vars/globals/eval/or/and/iter/
+  copy/wraps/staticmethod plus discarded-response/assert/
+  try-except/while-False gate bodies are review-required;
+  pr-ledger digit-suffix suspicious tokens, arbitrary
+  source maps and manifest laundering are named gaps;
+  install escaped-quote compound segments refuse,
+  vendor vm/worker/child_process/module._load/eval/
+  Function/timer-string/binding reaches refuse;
+  skill-audit names symlinked root, CJK placeholder
+  triggers do not unlock the design horizon, semgrep
+  CWE range sanity. Tests: `tests/whole-stack-r33c.test.js`.
+
+### Known limitations (backlog, not release blockers)
+
+- pr-ledger canonical grammar false-positives on some
+  legit build output (`bundle.min.js`, digit-free 8-char
+  hashes, `main-es2015.js`, `vendors~main.js`, extra
+  `.html` pages): clean the build tree before checking.
+- Cursor own-hook recognition misses some node layouts
+  (Volta/nvm-windows/Chocolatey/fnm/proto/Nix/snap/
+  asdf/mise): reinstall may duplicate, uninstall may
+  leave the hook; bare `node` or manual edit works.
+- pr-status cleanup failure exits 0 with `ok:true`;
+  consumers must inspect `cleanup.failed` (documented in
+  `docs/pr-status.md`).
+- Design debt horizon is shape-based, not semantic:
+  substantive-looking nonsense can unlock 5 years, some
+  short legit triggers cap at 2 years.
+- `cleanText` helper is duplicated across five scripts
+  (consolidation deferred; behavior is pinned by tests).
+- Plain `/evil/loupe/hooks/…` commands are
+  indistinguishable from a moved checkout and are
+  treated as own; corpus `.txt`/`.md` files gap in scan
+  mode until inspected; intermediate symlinked `--root`
+  components are allowed (final component refused).
 
 ### Whole-stack hardening round 32 (review round 32)
 

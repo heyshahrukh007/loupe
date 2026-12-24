@@ -969,7 +969,8 @@ function ignoredSecretShaped(base, parts) {
 // entry-point source stems, not binaries. Canonical output
 // under src/ (src/dist/bundle.js) is source-tree content,
 // not build output, and is named. Non-canonical JSON/bin
-// data in a build tree (dist/anything.json,
+// data in a build tree (dist/anything.json, anything-manifest.json,
+// arbitrary .js.map source maps,
 // dist/anything.bin) is named: only manifest/package JSON
 // and state.bin are generated metadata.
 const CANONICAL_STEMS = new Set([
@@ -987,8 +988,15 @@ function canonicalBuildOutput(tree, base) {
   const ext = noMap.includes('.')
     ? noMap.slice(noMap.lastIndexOf('.') + 1) : '';
   const stem = ext ? noMap.slice(0, -(ext.length + 1)) : noMap;
+  // Digit-suffixed suspicious tokens (backdoor1,
+  // malware2024, evil1, trojan2) are the same token wearing
+  // a number: strip the trailing digits before the check,
+  // so index-backdoor1.js is not a hash-suffixed canonical
+  // name and build/evil1.js is named like build/evil.js.
   if (stem.split(/[-._~]/).some((token) =>
-      SUSPICIOUS_STEM_TOKENS.has(token))) return false;
+      SUSPICIOUS_STEM_TOKENS.has(token.replace(/\d+$/, '')))) {
+    return false;
+  }
   const hashSuffix = (value) =>
     /^[a-f0-9]{6,}$/i.test(value) ||
     (/^[A-Za-z0-9_-]{8,}$/.test(value) && /\d/.test(value));
@@ -1011,8 +1019,13 @@ function canonicalBuildOutput(tree, base) {
         .includes(suffixed[1]) && hashSuffix(suffixed[2]));
   }
   if (ext === 'json') {
+    // Only the named generated manifests converge: a generic
+    // *-manifest suffix (anything-manifest.json) is arbitrary
+    // JSON wearing a manifest costume. The precache manifest
+    // keeps its exact stem, bare or hash-suffixed.
     return stem === 'manifest' || stem === 'package' ||
-      stem.endsWith('-manifest') ||
+      stem === 'asset-manifest' ||
+      stem === 'precache-manifest' ||
       /^precache-manifest[-.][a-f0-9]{6,}$/i.test(stem);
   }
   if (ext === 'bin') return stem === 'state';
@@ -1101,6 +1114,16 @@ function ignoredFiles(root) {
     }
     const ext = base.includes('.')
       ? base.slice(base.lastIndexOf('.') + 1) : '';
+    // A source map converges only when the file it maps is
+    // canonical build output (bundle.js.map,
+    // index-abc12345.js.map): an arbitrary map
+    // (anything.js.map, evil.js.map, index-evil.js.map)
+    // carries embedded source and is named, not converged
+    // as inert data.
+    if (base.endsWith('.map') &&
+        ['dist', 'build', '.next', 'out', 'bin'].includes(tree)) {
+      return true;
+    }
     if (IGNORED_SOURCE_EXTS.has(ext)) return true;
     // Non-canonical data in a build tree is named, not
     // converged as inert: dist/anything.json/.bin.

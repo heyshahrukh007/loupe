@@ -466,8 +466,10 @@ test('B-S6 cursor ownership requires exact template command shape', () => {
     'node "/old/loupe-r22/hooks/loupe-mode-tracker.js"'), true);
   assert.equal(loupe('node.exe "/old/loupe/hooks/loupe-activate.js"'),
     true);
+  // Round 33: compound with a foreign segment is foreign, so
+  // install/uninstall never strips the user's second command.
   assert.equal(loupe('node "/old/loupe/hooks/loupe-activate.js"; echo hi'),
-    true);
+    false);
   assert.equal(pony(
     'node "/old/loupe/vendor/ponytail/hooks/ponytail-activate.js"'),
     true);

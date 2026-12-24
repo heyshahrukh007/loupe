@@ -34,6 +34,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { loadFindings, verdictOf, CWE_ID } = require('./findings');
+// CWE ids are allocated well under 2000; a larger number is
+// a typo or an invented id, not a weakness class a tripwire
+// can cite. Range-sanity only: existence of a specific id
+// inside the range is the reviewer's trace, not this check.
+const CWE_MAX = 2000;
+function cweInRange(value) {
+  const match = /^CWE-(\d+)$/.exec(String(value || ''));
+  return Boolean(match) && Number(match[1]) >= 1 &&
+    Number(match[1]) <= CWE_MAX;
+}
 const { CONTROL_OR_BIDI, writeGuarded, cliGate } = require('./lib');
 
 // Pre-screen argv before cliGate: an unknown flag (or a value
@@ -212,8 +222,10 @@ function validateTripwireInput(input) {
     errors.push('--severity must be one of ' + [...SEVERITIES].join(', '));
   }
   if (input.cwe !== undefined &&
-      (typeof input.cwe !== 'string' || !CWE_ID.test(input.cwe))) {
-    errors.push('--cwe must be a CWE-<n> id when present');
+      (typeof input.cwe !== 'string' || !CWE_ID.test(input.cwe) ||
+       !cweInRange(input.cwe))) {
+    errors.push('--cwe must be a CWE-<n> id in range ' +
+      'CWE-1..CWE-' + CWE_MAX + ' when present');
   }
   if (input.findingIds !== undefined &&
       (!Array.isArray(input.findingIds) ||
@@ -428,8 +440,10 @@ function validateTripwireYaml(yaml, id) {
           .test(value)) {
       errors.push('rule YAML pattern is a YAML block, not a ' +
         'single Semgrep pattern');
-    } else if (scalar[1] === 'cwe' && !CWE_ID.test(value)) {
-      errors.push('rule YAML cwe must be a CWE-<n> id');
+    } else if (scalar[1] === 'cwe' &&
+        (!CWE_ID.test(value) || !cweInRange(value))) {
+      errors.push('rule YAML cwe must be a CWE-<n> id in ' +
+        'range CWE-1..CWE-' + CWE_MAX);
     } else if (scalar[1] === 'category' &&
         !CATEGORIES.has(value)) {
       errors.push('rule YAML category must be a known category');

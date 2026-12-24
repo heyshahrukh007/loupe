@@ -655,9 +655,9 @@ test('r26c S3 cursor ownership and template command shape', () => {
   assert.equal(pony(
     'node "../loupe/vendor/ponytail/hooks/' +
     'ponytail-activate.js"'), false);
-  // Legit controls: moved checkout, ; suffix, Windows drive.
+  // Legit controls: moved checkout, Windows drive.
   assert.equal(loupe(
-    'node "/old/loupe/hooks/loupe-activate.js"; echo hi'), true);
+    'node "/old/loupe/hooks/loupe-activate.js"; echo hi'), false) // r33 foreign segment;
   assert.equal(pony(
     'node "C:/old/loupe/vendor/ponytail/hooks/' +
     'ponytail-activate.js"'), true);

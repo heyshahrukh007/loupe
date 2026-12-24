@@ -282,7 +282,9 @@ Debt-register rules the validator enforces:
   substantive field: the trigger must name an event with real
   substance — at least two distinct words totalling 8+ characters
   with one word of 4+ letters (`platform migration`, `second
-  writer`), a single 12+-letter word, or 4+ CJK characters. Then
+  writer`), a single 12+-letter word, or 4+ CJK characters of
+  substance (CJK placeholder text such as `待定事项` names no
+  event and does not unlock it on length alone). Then
   the backstop may sit up to **5 years** out (exactly 5 years
   passes, 5 years + 1 day refuses; a platform migration three
   years away is a real horizon). Short real names (`API`, `Q3`,

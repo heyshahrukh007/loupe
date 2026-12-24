@@ -1253,6 +1253,11 @@ function constantValue(expr) {
   return null;
 }
 const REAL_INFO = Object.freeze({ noop: false, kind: 'real' });
+// A response-only helper (deny(res) { res.status(401)
+// .send(); }): calling it sends a rejection but does not
+// exit the caller, so deny(); next(); still proceeds.
+const RESPONSE_INFO = Object.freeze(
+  { noop: false, kind: 'response' });
 function noopInfo(constant) {
   return { noop: true, kind: 'noop', constant };
 }
@@ -1647,41 +1652,284 @@ function splitTopLevelOperator(expr, operators) {
 // this only counts beside an unconditional next().
 function isResponseSend(text) {
   const trimmed = text.trim().replace(/^await\s+/, '');
-  return /^(?:res|response|reply|ctx\s*(?:\?\.)?\s*\.\s*res)\b[\s\S]*?(?:\?\.)?\s*\.\s*(?:send|json|end|sendStatus|sendFile|redirect|render)\s*\(/
+  return /^(?:res|response|reply|ctx\s*(?:\?\.)?\s*\.\s*res)\b[\s\S]*?(?:\?\.)?\s*\.\s*(?:send|json|end|sendStatus|sendFile|redirect|render|writeHead|write)\s*\(/
     .test(trimmed) &&
     !/\b(?:return|throw)\b/.test(trimmed);
 }
-function fallthroughResponseStatement(statement, name, params,
-    getInfo) {
-  const text = statement.trim();
-  if (isResponseSend(text)) return true;
+function isNextErrorCall(text, params) {
+  const match = /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(\s*(\S[\s\S]*)\)$/
+    .exec(stripOuterParens(text.trim()));
+  return Boolean(match && nextNames(params).has(match[1]) &&
+    match[2].trim());
+}
+function parseIfStatement(text) {
   const head = /^if\s*\(/.exec(text);
-  if (!head) return false;
+  if (!head) return null;
   const open = head[0].length - 1;
   const close = matchingClose(text, open, '(', ')');
-  if (close === -1) return false;
+  if (close === -1) return null;
   const condition = text.slice(open + 1, close);
   let rest = text.slice(close + 1).trim();
   let thenText;
   if (rest.startsWith('{')) {
     const end = matchingClose(rest, 0, '{', '}');
-    if (end === -1) return false;
+    if (end === -1) return null;
     thenText = rest.slice(1, end);
     rest = rest.slice(end + 1).trim();
   } else {
-    if (/\belse\b/.test(rest)) return false;
-    thenText = rest;
+    // Unbraced then-branch: up to a top-level else, if any.
+    let depth = 0;
+    let elseAt = -1;
+    for (let i = 0; i < rest.length; i += 1) {
+      if ('([{'.includes(rest[i])) depth += 1;
+      else if (')]}'.includes(rest[i])) depth -= 1;
+      else if (depth === 0 && rest.startsWith('else', i) &&
+          !/[\w$]/.test(rest[i - 1] || '') &&
+          !/[\w$]/.test(rest[i + 4] || '')) {
+        elseAt = i;
+        break;
+      }
+    }
+    if (elseAt === -1) {
+      thenText = rest;
+      rest = '';
+    } else {
+      thenText = rest.slice(0, elseAt);
+      rest = rest.slice(elseAt).trim();
+    }
+  }
+  let elseText = null;
+  if (/^else\b/.test(rest)) {
+    elseText = rest.replace(/^else\s*/, '');
     rest = '';
   }
-  if (rest) return false;
-  if (/\b(?:return|throw|break|continue)\b/.test(thenText)) {
-    return false;
+  if (rest) return null;
+  return { condition, thenText, elseText };
+}
+function branchTextStatements(branchText) {
+  const trimmed = branchText.trim();
+  const inner = trimmed.startsWith('{') &&
+      matchingClose(trimmed, 0, '{', '}') === trimmed.length - 1
+    ? trimmed.slice(1, -1) : trimmed;
+  return branchStatements('{' + inner + '}')
+    .map((stmt) => stmt.trim()).filter(Boolean);
+}
+function branchEvery(branchText, name, params, getInfo, predicate) {
+  const statements = branchTextStatements(branchText)
+    .map((stmt) => stmt.trim()).filter(Boolean);
+  return statements.every((stmt) =>
+    predicate(stmt, name, params, getInfo));
+}
+function branchFallthrough(branchText, name, params, getInfo) {
+  return branchEvery(branchText, name, params, getInfo,
+    (stmt) => stmt === 'break' || stmt === 'continue' ||
+      inertGateStatement(stmt, name, params, getInfo) ||
+      fallthroughStatement(stmt, name, params, getInfo));
+}
+function branchProceeds(branchText, name, params, getInfo) {
+  const statements = branchTextStatements(branchText);
+  return statements.length > 0 &&
+    statements.every((stmt) =>
+      inertGateStatement(stmt, name, params, getInfo) ||
+      fallthroughStatement(stmt, name, params, getInfo)) &&
+    statements.some((stmt) =>
+      statementProceeds(stmt, name, params, getInfo));
+}
+// A statement that calls next() (no error) on every path:
+// next() itself, a comma expression containing it beside a
+// send ((res.status(401).send(), next())), a ternary or
+// if/else whose every branch proceeds, a switch with a
+// default whose every branch proceeds. The handler runs
+// whatever the check said, so the gate is a no-op even with
+// no trailing next().
+function statementProceeds(statement, name, params, getInfo) {
+  const text = statement.trim().replace(/^return\b\s*/, '');
+  if (!text) return false;
+  if (isNextCall(text, params)) return true;
+  const comma = splitTopLevel(stripOuterParens(text), ',');
+  if (comma.length > 1 && !text.startsWith('[') &&
+      !text.startsWith('{')) {
+    return comma.every((part) =>
+      inertGateStatement(part, name, params, getInfo) ||
+      fallthroughStatement(part, name, params, getInfo)) &&
+      comma.some((part) =>
+        statementProceeds(part, name, params, getInfo));
   }
-  const branch = branchStatements('{' + thenText + '}');
-  return branch.some((stmt) => isResponseSend(stmt)) &&
-    branch.every((stmt) => isResponseSend(stmt) ||
-      inertGateStatement(stmt, name, params, getInfo)) &&
-    knownTruthiness(condition, params, getInfo) !== false;
+  const ternary = splitTernary(stripOuterParens(text));
+  if (ternary) {
+    const truth = knownTruthiness(ternary[0], params, getInfo);
+    const branch = (side) =>
+      statementProceeds(side, name, params, getInfo);
+    if (truth === true) return branch(ternary[1]);
+    if (truth === false) return branch(ternary[2]);
+    return branch(ternary[1]) && branch(ternary[2]);
+  }
+  const logical = splitTopLevelOperator(stripOuterParens(text),
+    ['&&', '||']);
+  if (logical && logical[2] === '&&' &&
+      isResponseSend(logical[0])) {
+    // res.status(401).send() && next(): the send returns the
+    // response object (truthy), so next() still runs.
+    return statementProceeds(logical[1], name, params, getInfo);
+  }
+  const parsedIf = parseIfStatement(text);
+  if (parsedIf) {
+    const truth = knownTruthiness(parsedIf.condition, params,
+      getInfo);
+    const thenProceeds = branchProceeds(parsedIf.thenText,
+      name, params, getInfo);
+    if (truth === true) return thenProceeds;
+    if (parsedIf.elseText === null) return false;
+    const elseProceeds = /^if\b/.test(parsedIf.elseText)
+      ? statementProceeds(parsedIf.elseText, name, params,
+          getInfo)
+      : branchProceeds(parsedIf.elseText, name, params, getInfo);
+    if (truth === false) return elseProceeds;
+    return thenProceeds && elseProceeds;
+  }
+  if (/^switch\b/.test(text)) {
+    const open = text.indexOf('{');
+    if (open === -1) return false;
+    const close = matchingClose(text, open, '{', '}');
+    const inner = text.slice(open + 1, close);
+    if (!/\bdefault\s*:/.test(inner)) return false;
+    const branches = inner.split(
+      /\b(?:case\s+[^:]+|default)\s*:/).slice(1);
+    return branches.length > 0 && branches.every((branch) =>
+      branchProceeds(branch.replace(/\bbreak\b;?/g, ' '),
+        name, params, getInfo));
+  }
+  return false;
+}
+// A statement that may reject (send a 401, call next(err),
+// call a response-only deny()) but does not exit: execution
+// falls through to whatever follows, so an unconditional
+// next() after it still reaches the handler. Spellings:
+// else-if chains, !req.user ? send : null, !req.user &&
+// send, req.user || send, switch branches that send and
+// break, writeHead(401) beside end(), a nested/top-level
+// deny() whose body only sends, and next(err) without a
+// return. A return/throw in any branch exits and is not
+// fallthrough (return next(err) and throw stay real), and
+// with no following next() a fallthrough send still blocks
+// (req.user ? next() : send stays real), so this only
+// counts beside an unconditional next() or a proceeds
+// statement.
+function fallthroughStatement(statement, name, params, getInfo) {
+  const text = statement.trim();
+  if (!text || /^(?:return|throw)\b/.test(text)) return false;
+  if (isResponseSend(text) || isNextErrorCall(text, params)) {
+    return true;
+  }
+  const callee = calleeInfo(text, getInfo);
+  if (callee && callee.kind === 'response') return true;
+  if (statementProceeds(text, name, params, getInfo)) return true;
+  const comma = splitTopLevel(stripOuterParens(text), ',');
+  if (comma.length > 1 && !text.startsWith('[') &&
+      !text.startsWith('{')) {
+    return comma.every((part) =>
+      inertGateStatement(part, name, params, getInfo) ||
+      fallthroughStatement(part, name, params, getInfo)) &&
+      comma.some((part) =>
+        fallthroughStatement(part, name, params, getInfo));
+  }
+  const ternary = splitTernary(stripOuterParens(text));
+  if (ternary) {
+    const truth = knownTruthiness(ternary[0], params, getInfo);
+    const sideOk = (side) =>
+      inertGateStatement(side, name, params, getInfo) ||
+      fallthroughStatement(side, name, params, getInfo);
+    const sideFall = (side) =>
+      fallthroughStatement(side, name, params, getInfo);
+    if (truth === true) return sideFall(ternary[1]);
+    if (truth === false) return sideFall(ternary[2]);
+    return sideOk(ternary[1]) && sideOk(ternary[2]) &&
+      (sideFall(ternary[1]) || sideFall(ternary[2]));
+  }
+  const logical = splitTopLevelOperator(stripOuterParens(text),
+    ['&&', '||']);
+  if (logical) {
+    const sideOk = (side) =>
+      !/^(?:return|throw)\b/.test(side.trim()) &&
+      (inertGateStatement(side, name, params, getInfo) ||
+       fallthroughStatement(side, name, params, getInfo) ||
+       // A bare condition (req.user, !req.user, check(req))
+       // decides whether the other side runs; it does not
+       // exit by itself.
+       !/\b(?:return|throw)\b/.test(side));
+    return sideOk(logical[0]) && sideOk(logical[1]) &&
+      (fallthroughStatement(logical[0], name, params, getInfo) ||
+       fallthroughStatement(logical[1], name, params, getInfo));
+  }
+  const parsedIf = parseIfStatement(text);
+  if (parsedIf) {
+    if (!branchFallthrough(parsedIf.thenText, name, params,
+        getInfo)) return false;
+    if (parsedIf.elseText === null) return true;
+    if (/^if\b/.test(parsedIf.elseText)) {
+      return fallthroughStatement(parsedIf.elseText, name,
+        params, getInfo) ||
+        inertGateStatement(parsedIf.elseText, name, params,
+          getInfo);
+    }
+    return branchFallthrough(parsedIf.elseText, name, params,
+      getInfo);
+  }
+  if (/^switch\b/.test(text)) {
+    const open = text.indexOf('{');
+    if (open === -1) return false;
+    const close = matchingClose(text, open, '{', '}');
+    const inner = text.slice(open + 1, close);
+    const branches = inner.split(
+      /\b(?:case\s+[^:]+|default)\s*:/).slice(1);
+    return branches.length > 0 && branches.every((branch) =>
+      branchFallthrough(branch, name, params, getInfo));
+  }
+  if (/^(?:while|for)\b/.test(text)) {
+    const open = text.indexOf('{');
+    if (open === -1) return false;
+    const close = matchingClose(text, open, '{', '}');
+    return branchFallthrough(text.slice(open + 1, close),
+      name, params, getInfo);
+  }
+  if (/^try\b/.test(text)) {
+    // try { abort-like } catch { send/pass } falls through
+    // when the catch does not exit; try/finally propagates,
+    // so it falls through only when the try body does.
+    const head = /^try\s*\{/.exec(text);
+    if (!head) return false;
+    const tryOpen = head[0].length - 1;
+    const tryClose = matchingClose(text, tryOpen, '{', '}');
+    const tryBody = text.slice(tryOpen + 1, tryClose);
+    let rest = text.slice(tryClose + 1).trim();
+    let catchBody = null;
+    let finallyBody = null;
+    const catchHead = /^catch\s*(?:\([^)]*\))?\s*\{/.exec(rest);
+    if (catchHead) {
+      const catchOpen = catchHead[0].length - 1;
+      const catchClose = matchingClose(rest, catchOpen, '{', '}');
+      catchBody = rest.slice(catchOpen + 1, catchClose);
+      rest = rest.slice(catchClose + 1).trim();
+    }
+    const finallyHead = /^finally\s*\{/.exec(rest);
+    if (finallyHead) {
+      const finallyOpen = finallyHead[0].length - 1;
+      const finallyClose = matchingClose(rest, finallyOpen,
+        '{', '}');
+      finallyBody = rest.slice(finallyOpen + 1, finallyClose);
+      rest = rest.slice(finallyClose + 1).trim();
+    }
+    if (rest) return false;
+    const finallyOk = finallyBody === null ||
+      branchFallthrough(finallyBody, name, params, getInfo);
+    if (!finallyOk) return false;
+    if (catchBody !== null) {
+      return !/\breturn\b/.test(tryBody) &&
+        branchFallthrough(catchBody, name, params, getInfo);
+    }
+    return branchFallthrough(tryBody, name, params, getInfo);
+  }
+  return false;
 }
 function gateBodyStatements(body) {
   const statements = splitTopLevel(
@@ -1730,23 +1978,68 @@ function gateBodyIsNoop(name, params, body, getInfo) {
   }
   const effective = aliases.length
     ? params.concat(aliases) : params;
-  // An unconditional next() reached through only inert
-  // statements proceeds to the handler; a check after it
-  // (next(); if (!req.user) return 401;) gates nothing. A
-  // fallthrough 401 (if (!req.user) { res.status(401)
-  // .send(); } next(); — no return, no else) proceeds too.
+  // Local helper definitions (const deny = () => {
+  // res.status(401).send(); }; if (!req.user) deny(); next();)
+  // resolve through a local scope: the definition itself
+  // checks nothing, and a response-only deny() call is a
+  // fallthrough send, not an exit.
+  const locals = new Map();
+  const localGetInfo = (key, forFunctionBody) =>
+    locals.get(key) || getInfo(key, forFunctionBody);
+  const localDefinitions = new Set();
+  for (const statement of statements) {
+    const text = statement.trim();
+    const declaration =
+      /^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([\s\S]*)$/
+        .exec(text);
+    const functionDeclaration =
+      /^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/.exec(text);
+    if (declaration && !effective.includes(declaration[1])) {
+      const info = evaluateGateValue(declaration[1],
+        declaration[2], localGetInfo);
+      locals.set(declaration[1], info);
+      if (info.kind === 'response' || info.noop ||
+          info.kind === 'predicate' ||
+          info.kind === 'constant' ||
+          parseGateFunction(declaration[2].trim(), 0,
+            declaration[1])) {
+        localDefinitions.add(statement);
+      }
+    } else if (functionDeclaration) {
+      const parsed = parseGateFunction(text, 0,
+        functionDeclaration[1]);
+      if (parsed) {
+        locals.set(functionDeclaration[1],
+          classifyGateFunction(functionDeclaration[1], parsed,
+            localGetInfo));
+        localDefinitions.add(statement);
+      }
+    }
+  }
+  // An unconditional next() reached through only inert or
+  // fallthrough statements proceeds to the handler; a check
+  // after it (next(); if (!req.user) return 401;) gates
+  // nothing. A fallthrough 401 in any spelling (else-if,
+  // ternary, &&/||, switch, deny(), writeHead+end,
+  // next(err) without return) proceeds too, and a statement
+  // that itself proceeds on every path ((send, next()),
+  // if/else both next()) is a no-op with no trailing next().
   let sawFallthroughResponse = false;
   for (const statement of statements) {
+    if (localDefinitions.has(statement)) continue;
     const text = statement.trim()
       .replace(/^return\b\s*/, '');
     if (isNextCall(text, effective)) return true;
-    if (fallthroughResponseStatement(statement, name,
-        effective, getInfo)) {
+    if (statementProceeds(statement, name, effective,
+        localGetInfo)) return true;
+    if (inertGateStatement(statement, name, effective,
+        localGetInfo)) continue;
+    if (fallthroughStatement(statement, name, effective,
+        localGetInfo)) {
       sawFallthroughResponse = true;
       continue;
     }
-    if (!inertGateStatement(statement, name, effective,
-        getInfo)) return false;
+    return false;
   }
   // A response send with no unconditional next() after it
   // blocks the request; it is not a no-op gate.
@@ -1834,6 +2127,7 @@ function classifyGateFunction(name, parsed, getInfo) {
     const nested = parseGateFunction(expr, 0, name);
     if (nested) return factoryFrom(nested);
     if (/^\{\s*\}$/.test(expr)) return noopInfo(undefined);
+    if (isResponseSend(expr)) return RESPONSE_INFO;
     const constant = constantValue(expr);
     if (constant) return noopInfo(constant.value);
     if (isNextCall(expr, parsed.params)) return noopInfo(undefined);
@@ -1898,6 +2192,36 @@ function classifyGateFunction(name, parsed, getInfo) {
     .filter((statement) => /^return\b/.test(statement));
   const others = statements
     .filter((statement) => !/^return\b/.test(statement));
+  // Response-only helper: every statement sends/inert, at
+  // least one sends, and nothing references next (in any
+  // spelling: next(), Reflect.apply(next, ...),
+  // [next].forEach(...)) or throws. deny(res) {
+  // res.status(401).send(); } and the return-send spelling
+  // classify response, so a caller that falls through to
+  // next() after deny() is a no-op; a body that itself
+  // proceeds to the handler is a no-op gate, not a deny.
+  const referencesNext = [...nextNames(parsed.params)]
+    .some((nextName) =>
+      new RegExp('\\b' + nextName + '\\b').test(parsed.body));
+  const sendsResponse =
+    /\b(?:res|response|reply)\b[\s\S]*?\.\s*(?:send|json|end|sendStatus|sendFile|redirect|render|writeHead|write)\s*\(/
+      .test(parsed.body) ||
+    statements.some((statement) => {
+      const callee = calleeInfo(
+        statement.replace(/^return\b\s*/, ''), getInfo);
+      return callee && callee.kind === 'response';
+    });
+  if (!referencesNext && sendsResponse &&
+      !/\bthrow\b/.test(parsed.body) &&
+      statements.length > 0 &&
+      statements.every((statement) =>
+        isResponseSend(statement.replace(/^return\b\s*/, '')) ||
+        inertGateStatement(statement, name, parsed.params,
+          getInfo) ||
+        fallthroughStatement(statement, name, parsed.params,
+          getInfo))) {
+    return RESPONSE_INFO;
+  }
   // Local bindings before the return (var mw = (req,res,
   // next) => next(); return mw;) resolve through a local
   // scope layered over the file bindings.
@@ -2017,9 +2341,13 @@ function evaluateGateValue(name, valueText, getInfo) {
   if (!text) return REAL_INFO;
   const constant = constantValue(text);
   if (constant) {
+    // kind 'constant' even when falsy/undefined, so logical
+    // evaluation can tell a literal undefined/null (which
+    // ?? falls through) from a no-op function (which it
+    // does not: noop ?? realAuth is noop).
     return constant.value
       ? { noop: false, kind: 'constant', constant: constant.value }
-      : noopInfo(constant.value);
+      : { noop: true, kind: 'constant', constant: constant.value };
   }
   // Comma expression: (0, noop) is noop.
   const commaParts = splitTopLevel(text, ',');
@@ -2095,6 +2423,233 @@ function evaluateGateValue(name, valueText, getInfo) {
     return evaluateGateValue(name,
       splitTopLevel(frozen[1], ',')[0], getInfo);
   }
+  // Binding laundering through containers and identity
+  // factories: the value that comes out is the value that
+  // went in, so a known no-op stays a no-op and a real
+  // require('./a') wrapped the same way stays real.
+  // new Map([['requireAuth', noop]]).get('requireAuth')
+  const mapGet = /^new\s+Map\s*\(([\s\S]*)\)\s*(?:\?\.)?\s*\.\s*get\s*\(([\s\S]*)\)$/
+    .exec(text);
+  if (mapGet) {
+    const wanted = stringLiteralName(
+      splitTopLevel(mapGet[2], ',')[0] || '');
+    const entriesText = stripOuterParens(mapGet[1].trim());
+    const inner = entriesText.startsWith('[') &&
+        matchingClose(entriesText, 0, '[', ']') ===
+          entriesText.length - 1
+      ? entriesText.slice(1, -1) : '';
+    for (const entry of splitTopLevel(inner, ',')) {
+      const pair = stripOuterParens(entry.trim());
+      if (!pair.startsWith('[')) continue;
+      const parts = splitTopLevel(pair.slice(1,
+        matchingClose(pair, 0, '[', ']')), ',');
+      if (parts.length >= 2 &&
+          stringLiteralName(parts[0]) === wanted) {
+        return evaluateGateValue(name, parts.slice(1).join(','),
+          getInfo);
+      }
+    }
+    return REAL_INFO;
+  }
+  const mapLiteral = /^new\s+Map\s*\(([\s\S]*)\)$/.exec(text);
+  if (mapLiteral) {
+    const entries = new Map();
+    const entriesText = stripOuterParens(mapLiteral[1].trim());
+    const inner = entriesText.startsWith('[') &&
+        matchingClose(entriesText, 0, '[', ']') ===
+          entriesText.length - 1
+      ? entriesText.slice(1, -1) : '';
+    for (const entry of splitTopLevel(inner, ',')) {
+      const pair = stripOuterParens(entry.trim());
+      if (!pair.startsWith('[')) continue;
+      const parts = splitTopLevel(pair.slice(1,
+        matchingClose(pair, 0, '[', ']')), ',');
+      const key = parts.length >= 2
+        ? stringLiteralName(parts[0]) : null;
+      if (key) {
+        entries.set(key, evaluateGateValue(name,
+          parts.slice(1).join(','), getInfo));
+      }
+    }
+    return { noop: false, kind: 'map', entries };
+  }
+  // vars()['noop'] / globals()['noop'] / locals().get('noop')
+  const namespaceGet =
+    /^(?:vars|globals|locals)\s*\(\s*\)\s*(?:\[\s*['"`]([A-Za-z_]\w*)['"`]\s*\]|\.\s*get\s*\(\s*['"`]([A-Za-z_]\w*)['"`]\s*\))$/
+      .exec(text);
+  if (namespaceGet) {
+    return getInfo(namespaceGet[1] || namespaceGet[2], false) ||
+      REAL_INFO;
+  }
+  // getattr(auth, 'requireAuth') reads the named member;
+  // a no-op default launders when the member is unknown.
+  const getattrCall = /^getattr\s*\(([\s\S]*)\)$/.exec(text);
+  if (getattrCall) {
+    const args = splitTopLevel(getattrCall[1], ',');
+    const target = (args[0] || '').trim();
+    const property = args[1] ? stringLiteralName(args[1]) : null;
+    if (/^[A-Za-z_$][\w$]*$/.test(target) && property) {
+      const member = getInfo(target + '.' + property, false);
+      if (member) return member;
+      if (args[2]) {
+        const fallback = evaluateGateValue(name, args[2], getInfo);
+        if (fallback.noop) return fallback;
+      }
+      return REAL_INFO;
+    }
+    return REAL_INFO;
+  }
+  // d.get('x') / m.get('requireAuth'): a dict/Map read of a
+  // known member/entry is that value.
+  const memberGet =
+    /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\.\s*get\s*\(([\s\S]*)\)$/
+      .exec(text);
+  if (memberGet) {
+    const args = splitTopLevel(memberGet[2], ',');
+    const property = args[0] ? stringLiteralName(args[0]) : null;
+    if (property) {
+      const base = getInfo(memberGet[1], false);
+      if (base && base.entries instanceof Map &&
+          base.entries.has(property)) {
+        return base.entries.get(property);
+      }
+      const member = getInfo(memberGet[1] + '.' + property,
+        false);
+      if (member) return member;
+      if (args[1]) {
+        const fallback = evaluateGateValue(name, args[1], getInfo);
+        if (fallback.noop) return fallback;
+      }
+      return REAL_INFO;
+    }
+  }
+  // Identity factories: eval('(f) => f')(noop),
+  // eval('lambda f: f'), new Function('f', 'return f')(noop),
+  // Reflect.apply(noop.bind, null, [null]) (a bound no-op),
+  // await Promise.resolve(noop), new Proxy(noop, {}),
+  // copy.copy(noop), wraps(noop)(noop) (wraps returns its
+  // wrapper argument), next(iter([noop])), and
+  // staticmethod(noop) all carry the wrapped value through.
+  const identityCall =
+    /^(?:eval|(?:new\s+)?Function)\s*\([\s\S]*\)\s*\(([\s\S]*)\)$/
+      .exec(text);
+  if (identityCall && identityCall[1].trim()) {
+    return evaluateGateValue(name,
+      splitTopLevel(identityCall[1], ',')[0], getInfo);
+  }
+  const evalCall = /^eval\s*\(([\s\S]*)\)$/.exec(text);
+  if (evalCall) {
+    const arg = stripOuterParens(evalCall[1].trim());
+    const literal = /^['"`]([\s\S]*)['"`]$/.exec(arg);
+    const content = literal ? literal[1].trim() : '';
+    if (/^lambda\s+([A-Za-z_]\w*)\s*:\s*\1$/.test(content) ||
+        /^\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*\1$/
+          .test(content)) {
+      return noopInfo(undefined);
+    }
+    if (/^[A-Za-z_$][\w$]*$/.test(content)) {
+      return getInfo(content, false) || REAL_INFO;
+    }
+    if (/^[A-Za-z_$][\w$]*$/.test(arg)) {
+      return getInfo(arg, false) || REAL_INFO;
+    }
+    return REAL_INFO;
+  }
+  const functionFactory =
+    /^(?:new\s+)?Function\s*\(([\s\S]*)\)$/.exec(text);
+  if (functionFactory) {
+    const args = splitTopLevel(functionFactory[1], ',');
+    const bodyArg = /^['"`]([\s\S]*)['"`]$/
+      .exec((args[args.length - 1] || '').trim());
+    const content = bodyArg ? bodyArg[1].trim() : '';
+    const returned = /^return\s+([\s\S]+)$/.exec(content);
+    if (returned) {
+      const inner = evaluateGateValue(name, returned[1], getInfo);
+      if (inner.noop) {
+        return { noop: true, kind: 'noop', factoryNoop: true,
+          factoryReal: false };
+      }
+    }
+    return REAL_INFO;
+  }
+  const reflectApply =
+    /^Reflect\s*\.\s*apply\s*\(([\s\S]*)\)$/.exec(text);
+  if (reflectApply) {
+    const first = splitTopLevel(reflectApply[1], ',')[0].trim();
+    const bound = /^([\s\S]+?)\s*(?:\?\.\s*|\.\s*)bind\s*(?:\?\.)?\s*(?:\([\s\S]*\))?$/
+      .exec(first);
+    return evaluateGateValue(name, bound ? bound[1] : first,
+      getInfo);
+  }
+  const promiseResolve =
+    /^Promise\s*\.\s*resolve\s*\(([\s\S]*)\)(?:\s*\.\s*then\s*\(([\s\S]*)\))?$/
+      .exec(text);
+  if (promiseResolve) {
+    if (promiseResolve[2] !== undefined) {
+      const thenInfo = evaluateGateValue(name,
+        promiseResolve[2], getInfo);
+      if (thenInfo.factoryNoop) return noopInfo(undefined);
+      const thenParsed = parseGateFunction(
+        promiseResolve[2].trim(), 0, name);
+      if (thenParsed &&
+          classifyGateFunction(name, thenParsed, getInfo).noop &&
+          promiseResolve[1].trim()) {
+        return evaluateGateValue(name, promiseResolve[1],
+          getInfo);
+      }
+      return REAL_INFO;
+    }
+    return promiseResolve[1].trim()
+      ? evaluateGateValue(name, promiseResolve[1], getInfo)
+      : REAL_INFO;
+  }
+  const proxyValue = /^new\s+Proxy\s*\(([\s\S]*)\)$/.exec(text);
+  if (proxyValue) {
+    const first = splitTopLevel(proxyValue[1], ',')[0];
+    return evaluateGateValue(name, first, getInfo);
+  }
+  const wrappedValue =
+    /^(?:staticmethod|classmethod|copy\s*\.\s*(?:copy|deepcopy)|deepcopy)\s*\(([\s\S]*)\)$/
+      .exec(text);
+  if (wrappedValue) {
+    return evaluateGateValue(name,
+      splitTopLevel(wrappedValue[1], ',')[0], getInfo);
+  }
+  const wrapsCall =
+    /^(?:functools\s*\.\s*)?wraps\s*\([\s\S]*\)\s*\(([\s\S]*)\)$/
+      .exec(text);
+  if (wrapsCall) {
+    return evaluateGateValue(name,
+      splitTopLevel(wrapsCall[1], ',')[0], getInfo);
+  }
+  const updateWrapper =
+    /^(?:functools\s*\.\s*)?update_wrapper\s*\(([\s\S]*)\)$/
+      .exec(text);
+  if (updateWrapper) {
+    return evaluateGateValue(name,
+      splitTopLevel(updateWrapper[1], ',')[0], getInfo);
+  }
+  const nextIter =
+    /^next\s*\(\s*iter\s*\(([\s\S]*)\)\s*(?:,[\s\S]*)?\)$/
+      .exec(text);
+  if (nextIter) {
+    const inner = stripOuterParens(nextIter[1].trim());
+    if (inner.startsWith('[') || inner.startsWith('(')) {
+      const close = matchingClose(inner, 0, inner[0],
+        inner[0] === '[' ? ']' : ')');
+      const elements = splitTopLevel(inner.slice(1, close), ',')
+        .map((element) => element.trim()).filter(Boolean);
+      if (elements.length) {
+        return evaluateGateValue(name, elements[0], getInfo);
+      }
+    }
+    const baseInfo = getInfo(inner, false);
+    if (baseInfo && Array.isArray(baseInfo.elements) &&
+        baseInfo.elements.length) {
+      return baseInfo.elements[0];
+    }
+    return REAL_INFO;
+  }
   const parsed = parseGateFunction(text, 0, name);
   if (parsed) return classifyGateFunction(name, parsed, getInfo);
   const lambda = /^lambda(?:\s+([^:]*))?:([\s\S]*)$/.exec(text);
@@ -2150,27 +2705,42 @@ function evaluateGateValue(name, valueText, getInfo) {
     }
     return REAL_INFO;
   }
-  const logical = splitTopLevelOperator(text, ['??', '||', '&&']);
+  // JS logical and Python or/and share the shape: a known
+  // left side decides (null ?? realAuth, false || realAuth,
+  // True and noop, noop or real, noop ?? require('./a') —
+  // a no-op function is truthy and non-nullish, so the
+  // right side never runs). Otherwise either side may be
+  // the gate that runs, so a no-op side launders it.
+  let logical = splitTopLevelOperator(text, ['??', '||', '&&']);
+  if (!logical) {
+    const pyLogical =
+      /^([\s\S]+?)\s+(or|and)\s+([\s\S]+)$/.exec(text);
+    const pyLeftDepth = pyLogical
+      ? [...pyLogical[1]].reduce((depth, char) =>
+          depth + ('([{'.includes(char) ? 1
+            : ')]}'.includes(char) ? -1 : 0), 0) : -1;
+    if (pyLogical && pyLeftDepth === 0 &&
+        !/^(?:if|elif|while|for|return)\b/.test(text)) {
+      logical = [pyLogical[1], pyLogical[3],
+        pyLogical[2] === 'or' ? '||' : '&&'];
+    }
+  }
   if (logical) {
     const [left, right] = [evaluateGateValue(name, logical[0],
       getInfo), evaluateGateValue(name, logical[1], getInfo)];
     const operator = logical[2];
-    const leftConstant = 'constant' in left &&
-      left.constant !== undefined ? left.constant : undefined;
-    // Constant left side decides: null ?? realAuth is
-    // realAuth, false || realAuth is realAuth, true &&
-    // noop is noop. Otherwise either side may be the gate
-    // that runs, so a no-op side launders it.
-    if (operator === '??' &&
-        (leftConstant === null || leftConstant === undefined) &&
-        'constant' in left) return right;
-    if (operator === '??' && leftConstant !== undefined &&
-        leftConstant !== null) return left;
-    if (operator === '||' && leftConstant !== undefined) {
-      return leftConstant ? left : right;
+    if (left.kind === 'constant') {
+      if (operator === '??') {
+        return left.constant === null ||
+          left.constant === undefined ? right : left;
+      }
+      if (operator === '||') return left.constant ? left : right;
+      return left.constant ? right : left;
     }
-    if (operator === '&&' && leftConstant !== undefined) {
-      return leftConstant ? right : left;
+    if (left.noop && left.constant === undefined) {
+      // Known no-op function on the left: ?? and || keep it,
+      // && moves to the right side.
+      return operator === '&&' ? right : left;
     }
     if (left.noop || right.noop) return noopInfo(undefined);
     if (left.kind === 'predicate' &&
@@ -2303,7 +2873,17 @@ function pyBodyInert(bodyLines, params, getInfo) {
         .test(text)) ||
     // assert True asserts nothing; assert session.get(...)
     // is a real (if crude) check and stays real below.
+    // assert session.get('user') or True asserts nothing
+    // either: the or-True side always passes.
     /^assert\s+(?:True|1)(?:\s*,.*)?$/.test(text) ||
+    /^assert\b[\s\S]*\bor\s+(?:True|1)\s*(?:,.*)?$/
+      .test(text) ||
+    /^assert\s+(?:True|1)\s+or\b/.test(text) ||
+    // Discarded response construction: make_response('no',
+    // 401) built and dropped rejects nobody; returning it
+    // (return make_response(...)) stays real below.
+    /^(?:make_response|jsonify|Response|JsonResponse|HttpResponse)\s*\(/
+      .test(text) ||
     // Discarded pure conversion: bool(session.get('user'))
     // then return f(...) checks nothing.
     /^bool\s*\(/.test(text) ||
@@ -2332,6 +2912,60 @@ function pyBodyInert(bodyLines, params, getInfo) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (line.indent !== directIndent) continue;
+    if (/^try\s*:/.test(line.text)) {
+      // try: abort(401) except: pass swallows the rejection
+      // and falls through to return f(...). An except that
+      // re-raises/aborts/returns a response is not inert
+      // and stays real; try/finally without except
+      // propagates, so only an inert try body is inert.
+      const segments = [];
+      let at = i;
+      while (at < lines.length) {
+        const header = lines[at].text;
+        if (at > i && (lines[at].indent !== directIndent ||
+            !/^(?:except|else|finally)\b/.test(header))) break;
+        const part = blockAfter(at);
+        segments.push({ header, block: part.block });
+        at = part.next;
+        if (at >= lines.length ||
+            lines[at].indent !== directIndent ||
+            !/^(?:except|else|finally)\b/.test(lines[at].text)) {
+          break;
+        }
+      }
+      const trySegment = segments[0];
+      const exceptSegments = segments.filter((segment) =>
+        /^except\b/.test(segment.header));
+      const finallySegment = segments.find((segment) =>
+        /^finally\b/.test(segment.header));
+      const elseSegment = segments.find((segment) =>
+        /^else\b/.test(segment.header));
+      const segmentInert = (segment) => !segment ||
+        (segment.block.length > 0 &&
+          pyBodyInert(segment.block, params, getInfo));
+      const tryReturnsBlocking = trySegment.block.some(
+        (entry) => /^return\b/.test(entry.text) &&
+          ![...aliases].some((param) =>
+            new RegExp('^return\\s+' + param + '(?:\\s*\\(|$)')
+              .test(entry.text)));
+      const inert = segmentInert(finallySegment) &&
+        segmentInert(elseSegment) &&
+        (exceptSegments.length
+          ? !tryReturnsBlocking &&
+            exceptSegments.every(segmentInert)
+          : segmentInert(trySegment));
+      if (!inert) return false;
+      i = at - 1;
+      continue;
+    }
+    if (/^while\s+(?:False|0|None)\s*:/.test(line.text) ||
+        /^for\s+.+\s+in\s+(?:\[\s*\]|\(\s*\)|range\(\s*0\s*\))\s*:/
+          .test(line.text)) {
+      // Dead loop: while False: abort(401) never runs.
+      const { next } = blockAfter(i);
+      i = next - 1;
+      continue;
+    }
     if (/^if\b/.test(line.text)) {
       const { block, next } = blockAfter(i);
       let elseBlock = null;
@@ -2837,6 +3471,17 @@ function bindingAnalysisBefore(text) {
       objectAssignTarget: match[1],
       argsText: text.slice(open + 1, close) });
   }
+  // Object.setPrototypeOf(auth, { requireAuth: noop })
+  // binds the prototype members on auth.
+  const setPrototypeOf =
+    /\b(?:Object|Reflect)\s*\.\s*setPrototypeOf\s*\(\s*([A-Za-z_$][\w$]*)\s*,/g;
+  while ((match = setPrototypeOf.exec(text)) !== null) {
+    const open = text.indexOf('(', match.index);
+    const close = matchingClose(text, open, '(', ')');
+    events.push({ index: match.index,
+      setProtoTarget: match[1],
+      argsText: text.slice(open + 1, close) });
+  }
   // Object.defineProperty(auth, "requireAuth",
   // { value: noop }) / defineProperties / Reflect spellings
   // bind the named member.
@@ -2869,18 +3514,26 @@ function bindingAnalysisBefore(text) {
     const getInfo = (key, forFunctionBody) =>
       state.get(key) ||
       (forFunctionBody && lookup ? lookup.get(key) : null) || null;
+    // globalThis.requireAuth = noop also binds the bare
+    // global name the route references (window/global too).
+    const setBinding = (key, info) => {
+      state.set(key, info);
+      const globalKey = /^(?:globalThis|window|global)\.(.+)$/
+        .exec(key);
+      if (globalKey) state.set(globalKey[1], info);
+    };
     const applyProperties = (key, properties) => {
       for (const property of properties) {
         if (property.spread) {
           for (const [memberKey, info] of [...state]) {
             if (memberKey.startsWith(property.spread + '.')) {
-              state.set(key + memberKey.slice(
+              setBinding(key + memberKey.slice(
                 property.spread.length), info);
             }
           }
           continue;
         }
-        state.set(key + '.' + property.name,
+        setBinding(key + '.' + property.name,
           property.parsed
             ? classifyGateFunction(property.name,
                 property.parsed, getInfo)
@@ -2895,7 +3548,7 @@ function bindingAnalysisBefore(text) {
       const value = properties.find((prop) => prop.name === 'value');
       const getter = properties.find((prop) => prop.name === 'get');
       if (value) {
-        state.set(key, value.parsed
+        setBinding(key, value.parsed
           ? classifyGateFunction(key.split('.').pop(),
               value.parsed, getInfo)
           : evaluateGateValue(key.split('.').pop(),
@@ -2906,7 +3559,7 @@ function bindingAnalysisBefore(text) {
               getter.parsed, getInfo)
           : evaluateGateValue(key.split('.').pop(),
               getter.valueText, getInfo);
-        state.set(key, info.factoryNoop || info.noop
+        setBinding(key, info.factoryNoop || info.noop
           ? noopInfo(undefined) : info);
       }
     };
@@ -2920,6 +3573,19 @@ function bindingAnalysisBefore(text) {
               classifyGateFunction(method.name, method.parsed,
                 getInfo));
           }
+        }
+        continue;
+      }
+      if (event.setProtoTarget) {
+        const args = splitTopLevel(event.argsText, ',');
+        const proto = stripOuterParens((args[1] || '').trim());
+        const properties = proto.startsWith('{')
+          ? objectLiteralProperties(proto) : null;
+        if (properties) {
+          applyProperties(event.setProtoTarget, properties);
+        } else if (/^[A-Za-z_$][\w$]*$/.test(proto)) {
+          applyProperties(event.setProtoTarget,
+            [{ spread: proto }]);
         }
         continue;
       }
@@ -2948,7 +3614,7 @@ function bindingAnalysisBefore(text) {
       if (event.computedTarget) {
         const property = stringLiteralName(event.computedPropText);
         if (property) {
-          state.set(event.computedTarget + '.' + property,
+          setBinding(event.computedTarget + '.' + property,
             evaluateGateValue(property,
               trimBoundValue(event.valueText), getInfo));
         }
@@ -3035,6 +3701,45 @@ function bindingAnalysisBefore(text) {
       if (event.pyClassBody) {
         state.set(event.key, classifyPythonClass(event.name,
           event.pyClassBody, getInfo));
+        // Class members bind Class.name: a @staticmethod
+        // identity login_required, login_required =
+        // staticmethod(noop), or a real aborting method, so
+        // @C.login_required and getattr(C, 'login_required')
+        // resolve to the member that runs.
+        const bodyLines = event.pyClassBody;
+        if (bodyLines.length) {
+          const directIndent = Math.min(
+            ...bodyLines.map((line) => line.indent));
+          for (let i = 0; i < bodyLines.length; i += 1) {
+            const line = bodyLines[i];
+            if (line.indent !== directIndent) continue;
+            const def = /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:->[^:]*)?:\s*(.*)$/
+              .exec(line.text);
+            if (def) {
+              const body = def[3].trim()
+                ? [{ indent: directIndent + 1,
+                    text: def[3].trim() }] : [];
+              let j = i + 1;
+              while (j < bodyLines.length &&
+                  bodyLines[j].indent > directIndent) {
+                body.push(bodyLines[j]);
+                j += 1;
+              }
+              state.set(event.key + '.' + def[1],
+                classifyPythonFunction(def[1],
+                  gateParamNames(def[2]), body, getInfo));
+              continue;
+            }
+            const assignment =
+              /^([A-Za-z_]\w*)\s*=(?!=)\s*([\s\S]+)$/
+                .exec(line.text);
+            if (assignment) {
+              state.set(event.key + '.' + assignment[1],
+                evaluateGateValue(assignment[1],
+                  assignment[2], getInfo));
+            }
+          }
+        }
         continue;
       }
       if (event.info) {
@@ -3050,7 +3755,20 @@ function bindingAnalysisBefore(text) {
         trimBoundValue(event.valueText).trim());
       const properties = value.startsWith('{')
         ? objectLiteralProperties(value) : null;
-      if (properties && !event.key.includes('.')) {
+      if (event.key.endsWith('.__proto__')) {
+        const base = event.key.slice(0, -'.__proto__'.length);
+        if (properties) {
+          applyProperties(base, properties);
+          continue;
+        }
+        if (/^[A-Za-z_$][\w$]*$/.test(value)) {
+          applyProperties(base, [{ spread: value }]);
+          continue;
+        }
+      }
+      if (properties && (!event.key.includes('.') ||
+          /^(?:globalThis|window|global)\.[A-Za-z_$][\w$]*$/
+            .test(event.key))) {
         state.set(event.key, REAL_INFO);
         applyProperties(event.key, properties);
         continue;
@@ -3061,9 +3779,16 @@ function bindingAnalysisBefore(text) {
         // new Proxy({ requireAuth: noop }, {}) carries the
         // target members; new Proxy({}, { get: () => noop })
         // answers every member read with the no-op.
-        state.set(event.key, REAL_INFO);
         const args = splitTopLevel(proxyValue[1], ',');
         const target = stripOuterParens((args[0] || '').trim());
+        // new Proxy(noop, {}) is the no-op itself;
+        // new Proxy({ requireAuth: noop }, {}) carries the
+        // target members below.
+        const targetInfo = target.startsWith('{')
+          ? REAL_INFO
+          : evaluateGateValue(event.name, target, getInfo);
+        setBinding(event.key,
+          targetInfo.noop ? targetInfo : REAL_INFO);
         const targetProps = target.startsWith('{')
           ? objectLiteralProperties(target) : null;
         if (targetProps) {
@@ -3179,7 +3904,7 @@ function bindingAnalysisBefore(text) {
         }
         continue;
       }
-      state.set(event.key, evaluateGateValue(event.name,
+      setBinding(event.key, evaluateGateValue(event.name,
         trimBoundValue(event.valueText), getInfo));
     }
     return state;
@@ -3245,11 +3970,22 @@ function stripGateNames(chunk, names) {
   if (!names || !names.size) return chunk;
   // Member keys (auth.requireAuth) strip only that member
   // occurrence, never a bare requireAuth beside it.
+  const escapePart = (part) =>
+    part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const alternatives = [...names]
     .sort((a, b) => b.length - a.length)
-    .map((name) => name.split('.')
-      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      .join('\\s*(?:\\?\\.)?\\s*\\.\\s*'));
+    .flatMap((name) => {
+      const parts = name.split('.');
+      const dotted = parts.map(escapePart)
+        .join('\\s*(?:\\?\\.|\\.)\\s*');
+      if (parts.length !== 2) return [dotted];
+      // Computed member spellings of the same gate:
+      // auth['requireAuth'] and auth[`requireAuth`].
+      const computed = escapePart(parts[0]) +
+        '\\s*(?:\\?\\.)?\\s*\\[\\s*[\'"`]' +
+        escapePart(parts[1]) + '[\'"`]\\s*\\]';
+      return [dotted, computed];
+    });
   return chunk.replace(
     new RegExp('(?<![\\w$])(?:' + alternatives.join('|') +
       ')(?![\\w$])', 'g'), ' ');
@@ -3280,7 +4016,7 @@ function factoryAuthInChunk(chunk, factoryAuth, negated) {
     if (negated && negated.has(key)) continue;
     const pattern = key.split('.')
       .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      .join('\\s*(?:\\?\\.)?\\s*\\.\\s*');
+      .join('\\s*(?:\\?\\.|\\.)\\s*');
     if (new RegExp('(?<![\\w$])' + pattern +
         '\\s*(?:\\?\\.)?\\s*\\(').test(chunk)) return true;
   }
@@ -3564,8 +4300,24 @@ function maskCommentsAndStrings(text) {
           /['"`]\s*\+\s*$/.test(before) ||
           /(?:Reflect\s*\.\s*get|Object\s*\.\s*defineProperty|Reflect\s*\.\s*defineProperty)\s*\([^()]*,\s*$/
             .test(before) ||
+          // d.get('x'), getattr(A, 'login_required'),
+          // vars()['noop'], a Map entry key
+          // ([['requireAuth', noop]]), and eval('noop')
+          // name the binding they read.
+          /\.\s*get\s*\(\s*$/.test(before) ||
+          /\bgetattr\s*\([^()]*,\s*$/.test(before) ||
+          /\b(?:vars|globals|locals)\s*\(\s*\)\s*\[\s*$/
+            .test(before) ||
+          /\[\s*\[\s*$/.test(before) ||
+          /\beval\s*\(\s*$/.test(before) ||
           (/[{,]\s*$/.test(before) && /^\s*:/.test(after)));
-      if (!propertyName &&
+      // Identity-function strings are code, not prose:
+      // eval('lambda f: f'), eval('(f) => f'), and
+      // new Function('f', 'return f') launder a gate.
+      const identityString =
+        /^(?:lambda\s+([A-Za-z_]\w*)\s*:\s*\1|\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*\2|return\s+(?:arguments\[0\]|[A-Za-z_$][\w$]*))$/
+          .test(content.trim());
+      if (!propertyName && !identityString &&
           !['admin', 'false', 'true'].includes(content)) {
         blank(i + 1, j);
       }
@@ -6024,7 +6776,7 @@ function inventoryEntryPoints(root) {
       'A gate registered after the handler (app.post(path, handler, requireAdmin)), a predicate whose branch does not block (if (!isAdmin(req)) { console.log(...) } doPay()), and a discarded verification result (verifySignature(req); doCredit()) never classify an entry point as gated; checked forms (gate before handler, blocking branch, if (!verifySignature(req)) return 401, await verifyOrThrow) do.',
       'Ignored gate forms never classify as gated: assigned-then-unchecked results (const ok = isAdmin(req); doPay()), if (verifySignature(req)) {} with no blocking else, verifySignature(req) || doCredit(), requireAdmin(req) || doPay(), log-only ternary/&& checks, while/switch checks that break past the gate, try/catch and .catch(() => {}) that swallow the gate, optional calls (req.requireAdmin?.()), middleware-substring handler names (validateAndPay, sessionPay, authorCreate, uploadAvatar, cachePurge, auditExport, parseAndSave — camelCase tokens, verb token means handler), inline next-calling functions that mutate first, spread handler arrays (...[payHandler, requireAdmin]), and gates that run only after a recognisable mutation call (await doPay(); requireAdmin(req)). Mutation recognition is name-token based, so an opaquely named mutation before a gate can still be missed.',
       'Sensitive reads match name tokens including singular/other forms (/user/:id, /customer, /order, /employee, /patients, /salary, /payroll, /medical, /bank, /tax, /ssn, /passport, /messages, /emails, /contacts, /password, /children, /location, /kyc, /debug, /.env, /keys, /audit-log, /internal/metrics); MCP write tools include impersonate/reset/invoke/dispatch/trigger/upload/escalate/exec/sql/claim/redeem verbs, fetch/read tools (fetch_url, read_file) inventory as sensitive, and a recognisable body mutation (db.delete()) makes a neutral-named tool or a GET route state-changing. Plain non-sensitive reads remain out of scope.',
-      'Ignored/inverted gate forms never classify as gated: no-return res.sendStatus/json/next(err) fallthrough (including if/else sendStatus without return), destructured/member/object/array-assigned predicate results left unchecked, predicate .then/.finally, mutation in try-finally or catch (even with throw), .then(onOk, onErr) with a mutating error handler, .then().catch(mutate), Promise.allSettled/any/race and Promise.all().catch(swallow), a gate defined and never invoked, reassignment of the checked result (ok = true / ok = checkOther(req)), inverted assignments (const ok = !isAdmin(req) / === false checked as !ok), console.assert, and discarded console.log/!gate/gate === true/comma expressions. Predicate-scoped: throwing gates (requireAdmin) still count bare and through .then(success); checked controls (if (!ok) return 403) still classify.',
+      'Ignored/inverted gate forms never classify as gated: no-return res.sendStatus/json/next(err) fallthrough (including if/else and else-if sendStatus without return, ternary/&&/||/switch/comma send-then-next, writeHead+end, and response-only deny() fallthrough), binding laundering through Map/dict/getattr/vars/globals reads, eval/Function identity, Reflect.apply of a bound gate, Promise.resolve, Proxy, setPrototypeOf/__proto__, globalThis assignment, and optional/computed member spellings (auth?.requireAuth, auth[\'requireAuth\']), Python copy/wraps/next(iter)/staticmethod identity and discarded make_response/assert-or-True/try-except-pass/while-False gate bodies, destructured/member/object/array-assigned predicate results left unchecked, predicate .then/.finally, mutation in try-finally or catch (even with throw), .then(onOk, onErr) with a mutating error handler, .then().catch(mutate), Promise.allSettled/any/race and Promise.all().catch(swallow), a gate defined and never invoked, reassignment of the checked result (ok = true / ok = checkOther(req)), inverted assignments (const ok = !isAdmin(req) / === false checked as !ok), console.assert, and discarded console.log/!gate/gate === true/comma expressions. Predicate-scoped: throwing gates (requireAdmin) still count bare and through .then(success); checked controls (if (!ok) return 403) still classify.',
       'Django views.py view functions taking request inventory even without a decorator (routing lives in urls.py); route registrations in .mdx/.html/.coffee files are named gaps beside clean routes, never silent.',
       'Sensitive reads include GET /shell, /exec, /swagger, /phpinfo, /graphql, /terminal, /cmd, /run, /eval, /api-docs, /graphiql, /playground, /dump and percent-encoded forms (/%73hell); MCP http_get/query_db/search_web/browse/read and curl/wget/db_query/query/search/command/terminal/fs_read/request/api_call tools inventory as sensitive (search_products/query_products stay plain reads). Dynamic registration beside a clean route is never silent: app.post(path, handler) with a non-literal path, app[m](p, handler), registration inside routes.forEach(...), require(\'./routes\')(app) registrar invocations, spread route args, server.tool(name) and eval/Function registration are named gaps, while app["po"+"st"], (app.post)(), (0, app.post)(), destructured/aliased post, and bind/call/Reflect.apply/Reflect.get(app, \'post\') with a literal path inventory like direct calls. Secret paths (secrets/, .ssh/, shared isSecretCitationPath) are not read and are named gaps.',
       'Framework surfaces are inventoried beside routes: Remix action/loader in routes/, Lambda exports.handler/export handler, tRPC public/protected/admin/authed/authenticated/privateProcedure mutation/query, WebSocket connection/upgrade handlers, queue channel/queue consume (job/internal), Cloudflare export-default fetch and addEventListener(fetch), Bun.serve/Deno.serve, Vercel api/*.js default exports, Firebase onRequest, TanStack createServerFn, and GraphQL Mutation/Query/Subscription resolver maps. Dynamic/generated registration, SDL type definitions, resolvers/procedures assembled through variables or spread, and framework wrappers with other names can still be missed — trace the surface by hand when a framework is present but no such entry point appears.',

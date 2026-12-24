@@ -64,29 +64,86 @@ function sanitizeInline(value, maxChars) {
 // credential riding in it (userinfo, ?token=..., #access_token=)
 // would be published. Credential-bearing URLs are invalid usage
 // on the CLI path and redacted on the direct-build path.
+// Credential names match by component/suffix, not only exactly:
+// oauth_token, x-api-key, secret_key, access_key, bearer_token,
+// personal_access_token and sessionId are all credentials, as is
+// any *_token/*_secret/*_key/session_* name. Benign look-alikes
+// stay valid: page, author, monkey, keyboard, secretary.
+// Query pairs split on ';' as well as '&' (?a=1;token=... is a
+// credential pair, not a value of a), for validation and for
+// redaction alike; an encoded %3B is a value, not a separator.
 const CREDENTIAL_PARAM =
   /^(access[-_]?token|api[-_]?key|api[-_]?secret|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|code[-_]?verifier|credential|credentials|id[-_]?token|jwt|key|otp|otp[-_]?code|passwd|password|private|private[-_]?key|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|sid|sig|signature|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature)$/i;
+const CREDENTIAL_COMPONENTS = new Set([
+  'token', 'tokens', 'secret', 'secrets', 'password',
+  'passwords', 'passwd', 'pwd', 'credential', 'credentials',
+  'session', 'bearer', 'jwt', 'otp', 'signature', 'sig',
+  'auth', 'authorization',
+]);
+function isCredentialParamName(key) {
+  let decoded = String(key == null ? '' : key);
+  try {
+    decoded = decodeURIComponent(decoded.replace(/\+/g, ' '));
+  } catch (_) { /* keep the raw spelling */ }
+  if (CREDENTIAL_PARAM.test(decoded)) return true;
+  const parts = decoded
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!parts.length) return false;
+  if (parts.some((part) => CREDENTIAL_COMPONENTS.has(part))) {
+    return true;
+  }
+  // *_key / key_* (secret_key, access_key, x-api-key, apiKey):
+  // a lone "key" is already exact-matched above, and fused
+  // look-alikes (monkey, keyboard) are one component, not key.
+  if (parts.length > 1 && parts.includes('key')) return true;
+  if (parts.includes('code') && parts.some((part) =>
+      ['oauth', 'auth', 'access', 'verification', 'otp',
+        'login'].includes(part))) return true;
+  // Fused suffix spellings with no separator (accesstoken,
+  // clientsecret, sessionid, apikey): suffix, not substring,
+  // so secretary/author/monkey stay benign.
+  const joined = parts.join('');
+  return /(?:token|tokens|secret|secrets|password|passwd|credential|credentials|sessionid|apikey|secretkey|accesskey|privatekey)$/
+    .test(joined);
+}
+// Raw pair text split on '&' and ';', separators preserved so
+// redaction rewrites only the credential values in place.
+function paramPairs(text) {
+  return String(text || '').split(/([&;])/);
+}
+function hasCredentialParams(text) {
+  return paramPairs(text).some((chunk, at) =>
+    at % 2 === 0 && chunk !== '' &&
+    isCredentialParamName(chunk.split(/[=:]/)[0]));
+}
+function redactParams(text) {
+  return paramPairs(text).map((chunk, at) => {
+    if (at % 2 === 1 || chunk === '') return chunk;
+    const pair = /^([^=:]+)([=:])/.exec(chunk);
+    const key = pair ? pair[1] : chunk;
+    if (!isCredentialParamName(key)) return chunk;
+    return key + (pair ? pair[2] : '=') + 'REDACTED';
+  }).join('');
+}
 // Fragment credentials ride in several shapes:
 // #access_token=x, #/callback?access_token=x,
 // #access_token:x, and a bare JWT fragment.
-function fragmentParams(hash) {
+function fragmentParts(hash) {
   const raw = String(hash || '').replace(/^#/, '');
   const queryAt = raw.indexOf('?');
-  const text = queryAt === -1 ? raw : raw.slice(queryAt + 1);
-  const params = new URLSearchParams(
-    text.replace(/;/g, '&').replace(/:/g, '='));
-  return params;
+  return queryAt === -1
+    ? { prefix: '', text: raw }
+    : { prefix: raw.slice(0, queryAt + 1),
+        text: raw.slice(queryAt + 1) };
 }
 function fragmentHasCredential(hash) {
   const raw = String(hash || '').replace(/^#/, '');
   if (/^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./.test(raw)) {
     return true;
   }
-  return credentialParams(fragmentParams(hash)).length > 0;
-}
-function credentialParams(params) {
-  return [...params.keys()].filter((key) =>
-    CREDENTIAL_PARAM.test(key));
+  return hasCredentialParams(fragmentParts(hash).text);
 }
 function isValidReviewUrl(value) {
   if (typeof value !== 'string' || !value ||
@@ -95,7 +152,9 @@ function isValidReviewUrl(value) {
   try {
     const url = new URL(value);
     if (url.username || url.password) return false;
-    if (credentialParams(url.searchParams).length) return false;
+    if (hasCredentialParams(url.search.replace(/^\?/, ''))) {
+      return false;
+    }
     if (fragmentHasCredential(url.hash)) return false;
     return url.protocol === 'https:' && Boolean(url.hostname);
   } catch (_) {
@@ -111,16 +170,19 @@ function redactReviewUrl(value) {
     const url = new URL(value);
     url.username = '';
     url.password = '';
-    for (const key of credentialParams(url.searchParams)) {
-      url.searchParams.set(key, 'REDACTED');
+    if (url.search) {
+      url.search = '?' +
+        redactParams(url.search.replace(/^\?/, ''));
     }
     if (fragmentHasCredential(url.hash)) {
-      const fragment = fragmentParams(url.hash);
-      for (const key of credentialParams(fragment)) {
-        fragment.set(key, 'REDACTED');
+      const raw = url.hash.replace(/^#/, '');
+      if (/^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./
+          .test(raw)) {
+        url.hash = 'REDACTED';
+      } else {
+        const parts = fragmentParts(url.hash);
+        url.hash = parts.prefix + redactParams(parts.text);
       }
-      url.hash = credentialParams(fragment).length
-        ? fragment.toString() : 'REDACTED';
     }
     return url.href;
   } catch (_) {

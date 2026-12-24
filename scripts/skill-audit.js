@@ -1230,6 +1230,15 @@ function main(argv) {
     console.error('--root does not exist: ' + root);
     return 64;
   }
+  if (stat.isSymbolicLink()) {
+    // Name the symlink: a linked root audits a tree outside
+    // the one named, so it is invalid (64), not a scan of
+    // the target and not a generic not-a-directory.
+    console.error('--root is a symlink: ' + root +
+      '; refusing to audit through a symlinked root, ' +
+      'pass the real skill directory');
+    return 64;
+  }
   if (!stat.isDirectory()) {
     console.error('--root is not a directory: ' + root);
     return 64;
