@@ -195,7 +195,7 @@ describe('r5 S1: security-model synonyms + sentence boundary', () => {
       'alice — to be confirmed']) {
       assert.equal(securityModel.validOwner(owner), false, owner);
     }
-    for (const owner of ['May Chen', 'alice', 'team',
+    for (const owner of ['May Chen', 'alice',
       '田中太郎', 'José García']) {
       assert.equal(securityModel.validOwner(owner), true, owner);
     }

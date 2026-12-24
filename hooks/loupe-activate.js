@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // loupe — SessionStart / sessionStart activation hook
 
-const { getDefaultMode } = require('./loupe-config');
+const { getDefaultMode, hasDuplicateKeys } = require('./loupe-config');
 const { getLoupeInstructions } = require('./loupe-instructions');
 const {
   clearMode,
@@ -60,9 +60,18 @@ function finish(timedOut) {
       'source field was not processed, default mode applied\n');
   }
   let source = '';
-  try {
-    source = JSON.parse(input.replace(/^\uFEFF/, '')).source;
-  } catch (_) { /* fresh session */ }
+  // Truncated/timed-out/duplicate-key payloads are not
+  // processed: default mode applies, as the warning says.
+  if (!truncated && !(timedOut && input.length)) {
+    if (hasDuplicateKeys(input.replace(/^\uFEFF/, ''))) {
+      process.stderr.write('loupe hook: payload contains ' +
+        'duplicate keys; not processed\n');
+    } else {
+      try {
+        source = JSON.parse(input.replace(/^\uFEFF/, '')).source;
+      } catch (_) { /* fresh session */ }
+    }
+  }
   activate(source === 'compact' ? (readMode() || 'off') : getDefaultMode());
 }
 

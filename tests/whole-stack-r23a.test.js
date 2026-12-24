@@ -201,7 +201,7 @@ describe('M4 confirmation and owner qualifiers', () => {
       assert.equal(validOwner(owner), false, owner);
     }
     assert.equal(validOwner('Alice Chen'), true);
-    assert.equal(validOwner('platform team'), true);
+    assert.equal(validOwner('platform team'), false);
   });
 });
 

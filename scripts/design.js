@@ -34,9 +34,10 @@ const { loadFindings, gapsOf, isIncomplete, parseJsonStrict } =
   require('./findings');
 const {
   CONTROL_OR_BIDI, isPlainObject, unknownKeyErrors, pickFields,
-  writeGuarded, cliGate,
+  writeGuarded, cliGate, isPlaceholderText, foldConfusables,
   assertNotBackdated,
 } = require('./lib');
+const { stripCommentsAndFences } = require('./design-notes');
 const {
   DESIGN_SEVERITY_RANK, CONFIDENCE_RANK, REVERSIBILITY_RANK, BLAST_RANK,
   isIsoDate, validateDesignFinding, designFingerprint, designVerdictOf,
@@ -311,15 +312,9 @@ function symlinkComponentError(root, target, label) {
   return null;
 }
 
-function stripCommentsAndFences(text) {
-  const noComments = text.replace(/<!--[\s\S]*?-->/g,
-    (match) => match.replace(/[^\n]/g, ' '));
-  let inFence = false;
-  return noComments.split('\n').map((line) => {
-    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return ''; }
-    return inFence ? '' : line;
-  }).join('\n');
-}
+// stripCommentsAndFences is shared with design-notes: an
+// unclosed HTML comment swallows the rest of the file, so ADR
+// sections inside <!-- ... (never closed) are not content.
 
 function parseAdr(fileName, text) {
   const errors = [];
@@ -374,9 +369,13 @@ function parseAdr(fileName, text) {
   const isPlaceholder = (value) => {
     const lines = String(value || '').split('\n')
       .map((line) => line.trim()).filter(Boolean);
-    return lines.length > 0 && lines.every((line) =>
-      /^(tbd|todo|to be decided|to be determined|pending|n\/a|none|unknown)[.!]?$/i
-        .test(line));
+    return lines.length > 0 && lines.every((line) => {
+      if (isPlaceholderText(line)) return true;
+      const tokens = foldConfusables(line).toLowerCase()
+        .split(/[^a-z0-9]+/).filter(Boolean);
+      return (tokens[0] === 'lorem' && tokens[1] === 'ipsum') ||
+        (tokens.length === 1 && tokens[0] === 'never');
+    });
   };
   const status = (fields.status || '').toLowerCase();
   if (!ADR_STATUSES.has(status)) {
@@ -634,7 +633,8 @@ function validateDebtRegister(register) {
     ]), label));
     for (const field of ['id', 'title', 'interest', 'trigger']) {
       if (typeof debt[field] !== 'string' || !debt[field].trim() ||
-          debt[field].length > 10000 || CONTROL_OR_BIDI.test(debt[field])) {
+          debt[field].length > 10000 || CONTROL_OR_BIDI.test(debt[field]) ||
+          (field !== 'id' && isPlaceholderText(debt[field]))) {
         errors.push(label + ': ' + field + ' must be a non-empty string' +
           (field === 'interest'
             ? ' (the observable recurring cost; unnameable interest ' +

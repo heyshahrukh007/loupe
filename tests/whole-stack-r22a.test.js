@@ -146,12 +146,12 @@ describe('M2 exclusion negation windows', () => {
 
   it('positive scope with a negated sibling still scopes (guard)', () => {
     const scope = exclusionScope({ text:
-      'Scope: `src/b.js` only, explicitly not `src/a.js`. Owner: team' });
+      'Scope: `src/b.js` only, explicitly not `src/a.js`. Owner: Alice Chen' });
     assert.deepEqual(scope.paths, ['src/b.js']);
     assert.deepEqual(scope.negatedPaths, ['src/a.js']);
     const vendor = exclusionScope({ text:
       'Scope: `vendor/` category: supply-config — vendored code, ' +
-      'not every line. Owner: team' });
+      'not every line. Owner: Alice Chen' });
     assert.deepEqual(vendor.paths, ['vendor/']);
     assert.deepEqual(vendor.categories, ['supply-config']);
   });
@@ -257,7 +257,7 @@ describe('S1 placeholder owners', () => {
       assert.equal(validOwner(owner), false, owner);
     }
     assert.equal(validOwner('Alice Chen'), true);
-    assert.equal(validOwner('platform team'), true);
+    assert.equal(validOwner('platform team'), false);
   });
 });
 
@@ -341,8 +341,8 @@ describe('S3 coverage honesty', () => {
 describe('S4 unparsed and duplicate model entries', () => {
   it('table-row and paragraph accepted risks are gaps, not invisible', () => {
     for (const riskLines of [
-      ['| AR-1 | Legacy risk | Owner: team | Review by: 2000-01-01 |'],
-      ['AR-1 Legacy risk. Owner: team. Review by: 2000-01-01.'],
+      ['| AR-1 | Legacy risk | Owner: Alice Chen | Review by: 2000-01-01 |'],
+      ['AR-1 Legacy risk. Owner: Alice Chen. Review by: 2000-01-01.'],
     ]) {
       const root = tempRepo();
       fs.writeFileSync(path.join(root, 'SECURITY_MODEL.md'), [

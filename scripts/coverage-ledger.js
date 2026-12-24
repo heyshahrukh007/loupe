@@ -207,6 +207,15 @@ function validateCoverage(coverage) {
         new Set(['scope', 'reason', 'id']), label));
       checkString(errors, entry.scope, label + ': scope', 1000);
       checkString(errors, entry.reason, label + ': reason');
+      // A not_inspected reason is evidence text like any
+      // other: a placeholder ("awaiting review", "review
+      // pending", "tbd") explains nothing about why the
+      // surface was not inspected.
+      if (isPlaceholderText(entry.reason)) {
+        errors.push(label + ': reason is a placeholder ("' +
+          String(entry.reason).trim() + '"); a not_inspected ' +
+          'entry needs a real reason a reviewer can check');
+      }
       if (entry.id !== undefined) checkString(errors, entry.id, label + ': id', 200);
     });
   }

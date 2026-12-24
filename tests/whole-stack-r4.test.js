@@ -150,7 +150,7 @@ describe('r4 M3: security-model placeholder/confirmation structure', () => {
       'alice (pending)', 'team TBD']) {
       assert.equal(securityModel.validOwner(owner), false, owner);
     }
-    for (const owner of ['alice', 'platform team',
+    for (const owner of ['alice',
       'Loupe maintainers']) {
       assert.equal(securityModel.validOwner(owner), true, owner);
     }

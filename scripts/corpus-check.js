@@ -60,21 +60,25 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  SECRET_NAME, skipDirs, relPosix, isPlainObject, unknownKeyErrors,
-  writeGuarded, cliGate, parseJsonStrict,
+  skipDirs, relPosix, isPlainObject, unknownKeyErrors,
+  writeGuarded, cliGate, parseJsonStrict, isSecretCitationPath,
   DECL_FILE,
 } = require('./lib');
 
 const DEFAULT_SKILL_DIR = path.join(
   __dirname, '..', 'skills', 'review-insecure-defaults');
 
-const SKIP_DIRS = skipDirs('vendor', 'out', '.cache');
+const SKIP_DIRS = skipDirs('vendor', 'out', '.cache',
+  'third_party', 'tmp');
 const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|json|ya?ml|toml|py|rb|go|java|php|sh|bash|zsh|ini|cfg|conf|xml|tf|sql|properties|env|cs|rs|kt|kts|scala|pl|pm|lua|hs|ml|clj|ex|exs|erl|groovy|ps1|bat|cmd|vb|fs|dart|r|jl|nim|zig|proto|graphql|gradle|swift|c|h|cpp|cc|hpp)$/i;
 const SCAN_NAMED_FILES = /^(Dockerfile(\..+)?|Makefile|Jenkinsfile|Gemfile|Rakefile|Procfile|Vagrantfile|Brewfile|\.gitlab-ci\.ya?ml|docker-compose\.ya?ml)$/i;
 // Code-like files outside the scan set are a named gap, never
 // silently unscanned (a secret default in config.py or a
 // Dockerfile must not read clean because of its extension).
-const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd|hcl|json5|plist|bak|map|ejs|hbs|handlebars|pug|jinja|jinja2|twig|erb|jsp|asp|aspx|coffee|litcoffee|inc|php5|pyi|rbw|psm1|psd1|txt|md|markdown|config)$/i;
+const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd|hcl|json5|plist|bak|map|ejs|hbs|handlebars|pug|jinja|jinja2|twig|erb|jsp|asp|aspx|coffee|litcoffee|inc|php5|pyi|rbw|psm1|psd1|txt|md|markdown|config|dockerfile|mk|cmake|sbt|cr|wat|pyw|ipynb|lock|sum|mod|orig)$/i;
+// Editor backup of a source file (app.js~) is code outside the
+// scan set, exactly like app.js.orig.
+const BACKUP_EXT = /\.[A-Za-z0-9]+~$/;
 // Config files whose name, not extension, marks them: web.config
 // carries ASP.NET defaults and has no scan-set extension.
 // Extensionless config and *.config (app.config/web.config) carry
@@ -87,7 +91,7 @@ const CODE_LIKE_NAME = /^(web\.config|app\.config|config|settings|configuration)
 // so skipping them silently read clean. Only .git,
 // node_modules, and .loupe are excluded by design.
 const NAMED_SKIP_DIRS = new Set(['vendor', 'dist', 'build', 'out',
-  '.next', 'coverage', '.turbo', '.cache']);
+  '.next', 'coverage', '.turbo', '.cache', 'third_party', 'tmp']);
 const TEST_OR_EXAMPLE = /(^|\/)(__tests__|__mocks__|tests?|spec|fixtures?|examples?|samples?|docs?)(\/|$)|\.(test|spec)\.[^.]+$/i;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_FILES = 20000;
@@ -1437,7 +1441,17 @@ function collectFiles(root, excludeAbsolute) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(lowerName) && !NAMED_SKIP_DIRS.has(lowerName) &&
+        if (isSecretCitationPath(relative)) {
+          // Secret directory (.aws/, .ssh/, secrets/, a/secret/):
+          // never descended, never read; the skip is a named gap.
+          gaps.push({
+            scope: relative,
+            reason: 'secret directory not inspected (contents ' +
+              'never read); insecure defaults there were not ' +
+              'inspected',
+          });
+        } else if (SKIP_DIRS.has(lowerName) &&
+            !NAMED_SKIP_DIRS.has(lowerName) &&
             depth > 0) {
           // Nested node_modules/.git/.loupe: only the root copies
           // are excluded by design. A nested one is a vendored or
@@ -1466,7 +1480,7 @@ function collectFiles(root, excludeAbsolute) {
       if (!entry.isFile()) continue;
       if (entry.name === 'seed-patterns.json' ||
           excludeAbsolute.has(path.resolve(absolute))) continue;
-      if (SECRET_NAME.test(entry.name)) {
+      if (isSecretCitationPath(relative)) {
         // Named, never read: a secret-named file is exactly where
         // an insecure default lives, and its contents stay out of
         // the sweep — but the skip is a gap, not a clean result.
@@ -1485,7 +1499,8 @@ function collectFiles(root, excludeAbsolute) {
           SCAN_NAMED_FILES.test(entry.name)) {
         files.push(relative);
       } else if (CODE_LIKE_EXT.test(entry.name) ||
-          CODE_LIKE_NAME.test(entry.name)) {
+          CODE_LIKE_NAME.test(entry.name) ||
+          BACKUP_EXT.test(entry.name)) {
         gaps.push({
           scope: relative,
           reason: 'code-like file outside the scan extension set; ' +

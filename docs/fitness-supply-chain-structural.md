@@ -445,3 +445,22 @@ the repo (`--root=/etc`, `--out=../../`) are refused. ADR
 placeholder (TBD) sections/Confirmation/Revisit triggers, future
 dates, and `.mdx`/`.MD` decision files are invalid/inventoried,
 never silent.
+
+Round-26 honesty additions: fitness `Owner:` is validated
+against the shared owner rule and surfaced on the entry
+(placeholder/unknown owners are invalid), `Protects: invariant:`
+and ADR sections/Revisit use the shared placeholder definition
+(awaiting review, WIP, later, tbd123, lorem ipsum, `never`),
+`node --eval`/`-e` fitness commands are invalid, and `FF-0` /
+level-1 `FF-` entries are inventoried as errors. Supply-chain
+also measures HTML link/img/iframe CDN and `data:` loads,
+CSS `@import url(...)` bare packages, SCSS `@use`/`@forward`,
+`.yarnrc.yml` registry/scopes/auth, Deno import maps and
+`deno.lock`, HTML import maps, root
+`prepublish`/`prepublishOnly`/`postpack` scripts, `npm:` alias
+redirects in dependencies, unmeasured peer dependencies (gap),
+installed packages with no `package.json`, nested
+`node_modules` install scripts, and pnpm
+patched/only-built plus `trustedDependencies` build trust.
+Structural diff names an instability jump of 0.5 or more (and
+duplicate modules) as a gap, never a clean diff.

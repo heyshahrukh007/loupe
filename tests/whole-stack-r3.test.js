@@ -55,7 +55,7 @@ describe('r3 M1: placeholder owners + future/question confirmation', () => {
       'unclaimed', 'none yet', 'TBD']) {
       assert.equal(securityModel.validOwner(owner), false, owner);
     }
-    for (const owner of ['alice', 'platform on-call', 'team']) {
+    for (const owner of ['alice', 'May Chen']) {
       assert.equal(securityModel.validOwner(owner), true, owner);
     }
   });

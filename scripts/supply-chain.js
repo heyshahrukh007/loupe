@@ -718,49 +718,67 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
         // @import is a named gap, a bare @import package counts
         // as imported (undeclared => gap in the caller), and
         // Astro frontmatter imports ride SOURCE_EXT above.
+        const noteExternal = (spec) => {
+          external += 1;
+          if (examples.external.length < 3) {
+            examples.external.push(cleanText(
+              path.relative(root, absolute)) + ' -> ' +
+              redactUrl(spec.slice(0, 120)));
+          }
+        };
+        const noteBare = (spec) => {
+          const bare = spec.replace(/^~/, '');
+          if (!bare || bare.startsWith('.') ||
+              bare.startsWith('/') || bare.startsWith('#') ||
+              bare.startsWith('sass:')) return;
+          const parts = bare.split('/');
+          imported.add(bare.startsWith('@')
+            ? parts.slice(0, 2).join('/') : parts[0]);
+        };
+        const isExternalSpec = (spec) =>
+          /^(?:https?:)?\/\//i.test(spec) ||
+          /^data\s*:/i.test(spec);
         if (/\.html?$/i.test(entry.name)) {
+          // script/link/img/iframe CDN loads and data: scripts
+          // are code/assets the lockfile never measured.
           for (const match of text.matchAll(
-              /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) {
-            if (/^(?:https?:)?\/\//i.test(match[1].trim())) {
-              external += 1;
-              if (examples.external.length < 3) {
-                examples.external.push(cleanText(
-                  path.relative(root, absolute)) + ' -> ' +
-                  redactUrl(match[1].trim()));
+              /<(?:script|link|img|iframe)\b[^>]*\b(?:src|href)\s*=\s*["']([^"']+)["']/gi)) {
+            const spec = match[1].trim();
+            if (isExternalSpec(spec)) noteExternal(spec);
+          }
+          // HTML import maps redirect bare specifiers outside
+          // the lockfile (https:/data: targets).
+          for (const match of text.matchAll(
+              /<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+            let map = null;
+            try { map = JSON.parse(match[1]); } catch (_) {
+              noteExternal('importmap (unparseable)');
+              continue;
+            }
+            const imports = map && typeof map === 'object'
+              ? map.imports : null;
+            if (imports && typeof imports === 'object') {
+              for (const target of Object.values(imports)) {
+                if (typeof target === 'string' &&
+                    isExternalSpec(target.trim())) {
+                  noteExternal(target.trim());
+                }
               }
             }
           }
         }
         if (/\.(css|scss|sass|less)$/i.test(entry.name)) {
           for (const match of text.matchAll(
-              /@import\s+(?:url\(\s*)?["']([^"']+)["']/gi)) {
+              /@(?:import|use|forward)\s+(?:url\(\s*)?["']([^"']+)["']/gi)) {
             const spec = match[1].trim();
-            if (/^(?:https?:)?\/\//i.test(spec)) {
-              external += 1;
-              if (examples.external.length < 3) {
-                examples.external.push(cleanText(
-                  path.relative(root, absolute)) + ' -> ' +
-                  redactUrl(spec));
-              }
-            } else if (!spec.startsWith('.') &&
-                !spec.startsWith('/') && !spec.startsWith('#')) {
-              const bare = spec.replace(/^~/, '');
-              const parts = bare.split('/');
-              imported.add(bare.startsWith('@')
-                ? parts.slice(0, 2).join('/') : parts[0]);
-            }
+            if (isExternalSpec(spec)) noteExternal(spec);
+            else noteBare(spec);
           }
           for (const match of text.matchAll(
               /@import\s+url\(\s*([^\s)'"]+)\s*\)/gi)) {
             const spec = match[1].trim();
-            if (/^(?:https?:)?\/\//i.test(spec)) {
-              external += 1;
-              if (examples.external.length < 3) {
-                examples.external.push(cleanText(
-                  path.relative(root, absolute)) + ' -> ' +
-                  redactUrl(spec));
-              }
-            }
+            if (isExternalSpec(spec)) noteExternal(spec);
+            else noteBare(spec);
           }
         }
         // Bare side-effect imports (import 'evil-pkg';) count
@@ -1063,12 +1081,13 @@ function scanSupplyChain(root, options = {}) {
   // preinstall/postinstall/prepare at the root are install-time
   // code execution the lockfile does not measure.
   if (pkgDoc && isPlainObject(pkgDoc.scripts)) {
-    for (const name of INSTALL_SCRIPTS) {
+    for (const name of [...INSTALL_SCRIPTS, 'prepublish',
+        'prepublishOnly', 'postpack']) {
       if (typeof pkgDoc.scripts[name] === 'string') {
         flags.push({ kind: 'root-install-script', package: null,
           version: null, reachability: 'direct-declared',
           detail: 'root package.json declares a "' + name +
-            '" script; it runs at install time',
+            '" script; it runs at install/publish time',
           action: 'confirm the root install script is intended ' +
             'and reviewed; it executes on every install' });
       }
@@ -1076,6 +1095,65 @@ function scanSupplyChain(root, options = {}) {
   } else if (pkgDoc && pkgDoc.scripts !== undefined) {
     gaps.push({ scope: 'package.json', reason: 'scripts must be ' +
       'an object; install scripts were not examined' });
+  }
+
+  // pnpm patchedDependencies / onlyBuiltDependencies and bun
+  // trustedDependencies: patches rewrite measured code, and
+  // build-trust lists let install scripts run that the lockfile
+  // subset does not measure.
+  if (pkgDoc) {
+    const pnpmField = isPlainObject(pkgDoc.pnpm) ? pkgDoc.pnpm : {};
+    const patched = pnpmField.patchedDependencies;
+    if (patched !== undefined &&
+        (!isPlainObject(patched) || Object.keys(patched).length)) {
+      gaps.push({ scope: 'pnpm', reason:
+        'pnpm.patchedDependencies rewrites installed packages ' +
+        'outside the lockfile measurement; patched code is ' +
+        'not_inspected' });
+    }
+    const onlyBuilt = pnpmField.onlyBuiltDependencies;
+    if (onlyBuilt !== undefined &&
+        (!Array.isArray(onlyBuilt) || onlyBuilt.length)) {
+      flags.push({ kind: 'build-trust', package: null,
+        version: null, reachability: 'direct-declared',
+        detail: 'pnpm.onlyBuiltDependencies allows install/build ' +
+          'scripts for listed packages; that execution is not ' +
+          'measured by the lockfile',
+        action: 'confirm every build-trusted package and its ' +
+          'install script, or remove the trust list' });
+    }
+    const trusted = pkgDoc.trustedDependencies;
+    if (trusted !== undefined &&
+        (!Array.isArray(trusted) || trusted.length)) {
+      flags.push({ kind: 'build-trust', package: null,
+        version: null, reachability: 'direct-declared',
+        detail: 'trustedDependencies allows install scripts for ' +
+          'listed packages; that execution is not measured by ' +
+          'the lockfile',
+        action: 'confirm every trusted package and its install ' +
+          'script, or remove the trust list' });
+    }
+    // pnpm-workspace.yaml carries the same fields in pnpm v10+.
+    try {
+      const wsFile = path.join(root, 'pnpm-workspace.yaml');
+      const wsStat = fs.lstatSync(wsFile);
+      if (!wsStat.isSymbolicLink() && wsStat.isFile() &&
+          wsStat.size <= 1024 * 1024) {
+        const wsText = fs.readFileSync(wsFile, 'utf8');
+        for (const field of ['patchedDependencies',
+            'onlyBuiltDependencies']) {
+          const block = new RegExp('^' + field +
+            '\\s*:\\s*(.*)$', 'm').exec(wsText);
+          if (block && !/^\[\s*\]\s*$/.test(block[1].trim()) &&
+              !/^\{\s*\}\s*$/.test(block[1].trim())) {
+            gaps.push({ scope: 'pnpm', reason:
+              'pnpm-workspace.yaml declares ' + field +
+              '; patched/build-trusted code is not measured ' +
+              'by the lockfile' });
+          }
+        }
+      }
+    } catch (_) { /* absent workspace file is ordinary */ }
   }
 
   // .npmrc registry/auth: a foreign registry decides what code
@@ -1134,13 +1212,126 @@ function scanSupplyChain(root, options = {}) {
     }
   }
 
+  // .yarnrc.yml registry/scopes/auth: yarn's registry redirect
+  // decides what installs exactly like .npmrc. Values redacted.
+  try {
+    const yarnrcPath = path.join(root, '.yarnrc.yml');
+    const yarnrcStat = fs.lstatSync(yarnrcPath);
+    if (yarnrcStat.isSymbolicLink() || !yarnrcStat.isFile() ||
+        yarnrcStat.size > 1024 * 1024) {
+      gaps.push({ scope: '.yarnrc.yml', reason:
+        '.yarnrc.yml is not a bounded regular file; registry ' +
+        'config was not inspected' });
+    } else {
+      const yarnrc = fs.readFileSync(yarnrcPath, 'utf8');
+      for (const match of yarnrc.matchAll(
+          /npmRegistryServer\s*:\s*["']?([^"'\s]+)["']?/gi)) {
+        if (!/^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\/?$/i
+            .test(match[1])) {
+          flags.push({ kind: 'foreign-registry', package: null,
+            version: null, reachability: 'direct-declared',
+            detail: '.yarnrc.yml redirects the registry to ' +
+              redactUrl(match[1]) +
+              '; what installs is decided outside the lockfile',
+            action: 'confirm the foreign registry is intended ' +
+              'or remove the redirect' });
+        }
+      }
+      if (/npmAuthToken\s*:/i.test(yarnrc)) {
+        flags.push({ kind: 'registry-auth-token', package: null,
+          version: null, reachability: 'direct-declared',
+          detail: '.yarnrc.yml carries an auth credential ' +
+            '(value redacted); a shipped token is a credential ' +
+            'in the tree',
+          action: 'remove the token from .yarnrc.yml and rotate ' +
+            'it; inject registry auth from the environment' });
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      gaps.push({ scope: '.yarnrc.yml', reason:
+        '.yarnrc.yml unreadable; registry config was not ' +
+        'inspected' });
+    }
+  }
+
+  // Deno import maps (deno.json/deno.jsonc imports, or an
+  // importMap file) redirect specifiers to https:/npm:/jsr:
+  // targets the npm lockfile never measured.
+  {
+    const readImportMap = (file, label) => {
+      let doc;
+      try {
+        const stat = fs.lstatSync(file);
+        if (stat.isSymbolicLink() || !stat.isFile() ||
+            stat.size > 1024 * 1024) {
+          gaps.push({ scope: 'deno', reason: label +
+            ' is not a bounded regular file; its import map ' +
+            'was not inspected' });
+          return null;
+        }
+        const raw = fs.readFileSync(file, 'utf8')
+          .replace(/\/\*[\s\S]*?\*\//g, ' ')
+          .replace(/^\s*\/\/.*$/gm, ' ')
+          .replace(/,(\s*[}\]])/g, '$1');
+        doc = JSON.parse(raw);
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          gaps.push({ scope: 'deno', reason: label +
+            ' does not parse; its import map was not inspected' });
+        }
+        return null;
+      }
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+        gaps.push({ scope: 'deno', reason: label +
+          ' is not a JSON object; its import map was not ' +
+          'inspected' });
+        return null;
+      }
+      const imports = isPlainObject(doc.imports) ? doc.imports : {};
+      for (const [spec, target] of Object.entries(imports)) {
+        if (typeof target === 'string' &&
+            /^(?:https?:|npm:|jsr:|data:)/i.test(target.trim())) {
+          gaps.push({ scope: 'deno', reason:
+            'deno import map redirects "' + cleanText(spec) +
+            '" to ' + redactUrl(target.trim().slice(0, 120)) +
+            '; that code is not measured by the lockfile' });
+        }
+      }
+      return doc;
+    };
+    let denoDoc = readImportMap(path.join(root, 'deno.json'),
+      'deno.json');
+    if (!denoDoc) {
+      denoDoc = readImportMap(path.join(root, 'deno.jsonc'),
+        'deno.jsonc');
+    }
+    if (denoDoc && typeof denoDoc.importMap === 'string' &&
+        denoDoc.importMap.trim() &&
+        !/^(?:https?:|data:)/i.test(denoDoc.importMap.trim())) {
+      const mapPath = path.resolve(root, denoDoc.importMap.trim());
+      if (mapPath.startsWith(path.resolve(root) + path.sep)) {
+        readImportMap(mapPath, cleanText(denoDoc.importMap.trim()));
+      } else {
+        gaps.push({ scope: 'deno', reason:
+          'deno importMap points outside the repository; it ' +
+          'was not inspected' });
+      }
+    } else if (denoDoc && denoDoc.importMap !== undefined &&
+        typeof denoDoc.importMap !== 'string') {
+      gaps.push({ scope: 'deno', reason:
+        'deno importMap is not a path string; it was not ' +
+        'inspected' });
+    }
+  }
+
   // Extra lockfiles: a nested sub lockfile or a second
   // yarn/pnpm/bun lock beside the measured one installs a tree
   // this scan never measured.
   {
     const LOCK_NAMES = new Set(['package-lock.json',
       'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb',
-      'npm-shrinkwrap.json']);
+      'npm-shrinkwrap.json', 'deno.lock']);
     const chosen = lockfile
       ? path.resolve(path.isAbsolute(lockfile)
         ? lockfile : path.join(root, lockfile)) : null;
@@ -1226,10 +1417,38 @@ function scanSupplyChain(root, options = {}) {
             'contents are not measured by the lockfile' });
         continue;
       }
-      const alias = /^npm:((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@/i
-        .exec(rangeText);
+      const alias = /^npm:((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)(?:@(.+))?$/i
+        .exec(rangeText.trim());
       const lockedName = alias ? alias[1] : name;
-      const locked = byName.get(lockedName) || byName.get(name);
+      const locked = alias ? byName.get(lockedName)
+        : byName.get(name);
+      if (alias && lockedName !== name) {
+        // npm: alias redirect: imports of `name` execute a
+        // different package; its identity/reachability is not
+        // what the declared name measures.
+        flags.push({ kind: 'alias-redirect', package: name,
+          version: locked && locked[0] ? locked[0].version : null,
+          reachability: reachabilityOf(name),
+          detail: 'declared as an npm: alias redirect to ' +
+            lockedName + '; code imported as ' + name +
+            ' is a different package than the name declares',
+          action: 'confirm the alias target is intended and ' +
+            'review it under its real name, or depend on it ' +
+            'directly' });
+        continue;
+      }
+      if (alias && alias[2] && locked &&
+          overrideRangeMismatch(alias[2], locked)) {
+        flags.push({ kind: 'declared-not-locked', package: name,
+          version: locked[0].version,
+          reachability: reachabilityOf(name),
+          detail: 'declared as npm:' + lockedName + '@' +
+            redactUrl(alias[2]) + ' but the lockfile measures ' +
+            lockedName + '@' + locked[0].version,
+          action: 'regenerate the lockfile from package.json ' +
+            'and re-scan' });
+        continue;
+      }
       if (!locked && rangeText === '(pnpm importer)') {
         gaps.push({ scope: 'declared-dependency',
           reason: name + ' is a pnpm importer dependency absent ' +
@@ -1330,6 +1549,11 @@ function scanSupplyChain(root, options = {}) {
         // other absent override/peer/bundled declaration means
         // the lockfile does not measure what package.json says.
         if (field === 'peerDependencies' && !nonRegistry && !alias) {
+          gaps.push({ scope: field,
+            reason: name + ' is a peerDependency (' +
+              redactUrl(rangeText) + ') absent from the ' +
+              'lockfile; peers are not installed for the root, ' +
+              'so this surface is unmeasured, not clean' });
           continue;
         }
         flags.push({ kind: 'declared-not-locked', package: name,
@@ -1371,46 +1595,92 @@ function scanSupplyChain(root, options = {}) {
   // Extra installed packages: a real directory in node_modules
   // whose name/version the lockfile never measured (especially
   // with an install script) is installed code outside the
-  // measured tree. Symlinked entries are the pnpm layout and
-  // are skipped, as in installedMetadata.
+  // measured tree. Nested node_modules copies are walked too:
+  // a nested postinstall runs exactly like a top-level one.
+  // A package directory with no readable package.json is
+  // unmeasured installed code, never silently clean.
+  // Symlinked entries are the pnpm layout and are skipped, as
+  // in installedMetadata.
   {
     const base = path.join(root, 'node_modules');
     let baseStat = null;
     try { baseStat = fs.lstatSync(base); } catch (_) { /* absent */ }
     if (baseStat && !baseStat.isSymbolicLink() &&
         baseStat.isDirectory()) {
-      const installedDirs = [];
-      let topEntries = [];
-      try {
-        topEntries = fs.readdirSync(base, { withFileTypes: true });
-      } catch (_) { /* unreadable: publisher gap covers it */ }
-      for (const entry of topEntries) {
-        if (entry.name.startsWith('.')) continue;
-        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-        if (entry.name.startsWith('@')) {
-          let scoped = [];
-          try {
-            scoped = fs.readdirSync(path.join(base, entry.name),
-              { withFileTypes: true });
-          } catch (_) { continue; }
-          for (const sub of scoped) {
-            if (!sub.isSymbolicLink() && sub.isDirectory()) {
-              installedDirs.push(entry.name + '/' + sub.name);
-            }
+      const installedDirs = []; // {name, dir, nested}
+      const collect = (modulesDir, depth) => {
+        if (depth > 10 || installedDirs.length > MAX_META) return;
+        let entries = [];
+        try {
+          entries = fs.readdirSync(modulesDir,
+            { withFileTypes: true });
+        } catch (_) { return; }
+        for (const entry of entries) {
+          if (entry.name.startsWith('.')) continue;
+          if (entry.isSymbolicLink() || !entry.isDirectory()) {
+            continue;
           }
-        } else installedDirs.push(entry.name);
+          const dirs = [];
+          if (entry.name.startsWith('@')) {
+            let scoped = [];
+            try {
+              scoped = fs.readdirSync(
+                path.join(modulesDir, entry.name),
+                { withFileTypes: true });
+            } catch (_) { continue; }
+            for (const sub of scoped) {
+              if (!sub.isSymbolicLink() && sub.isDirectory()) {
+                dirs.push({ name: entry.name + '/' + sub.name,
+                  dir: path.join(modulesDir, entry.name, sub.name) });
+              }
+            }
+          } else {
+            dirs.push({ name: entry.name,
+              dir: path.join(modulesDir, entry.name) });
+          }
+          for (const item of dirs) {
+            installedDirs.push({ ...item, nested: depth > 0 });
+            collect(path.join(item.dir, 'node_modules'),
+              depth + 1);
+          }
+        }
+      };
+      collect(base, 0);
+      if (installedDirs.length > MAX_META) {
+        gaps.push({ scope: 'node_modules', reason:
+          'installed package bound reached (' + MAX_META +
+          '); remaining installed packages were not inspected' });
       }
-      for (const name of installedDirs.slice(0, MAX_META)) {
-        const file = path.join(base, ...name.split('/'),
-          'package.json');
+      for (const { name, dir, nested } of
+          installedDirs.slice(0, MAX_META)) {
+        const file = path.join(dir, 'package.json');
         let doc = null;
         try {
           const stat = fs.lstatSync(file);
           if (stat.isSymbolicLink() || !stat.isFile() ||
-              stat.size > 1024 * 1024) continue;
+              stat.size > 1024 * 1024) {
+            gaps.push({ scope: 'node_modules', reason:
+              'installed package ' + cleanText(name) +
+              (nested ? ' (nested)' : '') +
+              ' has no readable regular package.json; its ' +
+              'identity and install scripts are unmeasured' });
+            continue;
+          }
           doc = parseJsonStrict(fs.readFileSync(file, 'utf8'));
-        } catch (_) { continue; }
-        if (!doc || typeof doc !== 'object') continue;
+        } catch (_) {
+          gaps.push({ scope: 'node_modules', reason:
+            'installed package ' + cleanText(name) +
+            (nested ? ' (nested)' : '') +
+            ' has no readable package.json; its identity and ' +
+            'install scripts are unmeasured' });
+          continue;
+        }
+        if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+          gaps.push({ scope: 'node_modules', reason:
+            'installed package ' + cleanText(name) +
+            ' package.json is not an object; unmeasured' });
+          continue;
+        }
         const docName = typeof doc.name === 'string'
           ? doc.name : name;
         const lockedVersions = (byName.get(docName) || [])
@@ -1418,17 +1688,24 @@ function scanSupplyChain(root, options = {}) {
         const scripts = isPlainObject(doc.scripts)
           ? INSTALL_SCRIPTS.filter((key) =>
             typeof doc.scripts[key] === 'string') : [];
-        if (!byName.has(docName) ||
-            (typeof doc.version === 'string' &&
-             lockedVersions.length &&
-             !lockedVersions.includes(doc.version))) {
+        const versionMismatch = typeof doc.version === 'string' &&
+          lockedVersions.length &&
+          !lockedVersions.includes(doc.version);
+        if (!byName.has(docName) || versionMismatch ||
+            (nested && scripts.length)) {
           flags.push({ kind: 'installed-not-locked',
             package: cleanText(docName),
             version: typeof doc.version === 'string'
               ? cleanText(doc.version) : null,
             reachability: reachabilityOf(docName),
-            detail: 'installed in node_modules but absent from ' +
-              'the lockfile' + (scripts.length
+            detail: 'installed in ' +
+              (nested ? 'nested ' : '') +
+              'node_modules but ' +
+              (!byName.has(docName) || versionMismatch
+                ? 'absent from the lockfile'
+                : 'declaring install script(s) the top-level ' +
+                  'metadata never measured') +
+              (scripts.length
                 ? ', declaring install script(s) ' +
                   scripts.join('/') : '') +
               '; installed code the lockfile never measured',

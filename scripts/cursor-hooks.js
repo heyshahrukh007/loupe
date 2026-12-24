@@ -27,13 +27,28 @@ function hookScriptPath(entry) {
     .replace(/\\/g, '/').toLowerCase();
   if (!/(^|\/)node(\.exe)?$/.test(exe)) return null;
   const script = match[4] || match[5] || match[6] || '';
-  return script.replace(/\\/g, '/').toLowerCase();
+  const rest = entry.command.slice(match[0].length).trim();
+  // A trailing ';' suffix still recognises our own hook; an
+  // '&&'/'||'/'|' chain is a compound command whose other half
+  // is not ours to strip — foreign, it survives.
+  if (/^(?:&&|\|\||\|)/.test(rest)) return null;
+  // Relative traversal (../loupe/...) is not a moved checkout:
+  // ownership needs an absolute script path.
+  const normalized = script.replace(/\\/g, '/');
+  if (!normalized.startsWith('/') &&
+      !/^[A-Za-z]:\//.test(normalized)) return null;
+  // Case is part of ownership: /old/LOUPE/HOOKS/... is a
+  // different tree spelling, not this checkout moved. Only the
+  // drive letter / exe are case-folded (Windows).
+  return normalized.replace(/^[A-Za-z]:/, (drive) =>
+    drive.toLowerCase());
 }
 
 function isLoupeHook(entry) {
   const script = hookScriptPath(entry);
   if (!script) return false;
-  const root = ROOT.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
+  const root = ROOT.replace(/\\/g, '/').replace(/\/$/, '')
+    .replace(/^[A-Za-z]:/, (drive) => drive.toLowerCase());
   // Own checkout root, or the stable loupe[-rNN]/hooks/
   // loupe-<known>.js suffix a moved checkout keeps. loupe-evil/
   // and other loupe-* trees are foreign and must survive.
@@ -47,7 +62,8 @@ function isPonytailHook(entry) {
   const script = hookScriptPath(entry);
   if (!script) return false;
   const root = PONYTAIL_ROOT.replace(/\\/g, '/')
-    .replace(/\/$/, '').toLowerCase();
+    .replace(/\/$/, '')
+    .replace(/^[A-Za-z]:/, (drive) => drive.toLowerCase());
   // Own vendored root, or loupe[-rNN]/vendor/ponytail/... from a
   // moved checkout. A foreign vendor/ponytail tree (evil/vendor/
   // ponytail) is someone else's and must survive.
@@ -201,8 +217,19 @@ function entriesFromTemplate(templatePath, token, installRoot, owner) {
   for (const [event, entries] of Object.entries(template.hooks)) {
     if (!Array.isArray(entries)) throw new Error(owner + ' hook template hooks.' + event + ' must be an array');
     result[event] = entries.map((entry) => {
-      if (!entry || typeof entry.command !== 'string' || !entry.command.includes(token)) {
-        throw new Error(owner + ' hook template contains an unsupported entry for ' + event);
+      // Template command shape is validated, not just token
+      // presence: exactly node "<TOKEN>/hooks/<name>.js" —
+      // a template smuggling 'curl ... | sh # TOKEN' or a
+      // compound command is refused, never installed.
+      const shape = new RegExp(
+        '^node\\s+(?:"' + token +
+        '/hooks/[A-Za-z0-9][A-Za-z0-9._-]*\\.js"|' + token +
+        '/hooks/[A-Za-z0-9][A-Za-z0-9._-]*\\.js)$');
+      if (!entry || typeof entry.command !== 'string' ||
+          !shape.test(entry.command.trim())) {
+        throw new Error(owner + ' hook template contains an unsupported entry for ' + event +
+          ' (command must be exactly node "' + token +
+          '/hooks/<name>.js")');
       }
       return { ...entry, command: entry.command.replace(new RegExp(token, 'g'), root) };
     });

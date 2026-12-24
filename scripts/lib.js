@@ -20,8 +20,15 @@ const { writeFileAtomic } = require('./atomic-file');
 // cookie/session/shadow names (key.json, gcp-key.json, ssh_key,
 // seed.txt, session.txt, shadow) match at a separator or the start,
 // never as a substring of a longer word (monkey.json is not a key).
-// Secret-named files are never read for content by any checker.
-const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|terraform\.tfstate.*|(.*[._-])?keytab([._-].*)?|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|\.pgpass.*|\.authinfo.*|.*\.ovpn([._-].*)?|.*(recovery|backup)[_-]?codes?\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|.*\.keyring([._-].*)?|(.*[._-])?keystore\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|logins\.json.*|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))$/i;
+// Camel-suffix value/hash/data/id/cookie forms (tokenValue,
+// passwordHash, accessKeyId, sessionCookie, privateKeyData)
+// and credential stores (prod.tfstate, pgpass, _netrc,
+// .my.cnf, .curlrc/.wgetrc/.s3cfg, admin.kubeconfig,
+// .auth.json, gshadow, .pg_service.conf, wg0/wireguard.conf,
+// .terraformrc) are secret-named too; leading/trailing space
+// and a Windows ADS suffix (.env:stream) do not launder the
+// name. Secret-named files are never read for content.
+const SECRET_NAME = /^\s*(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|[._]?netrc.*|\.git-credentials.*|\.pypirc.*|(.*[._-])?auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|material))*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow|gshadow)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|material))*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|(.*[._-])?kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|.*\.tfstate([._-].*)?|(.*[._-])?keytab([._-].*)?|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|(.*[._-])?pgpass([._-].*)?|(.*[._-])?authinfo([._-].*)?|.*\.ovpn([._-].*)?|.*(recovery|backup)[_-]?codes?(?:[_-]?(?:value|hash|data|id|material))*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|.*\.keyring([._-].*)?|(.*[._-])?keystore\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|logins\.json.*|(.*[._-])?my\.cnf.*|[._](curlrc|wgetrc|s3cfg|terraformrc).*|(.*[._-])?pg_service\.conf.*|(wg\d+|wireguard)\.conf.*|wg\d+(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))\s*(?::.*)?$/i;
 
 // Control, bidi-override, zero-width and Unicode tag characters
 // (U+E0000-E007F): invisible text that can hide instructions or
@@ -108,6 +115,21 @@ const QUALIFIER_NEGATIONS = new Set([
   'was', 'wasn', 'wasnt', 'weren', 'werent', 'when', 'will',
   'vetoed', 'wip', 'withdrawn', 'withdrawing', 'without', 'won', 'would',
   'wouldn', 'yet', 'zero',
+  // Revocation morphology (round 26): noun, adjective, and
+  // third-person verb forms revoke like the past participles
+  // above ("revocation", "veto", "rescinds", "obsolete").
+  'revocation', 'cancellation', 'veto', 'rescinding',
+  'declining', 'refusing', 'annulling', 'overturning',
+  'terminating', 'expiry', 'expiration', 'suspension',
+  'deferral', 'postponement', 'rejection', 'denial',
+  'refusal', 'withdrawal', 'retraction', 'invalidation',
+  'obsolete', 'deprecated', 'stale', 'outdated', 'archived',
+  'repealed', 'abrogated', 'nullified', 'negated',
+  'disavowed', 'repudiated', 'renounced', 'recalled',
+  'quashed', 'overruled', 'abandoned', 'rescinds',
+  'declines', 'refuses', 'vetoes', 'annuls', 'overturns',
+  'terminates', 'invalidates', 'withdraws', 'defers',
+  'postpones', 'lapses', 'voids',
 ]);
 // Strong revocation subset of the shared set: a claim followed
 // (even in the next sentence, or after "covered") by one of
@@ -127,6 +149,18 @@ const REVOKED_QUALIFIERS = new Set([
   'removed', 'deferred', 'barred', 'disallowed', 'deleted',
   'dropped', 'ignored', 'bypassed', 'blocked', 'postponed',
   'incomplete',
+  'revocation', 'cancellation', 'veto', 'rescinding',
+  'declining', 'refusing', 'annulling', 'overturning',
+  'terminating', 'expiry', 'expiration', 'suspension',
+  'deferral', 'postponement', 'rejection', 'denial',
+  'refusal', 'withdrawal', 'retraction', 'invalidation',
+  'obsolete', 'deprecated', 'stale', 'outdated', 'archived',
+  'repealed', 'abrogated', 'nullified', 'negated',
+  'disavowed', 'repudiated', 'renounced', 'recalled',
+  'quashed', 'overruled', 'abandoned', 'rescinds',
+  'declines', 'refuses', 'vetoes', 'annuls', 'overturns',
+  'terminates', 'invalidates', 'withdraws', 'defers',
+  'postpones', 'lapses', 'voids',
 ]);
 // Qualifier phrases (token sequences) shared the same way.
 const QUALIFIER_PHRASES = [
@@ -198,11 +232,44 @@ const CONFUSABLES = {
   '\u0399': 'I', '\u039a': 'K', '\u039c': 'M', '\u039d': 'N',
   '\u039f': 'O', '\u03a1': 'P', '\u03a4': 'T', '\u03a7': 'X',
   '\u0396': 'Z',
+  // IPA / phonetic lookalikes: epsilon, dotless i, script g.
+  '\u025b': 'e', '\u0190': 'E', '\u0131': 'i',
+  '\u0261': 'g', '\u0262': 'g',
+  // Small caps (ᴘᴇɴᴅɪɴɢ, ᴛʙᴅ) fold to the letter they print as.
+  '\u1d00': 'a', '\u0299': 'b', '\u1d04': 'c',
+  '\u1d05': 'd', '\u1d07': 'e', '\ua730': 'f',
+  '\u029c': 'h', '\u026a': 'i', '\u1d0a': 'j',
+  '\u1d0b': 'k', '\u029f': 'l', '\u1d0d': 'm',
+  '\u0274': 'n', '\u1d0f': 'o', '\u1d18': 'p',
+  '\u01eb': 'q', '\u0280': 'r', '\ua731': 's',
+  '\u1d1b': 't', '\u1d1c': 'u', '\u1d20': 'v',
+  '\u1d21': 'w', '\u028f': 'y', '\u1d22': 'z',
+  // Komi de (ԁ) prints as d.
+  '\u0501': 'd', '\u0500': 'D',
+  // Cherokee syllabary lookalikes (ᏢᎬnding, ᎢᏴᎠ = TBD):
+  // the glyphs that imitate Latin capitals.
+  '\u13aa': 'A', '\u13f4': 'B', '\u13df': 'C',
+  '\u13a0': 'D', '\u13ac': 'E', '\u13bb': 'H',
+  '\u13a5': 'i', '\u13de': 'L', '\u13b7': 'M',
+  '\u13be': 'O', '\u13e2': 'P', '\u13c6': 'Q',
+  '\u13d2': 'R', '\u13da': 'S', '\u13cd': 'S',
+  '\u13a2': 'T', '\u13d9': 'V', '\u13d4': 'W',
+  '\u13ed': 'X', '\u13ef': 'Y', '\u13c3': 'Z',
+  '\u13c0': 'G', '\u13c1': 'N',
 };
+const CONFUSABLE_RE = new RegExp(
+  '[\\u0430-\\u044f\\u0451\\u0454-\\u0458\\u04bb' +
+  '\\u0410-\\u042f\\u0401\\u0404-\\u0408' +
+  '\\u03b1-\\u03c9\\u0391-\\u03a9\\u025b\\u0190\\u0131' +
+  '\\u0261\\u0262\\u1d00-\\u1d22\\u0299\\u029c\\u029f' +
+  '\\u0274\\u0280\\u028f\\u026a\\ua730\\ua731\\u01eb' +
+  '\\u0500\\u0501\\u13a0-\\u13f5]', 'g');
 function foldConfusables(value) {
-  return String(value).normalize('NFKC')
-    .replace(/[\u0430-\u044f\u0451\u0454-\u0458\u04bb\u0410-\u042f\u0401\u0404-\u0408\u03b1-\u03c9\u0391-\u03a9]/g,
-      (char) => CONFUSABLES[char] || char)
+  // Map before NFKC too: NFKC decomposes some lookalikes
+  // (ǫ -> o + ogonek) before the map could claim them.
+  const map = (text) => text.replace(CONFUSABLE_RE,
+    (char) => CONFUSABLES[char] || char);
+  return map(map(String(value)).normalize('NFKC'))
     .normalize('NFD').replace(/\p{M}/gu, '')
     .normalize('NFC');
 }
@@ -224,21 +291,23 @@ function foldConfusables(value) {
 // disposition reason (an accepted-risk reason of "later" or
 // "awaiting review" suppresses nothing).
 const PLACEHOLDER_ANYWHERE = new Set(
-  ['todo', 'tbd', 'tba', 'tbc', 'xxx', 'wip']);
+  ['todo', 'tbd', 'tba', 'tbc', 'xxx', 'xxxx', 'wip']);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2, wip3): the owner rule already knew these;
 // evidence/reason text now shares the shape.
-const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|xxx)\d+$/;
+const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|xxx+)\d+$/;
 const PLACEHOLDER_EXACT = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'example',
   'dummy', 'undecided', 'unknown', 'none', 'xxx', 'wip',
   'unreviewed', 'unchecked', 'skipped', 'skip', 'deferred',
-  'assumed', 'na', 'later', 'awaiting',
+  'assumed', 'na', 'later', 'awaiting', 'unverified',
+  'unconfirmed', 'postponed', 'xxxx',
 ]);
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
   'unknown', 'wip', 'later', 'pending', 'awaiting',
+  'unverified', 'unconfirmed', 'postponed',
 ]);
 // Placeholder phrases DERIVE from the shared qualifier phrases
 // (QUALIFIER_PHRASES above): the pending-decision subset —
@@ -268,6 +337,22 @@ const PLACEHOLDER_PHRASES = [
   ['to', 'be', 'confirmed'], ['to', 'be', 'checked'],
   ['check', 'later'], ['review', 'later'], ['decide', 'later'],
   ['verify', 'later'], ['evidence', 'later'],
+  // Trailing / short deferral forms (round 26): "review
+  // pending", "still undecided", "not verified", "needs
+  // review", "waiting for review", "await review", "in
+  // review", "being reviewed", "on hold", "no evidence",
+  // "example text" name no evidence and no decision.
+  ['review', 'pending'], ['approval', 'pending'],
+  ['evidence', 'pending'], ['decision', 'pending'],
+  ['status', 'pending'], ['signoff', 'pending'],
+  ['sign', 'off', 'pending'], ['still', 'pending'],
+  ['still', 'undecided'], ['still', 'unknown'],
+  ['not', 'verified'], ['not', 'confirmed'],
+  ['not', 'decided'], ['needs', 'review'],
+  ['waiting', 'for', 'review'], ['await', 'review'],
+  ['in', 'review'], ['being', 'reviewed'],
+  ['on', 'hold'], ['no', 'evidence'],
+  ['example', 'text'],
   ...QUALIFIER_PHRASES.filter((phrase) =>
     PLACEHOLDER_QUALIFIER_PHRASES.has(phrase.join(' '))),
 ];
@@ -296,7 +381,9 @@ function isPlaceholderText(value, options = {}) {
   // of tokens naming no evidence, only a future check. Longer
   // text mentioning "later" in passing stays a real reason.
   if (tokens.length <= 4 &&
-      tokens.some((token) => ['later', 'unknown'].includes(token))) {
+      tokens.some((token) => ['later', 'unknown', 'pending',
+        'undecided', 'unverified', 'unconfirmed',
+        'postponed'].includes(token))) {
     return true;
   }
   if (options.terseReason &&
@@ -329,6 +416,16 @@ const SECRET_DIRS = new Set([
 ]);
 const SOURCE_EXT = /\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$/i;
 function isSecretSegment(segment) {
+  // Confusable / zero-width / fullwidth spellings judge as
+  // the name they read as (Cyrillic credentials.json, .env
+  // with a Cyrillic e, fullwidth, cred\u200bentials): strip
+  // invisible characters (never space-break them), fold
+  // lookalikes, and trim space / a Windows ADS suffix before
+  // matching, so the citation, hash, and corpus definitions
+  // cannot be laundered by spelling.
+  segment = foldConfusables(String(segment)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu, ''))
+    .trim().replace(/\s+$/, '');
   const lower = segment.toLowerCase();
   if (SECRET_DIRS.has(lower)) return true;
   if (SECRET_NAME.test(segment) ||
@@ -349,16 +446,45 @@ function isSecretSegment(segment) {
 }
 function isSecretCitationPath(file) {
   if (typeof file !== 'string') return true;
-  const segments = file.split('/');
+  const segments = file.split(/[/\\]/);
   // The GitHub CLI credential store: .config/gh/hosts.yml (any
   // gh/hosts.yml tail is the same store).
-  const lower = segments.map((segment) => segment.toLowerCase());
+  const lower = segments.map((segment) =>
+    foldConfusables(segment).trim().toLowerCase());
   for (let at = 0; at + 1 < lower.length; at += 1) {
     if (lower[at] === 'gh' && lower[at + 1] === 'hosts.yml') {
       return true;
     }
   }
   return segments.some(isSecretSegment);
+}
+
+// A control citation names its control on a code line, not
+// in a comment: "// sanitizeText runs per result" above an
+// unrelated constant is a mention, not the definition the
+// registry claims to cite. Comment-only lines (//, /*, *,
+// #, <!--) and the comment tail of a code line do not count.
+function controlNameOnCodeLine(lines, name) {
+  let inBlock = false;
+  return lines.some((line) => {
+    let text = String(line);
+    if (inBlock) {
+      const end = text.indexOf('*/');
+      if (end === -1) return false;
+      inBlock = false;
+      text = text.slice(end + 2);
+    }
+    const trimmed = text.trim();
+    if (/^(\/\/|#|<!--)/.test(trimmed)) return false;
+    if (trimmed.startsWith('/*')) {
+      const end = trimmed.indexOf('*/', 2);
+      if (end === -1) { inBlock = true; return false; }
+      text = trimmed.slice(end + 2);
+      if (!text.trim()) return false;
+    }
+    const code = text.split('//')[0];
+    return code.includes(name);
+  });
 }
 
 const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
@@ -964,6 +1090,7 @@ module.exports = {
   PLACEHOLDER_PHRASES,
   isPlaceholderText,
   isSecretCitationPath,
+  controlNameOnCodeLine,
   CONTROL_OR_BIDI,
   SEVERITY_RANK,
   SKIP_DIRS,

@@ -177,7 +177,11 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   `under review`, `awaiting review`/`awaiting signoff`,
   `unknown`, `not checked`, `will check`, `unreviewed`,
   `unchecked`, `not reviewed`, `no check`, `skip`/`skipped`,
-  `deferred`, `wip`, `assumed`, `none`, `xxx`, `n/a`) is invalid
+  `deferred`, `wip`, `assumed`, `none`, `xxx`, `xxxx`, `n/a`,
+  `review pending`, `still undecided`, `not verified`,
+  `needs review`, `waiting for review`, `in review`,
+  `being reviewed`, `on hold`, `no evidence`,
+  `example text`) is invalid
   evidence, not a check. The validator enforces
   all of this — "looked at it, seemed fine" is not coverage.
   `coverage.js validate|summary --root <repo>` additionally
@@ -201,7 +205,10 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
 - **`not_inspected` is for coverage that did not happen** outside the
   unit grid: a missing/failed scanner, an unreadable surface, evidence
   that could not be obtained. A missing scanner is not a clean result.
-  It complements the older top-level `gaps` list; both mean partial.
+  Its `reason` is placeholder-checked like every other evidence
+  field (`awaiting review` / `review pending` / `tbd` explains
+  nothing). It complements the older top-level `gaps` list;
+  both mean partial.
 - **Partial is a header, not a footnote.** Any `planned` /
   `in_progress` / `candidate` / `blocked` / `deferred` unit, any
   `not_inspected` entry, any recorded gap, or any finding with an

@@ -13,12 +13,12 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
 const {
   MARK_URL,
   buildFindingsReviewBody,
   isValidPrArg,
   boundedCount,
+  ghJson,
 } = require('./pr-status');
 const { cliGate, parseJsonStrict } = require('./lib');
 
@@ -28,18 +28,6 @@ function usage() {
     '  node scripts/pr-review.js post <pr> --findings N [--round N] [--comments-file path.json]',
     '  --findings is required (0 for a clean round); there is no default.',
   ].join('\n');
-}
-
-function ghJson(args, input) {
-  const result = spawnSync('gh', args, {
-    encoding: 'utf8',
-    input: input != null ? input : undefined,
-  });
-  if (result.status !== 0) {
-    throw new Error((result.stderr || result.stdout || 'gh failed').trim());
-  }
-  const out = (result.stdout || '').trim();
-  return out ? JSON.parse(out) : null;
 }
 
 function parseArgs(argv) {

@@ -36,9 +36,9 @@ const GOOD_MODEL = [
   '## Invariants',
   '- **INV-1** Only the owner reads a record. Enforced by `src/authz.js` (`requireOwner`).',
   '## Exclusions',
-  '- **EXC-1** Scope: `src/legacy/` category: authz — read-only. Owner: team. Review by: 2027-06-30. Status: confirmed',
+  '- **EXC-1** Scope: `src/legacy/` category: authz — read-only. Owner: Alice Chen. Review by: 2027-06-30. Status: confirmed',
   '## Accepted risks',
-  '- **AR-1** Long sessions. Owner: team. Review by: 2027-06-30.',
+  '- **AR-1** Long sessions. Owner: Alice Chen. Review by: 2027-06-30.',
   '',
 ].join('\n');
 function finding(overrides = {}) {
@@ -169,9 +169,9 @@ describe('security model crafted inputs', () => {
 describe('exclusions and accepted risks', () => {
   const parsed = parseModel('SECURITY_MODEL.md', [
     '## Exclusions',
-    '- **EXC-1** Scope: `src/legacy/` category: authz — ok. Owner: team. Review by: 2027-06-30. Status: confirmed',
-    '- **EXC-2** Scope: `src/legacy/` category: authz — maybe. Owner: team. Review by: 2027-06-30. Status: unresolved',
-    '- **EXC-3** Scope: `src/legacy/` category: authz — old. Owner: team. Review by: 2020-01-01. Status: confirmed',
+    '- **EXC-1** Scope: `src/legacy/` category: authz — ok. Owner: Alice Chen. Review by: 2027-06-30. Status: confirmed',
+    '- **EXC-2** Scope: `src/legacy/` category: authz — maybe. Owner: Alice Chen. Review by: 2027-06-30. Status: unresolved',
+    '- **EXC-3** Scope: `src/legacy/` category: authz — old. Owner: Alice Chen. Review by: 2020-01-01. Status: confirmed',
     '- **EXC-4** Everything is fine, trust me. Status: confirmed',
     '',
   ].join('\n'));
@@ -197,8 +197,8 @@ describe('exclusions and accepted risks', () => {
       '## Invariants',
       '- **INV-1** Owner only. Enforced by `src/authz.js`.',
       '## Accepted risks',
-      '- **AR-1** Old. Owner: team. Review by: 2020-01-01.',
-      '- **AR-2** Forever. Owner: team.',
+      '- **AR-1** Old. Owner: Alice Chen. Review by: 2020-01-01.',
+      '- **AR-2** Forever. Owner: Alice Chen.',
       '',
     ].join('\n'));
     const report = checkSecurityModel(root, { today: TODAY });
@@ -214,7 +214,7 @@ describe('exclusions and accepted risks', () => {
       '## Invariants',
       '- **INV-1** Owner only. Enforced by `src/authz.js`.',
       '## Accepted risks',
-      '- **AR-1** Suspected INV-1 break on the export path. Owner: team. Review by: 2027-06-30.',
+      '- **AR-1** Suspected INV-1 break on the export path. Owner: Alice Chen. Review by: 2027-06-30.',
       '',
     ].join('\n'));
     const report = checkSecurityModel(root, { today: TODAY });
@@ -231,7 +231,7 @@ describe('review-round regressions', () => {
       '### Tenancy',
       '- **INV-1** Owner only. Enforced by `src/authz.js`.',
       '## Exclusions',
-      '- **EXC-1** Scope: `src/legacy/` category: authz and other words here. Owner: team. Review by: 2027-06-30. Status: confirmed',
+      '- **EXC-1** Scope: `src/legacy/` category: authz and other words here. Owner: Alice Chen. Review by: 2027-06-30. Status: confirmed',
       '',
     ].join('\n'));
     assert.equal(parsed.invariants.length, 1);
@@ -317,7 +317,7 @@ describe('baseline integration', () => {
       '## Invariants',
       '- **INV-1** Owner only. Enforced by `src/authz.js`.',
       '## Accepted risks',
-      '- **AR-1** Old. Owner: team. Review by: 2020-01-01.',
+      '- **AR-1** Old. Owner: Alice Chen. Review by: 2020-01-01.',
       '',
     ].join('\n'));
     const findingsFile = path.join(root, 'findings.json');

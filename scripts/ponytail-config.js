@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { withFileLock, writeFileAtomic } = require('./atomic-file');
+const { parseJsonStrict, cliGate } = require('./lib');
 
 function getPonytailConfigPath() {
   if (process.env.XDG_CONFIG_HOME) {
@@ -50,9 +51,14 @@ function readJsonObject(file, missingValue, description) {
 
   let value;
   try {
-    value = JSON.parse(raw);
+    // Duplicate keys are a parser differential: rejected, never
+    // last-wins.
+    value = parseJsonStrict(raw);
   } catch (error) {
-    const wrapped = new Error(description + ' contains invalid JSON: ' + file);
+    const wrapped = new Error(description +
+      (/duplicate/.test(error.message)
+        ? ' contains duplicate JSON keys: '
+        : ' contains invalid JSON: ') + file);
     wrapped.cause = error;
     throw wrapped;
   }
@@ -63,7 +69,26 @@ function readJsonObject(file, missingValue, description) {
 }
 
 function writeJson(file, value) {
+  assertConfigDirSafe(file);
   writeFileAtomic(file, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+}
+
+// A symlinked config directory must not redirect writes (or the
+// lock file) outside the config home.
+function assertConfigDirSafe(file) {
+  const dir = path.dirname(file);
+  for (const component of [path.dirname(dir), dir]) {
+    let stat = null;
+    try { stat = fs.lstatSync(component); } catch (_) { /* new */ }
+    if (stat && stat.isSymbolicLink()) {
+      throw new Error('Ponytail config directory is a symlink (' +
+        component + '); refusing to write through it');
+    }
+    if (stat && !stat.isDirectory()) {
+      throw new Error('Ponytail config directory is not a ' +
+        'directory: ' + component);
+    }
+  }
 }
 
 function setPonytailDefaultMode(mode) {
@@ -71,6 +96,7 @@ function setPonytailDefaultMode(mode) {
     throw new Error('Ponytail default mode must be a non-empty string');
   }
   const configPath = getPonytailConfigPath();
+  assertConfigDirSafe(configPath);
   return withFileLock(configPath, () => {
     const config = readJsonObject(configPath, {}, 'Ponytail config');
     config.defaultMode = mode;
@@ -116,6 +142,11 @@ function normalizeInstallState(state, statePath) {
       'defaultMode is recorded); refusing to fabricate a ' +
       'config on restore: ' + statePath);
   }
+  if (hasPrevious && typeof state.previousDefaultMode !== 'string') {
+    throw new Error('Loupe install state is inconsistent ' +
+      '(previousDefaultMode is not a string); refusing to ' +
+      'restore or discard it: ' + statePath);
+  }
   if (state.previousDefaultModePresent !== hasPrevious) {
     throw new Error('Loupe install state is inconsistent ' +
       '(previousDefaultModePresent=' +
@@ -142,6 +173,7 @@ function setLoupeManagedDefaultMode(mode = 'full', scope = 'user') {
   }
   const configPath = getPonytailConfigPath();
   const statePath = getLoupeInstallStatePath();
+  assertConfigDirSafe(configPath);
 
   return withFileLock(configPath, () => {
     const configExists = fs.existsSync(configPath);
@@ -194,6 +226,7 @@ function restoreLoupeManagedDefaultMode(scope = 'user', options = {}) {
   }
   const configPath = getPonytailConfigPath();
   const statePath = getLoupeInstallStatePath();
+  assertConfigDirSafe(configPath);
 
   return withFileLock(configPath, () => {
     let state = normalizeInstallState(
@@ -253,7 +286,22 @@ function restoreLoupeManagedDefaultMode(scope = 'user', options = {}) {
   });
 }
 
+const USAGE = 'usage: ponytail-config.js --help ' +
+  '(library module; no CLI operations)';
+
+function main(argv = process.argv.slice(2)) {
+  const gated = cliGate(argv, {}, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  console.error(USAGE);
+  return 64;
+}
+
+if (require.main === module) {
+  process.exitCode = main();
+}
+
 module.exports = {
+  main,
   getPonytailConfigPath,
   getLoupeInstallStatePath,
   setPonytailDefaultMode,

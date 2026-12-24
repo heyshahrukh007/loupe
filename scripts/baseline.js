@@ -57,7 +57,7 @@ const {
   SEVERITY_RANK, skipDirs, isPlainObject, inside,
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
   QUALIFIER_NEGATIONS, FORWARD_NEGATIONS, foldConfusables,
-  isPlaceholderText,
+  isPlaceholderText, controlNameOnCodeLine,
   cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
 } = require('./lib');
 
@@ -282,10 +282,11 @@ function controlHash(root, control) {
   }
   const cited = lines.slice(control.lineStart - 1, end);
   // A named control must actually be at the cited lines (docs:
-  // name is verified at the citation); a hash of unrelated lines
-  // proves nothing about the named guard.
+  // name is verified at the citation, on a code line — a
+  // comment mention is not the guard); a hash of unrelated
+  // lines proves nothing about the named guard.
   if (typeof control.name === 'string' && control.name.trim() &&
-      !cited.join('\n').includes(control.name)) {
+      !controlNameOnCodeLine(cited, control.name)) {
     throw new Error('control citation ' + control.file + ':' +
       control.lineStart + ' does not name "' + control.name +
       '" at the cited lines; the citation is stale or fabricated');

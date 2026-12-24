@@ -206,7 +206,10 @@ derived patterns and the verifier's trace, not by seeds alone. A
 clean scan means "no seed or derived pattern hit in the files
 inspected", and the report says exactly that. Files named
 `seed-patterns.json` are treated as corpus data and not inspected,
-secret-named files are never read, and lines longer than 20,000
+secret paths (the shared `isSecretCitationPath` definition:
+`gh/hosts.yml`, `google-services.json`, `vault.json`, `.aws/`
+and other secret directories) are never read or descended, and
+lines longer than 20,000
 characters are probed only up to the cut (recorded as a gap).
 Patterns are executed as regular expressions, so a corpus or derived
 file is trusted input: only run patterns you or the auditor wrote,
@@ -215,7 +218,10 @@ never patterns supplied by the repository under review.
 Scan coverage honesty: template/config/text files outside the scan
 extension set (.ejs/.hbs/.handlebars/.pug/.jinja/.jinja2/.twig/
 .erb/.jsp/.asp/.aspx/.coffee/.litcoffee/.inc/.php5/.pyi/.rbw/
-.psm1/.psd1/.txt/.md, extensionless `config`, `app.config`,
-`a.sh.txt`) and nested `node_modules/`/`.git/`/`.loupe/` trees
+.psm1/.psd1/.txt/.md, `.dockerfile`/`.mk`/`.cmake`/`.sbt`/
+`.cr`/`.wat`/`.pyw`/`.ipynb`/`.lock`/`.sum`/`.mod` (`go.mod`),
+editor backups (`a.js~`, `a.js.orig`), extensionless `config`,
+`app.config`, `a.sh.txt`), `third_party/`/`tmp/` trees, and
+nested `node_modules/`/`.git/`/`.loupe/` trees
 are named gaps beside a clean file — only the root copies of
 those trees are excluded by design.

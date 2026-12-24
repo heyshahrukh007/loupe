@@ -39,14 +39,26 @@ scope: `GET` routes and MCP read tools whose path/name/handler matches
 balance, export, admin, invoice, ledger, account, download, statement,
 transaction, profile, settings, token, secret, billing, payment,
 wallet, credential, report, users, customers, orders, employees, or session keywords — including singular/other name-token forms (`/user/:id`, `/customer`, `/order`, `/employee`, `/patients`, `/salary`, `/payroll`, `/medical`, `/bank`, `/tax`, `/ssn`, `/passport`, `/messages`, `/emails`, `/contacts`, `/password`, `/children`, `/location`, `/kyc`, `/debug`, `/.env`, `/keys`,
-`/audit-log`, `/internal/metrics`). MCP `fetch_url`/`read_file`
+`/audit-log`, `/internal/metrics`, `/shell`, `/exec`,
+`/swagger`, `/phpinfo`, `/graphql`). MCP `fetch_url`/`read_file`
+and `http_get`/`query_db`/`search_web`/`browse`/`read`
 tools inventory as sensitive (SSRF/file-read surfaces), and a
 recognisable body mutation (`db.delete()`) makes a
 neutral-named tool — or a `GET` route — state-changing.
 Django `views.py` view functions taking `request` inventory
 even without a decorator (routing lives in `urls.py`);
 route registrations in `.mdx`/`.html`/`.coffee` files are
-named gaps beside clean routes. MCP write verbs also include `impersonate`/`reset`/`invoke`/`dispatch`/`trigger`/`upload`/`escalate`/`exec`/`sql`/`claim`/`redeem` (`impersonate_user`, `shell_exec`, `sql_query`, `claim_reward`, …). A gate name assigned a
+named gaps beside clean routes. Dynamic registration beside
+a clean route is never silent: `app[m]('/pay', …)`, spread
+route args (`app.post(...args)`), `server.tool(name, …)` and
+`eval`/`Function` registration are named gaps, while
+recoverable literal forms — `app["po"+"st"]('/pay', …)`,
+`(app.post)('/pay', …)`, a destructured/aliased `post`,
+`app.post.bind/call/apply` and `Reflect.apply(app.post, …)`
+with a literal path — inventory and classify like direct
+calls. Secret paths (`secrets/`, `.ssh/`, the shared
+`isSecretCitationPath`) are never read; a handler under one
+is a named gap, not inventoried code. MCP write verbs also include `impersonate`/`reset`/`invoke`/`dispatch`/`trigger`/`upload`/`escalate`/`exec`/`sql`/`claim`/`redeem` (`impersonate_user`, `shell_exec`, `sql_query`, `claim_reward`, …). A gate name assigned a
 falsy value (`{requireLogin: false}`, `{withAuth: false}`,
 `{requireAdmin: null}`, `{requireAdmin: 'false'}`) is not a gate
 for any auth-ish name; neither is a dead (`if (false) {

@@ -38,18 +38,40 @@ const { CONTROL_OR_BIDI, writeGuarded, cliGate } = require('./lib');
 
 const LANGUAGES = new Set([
   'javascript', 'typescript', 'python', 'go', 'java', 'ruby', 'php',
-  'c', 'cpp', 'csharp', 'rust', 'generic',
+  'c', 'cpp', 'csharp', 'rust', 'generic', 'kotlin', 'swift',
+  'scala', 'html',
 ]);
 const COMMENT_PREFIX = {
   javascript: '//', typescript: '//', go: '//', java: '//', php: '//',
-  c: '//', cpp: '//', csharp: '//', rust: '//',
+  c: '//', cpp: '//', csharp: '//', rust: '//', kotlin: '//',
+  swift: '//', scala: '//',
   python: '#', ruby: '#', generic: '#',
 };
 const EXTENSION = {
   javascript: 'js', typescript: 'ts', python: 'py', go: 'go',
   java: 'java', ruby: 'rb', php: 'php', c: 'c', cpp: 'cpp',
-  csharp: 'cs', rust: 'rs', generic: 'txt',
+  csharp: 'cs', rust: 'rs', generic: 'txt', kotlin: 'kt',
+  swift: 'swift', scala: 'scala', html: 'html',
 };
+function annotationFor(language, kind, id) {
+  if (language === 'html') {
+    return '<!-- ' + kind + ': ' + id + ' -->';
+  }
+  return (COMMENT_PREFIX[language] || '#') + ' ' + kind +
+    ': ' + id;
+}
+// Duplicate languages dedupe (order preserved); unknown or
+// alias spellings (js, py, JavaScript, regex) are invalid,
+// never generated with a guessed fixture shape.
+function normalizeLanguages(languages) {
+  if (!Array.isArray(languages)) return null;
+  const deduped = [...new Set(languages)];
+  if (!deduped.length ||
+      deduped.some((language) => !LANGUAGES.has(language))) {
+    return null;
+  }
+  return deduped;
+}
 const SEVERITIES = new Set(['ERROR', 'WARNING', 'INFO']);
 const RULE_ID = /^[a-z][a-z0-9-]{2,80}$/;
 
@@ -109,11 +131,11 @@ function validateTripwireInput(input) {
     errors.push('--pattern is a single Semgrep pattern, not a YAML block; ' +
       'complex rules are written by hand, not generated');
   }
-  if (!Array.isArray(input.languages) || !input.languages.length ||
-      input.languages.some((language) => !LANGUAGES.has(language)) ||
-      new Set(input.languages).size !== input.languages.length) {
-    errors.push('--languages must be unique values from ' +
-      [...LANGUAGES].join(', '));
+  if (!normalizeLanguages(input.languages)) {
+    errors.push('--languages must be values from ' +
+      [...LANGUAGES].join(', ') +
+      ' (duplicates dedupe; aliases like js/py/JavaScript ' +
+      'and unsupported languages like regex are invalid)');
   }
   if (!SEVERITIES.has(input.severity || 'WARNING')) {
     errors.push('--severity must be one of ' + [...SEVERITIES].join(', '));
@@ -152,6 +174,11 @@ function validateTripwireInput(input) {
 }
 
 function generateTripwire(input) {
+  const languages = normalizeLanguages(input.languages);
+  if (!languages) {
+    throw new Error('invalid languages: must be values from ' +
+      [...LANGUAGES].join(', '));
+  }
   const severity = input.severity || 'WARNING';
   const lines = [
     '# Loupe tripwire: generated from a confirmed recurring finding class.',
@@ -160,7 +187,7 @@ function generateTripwire(input) {
     '# and a clean run proves only this pattern was absent (canary it).',
     'rules:',
     '  - id: ' + input.id,
-    '    languages: [' + input.languages.join(', ') + ']',
+    '    languages: [' + languages.join(', ') + ']',
     '    severity: ' + severity,
     '    message: ' + yamlString(input.message),
     '    pattern: ' + yamlString(input.pattern),
@@ -177,15 +204,14 @@ function generateTripwire(input) {
   // Canary fixtures for EVERY language in the rule, each with
   // its own comment syntax/extension: a python+javascript rule
   // with only a .js fixture canaries half the rule.
-  const fixtures = input.languages.map((language) => {
-    const prefix = COMMENT_PREFIX[language] || '#';
+  const fixtures = languages.map((language) => {
     const ext = EXTENSION[language] || 'txt';
     return {
       language,
-      positive: prefix + ' ruleid: ' + input.id + '\n' +
-        input.positive.trim() + '\n',
-      negative: prefix + ' ok: ' + input.id + '\n' +
-        input.negative.trim() + '\n',
+      positive: annotationFor(language, 'ruleid', input.id) +
+        '\n' + input.positive.trim() + '\n',
+      negative: annotationFor(language, 'ok', input.id) +
+        '\n' + input.negative.trim() + '\n',
       files: {
         positive: input.id + '.positive.' + ext,
         negative: input.id + '.negative.' + ext,

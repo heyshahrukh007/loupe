@@ -426,9 +426,23 @@ function diffStructural(oldDoc, newDoc) {
         'trustworthy',
       snapshot: 'new' });
   }
+  // A large instability jump is a coupling regime change, not
+  // trend noise: named gap (incomplete), never a clean diff.
+  const instabilityGaps = trend.modules
+    .filter((mod) => mod.instability.delta !== null &&
+      Math.abs(mod.instability.delta) >= 0.5)
+    .map((mod) => ({ scope: 'structural-snapshot',
+      reason: 'module ' + cleanText(mod.module) +
+        ' instability jumped ' + mod.instability.before +
+        ' -> ' + mod.instability.after +
+        ' (delta ' + mod.instability.delta +
+        '); coupling regime changed, re-audit before ' +
+        'baselining',
+      snapshot: 'new' }));
   const gaps = [
     ...duplicateGaps,
     ...consistencyGaps,
+    ...instabilityGaps,
     ...oldDoc.gaps.map((g) => ({ scope: cleanText(g.scope),
       reason: cleanText(g.reason), snapshot: 'old' })),
     ...newDoc.gaps.map((g) => ({ scope: cleanText(g.scope),

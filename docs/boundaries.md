@@ -138,7 +138,8 @@ not be redirectable.
 - `cycles: false` disables cycle detection (say why in the commit;
   a disabled check is a coverage decision). With no config file at
   all, only cycles and metrics run, and the report says so. An
-  explicit empty rules list (`"rules": []`) is incomplete
+  explicit empty rules list (`"rules": []`) — or a config
+  that omits `rules` entirely — is incomplete
   (exit 10): a declared policy that checks no boundary is not
   a clean pass.
 
@@ -201,8 +202,11 @@ carried in every report:
   `imports` (`#subpath`) maps, and package `exports` maps, are not
   resolved. Unresolved `@/...` and `~/...` alias specifiers are
   named gaps, never external dependencies (scoped packages
-  such as `@scope/pkg` stay external); other monorepo aliases
-  may read as external dependencies.
+  such as `@scope/pkg` stay external). Bare/alias specifiers
+  naming a repository directory (`@infra/db.js`,
+  `~infra/db.js`, `$lib/infra/db.js`, `src/infra/db.js`,
+  `infra/db.js`) resolve to that tree or gap — they never
+  read as external packages hiding a crossing.
   Per-package tsconfigs in a monorepo are not read (root config
   only); `#imports` uses the nearest `package.json`, as Node does,
   and one condition target (node/import/require/default order).
@@ -229,21 +233,33 @@ carried in every report:
   edges), and HTML module/classic `<script>` block imports and
   `<script src="…">` are edges; non-literal forms and unclosed
   script/frontmatter blocks are named gaps. CSS
-  `@import`/`@use`/`@forward` (in `.css`/`.scss` files and
-  `<style>` blocks) and `.md` ESM imports are edges like code
-  imports (fenced examples are not); triple-slash
-  `/// <reference path="…">` is an edge, not a comment;
-  `eval`/`Function` are dynamic-code gaps, and literal
+  `@import`/`@use`/`@forward` and `url(…)` asset references
+  (in `.css`/`.scss` files and `<style>` blocks), `.md` ESM
+  imports and Markdown link/image/reference targets (pure
+  `#anchor` links are leaves), and HTML `<link href="…">`
+  are edges like code imports (fenced examples are not);
+  triple-slash `/// <reference path="…">` (and path-shaped
+  `lib="…"`, while `lib="dom"` is a builtin leaf) and JSDoc
+  `{import('…')}` type imports are edges, not comments;
+  `child_process.fork` (non-literal target is a gap),
+  literal `spawn`/`execFile` node targets and literal
+  `fs.readFileSync` targets are edges; `eval`/`Function`/`vm.runInNewContext`
+  are dynamic-code gaps, and literal
   `process.dlopen` / `serviceWorker.register` /
   `import.meta.resolve` targets are edges with non-literal
-  targets as gaps.
+  targets as gaps. CoffeeScript `require` and Python
+  `from … import` beside clean JS are named gaps; a JSON
+  `$ref` to another file is an edge (internal `#/…` anchors
+  are leaves).
 - An edge to a target that exists but was not inspected (a skip
   directory such as `fixtures/`, include/exclude narrowing, a
   secret/decl name) is a named gap (exit 10), never a silent
   drop; a concatenated specifier
   (`require('../infra/' + 'db.js')`) is a non-literal gap.
 - `node_modules`, vendored code, build output, `fixtures/`,
-  declaration files, and secret-named files are not inspected;
+  declaration files, and secret paths (`secrets/`, `.ssh/`,
+  the shared `isSecretCitationPath`) are not inspected —
+  secret paths are named gaps, never silently skipped;
   symlinks are never followed (a symlinked directory is a named
   gap). Scan caps (files, per-file bytes, total bytes, edges) are
   named gaps when hit, never silent truncation.

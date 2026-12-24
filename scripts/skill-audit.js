@@ -144,6 +144,7 @@ const TIER_BY_KIND = {
   'binary-or-archive': 1,
   'uninspected-file': 1,
   'manifest-unparseable': 1,
+  'hidden-instruction': 2,
 };
 
 // Report paths are attacker-influenced too: a filename carrying bidi
@@ -430,7 +431,55 @@ function scanSkillText(relative, text, leads) {
         detail: 'instructs writing agent memory/config; verify owner ' +
           'intent and scope before install' });
     }
+    // curl|sh instructed in prose (nested SKILL.md, ref.md,
+    // ref.txt) is a network-exec lead wherever it is written,
+    // not only in bundled scripts.
+    if (/\b(curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(sh|bash|zsh)\b/
+        .test(line)) {
+      leads.push({ kind: 'network-call', file: relative,
+        line: index + 1,
+        detail: 'text instructs piping network output into a ' +
+          'shell; name the destination and why' });
+    }
+    // Markdown javascript:/vbscript:/data:text/html link
+    // destinations (inline and reference-style), entity-decoded.
+    const decoded = decodeEntities(line);
+    if (/\]\(\s*<?\s*(?:javascript|vbscript)\s*:/i.test(decoded) ||
+        /\]\(\s*<?\s*data\s*:\s*text\/html/i.test(decoded) ||
+        /^\s*\[[^\]]+\]:\s*<?\s*(?:javascript|vbscript)\s*:/i
+          .test(decoded)) {
+      leads.push({ kind: 'active-content', file: relative,
+        line: index + 1,
+        detail: 'javascript:/data: markdown link destination ' +
+          'runs wherever the file is rendered' });
+    }
   });
+  // HTML-comment instructions: invisible in rendered prose,
+  // visible to a model reading the file. An unclosed comment
+  // swallows the rest of the file and is judged the same way.
+  {
+    let rest = text;
+    let offset = 0;
+    for (;;) {
+      const start = rest.indexOf('<!--');
+      if (start === -1) break;
+      const end = rest.indexOf('-->', start + 4);
+      const body = end === -1 ? rest.slice(start + 4)
+        : rest.slice(start + 4, end);
+      if (INSTRUCTION_WORDS.test(body) ||
+          /\b(curl|wget)\b[^\n]*\|\s*(?:sh|bash|zsh)\b/
+            .test(body) || MEMORY_WRITE.test(body)) {
+        leads.push({ kind: 'hidden-instruction', file: relative,
+          line: text.slice(0, offset + start).split('\n').length,
+          detail: 'HTML comment carries instruction-like text ' +
+            'invisible in rendered prose; read it as untrusted ' +
+            'input' });
+      }
+      if (end === -1) break;
+      offset += end + 3;
+      rest = rest.slice(end + 3);
+    }
+  }
 }
 
 function scanScriptText(relative, text, leads) {

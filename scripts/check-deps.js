@@ -922,7 +922,8 @@ function scanSpecifiers(text) {
         }
         if (!memberAccess &&
             (name === 'module' || name === 'process' ||
-             name === 'globalThis' || name === 'global')) {
+             name === 'globalThis' || name === 'global' ||
+             name === 'window' || name === 'self')) {
           // module.require, module['require'],
           // process.mainModule.require (any member spelling).
           const chain = [];
@@ -936,7 +937,8 @@ function scanSpecifiers(text) {
             cursor = member.end;
             if (chain.length > 1000) break;
           }
-          if ((name === 'globalThis' || name === 'global') &&
+          if ((name === 'globalThis' || name === 'global' ||
+               name === 'window' || name === 'self') &&
               !chain.length && !nonLiteralAt) {
             // (globalThis).process — paren-transparent base.
             let j = skipWsComments(cursor);
@@ -978,7 +980,8 @@ function scanSpecifiers(text) {
             }
           }
           let baseName = name;
-          if (name === 'globalThis' || name === 'global') {
+          if (name === 'globalThis' || name === 'global' ||
+              name === 'window' || name === 'self') {
             if (['require', 'Worker', 'SharedWorker',
                   'importScripts'].includes(chain[0])) {
               // globalThis.require('evil') is a loader call, not
@@ -995,7 +998,12 @@ function scanSpecifiers(text) {
                 // global['ev' + 'al'] / global[foo]: a computed
                 // member directly on the global object can spell
                 // eval/Function/process; it is never proven benign.
-                (nonLiteralAt && chain.length === 0)) {
+                // window/self are loader bases only for literal
+                // loader members (window.require): a local
+                // variable named window (window[at]) is ordinary
+                // code, not the browser global.
+                (nonLiteralAt && chain.length === 0 &&
+                 name !== 'window' && name !== 'self')) {
               specs.push(NON_LITERAL_SPECIFIER);
             }
             // globalThis.process is the process base.
@@ -1445,6 +1453,43 @@ function scanSpecifiers(text) {
                 if (text[elemAt] === ',') {
                   elemAt = skipWsComments(elemAt + 1);
                 } else break;
+              }
+            }
+          }
+        }
+        // requirejs(['evil'], cb) / requirejs('evil') is the AMD
+        // loader under its other name; requirejs.config paths
+        // redirect loads this scan cannot see.
+        if (!memberAccess && name === 'requirejs') {
+          const member = readMember(after);
+          if (member) {
+            specs.push(NON_LITERAL_SPECIFIER);
+          } else {
+            const end = scanCall(after, false);
+            if (end === null) specs.push(NON_LITERAL_SPECIFIER);
+          }
+        }
+        // navigator['serviceWorker'].register('evil.js'): the
+        // computed spelling hides the serviceWorker word. The
+        // dotted spelling is captured by the handler below, so
+        // only the computed form is handled here (no double
+        // capture).
+        if (!memberAccess && name === 'navigator') {
+          const member = readMember(after);
+          if (member && member.nonLiteral) {
+            specs.push(NON_LITERAL_SPECIFIER);
+          } else if (member && member.name === 'serviceWorker' &&
+              text[member.start] === '[') {
+            const register = readMember(member.end);
+            if (register && (register.nonLiteral ||
+                register.name === 'register')) {
+              if (register.nonLiteral) {
+                specs.push(NON_LITERAL_SPECIFIER);
+              } else {
+                const end = scanCall(register.end, false);
+                if (end === null) {
+                  specs.push(NON_LITERAL_SPECIFIER);
+                }
               }
             }
           }
@@ -1970,6 +2015,64 @@ function checkDeps(root) {
     }
   };
   if (pkg.main !== undefined) unscannedTarget('main', pkg.main);
+  for (const field of ['module', 'unpkg', 'jsdelivr', 'types',
+      'typings']) {
+    if (pkg[field] !== undefined) {
+      unscannedTarget(field, pkg[field]);
+    }
+  }
+  if (pkg.browser !== undefined) {
+    if (typeof pkg.browser === 'string') {
+      unscannedTarget('browser', pkg.browser);
+    } else if (pkg.browser && typeof pkg.browser === 'object' &&
+        !Array.isArray(pkg.browser)) {
+      for (const [key, value] of Object.entries(pkg.browser)) {
+        if (value === false) continue;
+        unscannedTarget('browser.' + key, value);
+      }
+    } else {
+      errors.push('package.json browser must be a path string ' +
+        'or a remap object');
+    }
+  }
+  if (pkg.sideEffects !== undefined) {
+    if (Array.isArray(pkg.sideEffects)) {
+      for (const entry of pkg.sideEffects) {
+        if (typeof entry !== 'string') {
+          errors.push('package.json sideEffects entries must ' +
+            'be path strings');
+          continue;
+        }
+        const clean = entry.replace(/^\.\//, '')
+          .replace(/\/\*\*.*$/, '').replace(/\/$/, '');
+        const first = clean.split('/')[0];
+        if (['lib', 'src', 'dist', 'build', 'bin', 'out']
+            .includes(first) ||
+            (/\.(js|mjs|cjs|ts|mts|cts|jsx|tsx)$/i.test(clean) &&
+             first !== 'scripts' && first !== 'hooks')) {
+          gaps.push('package.json sideEffects names unscanned ' +
+            'code (' + entry + '); only scripts/ and hooks/ ' +
+            'code is inspected by this check');
+        }
+      }
+    } else if (typeof pkg.sideEffects !== 'boolean') {
+      errors.push('package.json sideEffects must be a boolean ' +
+        'or an array of paths');
+    }
+  }
+  // Workspace/import-map carriers beside package.json pull in
+  // packages/specifier redirects this scan does not inspect.
+  for (const carrier of ['pnpm-workspace.yaml',
+      'pnpm-workspace.yml', 'lerna.json', 'deno.json',
+      'deno.jsonc', 'import_map.json', 'importmap.json',
+      'import-map.json']) {
+    try {
+      fs.lstatSync(path.join(resolvedRoot, carrier));
+      gaps.push(carrier + ' declares workspace packages or ' +
+        'specifier redirects this scan does not inspect; ' +
+        'zero dependencies is not proven for it');
+    } catch (_) { /* absent is ordinary */ }
+  }
   if (pkg.bin !== undefined) {
     if (typeof pkg.bin === 'string') {
       unscannedTarget('bin', pkg.bin);
@@ -2086,7 +2189,7 @@ function checkDeps(root) {
         } else if (/\.(node|wasm)$/i.test(entry.name)) {
           gaps.push(rel + ' is a native/wasm addon this scan cannot ' +
             'inspect; a load of it is not proven dependency-free');
-        } else if (/\.(sh|bash|zsh|fish|html?|py|coffee|litcoffee|rb|php|pl|pm|ps1|psm1|bat|cmd|exe|dll|so|dylib|ejs|hbs|pug|erb|jsp|asp|aspx)$/i
+        } else if (/\.(sh|bash|zsh|fish|html?|py|coffee|litcoffee|rb|php|pl|pm|ps1|psm1|bat|cmd|exe|dll|so|dylib|ejs|hbs|pug|erb|jsp|asp|aspx|go|rs|java|kt|kts|swift|c|h|cpp|cc|cs|vue|svelte|astro|mdx)$/i
             .test(entry.name)) {
           // Executable non-code in a scanned tree (a.sh, a.html,
           // a.py, a.coffee in hooks/) runs outside this scan.
@@ -2094,14 +2197,26 @@ function checkDeps(root) {
             'tree; this scan cannot inspect it, so zero ' +
             'dependencies is not proven for it');
         } else {
-          // Extensionless executable file in a scanned tree.
+          // Extensionless executable or shebang file in a
+          // scanned tree (scripts/tool with #!/usr/bin/env
+          // node runs code this scan never read).
           try {
             const stat = fs.lstatSync(abs);
             if (!/\.[A-Za-z0-9]+$/.test(entry.name) &&
-                (stat.mode & 0o111)) {
-              gaps.push(rel + ' is an executable extensionless ' +
-                'file in a scanned tree; this scan cannot ' +
-                'inspect it');
+                stat.isFile()) {
+              let shebang = false;
+              try {
+                const fd = fs.openSync(abs, 'r');
+                const buf = Buffer.alloc(2);
+                shebang = fs.readSync(fd, buf, 0, 2, 0) === 2 &&
+                  buf.toString('latin1') === '#!';
+                fs.closeSync(fd);
+              } catch (_) { /* unreadable: mode check below */ }
+              if (shebang || (stat.mode & 0o111)) {
+                gaps.push(rel + ' is an executable/shebang ' +
+                  'extensionless file in a scanned tree; this ' +
+                  'scan cannot inspect it');
+              }
             }
           } catch (_) { /* unreadable handled as gap below */ }
         }

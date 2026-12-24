@@ -44,7 +44,7 @@ function sanitizeInline(value, maxChars) {
 // would be published. Credential-bearing URLs are invalid usage
 // on the CLI path and redacted on the direct-build path.
 const CREDENTIAL_PARAM =
-  /^(access[-_]?token|api[-_]?key|api[-_]?secret|auth|auth[-_]?token|authorization|bearer|client[-_]?secret|credential|id[-_]?token|jwt|key|passwd|password|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|sig|signature|token)$/i;
+  /^(access[-_]?token|api[-_]?key|api[-_]?secret|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|credential|credentials|id[-_]?token|jwt|key|otp|passwd|password|private|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|sid|sig|signature|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature)$/i;
 // Fragment credentials ride in several shapes:
 // #access_token=x, #/callback?access_token=x,
 // #access_token:x, and a bare JWT fragment.
@@ -145,14 +145,27 @@ function usage() {
 }
 
 // A fail --message lands in a public GitHub comment:
-// @mentions would ping people, markdown links/images and
+// @mentions would ping people, markdown links/images
+// (inline and reference-style), bare/www autolinks and
 // raw HTML would render operator-supplied markup. Neutralize
-// all three while keeping the text readable.
+// all of them while keeping the text readable.
 function sanitizeMessage(value, maxChars) {
   return sanitizeInline(value, maxChars)
+    // Reference definitions first ([ref]: https://...), then
+    // reference/image links ([click][ref], ![alt][], [click][]):
+    // GitHub resolves them into links just like inline ones.
+    .replace(/\[[^\]]+\]\s*:\s*(?:<[^>\s]+>|\S+)(?:\s+["'][^"']*["'])?/g,
+      ' ')
+    .replace(/!\[([^\]]*)\]\[[^\]]*\]/g, '$1')
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/<\s*(https?:\/\/[^>\s]+)\s*>/gi, '$1')
+    // Bare URLs and www. hosts autolink on GitHub; break the
+    // scheme/host with a zero-width space so the text stays
+    // readable but never renders as a link.
+    .replace(/\b(https?):\/\//gi, '$1:\u200b//')
+    .replace(/\bwww\./gi, 'www\u200b.')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/@(?=[A-Za-z0-9])/g, '@\u200b');
@@ -251,8 +264,13 @@ function buildFindingsReviewBody(opts) {
   });
 }
 
-function ghJson(args) {
-  const result = spawnSync('gh', args, { encoding: 'utf8' });
+// Shared with pr-review.js: one gh JSON runner (optional stdin
+// input for api writes), so error/parse handling cannot drift.
+function ghJson(args, input) {
+  const result = spawnSync('gh', args, {
+    encoding: 'utf8',
+    input: input != null ? input : undefined,
+  });
   if (result.status !== 0) {
     const err = (result.stderr || result.stdout || 'gh failed').trim();
     throw new Error(err);
@@ -544,6 +562,7 @@ module.exports = {
   redactReviewUrl,
   usage,
   parseArgs,
+  ghJson,
 };
 
 if (require.main === module) {

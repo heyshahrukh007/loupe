@@ -152,7 +152,9 @@ describe('r7 S4: security-model synonyms', () => {
       'unknown123', 'nobody123']) {
       assert.equal(securityModel.validOwner(owner), false, owner);
     }
-    for (const owner of ['alice', 'May Chen', 'team']) {
+    // Round 26: role/team owners are not accountable owners.
+    assert.equal(securityModel.validOwner('team'), false, 'team');
+    for (const owner of ['alice', 'May Chen']) {
       assert.equal(securityModel.validOwner(owner), true, owner);
     }
   });

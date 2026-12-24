@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // loupe — UserPromptSubmit / beforeSubmitPrompt mode tracker
 
-const { getDefaultMode, isDeactivationCommand, writeDefaultMode } = require('./loupe-config');
+const { getDefaultMode, isDeactivationCommand, writeDefaultMode, hasDuplicateKeys } = require('./loupe-config');
 const { getLoupeInstructions } = require('./loupe-instructions');
 const {
   clearMode,
@@ -39,6 +39,16 @@ function finish(timedOut) {
     process.stderr.write('loupe hook: payload exceeded ' +
       MAX_STDIN_CHARS + ' chars and was truncated; any command ' +
       'in it (e.g. /loupe off) was not processed\n');
+  }
+  // Truncated/timed-out payloads are not processed at all:
+  // warning "not processed" while a parseable prefix still
+  // switched mode was inconsistent. Duplicate keys are a
+  // parser differential and are rejected the same way.
+  if (truncated || (timedOut && input.length)) return;
+  if (hasDuplicateKeys(input.replace(/^\uFEFF/, ''))) {
+    process.stderr.write('loupe hook: payload contains ' +
+      'duplicate keys; not processed\n');
+    return;
   }
   try {
     const data = JSON.parse(input.replace(/^\uFEFF/, ''));

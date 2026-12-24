@@ -148,13 +148,17 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   diff adds is stopped here). Curated provider key shapes (AWS,
   GitHub, Anthropic, OpenAI, Slack, Google, Stripe live, private-key
   blocks, JWTs, Shopify `shppa_`, DigitalOcean `dop_v1_`,
-  HuggingFace `hf_`, SendGrid `SG.`) plus generic secret-named
-  assignments of long mixed literals (including `dbPass`,
-  `passcode`, `passwd`, `pwd`), `Authorization: Basic`
-  credentials, URL credentials (`postgres://user:pass@host`,
-  `https://user:pass@host`), and secret-assembly leads
-  (array-join and base64/hex-decode construction under a
-  secret name). Placeholder-shaped values and env lookups are not live
+  HuggingFace `hf_`, SendGrid `SG.`, npm `npm_`, PyPI
+  `pypi-`, Docker `dckr_pat_`, Twilio `SK…`) plus generic
+  secret-named assignments of long mixed literals (including
+  `dbPass`, `passcode`, `passwd`, `pwd`), `Authorization:
+  Basic` credentials (short user:password pairs included),
+  bare `Bearer <long token>` values, Azure `AccountKey=…`
+  connection strings, URL credentials
+  (`postgres://user:pass@host`, `https://user:pass@host`,
+  empty-user `redis://:pass@host`), and secret-assembly
+  leads (array-join, `parts.join('')` and base64/hex-decode
+  construction under a secret name). Placeholder-shaped values and env lookups are not live
   keys. Reports carry **file/line/kind only — never the value, never
   the line text** — so the report is safe to paste anywhere. Loupe
   never live-verifies a flagged key.
@@ -163,10 +167,22 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   assignment, TLS verification off, `Math.random` for secrets,
   `pickle.loads`, unsafe `yaml.load`, `os.system`, `shell=True`,
   `dangerouslySetInnerHTML`, Vue `v-html`, Svelte `{@html}`,
-  `document.write`) in code files only. A hit is a lead with file/line/kind, not a finding.
+  `document.write`, `outerHTML` assignment,
+  `insertAdjacentHTML`, bare `exec(`, `spawn(…, {shell:
+  true})`, SQL string concatenation/template interpolation,
+  `subprocess` `shell=<flag>`, Python `exec`, `mark_safe`,
+  `autoescape=False`, PHP `unserialize`, Ruby
+  `Marshal.load`, CORS wildcard-plus-credentials, JWT
+  `alg: 'none'`, `DEBUG=True`/`debug: true`, `shelve.open`)
+  in code files only. A hit is a lead with file/line/kind, not a finding.
 - **Inclusion/exclusion taxonomy** (`classifyPath`): `included` may be
-  read by the model; `secret` (`.env*`, credential files, key
-  material, `.aws/`/`.ssh/`/…) is **never sent to a model** but is
+  read by the model; `secret` — the shared
+  `isSecretCitationPath` definition (`gh/hosts.yml`,
+  `google-services.json`, vault/otp/keychain/truststore/
+  password-store stores, any secret segment such as
+  `config/.env/prod` or `a/id_rsa/b`) plus data dumps
+  (`backup.sql`, `dump.sql`, `prod.db`) — is
+  **never sent to a model** but is
   still key-scanned locally — excluded from the model must not mean
   excluded from checking; `excluded` (vendored, generated, binary,
   lockfiles, private `.loupe/` state) is not scanned and is named in

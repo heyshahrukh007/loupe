@@ -23,10 +23,15 @@ keeps, judged on the script `node` actually executes (a path
 passed as a later argument is not ours). A foreign
 `/x/hooks/loupe-activate.js`, a `loupe-evil/` tree, and a
 foreign `vendor/ponytail/` tree are left alone; a trailing
-`;` shell suffix after our own hook still recognises it.
+`;` shell suffix after our own hook still recognises it, while
+relative (`../loupe/...`), case-variant, and `&&`-chained
+commands are foreign and survive. Template commands must be
+exactly `node "<TOKEN>/hooks/<name>.js"` — compound or
+smuggled template commands are refused, never installed.
 Symlinked hook templates (or `vendor/ponytail` components)
 are refused at install. The
 hooks file read is bounded (1 MiB). Oversized hook payloads
 are truncated at 1 MiB and the truncation is surfaced on
 stderr — a buried command is explicitly not processed, never
-silently dropped.
+silently dropped; truncated, timed-out, and duplicate-key
+payloads are not processed at all, matching the warning.

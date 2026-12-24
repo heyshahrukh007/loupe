@@ -163,7 +163,7 @@ describe('r6 S1: security-model boundaries + synonyms', () => {
       'alice (resigned)', 'ex-alice']) {
       assert.equal(securityModel.validOwner(owner), false, owner);
     }
-    for (const owner of ['May Chen', 'alice', 'team']) {
+    for (const owner of ['May Chen', 'alice']) {
       assert.equal(securityModel.validOwner(owner), true, owner);
     }
   });

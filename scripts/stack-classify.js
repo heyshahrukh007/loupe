@@ -24,7 +24,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { skipDirs, cliGate, CONTROL_OR_BIDI, SECRET_NAME } =
+const { skipDirs, cliGate, CONTROL_OR_BIDI,
+  isSecretCitationPath } =
   require('./lib');
 const { parseJsonStrict } = require('./findings');
 
@@ -277,6 +278,14 @@ function walk(root) {
         continue;
       }
       if (entry.isDirectory()) {
+        if (isSecretCitationPath(rel)) {
+          // Secret directory (.aws/, secrets/, a/secret/): never
+          // descended or read; surface there is a named gap.
+          gaps.push('secret directory not inspected: ' +
+            cleanText(rel) + ' (contents never read; surface ' +
+            'there is invisible to routing)');
+          continue;
+        }
         // Case-insensitive: Node_Modules/VENDOR on a case-insensitive
         // filesystem is the same vendored tree, not first-party code.
         if (SKIP_DIRS.has(entry.name.toLowerCase())) {
@@ -361,7 +370,7 @@ function classify(root) {
       /\.(csproj|fsproj|sln)$/.test(base);
     const isYaml = /\.ya?ml$/.test(base);
     if (!isManifest && !isYaml) continue;
-    if (SECRET_NAME.test(base)) continue;
+    if (isSecretCitationPath(file)) continue;
     let text;
     try {
       const abs = path.join(root, file);
@@ -415,7 +424,7 @@ function classify(root) {
   for (const file of files) {
     const lower = file.toLowerCase();
     if (!SOURCE_EXT.test(lower)) continue;
-    if (SECRET_NAME.test(path.posix.basename(lower))) continue;
+    if (isSecretCitationPath(file)) continue;
     if (sourceBoundHit) break;
     let text;
     try {
@@ -457,12 +466,40 @@ function classify(root) {
         ['review-api-surface', 'review-dos'],
         'WebSocket surface in source'],
       ['stripe-content',
-        /\bStripe\s*\(|stripe\.(charges|paymentIntents|checkout|customers|subscriptions)\b|checkout\.sessions\.create/,
+        /\bStripe\s*\(|stripe\.(charges|paymentIntents|checkout|customers|subscriptions)\b|checkout\.sessions\.create|(?:require\s*\(|from\s+|import\s+)['"]stripe['"]/,
         ['review-business-logic', 'review-api-surface'],
         'Stripe/payment calls in source'],
+      ['paypal-content',
+        /\bpaypal\s*\.\s*orders\b|@paypal\/checkout-server-sdk|paypal\.checkout\b/,
+        ['review-business-logic', 'review-api-surface'],
+        'PayPal payment calls in source'],
       ['jwt-content',
-        /\bjwt\.verify\s*\(|jsonwebtoken|jwtVerify\s*\(|verifyToken\s*\(/,
-        ['review-authz'], 'JWT verification in source'],
+        /\bjwt\.(verify|decode)\s*\(|jsonwebtoken|jwtVerify\s*\(|verifyToken\s*\(/,
+        ['review-authz'], 'JWT verification/decoding in source'],
+      ['passport-content',
+        /\bpassport\.authenticate\s*\(|passport-local|passport-jwt/,
+        ['review-authz'], 'Passport authentication in source'],
+      ['oauth-client-content',
+        /\bOAuth2Client\b|google-auth-library|oauth2client/i,
+        ['review-authz', 'review-integrations'],
+        'OAuth2 client in source'],
+      ['prisma-content',
+        /\bPrismaClient\b|\bprisma\.[A-Za-z_$][\w$]*\.(findMany|findUnique|findFirst|create|update|delete|upsert)\b|@prisma\/client/,
+        ['db-a-plus', 'review-authz'],
+        'Prisma data access in source'],
+      ['mongoose-content',
+        /\bmongoose\.(connect|model|Schema)\b|(?:require\s*\(|from\s+|import\s+)['"]mongoose['"]/,
+        ['db-a-plus', 'review-injection',
+          'review-insecure-defaults'],
+        'Mongoose data access in source'],
+      ['sqs-content',
+        /\bsqs\s*\.\s*sendMessage\b|\bSendMessageCommand\b|new\s+SQS(?:Client)?\b|@aws-sdk\/client-sqs/,
+        ['review-business-logic', 'review-dos'],
+        'SQS queue messaging in source'],
+      ['gemini-content',
+        /GoogleGenerativeAI|@google\/generative-ai|generativelanguage|\bgemini-[\w.-]+|ai\.models\.generateContent/,
+        ['review-integrations', 'review-privacy-ops'],
+        'Gemini/LLM calls in source'],
       ['sql-content',
         /\b(SELECT\s+[\s\S]{0,200}?\sFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b|\b(pool|db|client|connection)\.query\s*\(/,
         ['db-a-plus', 'review-injection'], 'SQL queries in source'],
@@ -521,6 +558,7 @@ function classify(root) {
   // package.json: dependency names only. A malformed manifest is a
   // named gap, never silently treated as "no dependencies".
   for (const file of files.filter((f) => path.posix.basename(f) === 'package.json')) {
+    if (isSecretCitationPath(file)) continue;
     const abs = path.join(root, file);
     let parsed;
     try {

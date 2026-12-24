@@ -177,8 +177,8 @@ describe('M3 security-model markdown parsing', () => {
   it('setext heading, + bullet, and numbered item are entries', () => {
     const parsed = parseModel('SECURITY_MODEL.md', [
       'Accepted risks', '--------------',
-      '+ **AR-1** Old. Owner: team. Review by: 2000-01-01.',
-      '1. **AR-2** Older. Owner: team. Review by: 2000-01-01.',
+      '+ **AR-1** Old. Owner: Alice Chen. Review by: 2000-01-01.',
+      '1. **AR-2** Older. Owner: Alice Chen. Review by: 2000-01-01.',
       '',
     ].join('\n'));
     assert.equal(parsed.acceptedRisks.length, 2);
@@ -187,7 +187,7 @@ describe('M3 security-model markdown parsing', () => {
       '# Model', '## Invariants',
       '- **INV-1** Owner only. Enforced by `lib/guard.js`.',
       'Accepted risks', '--------------',
-      '+ **AR-1** Old. Owner: team. Review by: 2000-01-01.',
+      '+ **AR-1** Old. Owner: Alice Chen. Review by: 2000-01-01.',
       '',
     ].join('\n'));
     const report = checkSecurityModel(root, { today: '2026-12-24' });

@@ -209,6 +209,16 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'revoked', 'locked', 'banned',
   // "Alice absent" / "Alice contract ended" is no owner either.
   'absent', 'ended',
+  // A role, team, or rotation is not a named owner (Security/
+  // AppSec team, On-call rotation, Oncall, Duty officer,
+  // Engineering, Management, Stakeholders, Team, Committee),
+  // and a person in transition is not accountable either
+  // (Alice acting / on sabbatical / in her notice period /
+  // handover / unverified).
+  'security', 'appsec', 'team', 'rotation', 'oncall',
+  'duty', 'officer', 'engineering', 'management',
+  'stakeholder', 'stakeholders', 'committee', 'acting',
+  'sabbatical', 'notice', 'handover', 'unverified',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -241,6 +251,9 @@ function validOwner(owner) {
   if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
   const tokens = ownerTokens(owner);
   if (!tokens.length) return false;
+  // "On-call" tokenizes to on+call: a rotation, not a person.
+  if (tokens.some((token, at) =>
+      token === 'on' && tokens[at + 1] === 'call')) return false;
   return !tokens.some((token) =>
     PLACEHOLDER_OWNER_TOKENS.has(token) ||
     token.startsWith('assign') ||

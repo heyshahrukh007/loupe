@@ -98,6 +98,7 @@ const {
   isRepoRelativePath,
   expandBraces, segmentMatchesName, isWildSegment,
   isWholeTreePattern, isMatchAllPattern, parseJsonStrict,
+  isSecretCitationPath,
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
@@ -974,6 +975,25 @@ function cssImportSpecifiers(text) {
       dynamic.push({ kind: 'css-import', line });
     }
   }
+  // url(...) asset references outside @import cross the same
+  // boundary: background: url(../infra/bg.png). Data/remote/
+  // fragment URLs are leaves; interpolated ones are gaps.
+  const urlPattern =
+    /\burl\(\s*(?:(['"])([^'"]+)\1|([^\s'")]+))\s*\)/g;
+  while ((match = urlPattern.exec(stripped)) !== null) {
+    const value = match[2] || match[3];
+    const line = lineAt(match.index);
+    if (!value || /^(?:data:|https?:|\/\/|#)/i.test(value)) continue;
+    if (value.includes('#{') || value.includes('${') ||
+        value.includes('$')) {
+      dynamic.push({ kind: 'css-url', line });
+    } else if (!specifiers.some((spec) =>
+        spec.specifier === value && spec.line === line)) {
+      specifiers.push({ specifier: value, kind: 'css-url',
+        line, typeOnly: true });
+    }
+  }
+  specifiers.sort((a, b) => a.line - b.line);
   return { specifiers, dynamic };
 }
 
@@ -990,6 +1010,23 @@ function markdownSpecifiers(text) {
   let inFrontmatter = lines[0] && /^---\s*$/.test(lines[0]);
   let statement = '';
   let statementLine = 0;
+  const definedRefs = new Set();
+  const usedRefs = [];
+  const pushLink = (raw, lineNo, kind) => {
+    const value = String(raw || '').replace(/^<|>$/g, '');
+    // Pure anchors (#section), remote/data/mail links are
+    // leaves; a relative link/image/reference target is an
+    // edge like an import of the same file.
+    if (!value || value.startsWith('#') ||
+        /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value)) return;
+    if (!specifiers.some((spec) => spec.specifier === value &&
+        spec.line === lineNo)) {
+      // Document links are boundary edges, not import-cycle
+      // edges: docs linking each other cyclically is normal.
+      specifiers.push({ specifier: value, kind, line: lineNo,
+        typeOnly: true });
+    }
+  };
   lines.forEach((line, index) => {
     if (inFrontmatter) {
       if (index > 0 && /^---\s*$/.test(line)) inFrontmatter = false;
@@ -1002,6 +1039,29 @@ function markdownSpecifiers(text) {
       return;
     }
     if (fence) return;
+    // Markdown link/image/reference/HTML-link targets.
+    let linkMatch;
+    const inlineLink =
+      /!?\[[^\]]*\]\(\s*(<[^>\s]+>|[^\s)]+)(?:\s+["'][^"']*["'])?\s*\)/g;
+    while ((linkMatch = inlineLink.exec(line)) !== null) {
+      pushLink(linkMatch[1], index + 1, 'markdown-link');
+    }
+    const refDef =
+      /^\s{0,3}\[([^\]]+)\]:\s*(<[^>\s]+>|\S+)/.exec(line);
+    if (refDef) {
+      definedRefs.add(refDef[1].trim().toLowerCase());
+      pushLink(refDef[2], index + 1, 'markdown-reference');
+    }
+    const refUse = /!?\[([^\]]+)\]\[([^\]]*)\]/g;
+    while ((linkMatch = refUse.exec(line)) !== null) {
+      usedRefs.push({ ref: (linkMatch[2] || linkMatch[1])
+        .trim().toLowerCase(), line: index + 1 });
+    }
+    const htmlLink =
+      /<link\b[^>]*\bhref\s*=\s*(['"])([^'"]+)\1/gi;
+    while ((linkMatch = htmlLink.exec(line)) !== null) {
+      pushLink(linkMatch[2], index + 1, 'html-link');
+    }
     if (!statement &&
         !/^\s*(?:import|export)\b/.test(line)) return;
     if (!statement) statementLine = index + 1;
@@ -1023,6 +1083,8 @@ function markdownSpecifiers(text) {
       statement = '';
     }
   });
+  void usedRefs;
+  void definedRefs;
   const blockPattern =
     /<(script|style)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
   let block;
@@ -1067,9 +1129,51 @@ function parseSpecifiers(text, relative = '') {
         kind: 'triple-slash-reference',
         line: lineAt(ref.index), typeOnly: true });
     }
+    // <reference lib="dom" /> names a builtin lib (leaf);
+    // a path-shaped lib value is an edge like path=.
+    const libPattern =
+      /^[ \t]*\/\/\/\s*<reference\s+lib\s*=\s*(['"])([^'"]+)\1/gm;
+    while ((ref = libPattern.exec(text)) !== null) {
+      if (/[\/]/.test(ref[2]) || /\.[a-z]+$/i.test(ref[2])) {
+        tripleSlash.push({ specifier: ref[2],
+          kind: 'triple-slash-reference',
+          line: lineAt(ref.index), typeOnly: true });
+      }
+    }
+    // JSDoc type imports live in comments the masker erases:
+    // /** @type {import('../infra/db.js').Db} */ is a
+    // type-only boundary edge like typeof import(...).
+    const commentPattern = /(?:^|\n)[ \t]*\/\*[\s\S]*?\*\//g;
+    let comment;
+    while ((comment = commentPattern.exec(text)) !== null) {
+      const jsdoc =
+        /\{\s*import\s*\(\s*(['"])([^'"]+)\1\s*\)/g;
+      let found;
+      while ((found = jsdoc.exec(comment[0])) !== null) {
+        tripleSlash.push({ specifier: found[2],
+          kind: 'jsdoc-import',
+          line: lineAt(comment.index + found.index),
+          typeOnly: true });
+      }
+    }
   }
   let extraSrc = [];
   let unclosedKinds = [];
+  if (/\.(vue|svelte|astro|html|mdx)$/i.test(relative)) {
+    // <link href="../infra/style.css"> is an edge like
+    // <script src>; remote/fragment hrefs are leaves.
+    const lineAt = makeLineAt(originalText);
+    const linkPattern =
+      /<link\b[^>]*\bhref\s*=\s*(['"])([^'"]+)\1/gi;
+    let linkMatch;
+    while ((linkMatch = linkPattern.exec(originalText)) !== null) {
+      const value = linkMatch[2];
+      if (!value || value.startsWith('#') ||
+          /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value)) continue;
+      extraSrc.push({ specifier: value, kind: 'html-link',
+        line: lineAt(linkMatch.index), typeOnly: true });
+    }
+  }
   const sfc = /\.(vue|svelte)$/i.exec(relative);
   let templateImports = { specifiers: [], dynamic: [] };
   if (sfc) {
@@ -1077,26 +1181,26 @@ function parseSpecifiers(text, relative = '') {
     templateImports = templateDynamicImports(text, relative);
     const extracted = sfcScriptText(text, label);
     text = extracted.text;
-    extraSrc = extracted.srcSpecifiers;
+    extraSrc.push(...extracted.srcSpecifiers);
     if (extracted.unclosed) unclosedKinds = [label + '-script'];
   } else if (/\.astro$/i.test(relative)) {
     templateImports = templateDynamicImports(text, relative);
     const extracted = astroText(text);
     text = extracted.text;
-    extraSrc = extracted.srcSpecifiers;
+    extraSrc.push(...extracted.srcSpecifiers);
     unclosedKinds = extracted.unclosed;
   } else if (/\.html$/i.test(relative)) {
     // HTML module/classic scripts are scanned like SFC scripts:
     // inline imports and <script src> are edges, markup is not.
     const extracted = sfcScriptText(text, 'html');
     text = extracted.text;
-    extraSrc = extracted.srcSpecifiers;
+    extraSrc.push(...extracted.srcSpecifiers);
     if (extracted.unclosed) unclosedKinds = ['html-script'];
   } else if (/\.mdx$/i.test(relative)) {
     templateImports = templateDynamicImports(text, relative);
     const extracted = mdxText(text);
     text = extracted.text;
-    extraSrc = extracted.srcSpecifiers;
+    extraSrc.push(...extracted.srcSpecifiers);
     unclosedKinds = extracted.unclosed;
   }
   const { masked, strings } = maskSource(text);
@@ -1119,7 +1223,8 @@ function parseSpecifiers(text, relative = '') {
     // non-literal specifier, not an edge to '../infra/'. The
     // literal placeholder followed by + is the tell.
     if (['require', 'dynamic-import', 'import-scripts', 'worker',
-      'url', 'amd'].includes(kind)) {
+      'url', 'amd', 'fork', 'spawn-node', 'exec-target',
+      'fs-read'].includes(kind)) {
       const placeholderAt = masked.indexOf(
         '\u0001' + index + '\u0002', at);
       if (placeholderAt !== -1 && /^\s*\+/.test(masked.slice(
@@ -1377,6 +1482,84 @@ function parseSpecifiers(text, relative = '') {
       }
     }
   }
+  // Process/file loader targets are edges like Worker:
+  // child_process.fork('../infra/worker.js'),
+  // spawn('node', ['../infra/worker.js']),
+  // execFile('node', ['../infra/worker.js']) and
+  // fs.readFileSync('../infra/data.json') all depend on the
+  // named file. Non-literal targets are named gaps.
+  {
+    const memberFork =
+      /[A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*\s*(?:\?\.)?\s*\.\s*fork\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+    while ((match = memberFork.exec(masked)) !== null) {
+      if (match[1]) add(match[1], 'fork', match.index, false);
+      else if (!/^\s*\)/.test(masked.slice(
+          match.index + match[0].length))) {
+        pushDynamic('fork', lineAt(match.index));
+      }
+    }
+    if (/child_process/.test(originalText)) {
+      const bareFork =
+        /(?<![\w$.])fork\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+      while ((match = bareFork.exec(masked)) !== null) {
+        if (/\bfunction\s*$/.test(masked.slice(0, match.index))) {
+          continue;
+        }
+        if (match[1]) add(match[1], 'fork', match.index, false);
+        else if (!/^\s*\)/.test(masked.slice(
+            match.index + match[0].length))) {
+          pushDynamic('fork', lineAt(match.index));
+        }
+      }
+    }
+    const spawnCall = new RegExp(
+      '(?:[A-Za-z_$][\\w$]*\\s*(?:\\?\\.)?\\s*\\.\\s*)?' +
+      '(spawn|spawnSync|execFile|execFileSync)\\s*(?:\\?\\.)?\\s*\\(\\s*' +
+      '(?:\\u0001(\\d+)\\u0002|(process\\s*\\.\\s*execPath))', 'g');
+    while ((match = spawnCall.exec(masked)) !== null) {
+      const command = match[3] ? 'node'
+        : (strings[Number(match[2])] || {}).value;
+      const rest = masked.slice(match.index + match[0].length);
+      if (command === 'node' || command === 'nodejs' ||
+          /(?:^|\/)node(?:\.exe)?$/.test(command || '')) {
+        const argArray = /^\s*,\s*\[\s*(?:\u0001(\d+)\u0002)?/.exec(rest);
+        if (argArray && argArray[1]) {
+          add(argArray[1], 'spawn-node', match.index, false);
+        }
+        // Non-literal node targets (test runners spawning a
+        // variable script) are not gaps: only the literal
+        // target is a provable dependency edge.
+      } else if (typeof command === 'string' &&
+          (command.startsWith('./') || command.startsWith('../'))) {
+        add(match[2], 'exec-target', match.index, false);
+      }
+    }
+    const fsRead = new RegExp(
+      '(?:\\b(?:fs|fsp|promises)\\s*(?:\\?\\.)?\\s*\\.\\s*' +
+      '(?:readFileSync|readFile|createReadStream)' +
+      '|(?<![\\w$.])(?:readFileSync|createReadStream))' +
+      '\\s*(?:\\?\\.)?\\s*\\(\\s*(?:\\u0001(\\d+)\\u0002)?', 'g');
+    while ((match = fsRead.exec(masked)) !== null) {
+      if (/\bfunction\s*$/.test(masked.slice(0, match.index))) {
+        continue;
+      }
+      const rest = masked.slice(match.index + match[0].length);
+      if (match[1]) {
+        add(match[1], 'fs-read', match.index, false);
+      }
+      // Non-literal fs targets are not gaps: reading a
+      // variable path is ordinary code, only a literal
+      // target is a provable dependency edge (new URL(...)
+      // targets are already edges via the url pattern).
+    }
+    // vm code execution is dynamic code like eval: the code
+    // it runs is not checked against boundaries.
+    const vmCode =
+      /\bvm\s*(?:\?\.)?\s*\.\s*(?:runInNewContext|runInContext|runInThisContext|compileFunction)\s*\(|\bnew\s+(?:vm\s*\.\s*)?Script\s*\(|(?<![\w$.])(?:runInNewContext|runInContext|runInThisContext)\s*\(/g;
+    while ((match = vmCode.exec(masked)) !== null) {
+      pushDynamic('vm-code', lineAt(match.index));
+    }
+  }
   for (const entry of tripleSlash) {
     if (!specifiers.some((spec) => spec.specifier === entry.specifier &&
         spec.line === entry.line)) {
@@ -1522,8 +1705,26 @@ function configPathScope() {
   return '.loupe/boundaries.json';
 }
 
+// Secret-store directory segments: the shared
+// isSecretCitationPath confirms the path, but a directory
+// merely named for the concept (insecure-default-secret-
+// fallback fixtures, env-fallback-secrets.md docs) is not a
+// secret store and must not gap a clean tree.
+const SECRET_DIR_SEGMENT =
+  /^(\.aws|\.ssh|\.gnupg|\.kube|\.docker|\.azure|secrets|credentials|\.password-store|password-store|vault|otp|keychain|truststore|\.env([._-].*)?|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?)$/i;
+function underSecretDir(relative) {
+  return relative.split('/').slice(0, -1)
+    .some((segment) => SECRET_DIR_SEGMENT.test(segment)) &&
+    isSecretCitationPath(relative);
+}
+
 function collectFiles(root, config, gaps) {
   const files = [];
+  // .coffee/.py/.json are not scanned as JS modules, but a
+  // CoffeeScript require, a Python from-import or a JSON
+  // $ref beside clean JS must not exit 0 unchecked:
+  // candidates are shape-checked in checkBoundaries.
+  const candidates = [];
   const walk = (dir, depth = 0) => {
     if (depth > 100) {
       gaps.push({ scope: relPosix(root, dir) || '.',
@@ -1547,10 +1748,29 @@ function collectFiles(root, config, gaps) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
+        if (SKIP_DIRS.has(entry.name.toLowerCase())) {
+          // vendored/build/test trees: out of scope by design
+        } else if (SECRET_DIR_SEGMENT.test(entry.name) &&
+            isSecretCitationPath(relative)) {
+          gaps.push({ scope: relative,
+            reason: 'secret path not inspected; modules ' +
+              'under it are not checked against boundaries' });
+        } else walk(absolute, depth + 1);
+      } else if (entry.isFile() &&
+          (SOURCE_EXT.test(entry.name) ||
+           /\.(coffee|py|json)$/i.test(entry.name)) &&
+          underSecretDir(relative) &&
+          !DECL_FILE.test(entry.name)) {
+        gaps.push({ scope: relative,
+          reason: 'secret path not inspected; its imports ' +
+            'are not checked against boundaries' });
       } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
           !DECL_FILE.test(entry.name) && !SECRET_NAME.test(entry.name)) {
         files.push(relative);
+      } else if (entry.isFile() &&
+          /\.(coffee|py|json)$/i.test(entry.name) &&
+          !SECRET_NAME.test(entry.name)) {
+        candidates.push(relative);
       }
     }
   };
@@ -1607,6 +1827,9 @@ function collectFiles(root, config, gaps) {
           'are not checked' });
     }
   }
+  kept.candidates = candidates.filter((file) =>
+    (!include || include.some((pattern) => matchPattern(pattern, file))) &&
+    !exclude.some((pattern) => matchPattern(pattern, file))).sort();
   return kept;
 }
 
@@ -1822,6 +2045,13 @@ function makeResolver(root, fileSet, tsConfig) {
     }
     return resolveImportsTarget(best.target, pkg.dir, best.captured);
   };
+  const dirPrefixes = new Set();
+  for (const file of fileSet) {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i += 1) {
+      dirPrefixes.add(parts.slice(0, i).join('/'));
+    }
+  }
   return function resolve(rawSpecifier, fromFile) {
     // Backslash separators (require('..\\infrastructure\\db.js')
     // on Windows) normalize to slashes so a relative-looking
@@ -1844,25 +2074,24 @@ function makeResolver(root, fileSet, tsConfig) {
     }
     const aliasShaped = specifier.startsWith('@/') ||
       specifier.startsWith('~/');
-    if (ASSET_EXT.test(specifier) && !aliasShaped) {
+    if (ASSET_EXT.test(specifier) &&
+        (specifier.startsWith('./') || specifier.startsWith('../'))) {
       // Asset leaves are boundary edges too: importing
       // ../infrastructure/config.json or a native .node addon
       // crosses the same declared boundary as importing code.
-      // Only relative assets resolve to a repo path; package
-      // assets (pkg/style.css) are external leaves.
-      if (specifier.startsWith('./') || specifier.startsWith('../')) {
-        const target = path.posix.normalize(
-          path.posix.join(path.posix.dirname(fromFile), specifier));
-        if (target.startsWith('../') || target === '..') {
-          return { kind: 'unresolved',
-            reason: 'asset resolves outside the repository root' };
-        }
-        if (!existsOnDisk(target)) {
-          return { kind: 'unresolved', reason: 'asset file not found' };
-        }
-        return { kind: 'asset', target };
+      // Relative assets resolve here; alias/bare assets fall
+      // through to alias resolution below, package assets
+      // (pkg/style.css) end as external leaves.
+      const target = path.posix.normalize(
+        path.posix.join(path.posix.dirname(fromFile), specifier));
+      if (target.startsWith('../') || target === '..') {
+        return { kind: 'unresolved',
+          reason: 'asset resolves outside the repository root' };
       }
-      return { kind: 'leaf' };
+      if (!existsOnDisk(target)) {
+        return { kind: 'unresolved', reason: 'asset file not found' };
+      }
+      return { kind: 'asset', target };
     }
     if (specifier.startsWith('./') || specifier.startsWith('../') ||
         specifier === '.' || specifier === '..') {
@@ -1907,6 +2136,67 @@ function makeResolver(root, fileSet, tsConfig) {
       if (tsConfig.baseUrl) {
         const resolved = probe(path.posix.join(tsConfig.baseUrl, specifier));
         if (resolved.kind !== 'unresolved') return resolved;
+      }
+    }
+    // Bare/alias specifiers that name a repo directory
+    // resolve or gap, never read as external packages:
+    // @infra/db.js, ~infra/db.js, $lib/infra/db.js,
+    // src/infra/db.js and infra/db.js all name the infra
+    // tree when it exists in the repo. A scoped package
+    // (@scope/pkg) with no matching repo directory stays
+    // external, as does a bare package (lodash/fp).
+    const aliasProbe = (bases) => {
+      for (const base of bases) {
+        const normalized = path.posix.normalize(base)
+          .replace(/\/+$/, '');
+        if (normalized.startsWith('../') || normalized === '..') {
+          continue;
+        }
+        if (ASSET_EXT.test(normalized)) {
+          if (existsOnDisk(normalized)) {
+            return { kind: 'asset', target: normalized };
+          }
+          continue;
+        }
+        const resolved = probe(normalized);
+        if (resolved.kind !== 'unresolved') return resolved;
+      }
+      return null;
+    };
+    const segments = specifier.split('/').filter(Boolean);
+    const first = segments[0] || '';
+    let aliasBases = null;
+    let aliasGap = false;
+    if (/^~[^/]+\//.test(specifier)) {
+      const rest = specifier.slice(1);
+      aliasBases = [rest, 'src/' + rest];
+      aliasGap = true;
+    } else if (/^\$[^/]+\//.test(specifier)) {
+      const word = first.slice(1);
+      const rest = segments.slice(1).join('/');
+      aliasBases = ['src/' + word + '/' + rest,
+        word + '/' + rest, 'src/' + rest, rest];
+      aliasGap = true;
+    } else if (/^@[^/]+\//.test(specifier) &&
+        !specifier.startsWith('@/')) {
+      const word = first.slice(1);
+      const rest = segments.slice(1).join('/');
+      aliasBases = [word + '/' + rest, 'src/' + word + '/' + rest];
+      aliasGap = dirPrefixes.has(word) ||
+        dirPrefixes.has('src/' + word);
+    } else if (segments.length >= 1 &&
+        (dirPrefixes.has(first) ||
+         dirPrefixes.has('src/' + first))) {
+      aliasBases = [specifier, 'src/' + specifier];
+      aliasGap = true;
+    }
+    if (aliasBases) {
+      const resolved = aliasProbe(aliasBases);
+      if (resolved) return resolved;
+      if (aliasGap) {
+        return { kind: 'unresolved',
+          reason: 'alias specifier names a repository ' +
+            'directory but no matching file was found' };
       }
     }
     // @/... and ~/... are bundler aliases, not packages:
@@ -2060,12 +2350,19 @@ function checkBoundaries(root, options = {}) {
     (isPlainObject(config.cycles) && config.cycles.enabled !== false);
   const cycleSeverity = config && isPlainObject(config.cycles) &&
     config.cycles.severity ? config.cycles.severity : 'major';
-  if (config && Array.isArray(config.rules) &&
-      config.rules.length === 0) {
+  // A config FILE omitting rules declares a policy that
+  // checks nothing (incomplete, like rules: []); a
+  // programmatic cycles-only config is explicit in code.
+  if (config && ((config.rules === undefined && configPath) ||
+      (Array.isArray(config.rules) && config.rules.length === 0))) {
     gaps.push({ scope: configPath || '.loupe/boundaries.json',
-      reason: 'boundaries config declares an empty rules ' +
-        'list (rules: []); no declared boundary was checked, ' +
-        'so the run is incomplete, not clean' });
+      reason: config.rules === undefined
+        ? 'boundaries config omits rules; no declared ' +
+          'boundary was checked, so the run is incomplete, ' +
+          'not clean (like an empty rules list)'
+        : 'boundaries config declares an empty rules ' +
+          'list (rules: []); no declared boundary was checked, ' +
+          'so the run is incomplete, not clean' });
   }
   if (config && !cyclesEnabled) {
     gaps.push({ scope: configPath || '.loupe/boundaries.json',
@@ -2267,7 +2564,8 @@ function checkBoundaries(root, options = {}) {
     for (const entry of dynamic) {
       gaps.push({
         scope: cleanText(file) + ':' + entry.line,
-        reason: ['eval', 'function-constructor'].includes(entry.kind)
+        reason: ['eval', 'function-constructor', 'vm-code']
+          .includes(entry.kind)
           ? 'dynamic code (' + entry.kind + '); code it runs ' +
             'is not checked against boundaries'
           : 'non-literal ' + entry.kind + ' specifier; target not ' +
@@ -2293,6 +2591,12 @@ function checkBoundaries(root, options = {}) {
             !fileSet.has(resolved.target)) leafEdges += 1;
       } else if (resolved.kind === 'external') {
         external.add(resolved.name);
+      } else if (resolved.kind === 'excluded' &&
+          ['markdown-link', 'markdown-reference', 'html-link']
+            .includes(spec.kind) &&
+          !SOURCE_EXT.test(resolved.target) &&
+          !ASSET_EXT.test(resolved.target)) {
+        leafEdges += 1; // doc link to LICENSE/NOTICE and kin
       } else if (resolved.kind === 'excluded') {
         excludedEdges += 1;
         // The target exists but was not inspected (skip directory,
@@ -2315,6 +2619,81 @@ function checkBoundaries(root, options = {}) {
             cleanText(spec.specifier).slice(0, 200) + '" (' +
             resolved.reason + '); edge not checked',
         });
+      }
+    }
+  }
+  // Candidate files (.coffee/.py/.json): shape-checked, never
+  // silently unchecked beside clean JS. CoffeeScript require
+  // and Python imports are named gaps (this checker parses
+  // JS/TS modules); a JSON $ref to another file is an edge.
+  {
+    let candidateBytes = 0;
+    for (const file of files.candidates || []) {
+      let text;
+      try {
+        const stat = fs.lstatSync(path.join(root, file));
+        if (!stat.isFile()) continue;
+        if (stat.size > MAX_FILE_BYTES ||
+            candidateBytes + stat.size > MAX_TOTAL_BYTES) {
+          gaps.push({ scope: file,
+            reason: 'candidate file exceeds scan cap; its ' +
+              'imports/$refs are not checked' });
+          continue;
+        }
+        text = fs.readFileSync(path.join(root, file), 'utf8');
+        candidateBytes += stat.size;
+      } catch (error) {
+        gaps.push({ scope: file,
+          reason: 'unreadable: ' + error.message });
+        continue;
+      }
+      if (/\.coffee$/i.test(file)) {
+        if (/\brequire\s*\(?\s*['"]|\bimport\b[^\n]*\bfrom\s*['"]/
+            .test(text)) {
+          gaps.push({ scope: file,
+            reason: 'CoffeeScript require/import not inspected; ' +
+              'its dependencies are not checked against ' +
+              'boundaries — trace them manually' });
+        }
+      } else if (/\.py$/i.test(file)) {
+        if (/^\s*(?:from\s+[\w.]+\s+import\b|import\s+[\w.]+)/m
+            .test(text)) {
+          gaps.push({ scope: file,
+            reason: 'Python import/from-import not inspected; ' +
+              'its dependencies are not checked against ' +
+              'boundaries — trace them manually' });
+        }
+      } else if (/\.json$/i.test(file)) {
+        const refPattern = /"\$ref"\s*:\s*"([^"]+)"/g;
+        let refMatch;
+        while ((refMatch = refPattern.exec(text)) !== null) {
+          const value = refMatch[1];
+          if (!value || value.startsWith('#') ||
+              /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value)) {
+            continue; // internal anchor / remote schema: leaf
+          }
+          const line = text.slice(0, refMatch.index)
+            .split('\n').length;
+          const resolved = resolve(value, file);
+          if (resolved.kind === 'internal' ||
+              resolved.kind === 'asset') {
+            edges.push({ from: file, to: resolved.target,
+              specifier: value, kind: 'json-ref', line,
+              typeOnly: true,
+              asset: resolved.kind === 'asset' &&
+                !fileSet.has(resolved.target) });
+          } else if (resolved.kind === 'external') {
+            external.add(resolved.name);
+          } else if (resolved.kind === 'leaf') {
+            leafEdges += 1;
+          } else {
+            gaps.push({ scope: cleanText(file) + ':' + line,
+              reason: 'unresolved $ref "' +
+                cleanText(value).slice(0, 200) + '" (' +
+                (resolved.reason || resolved.kind) +
+                '); edge not checked' });
+          }
+        }
       }
     }
   }
@@ -2575,10 +2954,21 @@ function checkBoundaries(root, options = {}) {
         'dynamic-code gaps; literal process.dlopen, ' +
         'serviceWorker.register and import.meta.resolve ' +
         'targets are edges, non-literal ones gaps. ' +
-        'Triple-slash reference path/types are edges. CSS ' +
-        '@import/@use/@forward (in .css/.scss files and ' +
-        '<style> blocks) and .md ESM imports are edges; an ' +
-        'explicit empty rules list (rules: []) is incomplete.',
+        'Triple-slash reference path/types (and path-shaped ' +
+        'lib=) and JSDoc {import(...)} are type edges. CSS ' +
+        '@import/@use/@forward and url(...) (in .css/.scss ' +
+        'files and <style> blocks), .md ESM imports and ' +
+        'Markdown link/image/reference targets, HTML <link ' +
+        'href>, child_process.fork, spawn/execFile node ' +
+        'targets and fs.readFileSync targets are edges; ' +
+        'vm.runInNewContext is a dynamic-code gap. Bare/alias ' +
+        'specifiers naming a repo directory (@infra/, ' +
+        '~infra/, $lib/, src/infra/, infra/) resolve or gap; ' +
+        'scoped packages (@scope/pkg) stay external. ' +
+        'CoffeeScript require and Python from-imports are ' +
+        'named gaps, JSON $ref targets are edges, secret ' +
+        'paths are not read and are named gaps, and a config ' +
+        'omitting rules is incomplete like rules: [].',
       'Type-only imports (including typeof import(...)) count as ' +
         'boundary edges but are excluded from cycle detection ' +
         '(erased at runtime).',

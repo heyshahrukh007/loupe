@@ -26,6 +26,7 @@ const {
   CONTROL_OR_BIDI, validCalendarDate, skipDirs, relPosix,
   inside, expiryWithinHorizon, cliGate, assertNotBackdated,
   QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
+  REVOKED_QUALIFIERS,
   foldConfusables, isSecretCitationPath, isWholeTreePattern,
 } = require('./lib');
 const {
@@ -57,7 +58,7 @@ const QUALIFIER_ALT = [...QUALIFIER_NEGATIONS]
   .sort((a, b) => b.length - a.length).join('|');
 const SEPARATOR_REVOCATION_RES = [
   new RegExp('^\\s*(?:(?:is|are|was|were)\\s+)?' +
-    '(?:covered|included)\\s+(?:and|but|then)\\s+' +
+    '(?:covered|included)\\s*,?\\s+(?:and|but|then)\\s+' +
     '(?:also\\s+|now\\s+)?(?:' + QUALIFIER_ALT +
     '|not\\s+(?:covered|included))\\b', 'i'),
   new RegExp('^\\s*(?:[\u2014\u2013-]{1,2}|;|,|/)?\\s*' +
@@ -718,7 +719,7 @@ function exclusionScope(entry) {
 // unqualified. Any negation/future/pending/modal/qualifier token
 // (the full set below, a "?" in the same sentence, a qualifier
 // phrase — in progress / under review / to follow — or a
-// be/being/get/gets immediately before it) within ten tokens on
+// be/being/get/gets immediately before it) within 32 tokens on
 // either side of "confirmed" in the same sentence means it is
 // not confirmed: "confirmed (pending)", "confirmed — later",
 // "provisionally confirmed", "almost/nearly/barely/mostly
@@ -728,7 +729,7 @@ function exclusionScope(entry) {
 // "nobody has confirmed", "must be confirmed", "pre-confirmed",
 // "confirmed-ish", "confirmed but not yet" all fail. Ordinary
 // words are in the set on purpose (may/after/next/when/if/unless
-// within ten tokens void it: "confirmed after review" fails), so
+// within 32 tokens void it: "confirmed after review" fails), so
 // write a plain "Status: confirmed" with owner and date; a
 // sentence boundary resets the window ("confirmed. Owner: May
 // Chen" and "confirmed. Next review: June" confirm) — but a
@@ -819,12 +820,48 @@ function isConfirmedText(text, today) {
     tokens.push({ token, sentence });
     if (token === '?') sentence += 1;
   }
+  // A revocation sentence anywhere in the entry revokes the
+  // confirmation, whatever its position: between scope and
+  // status ("Scope: `src/a.js`. This exclusion was revoked.
+  // Status: confirmed"), as a third sentence after field
+  // sentences ("confirmed. Owner: Alice Chen. Revoked by the
+  // owner."), or as a Note:/owner sentence ("Note: this
+  // exclusion is revoked", "The owner revoked this
+  // exclusion"). Strong revocation tokens only (the shared
+  // REVOKED_QUALIFIERS minus weak prose words like was/
+  // however/formerly), and a sentence that mentions a path
+  // or category is scope prose judged by exclusionScope
+  // ("`src/b.js` but `src/a.js` excluded" still scopes b),
+  // not a revocation of the confirmation itself. Field
+  // sentences ("Owner: May Chen", "Next review: June") are
+  // metadata, never revocations.
+  const STRONG_REVOCATION = new Set([...REVOKED_QUALIFIERS]
+    .filter((token) => !['was', 'sometimes', 'however',
+      'unless', 'until', 'formerly', 'previously',
+      'proposed', 'paused', 'uncertain', 'unclear',
+      'ambiguous', 'doubtful', 'inconclusive',
+      'undetermined'].includes(token)));
+  if (tokens.some(({ token }) => STRONG_REVOCATION.has(token))) {
+    for (const sentenceText of cleaned.toLowerCase()
+        .split(/(?<=[.!?])\s+|\n+/)) {
+      if (sentenceText.includes('`') ||
+          sentenceText.includes('/') ||
+          /\bcategor/.test(sentenceText) ||
+          /^\s*(owner|next\s+review)\s*:/.test(sentenceText)) {
+        continue;
+      }
+      const words = sentenceText.match(/[a-z0-9]+/g) || [];
+      if (words.some((word) => STRONG_REVOCATION.has(word))) {
+        return false;
+      }
+    }
+  }
   let found = false;
   for (let index = 0; index < tokens.length; index += 1) {
     if (tokens[index].token !== 'confirmed') continue;
     found = true;
     const window = tokens
-      .slice(Math.max(0, index - 10), index + 11)
+      .slice(Math.max(0, index - 32), index + 33)
       .filter((entry) => entry.sentence === tokens[index].sentence)
       .map((entry) => entry.token);
     if (window.some((token) => token === '?' ||

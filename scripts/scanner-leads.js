@@ -48,6 +48,7 @@ const {
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   writeGuarded, cliGate, inside, isWholeTreePattern,
   isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
+  foldConfusables, controlNameOnCodeLine,
 } = require('./lib');
 const { assertNoSymlinkDirs, scopeCovers, dispositionSuppresses } =
   require('./baseline');
@@ -107,10 +108,12 @@ const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
   // licenseKey=/wallet= and the code names (recoveryCode=,
   // backup_code=, authCode=, verificationCode=, otpCode=,
   // totpCode=, 2faCode=) are credential names too.
-  'seed[_-]?phrase|recovery[_-]?phrase|secret[_-]?answer|' +
+  '(?:seed|recovery|mnemonic)[_-]?phrase' +
+  '(?:value|data)?|secret[_-]?answer|' +
   'security[_-]?answer|' +
   '(?:recovery|backup|auth|verification|otp|totp|2fa)' +
-  '[_-]?codes?|' +
+  '[_-]?codes?(?:value|data|hash)?|' +
+  'otp(?:value|data)|pin(?:value|data)?|cvv(?:value|data)?|' +
   'credentials?|creds|pass|pwd|token|cookie|wallet|mnemonic)';
 const VALUE = '(?:(?!\\[redacted\\])(?:"[^"]*"|\'[^\']*\'|[^\\s,;}\\]]+))';
 const KEYWORD_VALUE_RE = new RegExp(
@@ -124,14 +127,48 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   // message must not turn redaction quadratic. Anything past
   // max + slack could never appear in the output anyway.
   const bounded = value.slice(0, Math.max(max, 0) + 2048);
-  let text = bounded.replace(CONTROL_OR_BIDI_GLOBAL, ' ')
-    .replace(/\s+/g, ' ').trim();
+  // Zero-width/bidi/tag characters are stripped, never
+  // space-broken: "pass\u200bword=..." is the keyword
+  // "password" wearing an invisible joiner, and breaking it
+  // into "pass word" would launder the assignment past
+  // every keyword pattern below. Other control characters
+  // become spaces. A credential keyword spelled with
+  // confusable/fullwidth lookalikes (Cyrillic passwоrd,
+  // tоken, sеcret, fullwidth password) folds to the keyword
+  // it reads as before matching; only chunks that fold to a
+  // credential name are rewritten, so ordinary Unicode
+  // prose in a lead message survives untouched.
+  let text = bounded
+    .replace(/[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu, '')
+    .replace(CONTROL_OR_BIDI_GLOBAL, ' ')
+    .replace(/\s+/g, ' ').trim()
+    .replace(/[^\s]+/g, (chunk) => {
+      const folded = foldConfusables(chunk);
+      return folded !== chunk &&
+        /(?:password|passwd|passphrase|secret|token|credentials?|cookie|session|mnemonic|wallet|api[_-]?key|auth|otp|pin|cvv)/i
+          .test(folded) ? folded : chunk;
+    });
   text = text
     // Private-key blocks, including the PGP spelling
     // (-----BEGIN PGP PRIVATE KEY BLOCK----- ... -----END
-    // PGP PRIVATE KEY BLOCK-----), whole block gone.
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+    // PGP PRIVATE KEY BLOCK-----) and PGP MESSAGE blocks,
+    // any case (a lowercase -----begin rsa private key-----
+    // is the same key), whole block gone.
+    .replace(/-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|PGP MESSAGE)-----[\s\S]*?(?:-----END [A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|PGP MESSAGE)-----|$)/gi,
       '[redacted-private-key]')
+    .replace(/\bAGE-SECRET-KEY-[0-9A-Z-]{10,}\b/g,
+      '[redacted-token]')
+    // Provider token prefixes: Google OAuth ya29., Groq
+    // gsk_, Replicate r8_, Linear lin_api_, Notion ntn_,
+    // Render rnd_, New Relic NRAK-, GitLab glsa_, Sentry
+    // sntrys_, PlanetScale pcsk_, LangSmith lsv2_pt_,
+    // OpenRouter sk-or-v1-, Perplexity pplx-, Supabase
+    // sb_secret_, Cloudflare cfut_.
+    .replace(/\bya29\.[A-Za-z0-9._-]{8,}/g, '[redacted-token]')
+    .replace(/\b(?:gsk_|r8_|lin_api_|ntn_|rnd_|glsa_|sntrys_|pcsk_|lsv2_pt_|sb_secret_|cfut_)[A-Za-z0-9_-]{8,}\b/g,
+      '[redacted-token]')
+    .replace(/\b(?:NRAK-|sk-or-v1-|pplx-)[A-Za-z0-9_-]{8,}\b/g,
+      '[redacted-token]')
     .replace(/\bGOCSPX-[A-Za-z0-9_-]{6,}\b/g, '[redacted-token]')
     .replace(/\bxai-[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]')
     .replace(/\bsbp_[A-Za-z0-9_-]{6,}\b/g, '[redacted-token]')
@@ -194,12 +231,12 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // multi-word: redact the whole phrase, not one word
     // ("mnemonic is alpha bravo ...", "seed phrase: alpha
     // bravo ...", "recovery phrase alpha bravo ...").
-    .replace(/\b((?:mnemonic(?:\s+phrase)?|seed\s+phrase|recovery\s+phrase)\s*(?:[:=]\s*|\s+is\s+|\s+))(?:"[^"]*"|'[^']*'|[^.;,]+)/gi,
+    .replace(/\b((?:mnemonic(?:\s+phrase|[-_]phrase|Phrase)?|(?:seed|recovery)(?:\s+phrase|[-_]phrase|Phrase))(?:Value|Data)?\s*(?:[:=]\s*|\s+is\s+|\s+))(?:\"[^\"]*\"|'[^']*'|[^.;,]+)/gi,
       '$1[redacted]')
     // Recovery/backup/auth/verification/otp/totp/2fa codes,
     // named or bare ("recovery code is 123456", "otp code
     // 123456", "backup codes: 1111 2222", "totp 123456").
-    .replace(/\b((?:recovery|backup|auth|verification|otp|totp|2fa|one[-\s]?time)\s+codes?\s*(?:[:=]\s*|\s+is\s+|\s+))(?:"[^"]*"|'[^']*'|[^\s,;}\]]+(?:\s+\d[\d-]{2,})*)/gi,
+    .replace(/\b((?:recovery|backup|auth|verification|otp|totp|2fa|one[-\s]?time)\s+codes?\s*(?:[:=]\s*|\s+(?:is|are)\s+|\s+))(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]]+(?:(?:\s*,\s*|\s+)(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]*)*)/gi,
       '$1[redacted]')
     .replace(/\b((?:otp|totp|2fa)\s*(?:[:=]\s*|\s+is\s+))\S+/gi,
       '$1[redacted]')
@@ -216,6 +253,15 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // AccountKey=..., aws_secret_access_key=..., key=..., auth=...
     .replace(KEYWORD_VALUE_RE, '$1=[redacted]')
     .replace(KEY_AUTH_VALUE_RE, '$1=[redacted]')
+    // Bare cookie/otp/pin/cvv/wallet and space-spelled key
+    // names ("cookie <v>", "otp <v>", "pin is 123456",
+    // "cvv 123", "ssh key <v>", "deploy key <v>",
+    // "license key <v>", "api key <v>", "wallet <v>",
+    // "session id <v>"): the value goes, prose stays
+    // ("cookie policy page", "api key rotation",
+    // "session id handling" are not values).
+    .replace(/\b(cookie|otp|pin|cvv|wallet|ssh\s+key|deploy\s+key|license\s+key|api\s+key|session\s+id)(\s*[:=]\s*|\s+is\s+|\s+)(?!(?:policy|page|banner|consent|settings?|handling|rotation|management|required|checks?|review(?:ed|s)?|auth\w*|headers?|jar|store|storage|security|protection|notice|preferences?|options?|address|balance|provider|service|support|team|owner|expiry|expiration|lifetime|length|format|validation|verification|generation|creation|usage|use|based|only|flow|the|a|an|and|or|for|to|in|on|of)\b)(?!\[redacted\])(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)/gi,
+      '$1$2[redacted]')
     .replace(/\b(password|passwd|pwd|passphrase|secret|token|api[_-]?key|x-api-key|session|credentials?|private\s+key|key)\s+is\s+\S+/gi,
       '$1 is [redacted]')
     // Bare space-separated password: "password hunter2secret".
@@ -229,9 +275,9 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // the safe side; storing the credential is not.
     // Bare compound camelCase names: "dbPassword <v>",
     // "passwordValue <v>", "masterKey <v>", "jwtSecret <v>".
-    .replace(/\b([A-Za-z][A-Za-z0-9_-]*(?:Password|Passwd|Secret|Token|Key)|(?:password|passwd|secret|token)[A-Z][A-Za-z0-9]*)\s+(?:is\s+)?(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
+    .replace(/\b([A-Za-z][A-Za-z0-9_-]*(?:Password|Passwd|Secret|Token|Key)|(?:password|passwd|secret|token)[A-Z][A-Za-z0-9]*|(?:auth|recovery|verification|backup|otp|totp)Code(?:Value|Data)?|otpValue)\s+(?:is\s+)?(?!\[redacted\])(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)/g,
       '$1 [redacted]')
-    .replace(/\b(aws\s+secret\s+access\s+key|secret\s+access\s+key|secret[_-]?access[_-]?key|private\s+key|private[_-]?key|privateKey|client\s+secret|client[_-]?secret|clientSecret|encryption[_-]?key|encryptionKey|signing[_-]?key|signingKey|account[_-]?key|accountKey|master[_-]?key|masterKey|jwt[_-]?secret|jwtSecret|jsessionid|phpsessid|connect\.sid|db[_-]?pass|mysql[_-]?pwd|smtp[_-]?pass|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|session(?:[_-]?id)?|credentials?|secret(?!\s+answer\b)|token)\s+(?:is\s+)?(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+    .replace(/\b(aws\s+secret\s+access\s+key|secret\s+access\s+key|secret[_-]?access[_-]?key|private\s+key|private[_-]?key|privateKey|client\s+secret|client[_-]?secret|clientSecret|encryption[_-]?key|encryptionKey|signing[_-]?key|signingKey|account[_-]?key|accountKey|master[_-]?key|masterKey|jwt[_-]?secret|jwtSecret|jsessionid|phpsessid|connect\.sid|db[_-]?pass|mysql[_-]?pwd|smtp[_-]?pass|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|session(?!\s+id\b)(?:[_-]?id)?|credentials?|secret(?!\s+answer\b)|token)\s+(?:is\s+)?(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
       '$1 [redacted]')
     .replace(/\b(key|auth)\s+is\s+\S+/gi, '$1 is [redacted]')
     // Command-line credential shapes: curl -u user:pass,
@@ -1745,17 +1791,21 @@ function checkControls(root, doc, now = new Date()) {
       continue;
     }
     // The named control must actually be at the citation: its name
-    // appears within a small window of lineStart. A line number that
-    // merely exists proves nothing.
+    // appears on a code (definition / non-comment) line within a
+    // small window of lineStart. A line number that merely exists
+    // proves nothing, and neither does a comment mention
+    // ("// sanitizeText runs per result" above an unrelated
+    // constant is not the sanitizer definition).
     if (typeof control.name === 'string' && control.name.trim()) {
       const window = lines.slice(
         Math.max(0, control.lineStart - 6),
-        Math.min(lines.length, end + 5)).join('\n');
-      if (!window.includes(control.name)) {
+        Math.min(lines.length, end + 5));
+      if (!controlNameOnCodeLine(window, control.name)) {
         stale.push({
           id: control.id,
           reason: control.file + ':' + control.lineStart +
-            ' does not name "' + control.name + '" within 5 lines; ' +
+            ' does not name "' + control.name + '" on a code line ' +
+            'within 5 lines; ' +
             'the citation is stale (the control moved)',
         });
       }

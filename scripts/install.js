@@ -63,6 +63,23 @@ function ensureVendor(root = ROOT) {
       throw error;
     }
   }
+  // Vendored hook scripts the template executes
+  // (hooks/ponytail-*.js): a symlinked one supplies code from
+  // outside the checkout and is refused like the template.
+  const hooksDir = path.join(root, 'vendor', 'ponytail', 'hooks');
+  for (const entry of fs.readdirSync(hooksDir,
+      { withFileTypes: true })) {
+    if (!/^ponytail-.*\.js$/.test(entry.name)) continue;
+    if (entry.isSymbolicLink() || !entry.isFile()) {
+      const error = new Error(
+        'vendor/ponytail/hooks/' + entry.name +
+        ' is a symlink or not a regular file; refusing to ' +
+        'install hook code through it. Replace it with the ' +
+        'real submodule checkout and re-run.');
+      error.exitCode = 1;
+      throw error;
+    }
+  }
   return true;
 }
 

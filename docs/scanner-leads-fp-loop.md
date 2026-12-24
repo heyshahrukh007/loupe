@@ -42,8 +42,7 @@ trusted — it still needs triage.
 
 Scanner output is untrusted input. Ingestion strips control/bidi
 characters, redacts token-shaped values from messages **and file
-paths** (key assignments like `client_secret=`/`access_token=`/
-`private_key=`/`pwd=`, `Cookie: session=…`, "password is …",
+paths** (key assignments like `client_secret=`/`access_token=`/`private_key=`/`pwd=`, `Cookie: session=…`, "password is …",
 `whsec_…`, SendGrid `SG.…`, Telegram bot tokens), never reads
 snippet text (a secret scanner's snippet may be the secret), drops
 results whose location escapes the repo or uses a non-file scheme
@@ -79,9 +78,7 @@ clean zero. Redaction covers bare/quoted key assignments
 `pin=`, `cvv=`, `clientId=`/`client_id=`, `private=`), bare
 cookie values (`set-cookie: <v>`, `Cookie: <v>`), longer
 token shapes (`AKIA…`/`AIza…` past their canonical length,
-`shppa_…`), bare credential names (`client_secret
-<v>`, `privateKey <v>`, `encryption_key <v>`, `masterKey
-<v>`, `jwtSecret <v>`, `JSESSIONID`/`PHPSESSID`/`connect.sid`
+`shppa_…`), bare credential names (`client_secret <v>`, `privateKey <v>`, `encryption_key <v>`, `masterKey <v>`, `jwtSecret <v>`, `JSESSIONID`/`PHPSESSID`/`connect.sid`
 values), `Authorization Basic …` and bare `Basic <base64>`,
 bare `Cookie session=…`, a multi-word passphrase value in
 full, and `pypi-…`/`dop_v1_…`/`hf_…`/`shpat_…`/`xapp-1-…`
@@ -339,16 +336,22 @@ the scanner `gateFindings` re-check disposition validity
 so `false-positive` on a confirmed finding, a missing
 control, expiry `9999-99-99`/`2999-01-01`, or `mitigated` +
 confirmed suppresses and gates nothing. Scanner-message
-redaction covers PGP private-key blocks, mnemonic/seed/recovery
-phrase values, recovery/backup/auth/verification/otp/totp/2fa
-codes, secret answers, `GOCSPX-`/`xai-`/`sbp_`/`cfat_` tokens,
-and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/
-`deployKey=`/`licenseKey=`/`wallet=` names, plus any
+redaction covers private-key and PGP MESSAGE blocks (any
+case), mnemonic/seed/recovery phrase values (space, camelCase,
+hyphen, and underscore spellings, bare or assigned), every
+value in a recovery/backup/auth/verification/otp/totp/2fa
+code list, secret answers, bare cookie/otp/pin/cvv/wallet
+and space-spelled ssh/deploy/license/api key and session id
+values (prose like "cookie policy" stays), code/phrase
+Value names (`authCodeValue`, `seedPhraseValue`, `otpValue`),
+confusable/fullwidth/zero-width keyword spellings, `AGE-SECRET-KEY-…`,
+and `GOCSPX-`/`xai-`/`sbp_`/`cfat_`/`ya29.`/`gsk_`/`r8_`/
+`lin_api_`/`ntn_`/`rnd_`/`NRAK-`/`glsa_`/`sntrys_`/`pcsk_`/
+`lsv2_pt_`/`sk-or-v1-`/`pplx-`/`sb_secret_`/`cfut_` tokens,
+and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/`deployKey=`/`licenseKey=`/`wallet=` names, plus any
 `Authorization:` scheme (`ApiKey`,
 `Custom`, `X-Api-Key`, …), bare keyword values (`secret <v>`,
-`token <v>`, `x-api-key <v>`, `session <v>`, `credentials
-<v>`, `private key <v>`, `aws secret access key <v>`, `key
-is <v>`), and `curl -u user:pass` / `sshpass -p pass` shapes.
+`token <v>`, `x-api-key <v>`, `session <v>`, `credentials <v>`, `private key <v>`, `aws secret access key <v>`, `key is <v>`), and `curl -u user:pass` / `sshpass -p pass` shapes.
 Glob `?` is single-char in broad-allowlist judging: `sr?/**`
 and `s?c/**` match the `src` tree and are broad.
 

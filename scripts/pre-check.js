@@ -35,7 +35,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { SECRET_NAME, CONTROL_OR_BIDI, cliGate } = require('./lib');
+const {
+  SECRET_NAME, CONTROL_OR_BIDI, cliGate, isSecretCitationPath,
+} = require('./lib');
 
 const MAX_DIFF_BYTES = 5 * 1024 * 1024;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -53,9 +55,19 @@ function classifyPath(relative) {
   const rel = String(relative).split(path.sep).join('/');
   const name = rel.split('/').pop().toLowerCase();
   const lowerRel = rel.toLowerCase();
-  if (SECRET_NAME.test(name) ||
+  // ONE secret definition: the shared isSecretCitationPath
+  // (gh/hosts.yml, google-services.json, vault/otp/keychain/
+  // truststore/password-store stores, and any secret segment
+  // such as config/.env/prod or a/id_rsa/b), not a local list
+  // that drifts from every other checker.
+  if (isSecretCitationPath(rel) || SECRET_NAME.test(name) ||
       name.includes('credentials') ||
       name.startsWith('terraform.tfstate') ||
+      // Data dumps are secret whatever their directory:
+      // backup.sql, dump.sql and prod.db carry the rows, not
+      // the schema (schema.sql / migrations stay included).
+      /(backup|dump|prod|production|live)[^/]*\.(sql|db|sqlite3?|dump|rdb)$/
+        .test(name) ||
       /(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|secrets|credentials)\//
         .test(lowerRel)) {
     return 'secret';
@@ -90,7 +102,10 @@ const KEY_PATTERNS = [
   ['private-key-block', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g],
   ['jwt', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
   ['gitlab-token', /\bglpat-[A-Za-z0-9_-]{20,}\b/g],
-  ['npm-token', /\bnpm_[A-Za-z0-9]{36,}\b/g],
+  ['npm-token', /\bnpm_[A-Za-z0-9]{20,}\b/g],
+  ['pypi-token', /\bpypi-[A-Za-z0-9_-]{20,}\b/g],
+  ['docker-pat', /\bdckr_pat_[A-Za-z0-9_-]{16,}\b/g],
+  ['twilio-api-key', /\bSK[0-9a-fA-F]{32}\b/g],
   ['age-secret-key', /\bAGE-SECRET-KEY-1[0-9A-Z]{58}\b/g],
   ['shopify-access-token', /\bshppa_[A-Za-z0-9]{16,}\b/g],
   ['digitalocean-token', /\bdop_v1_[A-Za-z0-9]{16,}\b/g],
@@ -264,10 +279,32 @@ function genericSecretFindings(file, lineNo, text) {
         kind: 'authorization-bearer', check: 'live-key' });
     }
   }
+  // Bare Bearer <48-char token> with no Authorization: prefix
+  // (a header value copied into code/config) is the same live
+  // credential; a short/prose Bearer mention is not.
+  const bareBearer = /\bBearer\s+([A-Za-z0-9._~+/=-]{32,})/g;
+  while ((match = bareBearer.exec(text)) !== null) {
+    if (/Authorization["']?\s*:\s*["']?$/
+        .test(text.slice(Math.max(0, match.index - 24),
+          match.index))) continue;
+    if (!isPlaceholder(match[1])) {
+      findings.push({ file, line: lineNo,
+        kind: 'authorization-bearer', check: 'live-key' });
+    }
+  }
+  // Azure connection strings: AccountKey=<base64> is not a
+  // secret-shaped assignment name, so it needs its own shape.
+  const azureKey = /\bAccountKey\s*=\s*([A-Za-z0-9+/]{40,}={0,2})/g;
+  while ((match = azureKey.exec(text)) !== null) {
+    if (!isPlaceholder(match[1])) {
+      findings.push({ file, line: lineNo,
+        kind: 'azure-account-key', check: 'live-key' });
+    }
+  }
   // Authorization: Basic <base64 user:password> — the bearer
   // check's sibling. A documented placeholder pair
   // (user:password) is not a live credential.
-  const basic = /Authorization["']?\s*:\s*["']?Basic\s+([A-Za-z0-9+/=_-]{12,})/gi;
+  const basic = /Authorization["']?\s*:\s*["']?Basic\s+([A-Za-z0-9+/=_-]{4,})/gi;
   while ((match = basic.exec(text)) !== null) {
     let decoded = '';
     try {
@@ -275,6 +312,9 @@ function genericSecretFindings(file, lineNo, text) {
     } catch (_) { /* undecodable: judge on shape alone */ }
     const passwordPart = decoded.includes(':')
       ? decoded.slice(decoded.indexOf(':') + 1) : '';
+    // Short Basic values count only when they decode to a
+    // user:password pair (u:p); 'Basic auth' prose does not.
+    if (match[1].length < 12 && !decoded.includes(':')) continue;
     if (isPlaceholder(match[1]) ||
         (passwordPart && isPlaceholder(passwordPart)) ||
         /^(?:password|pass|example|changeme)$/i.test(passwordPart)) {
@@ -285,8 +325,9 @@ function genericSecretFindings(file, lineNo, text) {
   }
   // URL credentials: postgres://user:pass@host,
   // https://user:pass@host — a password in a URL literal.
+  // Empty-user forms count too: redis://:password@host.
   const urlCredentials =
-    /\b[a-z][a-z0-9+.-]*:\/\/([^\s:\/@'"]+):([^\s@'"]{8,})@/gi;
+    /\b[a-z][a-z0-9+.-]*:\/\/([^\s:\/@'"]*):([^\s@\/'"]{4,})@/gi;
   while ((match = urlCredentials.exec(text)) !== null) {
     if (match[2].includes('${') || isPlaceholder(match[2]) ||
         /^(?:password|pass|example|changeme)$/i.test(match[2])) {
@@ -301,6 +342,10 @@ function genericSecretFindings(file, lineNo, text) {
   const assembly = [
     ['secret-array-join-assembly',
       /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:\[[^\]]*\]|Array\.of\([^)]*\))\s*\.\s*join\s*\(/g],
+    // parts.join('') assembly: the pieces live in a variable,
+    // so no literal array rides on the assignment line.
+    ['secret-parts-join-assembly',
+      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?\s*\.\s*join\s*\(/g],
     ['secret-base64-assembly',
       /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:Buffer\.from\s*\(\s*['"`][^'"`]{8,}['"`]\s*,\s*['"`](?:base64|hex)['"`]\s*\)|atob\s*\(\s*['"`][^'"`]{8,}['"`]\s*\))/g],
     ['secret-charcode-assembly',
@@ -352,6 +397,26 @@ const DANGER_PATTERNS = [
   ['vue-v-html', /\bv-html\s*=/],
   ['svelte-html', /\{@html\b/],
   ['document-write', /\bdocument\s*\.\s*write(?:ln)?\s*\(/],
+  ['outer-html-assignment', /\.outerHTML\s*\+?=/],
+  ['insert-adjacent-html', /\.insertAdjacentHTML\s*\(/],
+  // Bare exec(): child_process destructured in JS, the
+  // builtin in Python. Member calls (regex.exec) stay clean.
+  ['exec-call', /(?<![\w$.])(?<!function\s)exec\s*\(/],
+  ['shell-true', /\bshell\s*:\s*true\b/],
+  ['shell-true',
+    /\b(?:subprocess\s*\.\s*\w+|Popen|check_output|check_call)\s*\([^)]*\bshell\s*=\s*(?!False\b|0\b|None\b)(?:[A-Za-z_][\w.]*|1\b)/],
+  ['sql-string-interpolation',
+    /`[^`]*\b(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b[^`]*\$\{|(['"])[^'"]*\b(?:SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b[^'"]*\1\s*\+|\+\s*(['"])[^'"]*\b(?:FROM|WHERE|VALUES|SET)\b|\bf(['"])[^'"]*\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^'"]*\{|(['"])[^'"]*\bSELECT\b[^'"]*\4\s*(?:%|\.format\s*\()/i],
+  ['mark-safe', /\bmark_safe\s*\(/],
+  ['autoescape-off', /\bautoescape\s*[:=]\s*(?:False|false)\b/],
+  ['php-unserialize', /\bunserialize\s*\(/],
+  ['ruby-marshal-load', /\bMarshal\s*\.\s*(?:load|restore)\s*\(/],
+  ['cors-wildcard-credentials',
+    /origin\s*:\s*['"]\*['"][^}]*credentials\s*:\s*true|credentials\s*:\s*true[^}]*origin\s*:\s*['"]\*['"]|Access-Control-Allow-Origin["']?\s*[:=]\s*["']\*["'][^\n]*Access-Control-Allow-Credentials["']?\s*[:=]\s*["']?true|Access-Control-Allow-Credentials["']?\s*[:=]\s*["']?true[^\n]*Access-Control-Allow-Origin["']?\s*[:=]\s*["']\*["']/i],
+  ['jwt-none-alg',
+    /\b(?:alg|algorithm|algorithms)["']?\s*[:=]\s*\[?\s*['"]none['"]/i],
+  ['debug-enabled', /\bDEBUG\s*=\s*True\b|\bdebug\s*[:=]\s*(?:True|true)\b/],
+  ['shelve-open', /\bshelve\s*\.\s*open\s*\(/],
   ['weak-random-for-secret',
     /Math\.random\s*\(\)[^\n]*(?:token|secret|password|session|otp)|(?:token|secret|password|session|otp)[^\n]*Math\.random\s*\(\)/i],
 ];
@@ -365,8 +430,10 @@ function scanLines(file, lines) {
       findings.push({ ...finding, classification });
     }
     if (classification === 'included' && CODE_EXT.test(file)) {
+      const seenKinds = new Set();
       for (const [kind, pattern] of DANGER_PATTERNS) {
-        if (pattern.test(text)) {
+        if (!seenKinds.has(kind) && pattern.test(text)) {
+          seenKinds.add(kind);
           findings.push({ file, line, kind, check: 'pattern', classification });
         }
       }

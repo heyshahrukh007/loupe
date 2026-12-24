@@ -691,7 +691,7 @@ describe('S5/S6 owner and secret citation paths', () => {
     assert.equal(validOwner('Alice absent'), false);
     assert.equal(validOwner('Alice contract ended'), false);
     assert.equal(validOwner('Alice Chen'), true);
-    assert.equal(validOwner('platform team'), true);
+    assert.equal(validOwner('platform team'), false);
   });
 
   it('credential-store paths are secret; source names are not', () => {

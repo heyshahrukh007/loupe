@@ -58,6 +58,41 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 26 (review round 26)
+
+- Secret paths fold confusables/zero-width, camel-suffix and
+  known-store names covered; placeholder trailing forms reject;
+  revocation morphology (47 tokens) negates everywhere;
+  revocation sentences anywhere in an exclusion revoke;
+  confirmation window widened; redaction folds confusable
+  keywords and covers code-value names, bare phrases/codes,
+  lowercase PEM/PGP message, more provider prefixes, AGE keys;
+  foldConfusables extended (IPA/dotless/small-caps/Cherokee);
+  role/team owners reject; not_inspected reasons checked;
+  controls registry exact definition lines enforced.
+- Entry-points sensitive shell/exec/swagger/phpinfo/graphql,
+  MCP http/query/search/browse/read, dynamic registration gaps
+  and recoverable literal forms inventoried. Boundaries bare
+  aliases, CSS/Markdown/HTML/fork/spawn/fs/vm/reference/JSDoc/
+  Coffee/Python/JSON-ref edges and gaps; omitted rules
+  incomplete. Pre-check Bearer/Basic/redis/Azure/Twilio/npm/
+  pypi/docker tokens, assembly, more danger patterns; shared
+  secret classification in pre-check and walkers. pr-status
+  signed-URL params rejected, autolink/reference injection
+  neutralized.
+- Corpus/stack secret walkers, more extension/tree gaps.
+  Design/design-notes shared placeholder and comment stripping,
+  fitness Owner validated. Supply-chain CDN/importmap/yarnrc/
+  deno/alias-redirect/peer/nested-installed surfaces. Check-deps
+  requirejs/window loaders, manifest/workspace surfaces.
+  Stack content signals expanded. Skill-audit nested/reference/
+  comment instructions. Semgrep language validation/fixtures.
+  Ponytail-config duplicate/non-string/symlink/CLI hardening.
+  Install vendored hook symlink refusal. Cursor ownership and
+  template shape. Hooks truncation/duplicate keys. Structural
+  instability/duplicate gaps. Regression tests:
+  `tests/whole-stack-r26a.test.js`, `r26b`, `r26c`.
+
 ### Whole-stack hardening round 25 (review round 25)
 
 - Secret definitions unified: baseline hashing/control hashes

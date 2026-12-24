@@ -153,11 +153,11 @@ describe('A-M3 disposition change/drop un-knows a baselined finding', () => {
 describe('A-M4/A-M5 SECURITY_MODEL parsing', () => {
   it('exclusion scope respects negation for paths and categories', () => {
     const entry = { text: 'Scope: `src/b.js` only, explicitly not ' +
-      '`src/a.js`. Owner: team. Review by: ' + FUTURE +
-      '. Status: confirmed', owner: 'team', reviewBy: FUTURE };
+      '`src/a.js`. Owner: Alice Chen. Review by: ' + FUTURE +
+      '. Status: confirmed', owner: 'Alice Chen', reviewBy: FUTURE };
     assert.deepEqual(exclusionScope(entry).paths, ['src/b.js']);
     const byCategory = { text: 'Not category: authz; category: ' +
-      'injection. Scope: `src/a.js`', owner: 'team', reviewBy: FUTURE };
+      'injection. Scope: `src/a.js`', owner: 'Alice Chen', reviewBy: FUTURE };
     assert.deepEqual(exclusionScope(byCategory).categories, ['injection']);
   });
   it('pending confirmation is not confirmed', () => {
@@ -168,7 +168,7 @@ describe('A-M4/A-M5 SECURITY_MODEL parsing', () => {
   it('superseded/multiple review-by dates are ambiguous, not resolved', () => {
     const model = parseModel('SECURITY_MODEL.md', [
       '# Model', '## Exclusions',
-      '- **EXC-1** Scope: `src/a.js` category: authz. Owner: team. ' +
+      '- **EXC-1** Scope: `src/a.js` category: authz. Owner: Alice Chen. ' +
         'Review by: 2020-01-01 (superseded). Review by: ' + FUTURE +
         '. Status: confirmed',
     ].join('\n'));
@@ -181,7 +181,7 @@ describe('A-M4/A-M5 SECURITY_MODEL parsing', () => {
     const model = parseModel('SECURITY_MODEL.md', [
       '# Model', '## Exclusions',
       bt.repeat(4) + 'markdown', bt.repeat(3),
-      '- **EXC-1** Scope: `src/a.js`. Owner: team. Review by: ' +
+      '- **EXC-1** Scope: `src/a.js`. Owner: Alice Chen. Review by: ' +
         FUTURE + '. Status: confirmed',
       bt.repeat(4),
     ].join('\n'));
@@ -365,7 +365,7 @@ describe('A-S3/A-S4 security model symlink, suspected break, owner', () => {
     '# Model', '## Invariants',
     '- **INV-1** Owner only. Enforced by `src/guard.js`.',
     '## Accepted risks',
-    '- **AR-1** Legacy. Owner: team. Review by: ' + FUTURE + '.',
+    '- **AR-1** Legacy. Owner: Alice Chen. Review by: ' + FUTURE + '.',
   ].join('\n');
   it('symlinked component model is incomplete (10)', () => {
     const root = tempRepo();
@@ -397,7 +397,7 @@ describe('A-S3/A-S4 security model symlink, suspected break, owner', () => {
       '# Model', '## Invariants',
       '- **INV-1** Owner only. Enforced by `src/guard.js`.',
       '## Accepted risks',
-      '- **AR-1** INV-1 might already be broken. Owner: team. ' +
+      '- **AR-1** INV-1 might already be broken. Owner: Alice Chen. ' +
         'Review by: ' + FUTURE + '.',
       '- **AR-2** Legacy sessions. Review by: ' + FUTURE + '.',
     ].join('\n'));

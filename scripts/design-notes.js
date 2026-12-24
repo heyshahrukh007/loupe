@@ -35,8 +35,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { designFingerprint } = require('./design-findings');
-const { CONTROL_OR_BIDI, cliGate } = require('./lib');
-const { parseJsonStrict } = require('./findings');
+const {
+  CONTROL_OR_BIDI, cliGate, isPlaceholderText, foldConfusables,
+} = require('./lib');
+const { parseJsonStrict, validOwner } = require('./findings');
 
 const MAX_BYTES = 256 * 1024;
 
@@ -190,10 +192,26 @@ function stripCommentsAndFences(text) {
   }).join('\n');
 }
 
+// Placeholder text is the shared lib definition (awaiting
+// review, to be reviewed, WIP, later, pending review,
+// undecided, in progress, TBD-decide-later, tbd123, Cyrillic
+// lookalikes), plus lorem-ipsum filler and a bare "never" /
+// "?" where a decision/trigger belongs. Long real prose that
+// merely mentions a deferral stays valid via isPlaceholderText.
+function isPlaceholderValue(value) {
+  const text = String(value || '').trim();
+  if (!text) return true;
+  if (isPlaceholderText(text)) return true;
+  const tokens = foldConfusables(text).toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens[0] === 'lorem' && tokens[1] === 'ipsum') return true;
+  return tokens.length === 1 && tokens[0] === 'never';
+}
+
 function isJustifiedNa(text) {
   const match = text.match(/^N\/A\s*[:—-]\s*(.+)$/i);
   return Boolean(match) && match[1].trim().length >= 12 &&
-    !/^(tbd|todo|none|n\/a)\.?$/i.test(match[1].trim());
+    !isPlaceholderValue(match[1].trim());
 }
 
 // A section is satisfied by content, or by one justified N/A line.
@@ -244,8 +262,8 @@ function checkNoNumericScoring(errors, label, text) {
 // non-TBD prose ("evidence: trust me") is shape-only honesty.
 function isCitedEvidence(text) {
   const cited = text.trim().replace(/^[`'"]|[`'".]+$/g, '');
-  if (!cited || /^(tbd|todo|unknown|none|trust me|looks right|obvious)\b/i
-      .test(cited)) return false;
+  if (!cited || isPlaceholderValue(cited) ||
+      /^(trust me|looks right|obvious)\b/i.test(cited)) return false;
   if (/https?:\/\/\S+/.test(cited)) return true;
   if (/\b(ADR|INV|QS|FF)-\d+\b/.test(cited)) return true;
   // path/to/file.ext, optionally :line or #Lline; or file.ext:line
@@ -262,7 +280,7 @@ function hasEvidenceOrUncertainty(line) {
   if (evidence && isCitedEvidence(evidence[1])) return true;
   const uncertain = line.match(/\buncertain\s*:\s*(\S.*)$/i);
   return Boolean(uncertain) && uncertain[1].trim().length >= 8 &&
-    !/^(tbd|todo|unknown|none)\b/i.test(uncertain[1].trim());
+    !isPlaceholderValue(uncertain[1].trim());
 }
 
 // A response measure is measurable only with a number plus a
@@ -356,6 +374,10 @@ function validateScenarios(label, text, errors) {
       if (!match) {
         errors.push(label + ': ' + idMatch[1] + ' is missing "- ' +
           field + ': ..."');
+      } else if (isPlaceholderValue(match[1])) {
+        errors.push(label + ': ' + idMatch[1] + ' ' + field +
+          ' is placeholder text, not a scenario value: ' +
+          match[1].slice(0, 80));
       } else if (field === 'Response measure' &&
           !isMeasurable(match[1])) {
         errors.push(label + ': ' + idMatch[1] + ' response measure ' +
@@ -425,7 +447,7 @@ function validateReliability(label, text, errors) {
       field.replace(/ /g, '\\s+') + '\\s*:\\s*(\\S.*)$', 'im');
     const match = header.match(pattern);
     if (!match || match[1].trim().length < 4 ||
-        /^(tbd|todo|unknown|none)\.?$/i.test(match[1].trim())) {
+        isPlaceholderValue(match[1].trim())) {
       errors.push(label + ': header gate needs "- ' + field +
         ': ..." before the first section');
     }
@@ -470,8 +492,14 @@ function validateArc42(label, text, errors) {
     if (!body) {
       errors.push(label + ': "## ' + (index + 1) + '. ' + name +
         '" is empty; omitted sections must say "Omitted: <why>"');
+    } else if (body.split('\n').map((line) => line.trim())
+        .filter(Boolean)
+        .every((line) => isPlaceholderValue(line))) {
+      errors.push(label + ': arc42 section ' + (index + 1) +
+        ' is placeholder text, not architecture notes');
     } else if (/^Omitted\b/i.test(body) &&
-        !/^Omitted\s*[:—-]\s*.{12,}/is.test(body)) {
+        (!/^Omitted\s*[:—-]\s*.{12,}/is.test(body) ||
+         isPlaceholderValue(body.replace(/^Omitted\s*[:—-]\s*/i, '')))) {
       errors.push(label + ': omitted arc42 section ' + (index + 1) +
         ' needs a reason after "Omitted:"');
     }
@@ -633,7 +661,7 @@ function parseFitness(root, text, options = {}) {
   const ids = new Set();
   // A ### FF- entry is an entry at the wrong level: inventoried
   // as an error, never silently dropped from the registry.
-  for (const section of list.filter((s) => s.level >= 3)) {
+  for (const section of list.filter((s) => s.level !== 2)) {
     if (/^FF-\d+\b/.test(section.heading)) {
       errors.push(label + ': fitness entry "' +
         section.heading.slice(0, 80) + '" is at heading level ' +
@@ -649,6 +677,15 @@ function parseFitness(root, text, options = {}) {
       continue;
     }
     const [, id, name] = idMatch;
+    if (/^FF-0+$/.test(id)) {
+      errors.push(label + ': fitness id ' + id +
+        ' is invalid; ids start at FF-1');
+      continue;
+    }
+    if (isPlaceholderValue(name)) {
+      errors.push(label + ': ' + id +
+        ' name is placeholder text, not a fitness function');
+    }
     if (ids.has(id)) errors.push(label + ': duplicate fitness id ' + id);
     ids.add(id);
     const fields = {};
@@ -679,7 +716,14 @@ function parseFitness(root, text, options = {}) {
     }
     const entry = { id, name: name.trim(), mode,
       protects: fields.protects || null, check: fields.check || null,
+      owner: fields.owner || null,
       status: 'referenced' };
+    if (fields.owner !== undefined && !validOwner(fields.owner)) {
+      errors.push(label + ': ' + id + ' Owner "' +
+        fields.owner.slice(0, 80) + '" is not a real owner ' +
+        '(placeholder/unknown owners own nothing); name the ' +
+        'accountable person or team');
+    }
     entries.push(entry);
     const drift = (ruleId, invariant, titleText, fix) => {
       entry.status = 'drift';
@@ -723,9 +767,9 @@ function parseFitness(root, text, options = {}) {
             ', absent from SECURITY_MODEL.md',
           'Restore the invariant, repoint the entry, or retire it.');
       }
-    } else if (/^invariant:\s*(tbd|todo|pending|unknown|n\/a)\b/i
-        .test(protects) ||
-        !/^invariant:\s*.{8,}$/i.test(protects)) {
+    } else if (!/^invariant:\s*.{8,}$/i.test(protects) ||
+        isPlaceholderValue(
+          protects.replace(/^invariant:\s*/i, ''))) {
       errors.push(label + ': ' + id + ' needs "- Protects: ADR-0007", ' +
         '"- Protects: INV-3", or "- Protects: invariant: <text>"');
     }
@@ -763,6 +807,13 @@ function parseFitness(root, text, options = {}) {
     }
     // command checks
     const command = target.trim();
+    if (/^node\s+(?:--eval|-e|--print|-p)(?:=|\s|$)/.test(command)) {
+      errors.push(label + ': ' + id + ' check command uses ' +
+        'node --eval/-e; inline code is not a fitness check ' +
+        'script — name a repo script instead');
+      entry.status = 'not-executed';
+      continue;
+    }
     const npmMatch = /^npm\s+(?:run\s+([A-Za-z0-9:_-]+)|test)$/.exec(command);
     const nodeMatch = /^node\s+(\S+\.(?:js|mjs|cjs))((?:\s+\S+)*)$/
       .exec(command);
@@ -1284,6 +1335,7 @@ if (require.main === module) {
 
 module.exports = {
   validateNotes, parseFitness, selfTest, stripHtmlComments,
+  stripCommentsAndFences, isPlaceholderValue,
   NOTES, DEFAULT_REQUIRED,
   ARC42_SECTIONS, Invalid, main,
 };
