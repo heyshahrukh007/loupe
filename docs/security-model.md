@@ -81,6 +81,11 @@ Rules the checker enforces or the review follows:
   enforcement. Findings cite the invariant they break:
   `"invariants": ["INV-1"]` in findings.json, `Invariant: INV-1` in
   chat reports.
+- Entries in named sections must be list items: non-bullet prose
+  in an exclusions/accepted-risks section is reported as an
+  unparsed-entry gap, never silently ignored, and duplicate
+  `EXC-n`/`AR-n` ids are problems (ambiguous policy resolves
+  nothing).
 - **Exclusions (`EXC-n`)** suppress a finding only when resolved:
   `Status: confirmed`, a named `Owner:`, an unexpired
   `Review by:` date, and a scope (backticked paths and/or
@@ -133,8 +138,9 @@ Rules the checker enforces or the review follows:
   barely/mostly/temporarily/except/subject/non/half/partly/
   largely/mainly/hardly/caveats/assuming/provided/excluding/
   exceptions/exception/needed/awaited/unreviewed/tentative/
-  conditional/temporary/preliminary/without/effectively plus
-  contraction
+  conditional/temporary/preliminary/without/effectively/
+  partial/temp/basically/technically/reportedly/until/revoked/
+  being/revocable/interim plus contraction
   stems isn/hasn/haven/wasn/weren/ain/don/won/couldn/shouldn/
   wouldn, the phrases "in progress" / "under review" / "to
   follow" / "subject to" / "in principle" / "except for" /
@@ -146,7 +152,8 @@ Rules the checker enforces or the review follows:
   "for now" / "in part" / "with exceptions" / "with caveats" /
   "provided that", "review needed", "review required",
   "signoff awaited", "sign off awaited",
-  "awaiting signoff", "awaiting review", a "?" in the same
+  "awaiting signoff", "awaiting review", "for the time being",
+  "until revoked", "time being", "in name", a "?" in the same
   sentence, and
   be/being/get/gets
   immediately before it. Ordinary words are in the set on
@@ -183,7 +190,11 @@ Rules the checker enforces or the review follows:
   resigned/ex/noone/anon/whomever/any/chosen/selected/unfilled/
   orphaned/gone/quit/retired/leave/away/maybe/tentative/
   tentatively/probably/formerly/terminated/previous/temporary/
-  interim, plus an assign*
+  interim/administrator/automated/automation/superuser/
+  webmaster/postmaster/noreply/invalid/localhost/hiring/testing/
+  demo/sample/fake/unavailable/vacation/incoming/bot/guest/
+  default/generic/shared/users/account/service/test/temp/next/
+  system/admin/user/script/root, plus an assign*
   form, a numeric-suffix stem
   (tbd/tba/tbc/pending/placeholder/dummy/example/unconfirmed/
   provisional/unknown/nobody/former/none followed by digits,

@@ -80,7 +80,7 @@ const KEY_PATTERNS = [
   ['slack-token', /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g],
   ['google-api-key', /\bAIza[0-9A-Za-z_-]{35}\b/g],
   ['stripe-live-key', /\b[rs]k_live_[A-Za-z0-9]{16,}\b/g],
-  ['private-key-block', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g],
+  ['private-key-block', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----/g],
   ['jwt', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
   ['gitlab-token', /\bglpat-[A-Za-z0-9_-]{20,}\b/g],
   ['npm-token', /\bnpm_[A-Za-z0-9]{36,}\b/g],
@@ -206,6 +206,40 @@ function genericSecretFindings(file, lineNo, text) {
       continue;
     }
     report(match[2]);
+  }
+  // Env fallback literal: const apiKey = process.env.API_KEY ||
+  // "<literal>" (also ??, chained env refs, Deno/os.environ/
+  // getenv forms). The env lookup looks like the secure shape;
+  // the literal is the default that runs when nobody configured
+  // anything. Flagged when the env name or the assignment
+  // target is secret-shaped; the literal must clear the same
+  // length/placeholder bar as a direct assignment.
+  const envRef = String.raw`(?:process\.env(?:\.([A-Za-z_$][\w$]*)|\[\s*['"]([^'"]+)['"]\s*\])|Deno\.env\.get\(\s*['"]([^'"]+)['"]\s*\)|os\.environ(?:\.get\(\s*['"]([^'"]+)['"]\s*\)|\[\s*['"]([^'"]+)['"]\s*\])|getenv\(\s*['"]([^'"]+)['"]\s*\))`;
+  const envFallback = new RegExp(envRef +
+    String.raw`(?:\s*(?:\|\||\?\?)\s*` + envRef + String.raw`)*` +
+    String.raw`\s*(?:\|\||\?\?)\s*(['"\x60])([^'"\x60]+)\13` +
+    String.raw`((?:\s*\+\s*(['"\x60])[^'"\x60]+\16)*)`, 'g');
+  while ((match = envFallback.exec(text)) !== null) {
+    const envNames = match.slice(1, 13).filter(Boolean);
+    const before = text.slice(0, match.index);
+    const target = /([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=][^=;{,]*$/
+      .exec(before);
+    if (!envNames.some((name) => isSecretName(name)) &&
+        !(target && isSecretName(target[1]))) continue;
+    let value = match[14];
+    if (match[15]) {
+      for (const part of match[15].matchAll(
+          /(['"`])([^'"`]+)\1/g)) value += part[2];
+    }
+    if (value.length >= 16 && /[0-9]/.test(value) &&
+        /[A-Za-z]/.test(value) && !isPlaceholder(value) &&
+        !KEY_PATTERNS.some(([, pattern]) => {
+          pattern.lastIndex = 0;
+          return pattern.test(value);
+        })) {
+      findings.push({ file, line: lineNo,
+        kind: 'env-fallback-secret', check: 'live-key' });
+    }
   }
   // Authorization: Bearer <token> (header literal in code/config).
   const bearer = /Authorization["']?\s*:\s*["']?Bearer\s+([A-Za-z0-9._~+/=-]{16,})/gi;
@@ -506,11 +540,174 @@ function diffSectionSkips(diffText) {
   return skips;
 }
 
+// Reconcile every path a patch section names: the diff --git
+// header, the ---/+++ lines, rename/copy from/to, and Binary
+// files lines. git apply writes the +++ / rename-to destination,
+// not the header's b/ path: a header naming x.txt with
+// +++ b/.github/workflows/ci.yml used to pass patch-check with
+// sensitivePaths empty while git apply wrote the workflow.
+// The actual destination is what sensitive/unsafe checks judge,
+// and any disagreement between the names is a mismatch problem.
+function patchPathToken(value, prefix) {
+  const trimmed = value.trim();
+  const quoted = /^("(?:[^"\\]|\\.)*")/.exec(trimmed);
+  const token = quoted ? quoted[1] : trimmed.split('\t')[0].trim();
+  if (token === '/dev/null') return { devNull: true, path: null };
+  const decoded = decodeGitPath(token);
+  if (decoded.startsWith(prefix + '/')) {
+    return { devNull: false, path: decoded.slice(2), prefixed: true };
+  }
+  return { devNull: false, path: decoded, prefixed: false };
+}
+
+function parsePatchSections(diffText) {
+  const sections = [];
+  let section = null;
+  const flush = () => {
+    if (!section) return;
+    const header = section.header;
+    const destination = section.renameTo || section.copyTo ||
+      (section.plus && section.plus.path) ||
+      (header && header[1]) || section.combinedFile || null;
+    const source = section.renameFrom || section.copyFrom ||
+      (section.minus && section.minus.path) ||
+      (header && header[0]) || section.combinedFile || null;
+    const allPaths = [];
+    const addPath = (candidate) => {
+      if (candidate && !allPaths.includes(candidate)) {
+        allPaths.push(candidate);
+      }
+    };
+    if (header) { addPath(header[0]); addPath(header[1]); }
+    addPath(section.minus && section.minus.path);
+    addPath(section.plus && section.plus.path);
+    // An unprefixed +++ path is stripped of its first component
+    // by git apply -p1; judge both readings as destinations.
+    if (section.plus && section.plus.path && !section.plus.prefixed &&
+        section.plus.path.includes('/')) {
+      addPath(section.plus.path.split('/').slice(1).join('/'));
+    }
+    addPath(section.renameFrom); addPath(section.renameTo);
+    addPath(section.copyFrom); addPath(section.copyTo);
+    addPath(section.binaryFrom); addPath(section.binaryTo);
+    addPath(source); addPath(destination);
+    const mismatches = [];
+    const mismatch = (label, named, expected, expectedLabel) => {
+      if (named && expected && named !== expected) {
+        mismatches.push(label + ' path ' + named +
+          ' does not match ' + expectedLabel + ' ' + expected);
+      }
+    };
+    if (section.headerRaw && !header && !section.combinedFile) {
+      mismatches.push('unparseable diff --git header: ' +
+        section.headerRaw.slice(0, 120));
+    }
+    if (header) {
+      mismatch('---', section.minus && section.minus.path,
+        header[0], 'diff --git source');
+      mismatch('+++ (actual destination)',
+        section.plus && section.plus.path,
+        header[1], 'diff --git destination');
+      mismatch('rename from', section.renameFrom,
+        header[0], 'diff --git source');
+      mismatch('rename to (actual destination)', section.renameTo,
+        header[1], 'diff --git destination');
+      mismatch('copy from', section.copyFrom,
+        header[0], 'diff --git source');
+      mismatch('copy to (actual destination)', section.copyTo,
+        header[1], 'diff --git destination');
+      mismatch('Binary files source', section.binaryFrom,
+        header[0], 'diff --git source');
+      mismatch('Binary files destination', section.binaryTo,
+        header[1], 'diff --git destination');
+      if (section.minus && section.minus.path &&
+          !section.minus.prefixed) {
+        mismatches.push('--- path ' + section.minus.path +
+          ' lacks the a/ prefix; git apply strips the first ' +
+          'component, so the actual source is ambiguous');
+      }
+      if (section.plus && section.plus.path &&
+          !section.plus.prefixed) {
+        mismatches.push('+++ path ' + section.plus.path +
+          ' lacks the b/ prefix; git apply strips the first ' +
+          'component, so the actual destination is ambiguous');
+      }
+    }
+    mismatch('---', section.minus && section.minus.path,
+      section.renameFrom, 'rename from');
+    mismatch('+++ (actual destination)',
+      section.plus && section.plus.path,
+      section.renameTo, 'rename to');
+    mismatch('---', section.minus && section.minus.path,
+      section.copyFrom, 'copy from');
+    mismatch('+++ (actual destination)',
+      section.plus && section.plus.path,
+      section.copyTo, 'copy to');
+    sections.push({ header, source, destination, allPaths,
+      mismatches });
+    section = null;
+  };
+  for (const rawLine of diffText.split('\n')) {
+    const raw = rawLine.replace(/\r$/, '');
+    if (raw.startsWith('diff --git ')) {
+      flush();
+      section = { header: diffHeaderPaths(raw), headerRaw: raw,
+        combinedFile: null, minus: null, plus: null,
+        renameFrom: null, renameTo: null, copyFrom: null,
+        copyTo: null, binaryFrom: null, binaryTo: null,
+        inHunk: false };
+      continue;
+    }
+    const combinedHeader = /^diff --(?:cc|combined) (.+)$/.exec(raw);
+    if (combinedHeader) {
+      flush();
+      section = { header: null, headerRaw: null,
+        combinedFile: decodeGitPath(combinedHeader[1].trim()),
+        minus: null, plus: null, renameFrom: null, renameTo: null,
+        copyFrom: null, copyTo: null, binaryFrom: null,
+        binaryTo: null, inHunk: false };
+      continue;
+    }
+    if (!section || section.inHunk) continue;
+    if (/^@@/.test(raw)) section.inHunk = true;
+    else if (raw.startsWith('--- ')) {
+      section.minus = patchPathToken(raw.slice(4), 'a');
+    } else if (raw.startsWith('+++ ')) {
+      section.plus = patchPathToken(raw.slice(4), 'b');
+    } else if (raw.startsWith('rename from ')) {
+      section.renameFrom = decodeGitPath(raw.slice(12).trim());
+    } else if (raw.startsWith('rename to ')) {
+      section.renameTo = decodeGitPath(raw.slice(10).trim());
+    } else if (raw.startsWith('copy from ')) {
+      section.copyFrom = decodeGitPath(raw.slice(10).trim());
+    } else if (raw.startsWith('copy to ')) {
+      section.copyTo = decodeGitPath(raw.slice(8).trim());
+    } else {
+      const binary = raw.match(
+        /^Binary files (?:a\/(.+)|\/dev\/null) and (?:b\/(.+)|\/dev\/null) differ$/);
+      if (binary) {
+        section.binaryFrom = binary[1] || null;
+        section.binaryTo = binary[2] || null;
+      }
+    }
+  }
+  flush();
+  return sections;
+}
+
 function scanDiff(diffText) {
   const invalid = diffStructureProblem(diffText);
   const added = parseAddedLines(diffText);
   const findings = [];
   const skipped = diffSectionSkips(diffText);
+  for (const section of parsePatchSections(diffText)) {
+    for (const mismatch of section.mismatches) {
+      skipped.push({ file: section.destination || section.source || '.',
+        reason: 'diff header mismatch: ' + mismatch +
+          '; the header name was not trusted over the actual ' +
+          'destination' });
+    }
+  }
   let linesScanned = 0;
   let truncated = false;
   if (added.size > MAX_FILES) truncated = true;
@@ -542,10 +739,44 @@ function scanFiles(root, inputRelatives) {
       continue;
     }
     const absolute = path.join(root, rel);
-    let stat;
-    try {
-      stat = fs.lstatSync(absolute);
-    } catch (_) {
+    // Walk every component: lstat on the final path alone
+    // follows a symlinked parent directory (src -> /outside,
+    // then src/secret.js reads outside the root and scans
+    // clean). Any symlinked component refuses the file, named
+    // in skipped like the guidance resolver does.
+    let stat = null;
+    let symlinked = null;
+    let missing = false;
+    {
+      let current = root;
+      const parts = rel.split('/').filter((part) => part && part !== '.');
+      for (let i = 0; i < parts.length; i += 1) {
+        current = path.join(current, parts[i]);
+        let component;
+        try {
+          component = fs.lstatSync(current);
+        } catch (_) {
+          missing = true;
+          break;
+        }
+        if (component.isSymbolicLink()) {
+          symlinked = parts.slice(0, i + 1).join('/');
+          break;
+        }
+        if (i < parts.length - 1 && !component.isDirectory()) {
+          missing = true;
+          break;
+        }
+        stat = component;
+      }
+    }
+    if (symlinked) {
+      skipped.push({ file: rel,
+        reason: 'path contains a symlink (' + symlinked +
+          '); refused, never followed outside the root' });
+      continue;
+    }
+    if (missing || !stat) {
       skipped.push({ file: rel, reason: 'unreadable or missing' });
       continue;
     }
@@ -684,9 +915,13 @@ function resolveGuidance(root, forPath) {
 // Auto-executing configs are sensitive too: .vscode/tasks.json
 // (runOn folderOpen), .yarnrc.yml (yarnPath), .husky/ hooks,
 // .devcontainer/ lifecycle commands, .pre-commit-config.yaml,
-// Makefile/justfile recipes, and .npmrc (registry/script config)
-// all run code or redirect installs when the repo is opened.
-const SENSITIVE_PATCH_PATH = /(^|\/)(\.github\/workflows|\.github\/actions|\.loupe|hooks|\.vscode|\.husky|\.devcontainer|\.githooks|\.circleci)(\/|$)|(^|\/)(package\.json|SECURITY_MODEL\.md|\.yarnrc\.ya?ml|\.pre-commit-config\.ya?ml|(?:GNU)?[Mm]akefile|[Jj]ustfile|\.npmrc|\.devcontainer\.json|action\.ya?ml|\.gitlab-ci\.ya?ml|Jenkinsfile|Dockerfile(\..+)?|docker-compose\.ya?ml|\.envrc|\.gitconfig|bunfig\.toml|azure-pipelines\.ya?ml|\.travis\.ya?ml|bitbucket-pipelines\.ya?ml|\.drone\.ya?ml|Earthfile|Taskfile\.ya?ml)$|\.code-workspace$/;
+// Makefile/justfile/taskfile recipes, .npmrc (registry/script
+// config), agent config (.claude/settings.json hooks,
+// .cursor/hooks.json), composer.json/deno.json task+script
+// definitions, .mise.toml tool/task config, and .gitmodules
+// (submodule URLs) all run code or redirect installs when the
+// repo is opened.
+const SENSITIVE_PATCH_PATH = /(^|\/)(\.github\/workflows|\.github\/actions|\.loupe|hooks|\.vscode|\.husky|\.devcontainer|\.githooks|\.circleci|\.claude|\.cursor)(\/|$)|(^|\/)(package\.json|composer\.json|deno\.jsonc?|SECURITY_MODEL\.md|\.yarnrc\.ya?ml|\.pre-commit-config\.ya?ml|(?:GNU)?[Mm]akefile|[Jj]ustfile|\.npmrc|\.devcontainer\.json|action\.ya?ml|\.gitlab-ci\.ya?ml|Jenkinsfile|Dockerfile(\..+)?|docker-compose\.ya?ml|\.envrc|\.gitconfig|\.gitmodules|bunfig\.toml|azure-pipelines\.ya?ml|\.travis\.ya?ml|bitbucket-pipelines\.ya?ml|\.drone\.ya?ml|Earthfile|[Tt]askfile(\.dist)?\.ya?ml|\.?mise\.toml)$|\.code-workspace$/;
 function checkPatch(root, patchFile) {
   const problems = [];
   const stat = fs.lstatSync(patchFile);
@@ -698,29 +933,24 @@ function checkPatch(root, patchFile) {
   if (text.includes('\0') || /^GIT binary patch\r?$/m.test(text)) {
     problems.push('binary patch refused (panel cannot review what it cannot read)');
   }
-  const files = [];
-  const allPaths = [];
-  for (const match of text.matchAll(
-    /^diff --git a\/(.+?) b\/(.+?)\r?$/gm)) {
-    allPaths.push(match[1], match[2]);
-    for (const candidate of [match[1], match[2]]) {
-      if (candidate.startsWith('/') || candidate.split('/').includes('..') ||
-          candidate.startsWith('.git/')) {
-        problems.push('unsafe patch path refused: ' + candidate);
-      }
-    }
-    files.push(match[2]);
-  }
-  for (const match of text.matchAll(
-      /^diff --(?:cc|combined) (.+?)\r?$/gm)) {
-    const candidate = decodeGitPath(match[1].trim());
-    allPaths.push(candidate);
+  const sections = parsePatchSections(text);
+  const files = sections.map((section) => section.destination)
+    .filter(Boolean);
+  const allPaths = [...new Set(
+    sections.flatMap((section) => section.allPaths))];
+  for (const candidate of allPaths) {
     if (candidate.startsWith('/') ||
         candidate.split('/').includes('..') ||
         candidate.startsWith('.git/')) {
       problems.push('unsafe patch path refused: ' + candidate);
     }
-    files.push(candidate);
+  }
+  for (const section of sections) {
+    for (const mismatch of section.mismatches) {
+      problems.push('patch header mismatch: ' + mismatch +
+        '; refusing to trust the diff --git header over the ' +
+        'actual destination');
+    }
   }
   if (!files.length) problems.push('no diff --git file headers found; not a git patch');
   const structureProblem = diffStructureProblem(text);
@@ -997,6 +1227,6 @@ if (require.main === module) process.exitCode = main(process.argv);
 module.exports = {
   classifyPath, scanLines, scanDiff, scanFiles, parseAddedLines,
   diffSectionSkips, diffStructureProblem, isSecretName,
-  resolveGuidance, checkPatch, main,
+  resolveGuidance, checkPatch, parsePatchSections, main,
   GUIDANCE_FILE_BUDGET, GUIDANCE_TOTAL_BUDGET,
 };

@@ -51,7 +51,7 @@ function unit(overrides = {}) {
     checks: [{
       invariant: 'invoice reads are owner-only',
       method: 'source trace route to query',
-      result: 'finding_raised',
+      result: 'no_issue_found',
     }],
     ...overrides,
   };

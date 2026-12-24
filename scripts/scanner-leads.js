@@ -41,7 +41,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   loadFindings, verdictOf, isIncomplete, CWE_ID, SEVERITIES,
-  parseJsonStrict, validOwner, isSecretCitationPath,
+  parseJsonStrict, isSecretCitationPath,
 } = require('./findings');
 const {
   CONTROL_OR_BIDI, SEVERITY_RANK, isPlainObject, isRepoRelativePath,
@@ -49,7 +49,8 @@ const {
   writeGuarded, cliGate, inside, isWholeTreePattern,
   isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
 } = require('./lib');
-const { assertNoSymlinkDirs, scopeCovers } = require('./baseline');
+const { assertNoSymlinkDirs, scopeCovers, dispositionSuppresses } =
+  require('./baseline');
 
 const MAX_SARIF_BYTES = 10 * 1024 * 1024;
 const MAX_RUNS = 50;
@@ -108,9 +109,17 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1:[redacted]@')
     .replace(/([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/@]{1,256}@/gi,
       '$1[redacted]@')
-    .replace(/\b(Authorization\s*:\s*(?:Basic|Bearer|Digest|Token)\s+)\S+/gi,
+    // Any auth scheme, not just Basic/Bearer/Digest/Token:
+    // "Authorization: ApiKey <v>", "Authorization: Custom <v>",
+    // "Authorization: X-Api-Key <v>" — the scheme word is not
+    // the credential, the token after it is. A generic scheme
+    // word followed by a credential-shaped value (digit or
+    // symbol bearing, or quoted) redacts both.
+    .replace(/\b(Authorization\s*:\s*)(?:Basic|Bearer|Digest|Token|ApiKey|APIKey|X-Api-Key|Custom|HOBA|Mutual|Negotiate|NTLM|OAuth|Signature|AWS4-HMAC-SHA256)\s+\S+/gi,
       '$1[redacted]')
-    .replace(/\b(Authorization\s+(?:Basic|Bearer|Digest|Token)\s+)\S+/gi,
+    .replace(/\b(Authorization\s+(?:Basic|Bearer|Digest|Token|ApiKey|X-Api-Key|Custom)\s+)\S+/gi,
+      '$1[redacted]')
+    .replace(/\b(Authorization\s*:\s*)[A-Za-z][A-Za-z0-9_-]{1,30}\s+(?:"[^"]*"|'[^']*'|\S*[0-9._~+/=-]\S*)/gi,
       '$1[redacted]')
     .replace(/\b(Authorization\s*:\s*)\S+/gi, '$1[redacted]')
     .replace(/\bglpat-[A-Za-z0-9_-]{15,}\b/g, '[redacted-token]')
@@ -130,11 +139,27 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       ')["\']?\\s*[:=]\\s*' + VALUE, 'gi'), '$1=[redacted]')
     .replace(new RegExp('\\b(key|auth)\\s*[:=]\\s*' + VALUE, 'gi'),
       '$1=[redacted]')
-    .replace(/\b(password|passwd|pwd|passphrase|secret|token|api[_-]?key)\s+is\s+\S+/gi,
+    .replace(/\b(password|passwd|pwd|passphrase|secret|token|api[_-]?key|x-api-key|session|credentials?|private\s+key|key)\s+is\s+\S+/gi,
       '$1 is [redacted]')
     // Bare space-separated password: "password hunter2secret".
     .replace(/\b(password|passwd|pwd|passphrase)\s+(?!is\b)(?:\S+)/gi,
       '$1 [redacted]')
+    // Bare keyword + value for the other credential names:
+    // "secret <v>", "token <v>", "api-key <v>", "x-api-key <v>",
+    // "session <v>", "credentials <v>", "private key <v>",
+    // "aws secret access key <v>", each optionally with "is".
+    // Over-redacting one following word in a lead message is
+    // the safe side; storing the credential is not.
+    .replace(/\b(aws\s+secret\s+access\s+key|secret\s+access\s+key|private\s+key|client\s+secret|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|session(?:[_-]?id)?|credentials?|secret|token)\s+(?:is\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+      '$1 [redacted]')
+    .replace(/\b(key|auth)\s+is\s+\S+/gi, '$1 is [redacted]')
+    // Command-line credential shapes: curl -u user:pass,
+    // curl --user user:pass, sshpass -p pass / -ppass.
+    .replace(/(\bcurl\b[^\n]*?\s(?:-u|--user)(?:\s+|=))[^\s:]+:\S+/gi,
+      '$1[redacted]')
+    .replace(/(\bcurl\b[^\n]*?\s-u)[^\s:]+:\S+/gi, '$1[redacted]')
+    .replace(/(\bsshpass\s+(?:-p\s+|-p|--password(?:\s+|=)))\S+/gi,
+      '$1[redacted]')
     // Bare secret-shaped blobs: long hex, and long base64 with mixed
     // case + digits. Over-redacting a hash in a lead message is fine;
     // storing a live secret in the leads file is not.
@@ -270,7 +295,12 @@ function leadsFromSarif(doc, options = {}) {
       }
     }
     const results = run.results;
-    const cweCache = new Map();
+    // CWE cache keyed by rule OBJECT (then ruleId, which the
+    // fallback reads): two rules sharing an id in one run must
+    // not share a cached CWE, and one rule object must not be
+    // rescanned per result.
+    const cweCache = new WeakMap();
+    const cweCacheNoRule = new Map();
     for (const result of results) {
       resultCount += 1;
       if (resultCount > MAX_RESULTS) {
@@ -309,14 +339,26 @@ function leadsFromSarif(doc, options = {}) {
           ? result.message.text : '');
       // Cache CWE lookup per rule: recomputing it (tags +
       // relationships scan) for every result is quadratic bait.
-      const ruleForCwe = rules.get(ruleId) || indexedRule;
+      // The indexed rule is the exact rule this result cites;
+      // an id lookup would return the last rule sharing that id.
+      const ruleForCwe = indexedRule || rules.get(ruleId);
       let cwe;
-      const cachedCwe = cweCache.get(ruleId);
-      if (cachedCwe && cachedCwe.rule === ruleForCwe) {
-        cwe = cachedCwe.cwe;
+      if (ruleForCwe && typeof ruleForCwe === 'object') {
+        let byRuleId = cweCache.get(ruleForCwe);
+        if (!byRuleId) {
+          byRuleId = new Map();
+          cweCache.set(ruleForCwe, byRuleId);
+        }
+        if (byRuleId.has(ruleId)) cwe = byRuleId.get(ruleId);
+        else {
+          cwe = cweFromRule(ruleForCwe, ruleId);
+          byRuleId.set(ruleId, cwe);
+        }
+      } else if (cweCacheNoRule.has(ruleId)) {
+        cwe = cweCacheNoRule.get(ruleId);
       } else {
         cwe = cweFromRule(ruleForCwe, ruleId);
-        cweCache.set(ruleId, { rule: ruleForCwe, cwe });
+        cweCacheNoRule.set(ruleId, cwe);
       }
       // A suppression recorded by the scanner is noted, never
       // trusted; a REJECTED suppression suppresses nothing.
@@ -898,7 +940,13 @@ function isBroadPattern(token, depth = 0) {
     .replace(/\(\?P<[A-Za-z_$][\w$]*>([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/[@+?]\(([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/\/(?:\{0*1(?:,0*1)?\})/g, '/')
-    .replace(/([A-Za-z])[+?](?=[A-Za-z/])/g, '$1')
+    // Only '+' collapses here: '?' is glob single-char, so
+    // sr?/** and s?c/** match the src tree (segmentMatchesName
+    // in isWholeTreePattern judges them); rewriting r?/ ?c as
+    // regex-optional letters turned them into sr/** / sc/**.
+    // Regex-optional spellings (s?rc/**, src?/**) are already
+    // tried by the optional-letter expansion at the top.
+    .replace(/([A-Za-z])[+](?=[A-Za-z/])/g, '$1')
     .replace(/\\\//g, '/')
     .replace(/\[([A-Za-z0-9_/-])\]/g, '$1')
     .replace(/\[\\x([0-9a-fA-F]{2})\]/g, (match, hex) =>
@@ -1360,7 +1408,11 @@ function validateControls(doc, options = {}) {
     errors.push('controls must be an array');
     return errors;
   }
-  if (doc.controls.length > 1000) errors.push('controls exceeds 1000 entries');
+  if (doc.controls.length > 1000) {
+    // Early exit at the cap, not millions of error strings.
+    errors.push('controls exceeds 1000 entries');
+    return errors;
+  }
   const seen = new Set();
   doc.controls.forEach((control, index) => {
     const label = 'controls[' + index + ']';
@@ -1428,6 +1480,10 @@ function validateControls(doc, options = {}) {
 function checkControls(root, doc, now = new Date()) {
   const stale = [];
   const today = now.toISOString().slice(0, 10);
+  // Cache file lines per (path, size, mtime, ctime, inode):
+  // many controls citing one file must not re-read it per
+  // control (amplification on a hostile registry).
+  const lineCache = new Map();
   for (const control of doc.controls || []) {
     if (control.expiresAt && control.expiresAt < today) {
       stale.push({ id: control.id, reason: 'expired ' + control.expiresAt });
@@ -1450,7 +1506,14 @@ function checkControls(root, doc, now = new Date()) {
       const stat = fs.lstatSync(absolute);
       if (!stat.isFile()) throw new Error('not a file');
       if (stat.size > MAX_SARIF_BYTES) throw new Error('file too large to check');
-      lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
+      const cacheKey = [absolute, stat.size, stat.mtimeMs,
+        stat.ctimeMs, stat.ino].join('|');
+      lines = lineCache.get(cacheKey);
+      if (!lines) {
+        if (lineCache.size >= 64) lineCache.clear();
+        lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
+        lineCache.set(cacheKey, lines);
+      }
     } catch (error) {
       stale.push({ id: control.id, reason: control.file + ': ' + error.message });
       continue;
@@ -1541,7 +1604,6 @@ const GATE_SUPPRESSING_OUTCOMES = new Set([
 ]);
 function gateFindings(doc, options = {}) {
   const floor = SEVERITY_RANK[options.minSeverity || 'MEDIUM'];
-  const today = (options.now || new Date()).toISOString().slice(0, 10);
   const tripped = [];
   const unclear = [];
   const scopeMismatch = [];
@@ -1555,12 +1617,14 @@ function gateFindings(doc, options = {}) {
       scopeCovers(finding.outcomeScope, finding.file);
     if (GATE_SUPPRESSING_OUTCOMES.has(finding.outcome) &&
         !scopeCoversFile) scopeMismatch.push(finding.id);
-    const suppressed = GATE_SUPPRESSING_OUTCOMES.has(finding.outcome) &&
-      (finding.outcome !== 'accepted-risk' ||
-        validOwner(finding.outcomeOwner)) &&
-      scopeCoversFile &&
-      typeof finding.outcomeExpiresAt === 'string' &&
-      finding.outcomeExpiresAt >= today;
+    // Defensive: an unvalidated document cannot mint a gate
+    // suppression with an invalid disposition (false-positive
+    // on a confirmed finding, no control, expiry 9999-99-99 /
+    // 2999, mitigated + confirmed) — dispositionSuppresses
+    // re-checks verdict compatibility, reason, expiry horizon,
+    // scope, owner, and control shape.
+    const suppressed = dispositionSuppresses(finding,
+      options.now || new Date());
     if (['confirmed', 'conditional'].includes(verdict) &&
         SEVERITY_RANK[finding.severity] >= floor && !suppressed) {
       tripped.push(finding.id);

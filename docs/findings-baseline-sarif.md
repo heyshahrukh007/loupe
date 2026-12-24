@@ -66,7 +66,7 @@ One document per audit/review run:
 | `pocWaiver` | `{reason}`: why no bounded PoC is possible. A waiver demotes confidence below `CONFIRMED` (LIKELY at best); `poc` and `pocWaiver` are alternatives, never both |
 | `trace` | MEDIUM/LOW `confirmed` requires `{source, sink, precondition}` naming the exact path |
 | `fixVerification` | Closure evidence for a baselined CRITICAL/HIGH finding: `{pocBefore, pocAfter, marker, variantsTried, siblingPathsChecked, regressionTest}`; absence never closes (see [poc-fix-verification.md](./poc-fix-verification.md)) |
-| `outcome` / `outcomeReason` / `outcomeScope` / `outcomeExpiresAt` / `outcomeOwner` | Refuted-lead disposition: `false-positive` / `accepted-risk` / `mitigated` / `used-in-tests`, with reason, scope, and expiry (≤2 years out); `accepted-risk` additionally requires `outcomeOwner` naming a real owner (placeholder owners — `tbd`, `nobody`, `alice (tentative)` — are rejected, same structural rule as SECURITY_MODEL.md owners). Expired outcomes stop suppressing — in the baseline and in SARIF export. A negated scope covers nothing: negation before the path (`exclude/omit/skip/ignore/waive/drop/remove src/a.js`, `exception:`/`exemption src/a.js`, `out of scope src/a.js`, `doesn’t cover src/a.js`, attached `not:src/a.js`/`except=src/a.js`) or after it through a copula/dash window (`src/a.js is/has been/got/stays/is currently/is also/— now excluded`, `src/a.js is exempt/waived`, `src/a.js is not covered`), and a negated specific path overrides a broader prefix (`covers src/ but not src/a.js`, `src/ not:src/a.js`). Markdown/punctuation does not defeat negation (`**excluded** src/a.js`, `src/a.js excluded!`, `excluded/omitted src/a.js`), a predicate negation binds to the preceding path (`src/a.js is excluded, src/b.js covered` excludes a.js), and `all files but src/a.js`, `src/a.js to be reviewed`, and `untracked: src/a.js` cover nothing |
+| `outcome` / `outcomeReason` / `outcomeScope` / `outcomeExpiresAt` / `outcomeOwner` | Refuted-lead disposition: `false-positive` / `accepted-risk` / `mitigated` / `used-in-tests`, with reason, scope, and expiry (≤2 years out); `accepted-risk` additionally requires `outcomeOwner` naming a real owner (placeholder owners — `tbd`, `nobody`, `alice (tentative)` — are rejected, same structural rule as SECURITY_MODEL.md owners). Expired outcomes stop suppressing — in the baseline and in SARIF export. A negated scope covers nothing: negation before the path (`exclude/omit/skip/ignore/waive/drop/remove src/a.js`, `exception:`/`exemption src/a.js`, `out of scope src/a.js`, `doesn’t cover src/a.js`, attached `not:src/a.js`/`except=src/a.js`) or after it through a copula/dash window (`src/a.js is/has been/got/stays/is currently/is also/— now excluded`, `src/a.js is exempt/waived`, `src/a.js is not covered`), and a negated specific path overrides a broader prefix (`covers src/ but not src/a.js`, `src/ not:src/a.js`). Markdown/punctuation does not defeat negation (`**excluded** src/a.js`, `src/a.js excluded!`, `excluded/omitted src/a.js`), a predicate negation binds to the preceding path (`src/a.js is excluded, src/b.js covered` excludes a.js), and `all files but src/a.js`, `src/a.js to be reviewed`, and `untracked: src/a.js` cover nothing. Long negation phrases bind too: `src/a.js is by no means covered`, `src/a.js to-do`, and `src/a.js n/a` cover nothing |
 | `kind` | Optional finding kind; absent means security, `design` is the system-design envelope (see [design-findings.md](./design-findings.md)) — design findings never enter the security baseline |
 | `control` | `{file, lineStart, lineEnd?, name?}` citation of the control that refutes/mitigates; its content hash gates suppression, and `name` (when present) is verified at the cited lines |
 | `scannerEvidence` | Array of `{tool, ruleId, cwe?, file, lineStart, leadId?}` leads attached only after a Loupe trace; `leadId` is the `lead-<16 hex>` id from scanner-leads ingest (see [scanner-leads-fp-loop.md](./scanner-leads-fp-loop.md)) |
@@ -213,7 +213,23 @@ node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json
   findings.json before re-baselining, or they drop out of the baseline.
 - `resolved` lists baselined findings absent from the findings
   document — meaningful only for a full-scope document, not a
-  changed-files-only one.
+  changed-files-only one. A known finding **re-filed as
+  refuted/unchecked** is a closure claim, not presence: it
+  resolves only with a verified disposition (a rejecting
+  outcome — `false-positive`/`used-in-tests`/`mitigated` —
+  whose cited control exists and hashes in this tree at check
+  time, unexpired, scope-covering, not severity-downgraded).
+  A bare refutation, or a fresh false-positive citing a
+  nonexistent control, lands in `closurePending` +
+  `refutedKnown`, exits 10, and gates (exit 1) under
+  `--fail-on-new` — it never buries a known HIGH at exit 0.
+  Likewise a `fixVerification` regression test must exist in
+  the tree (and contain `regressionTest.name` when given);
+  citing a nonexistent test file pends closure. Material
+  weakening also un-knows a finding: evidence level changed
+  (e.g. `runtime` → `source`), entry point moved, attack
+  path/impact/fix rewritten (stored in the baseline record),
+  PoC marker/artifact swapped, or trace changed/dropped.
 - `--files a.js,b.js` baselines a subset (`scope: "subset"`); added-file
   detection is then off. `--out` must stay inside `--root`.
 - **Known is not proof:** suppression only means "already reported".

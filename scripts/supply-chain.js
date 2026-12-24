@@ -60,6 +60,19 @@ function redactUrl(value) {
       '$1:[redacted]@')
     // Token-only userinfo (https://token@host) is a credential too.
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    // Query/fragment values are credentials too (?token=,
+    // ?_authToken=, ?api_key=, #access_token=): keep the key
+    // names for diagnosis, redact every value. A bare query
+    // segment with no '=' is redacted whole (it may be a token).
+    .replace(/([?#])([^\s#]*)/g, (whole, mark, rest) => mark +
+      rest.split('&').map((pair) => {
+        const eq = pair.indexOf('=');
+        if (eq !== -1) return pair.slice(0, eq + 1) + '[redacted]';
+        // Bare fragment (git committish #semver:^1, #branch) is
+        // not a credential; a bare query segment may be a token.
+        return mark === '#' && !/^[A-Za-z0-9_-]{20,}$/.test(pair)
+          ? pair : '[redacted]';
+      }).join('&'))
     .replace(/\b(Authorization\s*:\s*(?:Basic|Bearer|Digest|Token)\s+)\S+/gi,
       '$1[redacted]')
     .replace(/\bglpat-[A-Za-z0-9_-]{15,}\b/g, '[redacted-token]')
@@ -596,6 +609,118 @@ function importedPackages(root) {
   return { imported, filesInspected: files };
 }
 
+// Dependency declarations outside dependencies/dev/optional:
+// overrides (npm, nested; pnpm.overrides; yarn resolutions),
+// peerDependencies, and bundledDependencies/bundleDependencies.
+// A git override, a git peer, or a bundled name absent from the
+// lockfile used to read clean because only the three main fields
+// were examined. These are examined like declared dependencies
+// below (peer registry ranges are the one exception: a root
+// package's peers are not installed for the root, so absence
+// from the lockfile is expected there — a non-registry peer
+// source is still flagged).
+function overrideName(key) {
+  const last = String(key).split('>').pop().trim()
+    .replace(/^\*\*\//, '');
+  const scoped = /^(@[^/]+\/[^@]+)(?:@.*)?$/.exec(last);
+  if (scoped) return scoped[1];
+  const plain = /^([^@]+)(?:@.*)?$/.exec(last);
+  return plain ? plain[1] : last;
+}
+function collectExtraDeclared(pkg) {
+  const entries = [];
+  const problems = [];
+  const seen = new Set();
+  const push = (field, name, range) => {
+    if (!name) return;
+    if (entries.length >= 10000) {
+      if (!problems.some((problem) => problem.includes('10000'))) {
+        problems.push('more than 10000 override/peer/bundled ' +
+          'entries; the excess was not examined');
+      }
+      return;
+    }
+    const key = field + '\n' + name + '\n' + String(range);
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ field, name, range });
+  };
+  const flattenOverrides = (field, value, parent, depth) => {
+    if (depth > 10) {
+      problems.push(field + ' nested deeper than 10 levels; ' +
+        'the deepest overrides were not examined');
+      return;
+    }
+    if (!isPlainObject(value)) {
+      problems.push(field + ' must be an object; its entries ' +
+        'were not examined');
+      return;
+    }
+    for (const [key, range] of Object.entries(value)) {
+      const name = key === '.' && parent ? parent : overrideName(key);
+      if (typeof range === 'string') push(field, name, range);
+      else if (isPlainObject(range)) {
+        flattenOverrides(field, range, name, depth + 1);
+      } else {
+        problems.push(field + ' entry for ' + name + ' is not a ' +
+          'string or nested object; it was not examined');
+      }
+    }
+  };
+  if (pkg.overrides !== undefined) {
+    flattenOverrides('overrides', pkg.overrides, null, 0);
+  }
+  if (pkg.resolutions !== undefined) {
+    flattenOverrides('resolutions', pkg.resolutions, null, 0);
+  }
+  if (isPlainObject(pkg.pnpm) && pkg.pnpm.overrides !== undefined) {
+    flattenOverrides('pnpm.overrides', pkg.pnpm.overrides, null, 0);
+  }
+  if (pkg.peerDependencies !== undefined) {
+    if (!isPlainObject(pkg.peerDependencies)) {
+      problems.push('peerDependencies must be an object; its ' +
+        'entries were not examined');
+    } else {
+      for (const [name, range] of
+          Object.entries(pkg.peerDependencies)) {
+        if (typeof range === 'string') {
+          push('peerDependencies', name, range);
+        } else {
+          problems.push('peerDependencies entry for ' + name +
+            ' is not a string; it was not examined');
+        }
+      }
+    }
+  }
+  for (const field of ['bundledDependencies', 'bundleDependencies']) {
+    const value = pkg[field];
+    if (value === undefined || value === false) continue;
+    if (value === true) {
+      // true bundles every declared dependency.
+      for (const name of Object.keys(
+          isPlainObject(pkg.dependencies) ? pkg.dependencies : {})) {
+        push(field, name, null);
+      }
+    } else if (Array.isArray(value)) {
+      for (const name of value) {
+        if (typeof name === 'string') push(field, name, null);
+        else {
+          problems.push(field + ' entries must be package names; ' +
+            'a non-string entry was not examined');
+        }
+      }
+    } else if (isPlainObject(value)) {
+      for (const [name, range] of Object.entries(value)) {
+        push(field, name, typeof range === 'string' ? range : null);
+      }
+    } else {
+      problems.push(field + ' must be an array of package names; ' +
+        'its entries were not examined');
+    }
+  }
+  return { entries, problems };
+}
+
 function scanSupplyChain(root, options = {}) {
   const gaps = [];
   const flags = [];
@@ -634,6 +759,7 @@ function scanSupplyChain(root, options = {}) {
 
   // Declared direct dependencies + pinning, from package.json.
   const declared = new Map();
+  let extraDeclared = [];
   try {
     let pkg;
     try {
@@ -654,6 +780,11 @@ function scanSupplyChain(root, options = {}) {
           declared.set(name, String(range));
         }
       }
+    }
+    const extra = collectExtraDeclared(pkg);
+    extraDeclared = extra.entries;
+    for (const problem of extra.problems) {
+      gaps.push({ scope: 'package.json', reason: problem });
     }
   } catch (error) {
     if (!(error instanceof Invalid) ||
@@ -691,9 +822,11 @@ function scanSupplyChain(root, options = {}) {
       }
     }
   }
+  const extraNames = new Set(extraDeclared.map((entry) => entry.name));
   const reachabilityOf = (name) => imported.has(name)
     ? 'direct-imported'
-    : declared.has(name) ? 'direct-declared' : 'transitive-only';
+    : declared.has(name) || extraNames.has(name)
+      ? 'direct-declared' : 'transitive-only';
 
   const meta = installedMetadata(root, packages);
   const byName = new Map();
@@ -747,6 +880,70 @@ function scanSupplyChain(root, options = {}) {
             redactUrl(rangeText) + ') but the lockfile resolves ' +
             'it from the registry; package.json and lockfile ' +
             'disagree about what installs',
+          action: 'regenerate the lockfile and confirm the ' +
+            'non-registry source is intended' });
+      }
+    }
+    // Overrides / peer / bundled declarations, examined like
+    // declared dependencies (see collectExtraDeclared).
+    for (const entry of extraDeclared) {
+      const { field, name } = entry;
+      const rangeText = entry.range === null
+        ? '(bundled dependency)' : String(entry.range);
+      // Already examined as a declared dependency with the same
+      // range (or a bundled name that is declared): no double flag.
+      if (declared.get(name) === rangeText ||
+          (entry.range === null && declared.has(name))) continue;
+      if (rangeText.startsWith('$')) {
+        // npm override reference ($foo): the referenced declared
+        // dependency is examined above; a dangling reference is not.
+        if (!declared.has(rangeText.slice(1))) {
+          gaps.push({ scope: field,
+            reason: name + ' in ' + field + ' references ' +
+              rangeText + ', which is not a declared dependency; ' +
+              'what it resolves to is not measured' });
+        }
+        continue;
+      }
+      if (/^(?:workspace:|file:|link:|portal:)/i.test(rangeText)) {
+        gaps.push({ scope: field,
+          reason: name + ' is declared in ' + field + ' as a ' +
+            'local/workspace dependency (' + redactUrl(rangeText) +
+            '); its contents are not measured by the lockfile' });
+        continue;
+      }
+      const alias = /^npm:((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@/i
+        .exec(rangeText);
+      const lockedName = alias ? alias[1] : name;
+      const locked = byName.get(lockedName) || byName.get(name);
+      const nonRegistry = NON_REGISTRY_RANGE.test(rangeText);
+      if (!locked) {
+        // A root package's registry-range peers are not installed
+        // for the root; absence is expected, not a flag. Every
+        // other absent override/peer/bundled declaration means
+        // the lockfile does not measure what package.json says.
+        if (field === 'peerDependencies' && !nonRegistry && !alias) {
+          continue;
+        }
+        flags.push({ kind: 'declared-not-locked', package: name,
+          version: null, reachability: reachabilityOf(name),
+          detail: 'declared in package.json ' + field + ' (' +
+            redactUrl(rangeText) + ') but absent from the ' +
+            'lockfile; the installed tree is not what was measured',
+          action: 'regenerate the lockfile from package.json ' +
+            'and re-scan; do not trust a lockfile that does not ' +
+            'cover the declared dependencies' });
+      } else if (nonRegistry &&
+          locked.every((pkg) => !pkg.resolved ||
+            /^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
+              .test(pkg.resolved))) {
+        flags.push({ kind: 'declared-source-not-locked',
+          package: name, version: locked[0].version,
+          reachability: reachabilityOf(name),
+          detail: 'declared in package.json ' + field + ' from a ' +
+            'non-registry source (' + redactUrl(rangeText) +
+            ') but the lockfile resolves it from the registry; ' +
+            'package.json and lockfile disagree about what installs',
           action: 'regenerate the lockfile and confirm the ' +
             'non-registry source is intended' });
       }

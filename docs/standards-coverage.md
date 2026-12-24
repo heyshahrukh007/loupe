@@ -168,6 +168,14 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   (`no_issue_found` | `finding_raised` | `inconclusive`). An
   inconclusive check cannot support `covered`. The validator enforces
   all of this — "looked at it, seemed fine" is not coverage.
+  `coverage.js validate|summary --root <repo>` additionally
+  verifies every covered unit's `reviewed_paths` exist as
+  regular files in that tree (exit 64 otherwise): covered over
+  a nonexistent path is fabricated coverage. A check result
+  of `finding_raised` in a document with no security findings
+  is invalid (and partial in summaries) — the raised finding
+  is missing or the result is wrong. Duplicate-triple
+  detection normalizes case and whitespace.
 - **Decisions carry reasons.** `blocked`, `deferred`, `out_of_scope`,
   and `not_applicable` require a `reason`.
 - **`not_inspected` is for coverage that did not happen** outside the
@@ -184,7 +192,11 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   deferred/blocked/not-inspected list it excludes. 100% of a trivial
   ledger is still trivial. `scripts/coverage.js summary` always emits
   the percentage in the same object as those lists (and `null`, not a
-  fake 100, when no unit is applicable).
+  fake 100, when no unit is applicable), plus the honest
+  denominator: `denominator`/`applicableUnits`, `decidedAway`
+  (not_applicable + out_of_scope), and `coveredOfTotalPercent`.
+  A ledger that decided most units away and covered a sliver
+  is partial (`mostly_decided_away`), not 100% complete.
 
 ### Coverage critic
 
@@ -204,6 +216,7 @@ critic can be spawned, say the critic step was not independent.
 node <loupe>/scripts/coverage.js validate .loupe/findings.json
 node <loupe>/scripts/coverage.js summary  .loupe/findings.json
 node <loupe>/scripts/coverage.js validate .loupe/findings.json --gate
+node <loupe>/scripts/coverage.js validate .loupe/findings.json --root .
 ```
 
 Exit codes follow the shared checker contract: 0 complete, 1 partial

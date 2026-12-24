@@ -24,8 +24,13 @@
 //   - scope guard: git diff against --base (plus untracked files)
 //     must stay inside the declared scope globs;
 //   - convergence: converged only when the latest round reports zero
-//     blocking, no entry is open, no detector fired, and scope is
-//     clean. Hitting maxRounds without that is capped, NOT converged,
+//     blocking, no entry is open, no detector fired, scope is
+//     clean, and pr.baseRef plus the latest round's headSha are
+//     recorded (without them the --base cross-check has nothing
+//     to check against: --base HEAD diffs the head against
+//     itself and converges over an empty scope). Missing either
+//     is an incomplete gap, never converged. Hitting maxRounds
+//     without that is capped, NOT converged,
 //     and is reported as such — never as clean.
 //
 // Exit codes (shared Loupe checker contract): 0 converged/clean,
@@ -489,6 +494,23 @@ function analyzeLedger(doc, options = {}) {
       'declare the actual scope');
   }
   if (!currentRound) gaps.push('no rounds recorded — nothing inspected');
+  const hasBaseRef = Boolean(doc.pr &&
+    typeof doc.pr.baseRef === 'string' && doc.pr.baseRef.trim());
+  const hasHeadSha = currentRound > 0 &&
+    typeof rounds[currentRound - 1].headSha === 'string' &&
+    /^[0-9a-f]{7,64}$/.test(rounds[currentRound - 1].headSha);
+  if (!hasBaseRef) {
+    gaps.push('pr.baseRef not recorded — the --base cross-check ' +
+      'has nothing to check against, so an empty-scope --base ' +
+      'HEAD cannot be told from a real base; record pr.baseRef ' +
+      'before claiming convergence');
+  }
+  if (currentRound > 0 && !hasHeadSha) {
+    gaps.push('latest round headSha not recorded — the ledger ' +
+      'cannot be tied to the head being checked; record ' +
+      'rounds[' + (currentRound - 1) + '].headSha before ' +
+      'claiming convergence');
+  }
   if (changedFiles === null) {
     gaps.push('scope guard not run (pass --root and --base)');
   } else if (!scopeGlobs) {
@@ -514,7 +536,7 @@ function analyzeLedger(doc, options = {}) {
   const converged = currentRound > 0 && latestBlocking === 0 &&
     !openBlocking.length && !openNonBlocking.length &&
     !escalations.length && !scopeViolations.length &&
-    !hiddenFiles.length &&
+    !hiddenFiles.length && hasBaseRef && hasHeadSha &&
     changedFiles !== null && Boolean(scopeGlobs) && !broadScope.length;
   const capped = !converged && currentRound >= maxRounds;
   const partial = Boolean(deferred.length || waivers.length || gaps.length ||
@@ -754,7 +776,9 @@ function selfTest() {
   });
   const ledger = (overrides = {}) => ({
     version: 1, scope: { globs: ['src/**', 'tests/**'] },
-    rounds: [{ round: 1, blocking: 0 }], entries: [entry()],
+    pr: { number: 42, baseRef: 'main', headRef: 'fix/invoices' },
+    rounds: [{ round: 1, blocking: 0, headSha: '0123abc' }],
+    entries: [entry()],
     ...overrides,
   });
   const rejected = entry({
@@ -796,6 +820,16 @@ function selfTest() {
     ['zero rounds is incomplete, not clean',
       analyzeLedger(ledger({ rounds: [], entries: [] }),
         { changedFiles: [] }).exitCode === 10],
+    ['missing baseRef/headSha never converges',
+      (() => {
+        const result = analyzeLedger(
+          ledger({ pr: undefined,
+            rounds: [{ round: 1, blocking: 0 }] }),
+          { changedFiles: [] });
+        return !result.converged && result.exitCode === 10 &&
+          result.gaps.some((gap) => gap.includes('pr.baseRef')) &&
+          result.gaps.some((gap) => gap.includes('headSha'));
+      })()],
   ];
   const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
   if (failed.length) {

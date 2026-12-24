@@ -4,16 +4,22 @@
 // Coverage ledger CLI (ledger logic: scripts/coverage-ledger.js).
 //
 //   node scripts/coverage.js validate <findings.json> [--gate]
-//        [--allow-no-covered]
+//        [--allow-no-covered] [--root <repo>]
 //   node scripts/coverage.js summary  <findings.json> [--gate]
+//        [--root <repo>]
+// --root verifies covered units' reviewed_paths exist as regular
+// files in that tree; a covered claim over nonexistent paths is
+// invalid (64), never 100%.
 //   node scripts/coverage.js --self-test
 //
 // Exit codes: 0 complete, 1 partial under --gate, 10 partial /
 // incomplete (including no ledger, or zero covered units without
 // --allow-no-covered), 64 invalid usage/input.
 
+const fs = require('node:fs');
 const {
   validateCoverage, isPartial, summarizeCoverage, unitId, coverageOf,
+  reviewedPathProblems,
 } = require('./coverage-ledger');
 const { cliGate } = require('./lib');
 
@@ -23,7 +29,7 @@ function selfTest() {
     trust_boundary: 'tenant', attack_class: 'A01:2025', status: 'covered',
     reviewed_paths: ['src/invoices.js'],
     checks: [{ invariant: 'owner-only read', method: 'source trace',
-      result: 'finding_raised' }],
+      result: 'no_issue_found' }],
   };
   const doc = (coverage) => ({ version: 1, findings: [], coverage });
   const checks = [
@@ -59,11 +65,13 @@ function selfTest() {
 }
 
 const USAGE = 'usage: node scripts/coverage.js validate|summary ' +
-  '<findings.json> [--gate] [--allow-no-covered] | --self-test';
+  '<findings.json> [--gate] [--allow-no-covered] [--root <repo>] ' +
+  '| --self-test';
 
 function main(argv) {
   const gated = cliGate(argv.slice(2),
-    { boolFlags: ['--gate', '--allow-no-covered'] }, USAGE);
+    { boolFlags: ['--gate', '--allow-no-covered'],
+      valueFlags: ['--root'] }, USAGE);
   if (gated.exitCode !== undefined) return gated.exitCode;
   const args = gated.args;
   if (args.length === 1 && args[0] === '--self-test') return selfTest();
@@ -71,11 +79,20 @@ function main(argv) {
   let file = null;
   let gate = false;
   let allowNoCovered = false;
-  for (const arg of args.slice(1)) {
+  let root = null;
+  const rest = args.slice(1);
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i];
     if (arg === '--gate' && !gate) gate = true;
     else if (arg === '--allow-no-covered' && !allowNoCovered &&
         command === 'validate') allowNoCovered = true;
-    else if (!arg.startsWith('--') && !file) file = arg;
+    else if (arg === '--root' && !root && rest[i + 1]) {
+      root = rest[i + 1];
+      i += 1;
+    } else if (arg.startsWith('--root=') && !root &&
+        arg.slice('--root='.length)) {
+      root = arg.slice('--root='.length);
+    } else if (!arg.startsWith('--') && !file) file = arg;
     else {
       console.error(USAGE);
       return 64;
@@ -91,6 +108,21 @@ function main(argv) {
     for (const error of errors.slice(0, 50)) console.error(file + ': ' + error);
     return 64;
   }
+  if (root) {
+    let rootOk = false;
+    try { rootOk = fs.statSync(root).isDirectory(); } catch (_) { /* below */ }
+    if (!rootOk) {
+      console.error('--root is not a directory: ' + root);
+      return 64;
+    }
+    const pathProblems = reviewedPathProblems(doc, root);
+    if (pathProblems.length) {
+      for (const problem of pathProblems.slice(0, 50)) {
+        console.error(file + ': ' + problem);
+      }
+      return 64;
+    }
+  }
   const summary = summarizeCoverage(doc, { allowNoCovered });
   if (command === 'summary') {
     console.log(JSON.stringify(summary, null, 2));
@@ -98,7 +130,10 @@ function main(argv) {
     console.log(file + ': coverage ' + (summary.partial ? 'partial' : 'complete') +
       ' (' + summary.counts.covered + '/' + summary.units + ' units covered' +
       (summary.coveragePercent === null ? '' :
-        ', ' + summary.coveragePercent + '% of applicable units') +
+        ', ' + summary.coveragePercent + '% of ' +
+        summary.denominator + ' applicable units, ' +
+        summary.coveredOfTotalPercent + '% of all units, ' +
+        summary.decidedAway + ' decided away') +
       '; deferred: ' + (summary.deferred.join(', ') || 'none') +
       '; blocked: ' + (summary.blocked.join(', ') || 'none') +
       '; not_inspected: ' + summary.notInspected.length + ')');
@@ -110,6 +145,7 @@ function main(argv) {
 
 module.exports = {
   validateCoverage,
+  reviewedPathProblems,
   coverageOf,
   isPartial,
   summarizeCoverage,

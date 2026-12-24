@@ -190,9 +190,12 @@ carried in every report:
   leaves for cycle/coupling purposes. Package assets
   (`pkg/style.css`) are external. Member/webpack loaders
   (`obj.require(...)`, `__webpack_require__(...)`), AMD
-  dependency arrays (`define(['./a'], …)`), and worker targets
-  (`new Worker(new URL('./w.js', import.meta.url))`) are edges;
-  non-literal forms are named gaps.
+  dependency arrays (`define(['./a'], …)`), worker targets
+  (`new Worker(new URL('./w.js', import.meta.url))`), worker
+  `importScripts('../infra/x.js')` literal arguments (every
+  argument is an edge), and Vue SFC `<script>` block imports
+  (including `<script src="…">`; template/style blocks are not
+  scanned) are edges; non-literal forms are named gaps.
 - An edge to a target that exists but was not inspected (a skip
   directory such as `fixtures/`, include/exclude narrowing, a
   secret/decl name) is a named gap (exit 10), never a silent

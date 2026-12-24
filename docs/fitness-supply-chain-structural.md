@@ -70,17 +70,27 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   exit 10) with or without `--run-fitness`, never referenced-clean.
   Duplicate registry fields (a second `Mode:` downgrading blocking
   to tracked) and duplicate ADR numbers are invalid; fenced or
-  HTML-commented bullets/statuses do not count. `check-deps.js`
+  HTML-commented bullets/statuses do not count, and a required
+  note that exists only inside `<!-- ... -->` is missing, not
+  valid (comments are stripped before sections/bullets parse).
+  `check-deps.js`
   scans `scripts/**` and `hooks/**` code files
-  (`.js/.mjs/.cjs/.ts/.mts/.cts/.jsx/.tsx`) recursively, validates
+  (`.js/.mjs/.cjs/.ts/.mts/.cts/.jsx/.tsx`, case-insensitive)
+  recursively, validates
   `node:` specifiers against the real builtin list, refuses
   relative imports escaping the repo root or resolving into
   `node_modules`/another unscanned code tree (a relative JSON
-  data file is data, not code), symlinks, and oversized files,
+  data file is data, not code; an unknown/non-data extension
+  like `.txt`/`.coffee` is executed as JavaScript by Node and
+  is a problem, and a directory load is resolved through its
+  `package.json` `main`/index entry and classified recursively),
+  symlinks, and oversized files,
   checks `bundledDependencies`/`overrides`, flags
   `eval`/`Function`/`Reflect.get`/`Module.prototype.require`
   loader reaches plus their exec siblings — string timers
-  (`setTimeout('...')`), `constructor.constructor` chains,
+  (`setTimeout('...')`), `constructor.constructor` chains and
+  plain `.constructor(...)` calls (`f.constructor('...')()`;
+  `obj.constructor.name` stays clean),
   computed global access (`global['ev'+'al']`), `node:vm`, and
   `require.cache`/`require.extensions` poisoning writes — and
   exits 10 on zero scripts inspected. Duplicate JSON keys in

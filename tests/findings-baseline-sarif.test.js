@@ -44,6 +44,8 @@ function tempRepo() {
   fs.writeFileSync(path.join(root, '.gitignore'), '.loupe/\n');
   execFileSync('git', ['-C', root, 'init', '-q']);
   fs.writeFileSync(path.join(root, 'src', 'invoices.js'), 'export const x = 1;\n');
+  fs.mkdirSync(path.join(root, 'tests'));
+  fs.writeFileSync(path.join(root, 'tests', 'invoices.test.js'), 'placeholder\n');
   fs.writeFileSync(path.join(root, 'src', 'other.js'), 'export const y = 2;\n');
   tempDirs.push(root);
   return root;

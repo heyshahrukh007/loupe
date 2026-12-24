@@ -51,6 +51,9 @@ function tempRepo() {
   fs.mkdirSync(path.join(root, 'src'));
   fs.writeFileSync(path.join(root, 'src', 'invoices.js'),
     'export const x = 1;\n');
+  fs.mkdirSync(path.join(root, 'tests'));
+  fs.writeFileSync(path.join(root, 'tests', 'invoices.test.js'),
+    'test placeholder\n');
   return root;
 }
 process.on('exit', () => {

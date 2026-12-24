@@ -32,9 +32,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete,
   gitInvocation } = require('./findings');
-const { scopeCovers } = require('./baseline');
+const { dispositionSuppresses } = require('./baseline');
 const { sanitizeText } = require('./scanner-leads');
-const { validOwner, isSecretCitationPath } = require('./findings');
+const { isSecretCitationPath } = require('./findings');
 const {
   cweIdsOf, cweName, standardsSignature,
   OWASP_TOP10_2025, OWASP_API_TOP10_2023, OWASP_LLM_TOP10_2025,
@@ -43,7 +43,7 @@ const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
 const {
   designFingerprint, designVerdictOf, effectiveStatus,
 } = require('./design-findings');
-const { pickFields, writeGuarded, cliGate, todayUtc } = require('./lib');
+const { pickFields, writeGuarded, cliGate } = require('./lib');
 const { execFileSync } = require('node:child_process');
 
 // level + GitHub security-severity per Loupe severity. Rules are per
@@ -215,17 +215,15 @@ const SUPPRESSING_OUTCOMES = new Set([
 ]);
 
 function suppressionOf(finding, now = new Date()) {
-  if (!SUPPRESSING_OUTCOMES.has(finding.outcome)) return undefined;
-  if (finding.outcome === 'accepted-risk' &&
-      !validOwner(finding.outcomeOwner)) return undefined;
-  // A scope that does not cover this finding's file (negated, or
-  // naming another file) suppresses nothing here.
-  if (finding.outcomeScope !== undefined &&
-      !scopeCovers(finding.outcomeScope, finding.file)) return undefined;
-  // An expired outcome suppresses nothing: it exports unsuppressed so
-  // code scanning re-raises it for a fresh decision.
-  if (typeof finding.outcomeExpiresAt === 'string' &&
-      finding.outcomeExpiresAt < todayUtc(now)) return undefined;
+  // Defensive: an unvalidated document cannot mint a SARIF
+  // suppression with an invalid disposition (false-positive on
+  // a confirmed finding, false-positive with no control, expiry
+  // 9999-99-99 / 2999, mitigated + confirmed, expired, scope
+  // that does not cover the file, placeholder owner) —
+  // dispositionSuppresses re-checks all of it. An invalid or
+  // expired outcome exports unsuppressed so code scanning
+  // re-raises it for a fresh decision.
+  if (!dispositionSuppresses(finding, now)) return undefined;
   const justification = [finding.outcome + ': ' +
     (finding.outcomeReason || finding.verdictReason || ''),
   finding.control
@@ -318,7 +316,9 @@ function toSarif(doc, version, options = {}) {
       } : {}),
       ...(Object.keys(runProperties).length
         ? { properties: runProperties } : {}),
-      results: included.map((finding) => ({
+      results: included.map((finding) => {
+        const suppression = suppressionOf(finding, now);
+        return {
         ruleId: ruleId(finding),
         level: SEVERITY[finding.severity].level,
         message: { text: clean(finding.title) + ' — ' + clean(finding.impact) },
@@ -335,8 +335,7 @@ function toSarif(doc, version, options = {}) {
           },
         }],
         partialFingerprints: { loupeFindingId: fingerprint(finding) },
-        ...(suppressionOf(finding, now)
-          ? { suppressions: suppressionOf(finding, now) } : {}),
+        ...(suppression ? { suppressions: suppression } : {}),
         properties: {
           severity: finding.severity,
           confidence: finding.confidence,
@@ -405,7 +404,8 @@ function toSarif(doc, version, options = {}) {
           attackPath: clean(finding.attackPath),
           fix: clean(finding.fix),
         },
-      })),
+        };
+      }),
     }, ...(extraRun ? [extraRun] : [])],
   };
 }

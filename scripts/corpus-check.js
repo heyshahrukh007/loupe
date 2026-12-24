@@ -1157,7 +1157,48 @@ function synthesizeWitness(regex) {
   return parseAlternation(false);
 }
 
+// The scan probes one line at a time, so a derived pattern that
+// names a newline can never fire: a pattern joining two lines
+// with a newline escape, plus a multiline example, used to
+// satisfy derived-stack coverage while matching nothing in the
+// sweep. Reject explicit newline matchers (literal newline/CR
+// in the regex source, backslash-n / backslash-r escapes, hex /
+// unicode code points for LF/CR, control escapes, inside or
+// outside a character class) and multiline examples. Rewrite as
+// a single-line pattern with a single-line example.
+function regexNamesNewline(regex) {
+  for (let i = 0; i < regex.length; i += 1) {
+    const char = regex[i];
+    if (char === '\n' || char === '\r') return true;
+    if (char !== '\\') continue;
+    const next = regex[i + 1] || '';
+    if (next === 'n' || next === 'r') return true;
+    if (next === 'x' && /^x0[ad]$/i.test(regex.slice(i + 1, i + 4))) {
+      return true;
+    }
+    if (next === 'u') {
+      const braced = /^u\{([0-9a-f]+)\}/i.exec(regex.slice(i + 1));
+      if (braced && [10, 13].includes(parseInt(braced[1], 16))) {
+        return true;
+      }
+      if (/^u000[ad]$/i.test(regex.slice(i + 1, i + 6))) return true;
+    }
+    if (next === 'c' && /^[jm]$/i.test(regex[i + 2] || '')) return true;
+    i += 1;
+  }
+  return false;
+}
+
 function derivedPatternProblem(entry, compiled) {
+  if (regexNamesNewline(entry.regex) ||
+      (typeof entry.example === 'string' &&
+       /[\n\r]/.test(entry.example))) {
+    return 'derived pattern matches across lines (newline in the ' +
+      'regex or a multiline example); the scan probes line by ' +
+      'line, so it can never fire and cannot satisfy derived-stack ' +
+      'coverage - rewrite it as a single-line pattern and supply ' +
+      'a single-line example line it matches';
+  }
   if (compiled.test('')) {
     return 'derived pattern matches the empty string (it hits ' +
       'every line); it is not stack evidence';

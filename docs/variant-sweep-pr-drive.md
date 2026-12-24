@@ -201,13 +201,16 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   is a gap and never converges, glob star counts are bounded
   against ReDoS-shaped patterns, and unknown ledger fields are
   rejected, not ignored. `--base` is cross-checked against the
-  ledger: when `pr.baseRef` is recorded, `--base` must name that
-  ref (`origin/main` for `main`) or resolve to the same commit —
-  `--base HEAD` against a `main` base diffs the head against
-  itself, empties the scope, and is invalid (exit 64) — and the
-  latest recorded round `headSha`, when present, must match
-  `HEAD`, or the ledger describes a different head than the one
-  being checked (exit 64; record a new round). `--root` must be
+  ledger: `pr.baseRef` must name that ref (`origin/main` for
+  `main`) or resolve to the same commit — `--base HEAD` against
+  a `main` base diffs the head against itself, empties the
+  scope, and is invalid (exit 64) — and the latest recorded
+  round `headSha` must match `HEAD`, or the ledger describes a
+  different head than the one being checked (exit 64; record a
+  new round). Omitting `pr.baseRef` or the latest round's
+  `headSha` does not dodge the cross-check: each omission is a
+  named incomplete gap and the drive never converges (exit 10)
+  until both are recorded. `--root` must be
   the repository
   toplevel (a subdirectory root would hide files outside it;
   exit 64), skip-worktree / assume-unchanged files are named
@@ -218,7 +221,9 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   neutralized — a crafted `.git/config` must not execute during
   the check.
 - **Converged** only when the latest round reports zero blocking, no
-  entry is open, no detector fired, and the scope guard ran clean.
+  entry is open, no detector fired, the scope guard ran clean,
+  and `pr.baseRef` plus the latest round's `headSha` are
+  recorded (missing either is incomplete, never converged).
   Deferrals and fix-pin waivers make a converged drive **partial**
   (exit 10) and are named in the report.
 - **Loud non-convergence**: at `maxRounds` (default 10) without

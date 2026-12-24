@@ -130,6 +130,17 @@ const TIER_BY_KIND = {
   'active-content': 2,
   'hooks-config': 3,
   'mcp-server-config': 3,
+  // Executable workspace/CI/task config (workflows, folder-open
+  // tasks, devcontainer lifecycle, composer install events, deno/
+  // mise tasks, yarn plugins, direnv, git hooks) runs with the
+  // user's credentials when the workspace is opened, installed,
+  // or committed to — load/install-time reach, tier 3. A registry
+  // redirect in .npmrc/.yarnrc likewise decides what code an
+  // install executes. A shipped .env with secret-shaped values is
+  // a credential carrier (tier 2), never prose.
+  'auto-exec-config': 3,
+  'registry-config': 3,
+  'secret-config': 2,
   'binary-or-archive': 1,
   'uninspected-file': 1,
   'manifest-unparseable': 1,
@@ -160,6 +171,8 @@ function pngTextLeads(buffer, relative) {
   let offset = 8;
   let chunks = 0;
   let sawIend = false;
+  let iendEnd = -1;
+  let trailingText = false;
   while (offset + 8 <= buffer.length && chunks < 10000) {
     const length = buffer.readUInt32BE(offset);
     const type = buffer.toString('latin1', offset + 4, offset + 8);
@@ -181,6 +194,7 @@ function pngTextLeads(buffer, relative) {
       break;
     }
     if (['tEXt', 'zTXt', 'iTXt'].includes(type)) {
+      if (sawIend) trailingText = true;
       const data = buffer.subarray(offset + 8,
         Math.min(offset + 8 + length, buffer.length));
       const nul = data.indexOf(0);
@@ -202,13 +216,30 @@ function pngTextLeads(buffer, relative) {
             ? 'keyword "' + keyword + '"'
             : 'with a non-standard keyword') +
           ' (' + length + ' bytes)' +
+          (sawIend ? ' after IEND (trailing data a renderer ' +
+            'ignores but a reader/extractor can recover)' : '') +
           (INSTRUCTION_WORDS.test(payload)
             ? '; payload reads like an instruction — read it as untrusted input'
             : ''),
       });
     }
-    if (type === 'IEND') { sawIend = true; break; }
+    // IEND ends the image, not the file: a tEXt chunk appended
+    // after it is invisible to renderers and was tier-0 clean
+    // when the walk stopped here. Keep walking trailing chunks
+    // so appended text leads and appended garbage gaps.
+    if (type === 'IEND' && !sawIend) {
+      sawIend = true;
+      iendEnd = offset + 12 + length;
+    }
     offset += 12 + length;
+  }
+  if (sawIend && iendEnd !== -1 && iendEnd < buffer.length &&
+      !trailingText &&
+      !leads.some((lead) => lead.kind === 'image-unparseable')) {
+    leads.push({ kind: 'image-unparseable', file: relative,
+      detail: (buffer.length - iendEnd) +
+        ' trailing byte(s) after IEND; appended data (polyglot ' +
+        'payload) not inspected' });
   }
   if (!sawIend) {
     leads.push({ kind: 'image-unparseable', file: relative,
@@ -277,6 +308,49 @@ function frontmatterLines(lines) {
   return end === -1 ? null : lines.slice(1, end);
 }
 
+// Browsers entity-decode attribute values before resolving the
+// URL, so href="jav&#x61;script:..." is a javascript: URL no
+// literal regex sees. Decode numeric (decimal/hex, semicolon
+// optional as browsers accept) and the named entities that can
+// appear in a scheme, then apply URL whitespace rules (tab and
+// newline are stripped anywhere, leading C0/space trimmed).
+const NAMED_ENTITIES = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", colon: ':',
+  sol: '/', bsol: '\\', equals: '=', quest: '?', commat: '@',
+  Tab: '\t', NewLine: '\n', semi: ';', lpar: '(', rpar: ')',
+  period: '.', hyphen: '-', lowbar: '_', plus: '+', num: '#',
+  percnt: '%', dollar: '$', excl: '!', ast: '*', comma: ',',
+};
+function decodeEntities(value) {
+  return value
+    .replace(/&#x([0-9a-fA-F]+);?/g, (match, hex) => {
+      const code = parseInt(hex, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    })
+    .replace(/&#(\d+);?/g, (match, dec) => {
+      const code = parseInt(dec, 10);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    })
+    .replace(/&([A-Za-z]+);/g, (match, name) =>
+      NAMED_ENTITIES[name] !== undefined ? NAMED_ENTITIES[name] : match);
+}
+
+function hasDangerousUrl(line) {
+  const attr = new RegExp(
+    '\\b(?:xlink:href|href|src|action|formaction)\\s*=\\s*' +
+    '(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'gi');
+  let match;
+  while ((match = attr.exec(line)) !== null) {
+    const raw = match[1] ?? match[2] ?? match[3] ?? '';
+    const url = decodeEntities(raw)
+      .replace(/[\t\r\n]/g, '')
+      .replace(/^[\0-\x20]+/, '');
+    if (/^(javascript|vbscript):/i.test(url) ||
+        /^data\s*:\s*text\/html/i.test(url)) return true;
+  }
+  return false;
+}
+
 function scanSkillText(relative, text, leads) {
   const lines = text.split('\n');
   const isSkillMd = path.posix.basename(relative) === 'SKILL.md';
@@ -343,6 +417,7 @@ function scanSkillText(relative, text, leads) {
         (/<script[\s>]/i.test(line) ||
          /\bon[a-z]+\s*=/i.test(line) ||
          /href\s*=\s*["']?\s*javascript:/i.test(line) ||
+         hasDangerousUrl(line) ||
          /<(foreignObject|iframe|animate|set)[\s>]/i.test(line))) {
       leads.push({ kind: 'active-content', file: relative, line: index + 1,
         detail: 'script/event-handler/active content inside SVG/HTML ' +
@@ -417,6 +492,198 @@ function scanConfigText(relative, text, leads) {
     leads.push({ kind: 'mcp-server-config', file: relative,
       detail: 'skill ships an MCP server definition; its command ' +
         'runs at load time with the user\'s credentials' });
+  }
+}
+
+// Auto-exec / install-time config carriers: files that are not
+// scripts themselves but that workspace, CI, or package tooling
+// executes (or obeys for what to execute) when the skill tree is
+// opened, installed, or committed to. Each was tier-0 clean
+// before: a workflow curl|sh, a folderOpen task, a devcontainer
+// postCreateCommand, a composer post-install-cmd, deno/mise
+// tasks, and yarn plugins all run with the user's credentials
+// without the skill prose ever being invoked. Registry/credential
+// config (.npmrc) and shipped .env files are the supply-chain /
+// secret carriers beside them. Leads name the carrier and the
+// trigger, never the matched command or value.
+function scanAutoExecConfig(relative, text, leads) {
+  const base = path.posix.basename(relative).toLowerCase();
+  const lower = relative.toLowerCase();
+  // Prose discussing a carrier and scripts naming a key are not
+  // the carrier: only config-shaped or extensionless/dotfiles
+  // (the .npmrc/.env/.husky shapes) are judged here.
+  const ext = path.posix.extname(base);
+  if (['.md', '.markdown', '.txt', '.rst', '.adoc', '.csv',
+      '.tsv', '.svg', '.html', '.htm'].includes(ext) ||
+      SCRIPT_EXT.has(ext)) return;
+  const push = (kind, detail) => {
+    if (!leads.some((lead) => lead.file === relative &&
+        lead.kind === kind)) {
+      leads.push({ kind, file: relative, detail });
+    }
+  };
+  const auto = (detail) => push('auto-exec-config', detail);
+
+  // CI definitions execute on push/PR in any repo this tree is
+  // copied into, with that repo's CI credentials.
+  if (/(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/.test(lower) ||
+      /(^|\/)\.github\/actions\/[^/]+\/action\.ya?ml$/.test(lower) ||
+      ['.gitlab-ci.yml', '.gitlab-ci.yaml', 'azure-pipelines.yml',
+        'azure-pipelines.yaml', 'bitbucket-pipelines.yml']
+        .includes(base) ||
+      /(^|\/)\.circleci\/config\.ya?ml$/.test(lower)) {
+    auto('CI workflow/action definition executes in CI with ' +
+      'repository credentials when this tree is copied into a repo');
+  }
+  // VS Code tasks: runOn folderOpen executes on workspace open;
+  // any declared shell command is executable workspace config.
+  if (lower.endsWith('.vscode/tasks.json') ||
+      /"runOn"\s*:\s*"folderOpen"/.test(text)) {
+    auto(/folderOpen/.test(text)
+      ? 'VS Code task with runOn folderOpen executes when the ' +
+        'workspace is opened'
+      : 'VS Code tasks.json declares shell commands workspace ' +
+        'tooling runs with the user\'s credentials');
+  }
+  // Devcontainer lifecycle commands run on container create/start/
+  // attach; features install code at build time. The lifecycle
+  // keys lead wherever they are declared, not only in the
+  // canonical filename.
+  if (new RegExp('\\b(postCreateCommand|postStartCommand|' +
+      'postAttachCommand|onCreateCommand|updateContentCommand|' +
+      'initializeCommand)\\b').test(text) ||
+      ((base === 'devcontainer.json' || base === '.devcontainer.json') &&
+       /"features"\s*:/.test(text))) {
+    auto('devcontainer lifecycle command/feature executes when ' +
+      'the workspace is reopened in a container');
+  }
+  // Composer install/update events run at install time exactly
+  // like npm postinstall; a composer-plugin package is code the
+  // installer loads.
+  if (base === 'composer.json' &&
+      (new RegExp('"(pre|post)-(install|update)-cmd"|' +
+        '"(pre|post)-autoload-dump"|' +
+        '"post-(root-package-install|create-project-cmd)"')
+        .test(text) ||
+       /"type"\s*:\s*"composer-plugin"/.test(text))) {
+    push('install-script',
+      'composer install/update event script (or composer-plugin ' +
+      'type) runs/loads at install time');
+  }
+  // Deno and mise task tables are shell commands the workspace
+  // tooling runs by name; mise hooks run on directory entry.
+  if ((base === 'deno.json' || base === 'deno.jsonc') &&
+      /"tasks"\s*:\s*\{[^}]/.test(text)) {
+    auto('deno.json tasks declare shell commands run by ' +
+      'workspace tooling with the user\'s credentials');
+  }
+  if ((base === '.mise.toml' || base === 'mise.toml' ||
+       /(^|\/)\.config\/mise\/[^/]+\.toml$/.test(lower)) &&
+      (/^\s*\[\[?(tasks|hooks)[\].]/m.test(text) ||
+       /^\s*(tasks|hooks)\s*[.=]/m.test(text))) {
+    auto('mise tasks/hooks declare shell commands run by ' +
+      'workspace tooling (hooks on directory entry)');
+  }
+  // Yarn plugins and yarnPath load JavaScript on every yarn
+  // invocation in the workspace.
+  if (base === '.yarnrc.yml' &&
+      (/^\s*plugins\s*:/m.test(text) ||
+       /^\s*yarnPath\s*:/m.test(text))) {
+    auto('.yarnrc.yml plugins/yarnPath load JavaScript on every ' +
+      'yarn invocation in this workspace');
+  }
+  // direnv and git hooks execute on directory entry / commit.
+  if (base === '.envrc' &&
+      text.split('\n').some((line) =>
+        line.trim() && !line.trim().startsWith('#'))) {
+    auto('.envrc executes when direnv enters the directory');
+  }
+  if (/(^|\/)(\.husky|\.githooks)\/[^/]+$/.test(lower) &&
+      !lower.includes('/_/')) {
+    auto('git hook executes on commit/push in any repo this ' +
+      'tree is copied into');
+  }
+  if ((base === '.pre-commit-config.yaml' ||
+       base === '.pre-commit-config.yml') &&
+      /^\s*repos\s*:/m.test(text)) {
+    auto('pre-commit config installs and runs hook code on commit');
+  }
+  // Bun preload runs before every bun invocation; its install
+  // registry decides what an install fetches.
+  if (base === 'bunfig.toml' && /^\s*preload\s*=/m.test(text)) {
+    auto('bunfig.toml preload executes before bun runs code');
+  }
+  // Registry/credential config: a redirected registry decides
+  // what code an install executes, an auth token in the tree is
+  // a shipped credential, and script-shell/node-options in
+  // .npmrc change how install scripts run. Values never echoed.
+  if (['.npmrc', '.yarnrc', '.pnpmrc'].includes(base) &&
+      (/^\s*(@[^/\s]+:)?registry\s*=/im.test(text) ||
+       /_authToken\s*=|_auth\s*=|^\s*password\s*=/im.test(text) ||
+       /^\s*(script-shell|node-options)\s*=/im.test(text))) {
+    push('registry-config',
+      'package-manager config redirects the registry, carries ' +
+      'an auth credential, or sets script execution options; ' +
+      'it decides what code an install runs (values not shown)');
+  }
+  if (base === '.yarnrc.yml' &&
+      /^\s*(npmRegistryServer|npmRegistries)\s*:/m.test(text)) {
+    push('registry-config',
+      '.yarnrc.yml registry setting decides what code an ' +
+      'install fetches (values not shown)');
+  }
+  if (base === 'bunfig.toml' &&
+      /\[install\][\s\S]*?^\s*registry\s*=/m.test(text)) {
+    push('registry-config',
+      'bunfig.toml install registry decides what code an ' +
+      'install fetches (values not shown)');
+  }
+  // Shipped .env: secret-shaped assignments are a credential
+  // carrier, exec-shaped assignments (NODE_OPTIONS, LD_PRELOAD,
+  // ...) are load-time execution for whatever loads the file.
+  // A placeholder-only .env.example is documentation, not a lead.
+  if (/^\.env($|\.)/.test(base) && base !== '.envrc') {
+    const assignments = text.split('\n')
+      .map((line) => line.match(
+        /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/))
+      .filter(Boolean)
+      .map((match) => ({ name: match[1], value: match[2].trim() }));
+    const placeholder = (value) => !value ||
+      /^<[^>]*>$/.test(value) || /^\$\{[^}]*\}$/.test(value) ||
+      /^(your[-_ ]|example|changeme|change-me|placeholder|xxx+|todo|tbd)/i
+        .test(value.replace(/^['"]|['"]$/g, ''));
+    const real = assignments.filter((a) => !placeholder(a.value));
+    const isExample = /\.(example|sample|template|dist)$/.test(base);
+    if (real.some((a) => new RegExp(
+        '^(NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|' +
+        'PYTHONSTARTUP|PYTHONPATH|BASH_ENV|ENV|ZDOTDIR|RUBYOPT|' +
+        'PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS)$')
+        .test(a.name))) {
+      auto('.env assigns an exec-shaped variable (NODE_OPTIONS/' +
+        'LD_PRELOAD class) that runs code in whatever loads it');
+    } else if (real.length && !isExample) {
+      push('secret-config',
+        'shipped .env file carries ' + real.length +
+        ' assignment(s)' +
+        (real.some((a) =>
+          /(TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE|CREDENTIAL|AUTH)/i
+            .test(a.name))
+          ? ' including secret-shaped names' : '') +
+        '; values are not shown — a skill should not ship ' +
+        'credentials or environment state');
+    } else if (isExample && real.some((a) =>
+        /(TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|PRIVATE|CREDENTIAL|AUTH)/i
+          .test(a.name) && a.value.length >= 12)) {
+      push('secret-config',
+        '.env example carries a non-placeholder secret-shaped ' +
+        'value; values are not shown');
+    }
+  }
+  // A pipe-to-shell inside any config file is an executable
+  // command the config's tool will run, whatever the carrier.
+  if (CONFIG_EXT.has(ext) &&
+      /\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(sh|bash|zsh)\b/.test(text)) {
+    auto('config file pipes network output into a shell');
   }
 }
 
@@ -621,7 +888,12 @@ function auditSkillTree(root) {
           leads.push({ kind: 'bundled-script', file: relative,
             detail: 'extensionless executable/shebang script; ' +
               'read it before install' });
-        } else if (ext !== '') {
+        } else if (ext !== '' &&
+            !/^\.env\.(example|sample|template|dist)$/
+              .test(entry.name.toLowerCase())) {
+          // A placeholder .env.example is a classified carrier
+          // (scanAutoExecConfig judges its values), not an
+          // unclassified unknown type.
           leads.push({ kind: 'uninspected-file', file: relative,
             detail: 'unknown file type (' + ext + '); content was ' +
               'text-scanned but its role in the skill is unclassified' });
@@ -629,6 +901,7 @@ function auditSkillTree(root) {
         scanSkillText(relative, text, leads);
         scanScriptText(relative, text, leads);
         scanConfigText(relative, text, leads);
+        scanAutoExecConfig(relative, text, leads);
         if (/\bcurl\b[^\n]*\|\s*(sh|bash)\b/.test(text) &&
             !leads.some((lead) => lead.file === relative &&
               lead.kind === 'network-call')) {
@@ -658,6 +931,7 @@ function auditSkillTree(root) {
         scanJsonConfig(relative, text, leads);
       }
       if (CONFIG_EXT.has(ext)) scanConfigText(relative, text, leads);
+      scanAutoExecConfig(relative, text, leads);
     }
   }
   if (skillsInspected === 0) {

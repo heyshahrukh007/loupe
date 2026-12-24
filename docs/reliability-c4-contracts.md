@@ -138,16 +138,30 @@ perspective:
 | narrowed input enum/type/constraints (`additionalProperties` closed, format/pattern/bounds tightened) | widened input enum/type, loosened input constraints |
 | widened output enum/type, output field removed or guarantee weakened, output schema removed | output field added, output guarantee strengthened |
 | changed/added/removed default | description wording (verify semantics) |
-| changed error contract, changed auth scope, any annotation-hint flip (readOnly/destructive/idempotent/openWorld), `$id`/`$schema` identity change | deprecation marking, description added/removed/changed |
+| changed error contract, changed auth scope, any annotation-hint flip (readOnly/destructive/idempotent/openWorld), `$id`/`$schema` identity change | schema `deprecated` marking, description added/removed/changed |
 | `$ref`/composition/`propertyNames` change (compatibility unprovable from the snapshot) | |
 | unknown tool field or custom annotation hint added/removed/changed (`security`, `permissions`, `execution`, `version`, `deprecated`, `_meta`, `rateLimit`, ...), unknown schema keyword change | tool title wording |
 
-Malformed shapes (`type: 123`, `enum: "a"`, a non-schema property
+Deprecation has two different homes and they are not the same
+change: the JSON Schema `deprecated` annotation has defined
+semantics (the field still works), so marking it is compatible;
+a tool-level `deprecated` field is not part of the MCP tool
+shape, clients may read it as disabled/removed, and it stays in
+the unknown-tool-field row above — breaking until classified.
+Semantic no-ops are not changes: for `additionalProperties`,
+`items`, and `propertyNames`, absent, `true`, and `{}` all mean
+"anything allowed", so absent → `true` diffs clean in either
+direction and `{type: string}` → `true` is an ordinary widening
+(compatible on input, breaking on output), while `false` stays
+distinct. Malformed shapes (`type: 123`, `enum: "a"`, a non-schema property
 value, `{tools: "broken"}`, malformed `errors`/`scopes`/`auth`)
 and duplicate JSON keys are invalid (64), never compatible
-widenings or last-wins; every declared input surface
-(`inputSchema` and `parameters` together) is diffed; boolean
-`propertyNames` changes count. One aspect gets one
+widenings or last-wins; every declared alias surface is diffed
+(`inputSchema` and `parameters` together, `errors` and
+`x-errors` together, `scopes`/`requiredScopes`/`x-auth-scopes`/
+`auth` together — a priority pick must not hide a change in the
+other alias, while a lone alias rename with the same value is
+one surface); boolean `propertyNames` changes count. One aspect gets one
 classification: `minimum: 0` → `exclusiveMinimum: 0` is a single
 narrowing (the effective bound is compared, not each key), and a
 `const`/enum/type swap is a single breaking change, never

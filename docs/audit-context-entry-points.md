@@ -28,7 +28,7 @@ input can change state or read sensitive data:
 
 | Kind | Detected |
 |------|----------|
-| `http-route` | Mutating routes (`POST`/`PUT`/`PATCH`/`DELETE`/`ALL`) in Express/Fastify-style calls on **any receiver** (`r.delete(...)`, `expressApp.post(...)`, `v1.post(...)` — renamed routers included; obvious HTTP clients/caches excluded by name), array paths (`app.get(['/a', '/admin'])` inventories each), every route on a line, `router.route()` chains (every chained method), mount handlers (`app.use('/transfer', handler)`), Flask/FastAPI decorators in Python files (`@app.route('/admin', methods=['POST'])`), Nest `@Post()`-style decorators, Next.js `route.ts` handlers |
+| `http-route` | Mutating routes (`POST`/`PUT`/`PATCH`/`DELETE`/`ALL`) in Express/Fastify-style calls on **any receiver** (`r.delete(...)`, `expressApp.post(...)`, `v1.post(...)` — renamed routers included; obvious HTTP clients/caches excluded by name), array paths (`app.get(['/a', '/admin'])` inventories each), every route on a line, `router.route()` chains (every chained method), mount handlers (`app.use('/transfer', handler)`), Flask/FastAPI decorators in Python files (`@app.route('/admin', methods=['POST'])` — Python files run only the Python parser, so `@app.post` is inventoried once), Nest `@Post()`-style decorators, Next.js `route.ts` handlers, Nuxt/Nitro `defineEventHandler` and `server/api|routes` default-export handlers |
 | `webhook` | Routes whose path or handler says webhook |
 | `mcp-tool` | `server.tool()` / `registerTool()` / `addTool()` registrations — including the FastMCP object form `addTool({ name: 'delete_user', parameters, execute })` — and MCP manifest objects, when the name or annotations say write (write verbs include `save`/`destroy`/`withdraw`), or the read is sensitive |
 | `job` | `cron.schedule`, `scheduleJob`, `CronJob`, `@Cron`, queue `process`/`Worker`, `agenda.define`, `setInterval` in job/worker files |
@@ -50,7 +50,17 @@ route: array scopes must cover it, and a variable scope
 (`app.use(adminPath, requireAdmin)`) covers nothing provably.
 A write-named MCP tool
 (`purge_records`) cannot hide behind its own
-`readOnlyHint: true` annotation.
+`readOnlyHint: true` annotation. Gate presence is not gate
+execution: optional-auth factories
+(`authMiddleware({required:false})`,
+`requireAuth({optional:true})`), key-only mentions
+(`{requireAuth: true}`), a bare gate reference inside the
+handler body, an or-expression (`requireAuth || handler`), a
+gate in an uncalled nested function, a gate after an
+unconditional `return`, and a Python `# requireAuth` comment
+never classify a route as gated — the gate must plausibly run
+on the handler path (middleware argument, decorator,
+`Depends(requireAuth)`, or a call in the handler).
 
 Each entry point is classified by the auth signal visible at the
 registration site (including a file-level gate registered before it,
@@ -98,7 +108,11 @@ line) and bare `scheduleJob(...)` are detected; mounting
 is invisible; test files, fixtures, vendored/build output, symlinked
 directories and source files, and secret-named files are not
 inspected (symlinks are named gaps); sensitive
-reads match a keyword list. Treat the inventory as the starting map
+reads match a keyword list. Only JS/TS and Python sources are
+scanned: server-language files in other languages (Go
+`http.HandleFunc`, Ruby/Rails, PHP, Java, Rust, …) beside clean
+JS are **named gaps** (exit 10), never a clean pass — trace
+those handlers manually. Treat the inventory as the starting map
 for tracing, and record anything it could not see as a coverage
 gap — missing is not clean.
 

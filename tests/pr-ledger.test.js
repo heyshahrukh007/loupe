@@ -168,7 +168,8 @@ const entry = (overrides = {}) => ({
 const ledger = (overrides = {}) => ({
   version: 1,
   scope: { globs: ['src/**', 'tests/**'] },
-  rounds: [{ round: 1, blocking: 0 }],
+  pr: { baseRef: 'main' },
+  rounds: [{ round: 1, blocking: 0, headSha: 'abc1234' }],
   entries: [entry()],
   ...overrides,
 });
@@ -403,7 +404,8 @@ describe('pr-ledger CLI with a real git repo', () => {
     const { root, git } = gitRepo();
     const base = git('rev-parse', 'HEAD').trim();
     fs.writeFileSync(path.join(root, 'src/a.js'), 'fixed\n');
-    const file = writeLedger(root, ledger());
+    const file = writeLedger(root, ledger({ pr: { baseRef: base },
+      rounds: [{ round: 1, blocking: 0, headSha: base }] }));
     assert.equal(runCli(['validate', file]).status, 0);
     const check = runCli(['check', file, '--root', root, '--base', base]);
     assert.equal(check.status, 0, check.stderr + check.stdout);
@@ -414,7 +416,8 @@ describe('pr-ledger CLI with a real git repo', () => {
     const { root, git } = gitRepo();
     const base = git('rev-parse', 'HEAD').trim();
     fs.writeFileSync(path.join(root, 'scratch-debug.js'), 'console.log(1)\n');
-    const file = writeLedger(root, ledger());
+    const file = writeLedger(root, ledger({ pr: { baseRef: base },
+      rounds: [{ round: 1, blocking: 0, headSha: base }] }));
     const check = runCli(['check', file, '--root', root, '--base', base]);
     assert.equal(check.status, 1);
     assert.deepEqual(JSON.parse(check.stdout).scopeViolations,
@@ -427,6 +430,8 @@ describe('pr-ledger CLI with a real git repo', () => {
     git('add', '-f', '.loupe/pr-ledger.json');
     git('commit', '-qm', 'oops');
     const base = git('rev-parse', 'HEAD').trim();
+    writeLedger(root, ledger({ pr: { baseRef: base },
+      rounds: [{ round: 1, blocking: 0, headSha: base }] }));
     const check = runCli(['check', file, '--root', root, '--base', base]);
     assert.equal(check.status, 1);
     assert.ok(JSON.parse(check.stdout).escalations.some(

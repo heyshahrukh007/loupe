@@ -7,7 +7,7 @@
 // every scripts/** and hooks/** code file (js/mjs/cjs/ts/mts/cts/
 // jsx/tsx) require() specifier. Code-compiling reaches that would
 // hide a load from this scan (eval/Function, string timers,
-// constructor.constructor, computed global access, node:vm,
+// constructor chains/calls, computed global access, node:vm,
 // require.cache poisoning) are violations, and a relative load
 // into node_modules or another unscanned code tree is not proven
 // zero-dependency either.
@@ -645,8 +645,15 @@ function scanSpecifiers(text) {
     // Exec siblings of eval/Function: a string timer compiles its
     // argument (setTimeout('evil()', 0), also member/computed and
     // parenthesized-string forms), x.constructor.constructor is
-    // the Function constructor reached without naming it, and the
-    // node:vm entry points compile code this scan cannot see.
+    // the Function constructor reached without naming it, a plain
+    // x.constructor(...) call is the same reach one hop earlier
+    // ((() => {}).constructor('...')() and f.constructor('...')
+    // for a declared f were clean), and the node:vm entry points
+    // compile code this scan cannot see. A .constructor call is
+    // flagged whatever the base: on a function it compiles code,
+    // on a class it throws without new, and the benign reads
+    // (obj.constructor.name, ===, .prototype) stay clean. Write
+    // the class name directly instead of new x.constructor().
     const stringTimerCall = (afterName) => {
       let j = skipWsComments(afterName);
       if (text[j] === '?' && text[j + 1] === '.') {
@@ -657,10 +664,24 @@ function scanSpecifiers(text) {
       while (text[j] === '(') j = skipWsComments(j + 1);
       return text[j] === "'" || text[j] === '"' || text[j] === '`';
     };
-    const constructorChain = (afterName) => {
+    const constructorReach = (afterName) => {
       const follow = readMember(afterName);
-      return Boolean(follow &&
-        (follow.nonLiteral || follow.name === 'constructor'));
+      if (follow) {
+        // .constructor.constructor / .constructor[computed] is
+        // the chain; .constructor.call/apply/bind extracts the
+        // callable itself. Other members (.name, .prototype)
+        // are reads.
+        return follow.nonLiteral ||
+          ['constructor', 'call', 'apply', 'bind']
+            .includes(follow.name);
+      }
+      // Immediate call shape: .constructor(...), ?.(), or a
+      // tagged template .constructor`...`.
+      let j = skipWsComments(afterName);
+      if (text[j] === '?' && text[j + 1] === '.') {
+        j = skipWsComments(j + 2);
+      }
+      return text[j] === '(' || text[j] === '`';
     };
     while (i < text.length) {
       const char = text[i];
@@ -694,6 +715,33 @@ function scanSpecifiers(text) {
         continue;
       }
       if (char === '(') {
+        if (prev === 'operator') {
+          // Grouping paren (not a call): (f.constructor)('...')
+          // calls the constructor value. Cheap guard first so
+          // ordinary parens do not pay a close-paren scan.
+          const ctorAt = text.indexOf('constructor', i);
+          if (ctorAt !== -1 && ctorAt - i < 1024 &&
+              !/[;{}]/.test(text.slice(i, ctorAt))) {
+            const close = findCloseParen(i + 1);
+            if (close !== -1 &&
+                /(?:\.|\?\.)constructor\s*\)*$/
+                  .test(text.slice(i + 1, close).trimEnd()) ||
+                (close !== -1 &&
+                 /\[\s*['"`]constructor['"`]\s*\]\s*\)*$/
+                   .test(text.slice(i + 1, close).trimEnd()))) {
+              let j = skipWsComments(close + 1);
+              if (text[j] === '?' && text[j + 1] === '.') {
+                j = skipWsComments(j + 2);
+              }
+              const follow = readMember(close + 1);
+              if (text[j] === '(' || text[j] === '`' ||
+                  (follow && ['call', 'apply', 'bind']
+                    .includes(follow.name))) {
+                specs.push(NON_LITERAL_SPECIFIER);
+              }
+            }
+          }
+        }
         contextStack.push({ kind: '(',
           call: prev === 'value' ||
             text.slice(Math.max(0, i - 2), i) === '?.' });
@@ -815,7 +863,7 @@ function scanSpecifiers(text) {
         const computed = readMember(i);
         if (computed && !computed.nonLiteral) {
           if ((computed.name === 'constructor' &&
-               constructorChain(computed.end)) ||
+               constructorReach(computed.end)) ||
               (['setTimeout', 'setInterval'].includes(computed.name) &&
                stringTimerCall(computed.end)) ||
               ['runInNewContext', 'runInThisContext', 'runInContext',
@@ -1319,7 +1367,7 @@ function scanSpecifiers(text) {
           specs.push(NON_LITERAL_SPECIFIER);
         }
         if (memberAccess && name === 'constructor' &&
-            constructorChain(after)) {
+            constructorReach(after)) {
           specs.push(NON_LITERAL_SPECIFIER);
         }
         if (['runInNewContext', 'runInThisContext', 'runInContext',
@@ -1732,9 +1780,9 @@ function checkDeps(root) {
           gaps.push('not a regular file, not inspected: ' + rel);
           continue;
         }
-        if (/\.(js|mjs|cjs|ts|mts|cts|jsx|tsx)$/.test(entry.name)) {
+        if (/\.(js|mjs|cjs|ts|mts|cts|jsx|tsx)$/i.test(entry.name)) {
           files.push({ abs, rel });
-        } else if (/\.(node|wasm)$/.test(entry.name)) {
+        } else if (/\.(node|wasm)$/i.test(entry.name)) {
           gaps.push(rel + ' is a native/wasm addon this scan cannot ' +
             'inspect; a load of it is not proven dependency-free');
         }
@@ -1746,6 +1794,148 @@ function checkDeps(root) {
       '); scan is partial');
     files.length = MAX_SCRIPT_FILES;
   }
+  // Relative-load resolution, following Node: an unknown
+  // extension (.txt, .coffee, anything non-data) is executed as
+  // JavaScript by require(), so it is unscanned code whatever
+  // tree it sits in — rename it to a scanned extension. A
+  // directory load resolves through package.json "main" (which
+  // can point outside the scanned tree: require('./sub') with
+  // sub/package.json main ../../lib/evil.js was exit 0) or an
+  // index file; both are classified recursively. Extensionless
+  // loads resolve the candidate file Node would pick. Only
+  // .json is data; scanned code extensions must live in
+  // scripts/ or hooks/.
+  const SCANNED_CODE_EXT = new Set(['js', 'mjs', 'cjs', 'ts',
+    'mts', 'cts', 'jsx', 'tsx']);
+  const lstatOrNull = (target) => {
+    try { return fs.lstatSync(target); } catch (_) { return null; }
+  };
+  const classifyTarget = (target, rel, spec, depth, seen) => {
+    const inside = target === resolvedRoot ||
+      target.startsWith(resolvedRoot + path.sep);
+    if (!inside) {
+      problems.push(rel + ' requires "' + spec +
+        '" which escapes the repository root');
+      return;
+    }
+    const relTarget = path.relative(resolvedRoot, target)
+      .split(path.sep).join('/');
+    const segments = relTarget.split('/');
+    if (segments.includes('node_modules')) {
+      problems.push(rel + ' requires "' + spec +
+        '" which resolves into node_modules; a relative path ' +
+        'does not make a dependency first-party');
+      return;
+    }
+    const inScannedTree = segments[0] === 'scripts' ||
+      segments[0] === 'hooks';
+    const stat = lstatOrNull(target);
+    if (stat && stat.isSymbolicLink()) {
+      problems.push(rel + ' requires "' + spec +
+        '", a symlink target this scan does not follow');
+      return;
+    }
+    if (stat && stat.isDirectory()) {
+      if (depth > 8 || seen.has(target)) {
+        gaps.push(rel + ' requires "' + spec +
+          '"; directory main resolution is circular or too deep, ' +
+          'entry not inspected');
+        return;
+      }
+      seen.add(target);
+      const pkgFile = path.join(target, 'package.json');
+      const pkgStat = lstatOrNull(pkgFile);
+      if (pkgStat) {
+        if (pkgStat.isSymbolicLink() || !pkgStat.isFile() ||
+            pkgStat.size > MAX_PKG_BYTES) {
+          problems.push(rel + ' requires "' + spec +
+            '"; its package.json is not a readable regular file, ' +
+            'so the directory entry is uninspected');
+          return;
+        }
+        let dirPkg;
+        try {
+          dirPkg = parseJsonStrict(fs.readFileSync(pkgFile, 'utf8'));
+        } catch (_) {
+          problems.push(rel + ' requires "' + spec +
+            '"; its package.json does not parse, so the ' +
+            'directory entry is uninspected');
+          return;
+        }
+        if (dirPkg && typeof dirPkg === 'object' &&
+            dirPkg.main !== undefined) {
+          if (typeof dirPkg.main !== 'string' || !dirPkg.main.trim()) {
+            problems.push(rel + ' requires "' + spec +
+              '"; its package.json main is not a path string, so ' +
+              'the directory entry is uninspected');
+            return;
+          }
+          classifyTarget(path.resolve(target, dirPkg.main), rel,
+            spec + ' (package.json main)', depth + 1, seen);
+          return;
+        }
+      }
+      for (const indexName of ['index.js', 'index.json',
+          'index.node', 'index.mjs', 'index.cjs', 'index.ts',
+          'index.mts', 'index.cts', 'index.jsx', 'index.tsx']) {
+        const candidate = path.join(target, indexName);
+        if (lstatOrNull(candidate)) {
+          classifyTarget(candidate, rel, spec, depth + 1, seen);
+          return;
+        }
+      }
+      gaps.push(rel + ' requires "' + spec +
+        '", a directory with no package.json main or index ' +
+        'entry this scan can inspect');
+      return;
+    }
+    const extMatch = /\.([A-Za-z0-9]+)$/
+      .exec(path.basename(target));
+    const ext = extMatch ? extMatch[1].toLowerCase() : '';
+    if (ext) {
+      if (SCANNED_CODE_EXT.has(ext)) {
+        if (!inScannedTree) {
+          problems.push(rel + ' requires "' + spec +
+            '" which resolves into an unscanned code tree (' +
+            (relTarget || '.') + '); only scripts/ and hooks/ ' +
+            'code is inspected by this check');
+        }
+      } else if (ext === 'json') {
+        // Data, not code (../package.json).
+      } else if (ext === 'node' || ext === 'wasm') {
+        problems.push(rel + ' requires "' + spec +
+          '", a native/wasm addon this scan cannot inspect');
+      } else {
+        problems.push(rel + ' requires "' + spec + '", a .' + ext +
+          ' file Node executes as JavaScript but this scan does ' +
+          'not inspect; rename it to a scanned code extension');
+      }
+      return;
+    }
+    if (stat && stat.isFile()) {
+      problems.push(rel + ' requires "' + spec +
+        '", an extensionless file Node executes as JavaScript ' +
+        'but this scan does not inspect');
+      return;
+    }
+    // Extensionless: the candidate Node would pick, in order.
+    for (const candidateExt of ['js', 'json', 'node', 'mjs',
+        'cjs', 'ts', 'mts', 'cts', 'jsx', 'tsx']) {
+      const candidate = target + '.' + candidateExt;
+      if (lstatOrNull(candidate)) {
+        classifyTarget(candidate, rel, spec, depth + 1, seen);
+        return;
+      }
+    }
+    if (!inScannedTree) {
+      problems.push(rel + ' requires "' + spec +
+        '" which resolves into an unscanned code tree (' +
+        (relTarget || '.') + '); only scripts/ and hooks/ ' +
+        'code is inspected by this check');
+    }
+    // Missing inside a scanned tree: lexical pass, as before —
+    // a load that resolves nowhere executes nothing.
+  };
   let inspected = 0;
   for (const { abs, rel } of files.sort((a, b) =>
       (a.rel < b.rel ? -1 : 1))) {
@@ -1773,51 +1963,19 @@ function checkDeps(root) {
         problems.push(rel + ' has a non-literal require/import ' +
           'specifier or loader reach (interpolated, concatenated, ' +
           'computed, eval/Function/Reflect, string timer, ' +
-          'constructor.constructor, vm); only literal ' +
+          'constructor chain/call, vm); only literal ' +
           'builtin/relative specifiers are allowed');
         continue;
       }
       if (spec.startsWith('./') || spec.startsWith('../') ||
           spec === '.' || spec === '..') {
         // Relative imports must stay inside the repo root and
-        // inside a scanned tree: require('../../outside/evil.js'),
-        // require('../node_modules/evil') and
-        // require('../lib/evil.js') are loads this check cannot
-        // see, so they are not proven zero-dependency. A relative
-        // JSON data file (../package.json) is data, not code.
-        const target = path.resolve(path.dirname(abs), spec);
-        const inside = target === resolvedRoot ||
-          target.startsWith(resolvedRoot + path.sep);
-        if (!inside) {
-          problems.push(rel + ' requires "' + spec +
-            '" which escapes the repository root');
-          continue;
-        }
-        const relTarget = path.relative(resolvedRoot, target)
-          .split(path.sep).join('/');
-        const segments = relTarget.split('/');
-        if (segments.includes('node_modules')) {
-          problems.push(rel + ' requires "' + spec +
-            '" which resolves into node_modules; a relative path ' +
-            'does not make a dependency first-party');
-          continue;
-        }
-        const extMatch = /\.([A-Za-z0-9]+)$/.exec(spec);
-        const ext = extMatch ? extMatch[1].toLowerCase() : '';
-        const codeLike = !ext ||
-          ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'jsx', 'tsx',
-            'node', 'wasm'].includes(ext);
-        const inScannedTree = segments[0] === 'scripts' ||
-          segments[0] === 'hooks';
-        if (codeLike && !inScannedTree) {
-          problems.push(rel + ' requires "' + spec +
-            '" which resolves into an unscanned code tree (' +
-            (relTarget || '.') + '); only scripts/ and hooks/ ' +
-            'code is inspected by this check');
-        } else if (['node', 'wasm'].includes(ext)) {
-          problems.push(rel + ' requires "' + spec +
-            '", a native/wasm addon this scan cannot inspect');
-        }
+        // inside a scanned tree, resolved the way Node resolves
+        // them (see classifyTarget): unknown extensions execute
+        // as JavaScript, and a directory main can point anywhere.
+        const cleanSpec = spec.split(/[?#]/)[0] || spec;
+        classifyTarget(path.resolve(path.dirname(abs), cleanSpec),
+          rel, spec, 0, new Set());
         continue;
       }
       if (spec === 'vm' || spec === 'node:vm') {

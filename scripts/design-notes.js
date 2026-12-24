@@ -132,11 +132,57 @@ function bullets(body) {
   return out;
 }
 
+// Strip HTML comments (line-preserving): commented-out notes
+// are not notes. A whole required set wrapped in <!-- ... -->
+// validated clean (inspected 4, exit 0) when only ADR Status
+// parsing stripped comments. Fence-aware: a comment marker
+// inside a fenced block is example text, and an unterminated
+// comment swallows the rest of the file, as it does for a
+// markdown renderer. Inline code spans on a line are skipped
+// so `<!--` in backticks does not open a comment.
+function stripHtmlComments(text) {
+  let inFence = false;
+  let inComment = false;
+  return text.split('\n').map((line) => {
+    if (!inComment && /^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+    let out = '';
+    let i = 0;
+    while (i < line.length) {
+      if (inComment) {
+        const end = line.indexOf('-->', i);
+        if (end === -1) return out;
+        inComment = false;
+        i = end + 3;
+        continue;
+      }
+      if (line.startsWith('<!--', i)) {
+        inComment = true;
+        i += 4;
+        continue;
+      }
+      if (line[i] === '`') {
+        const close = line.indexOf('`', i + 1);
+        if (close !== -1) {
+          out += line.slice(i, close + 1);
+          i = close + 1;
+          continue;
+        }
+      }
+      out += line[i];
+      i += 1;
+    }
+    return out;
+  }).join('\n');
+}
+
 // Strip HTML comments and fenced blocks (line-preserving) so a
 // Status inside <!-- ... --> or a fence is not the ADR status.
 function stripCommentsAndFences(text) {
-  const noComments = text.replace(/<!--[\s\S]*?-->/g,
-    (match) => match.replace(/[^\n]/g, ' '));
+  const noComments = stripHtmlComments(text);
   let inFence = false;
   return noComments.split('\n').map((line) => {
     if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return ''; }
@@ -653,7 +699,8 @@ function parseFitness(root, text, options = {}) {
       }
     } else if (invMatch) {
       const model = readNote(root, 'SECURITY_MODEL.md');
-      if (!model || !new RegExp('\\b' + invMatch[1] + '\\b').test(model)) {
+      if (!model || !new RegExp('\\b' + invMatch[1] + '\\b')
+          .test(stripHtmlComments(model))) {
         drift('fitness-stale-invariant',
           id + ' protects ' + invMatch[1] + ' from SECURITY_MODEL.md',
           'Fitness ' + id + ' protects ' + invMatch[1] +
@@ -870,14 +917,18 @@ function validateNotes(root, options = {}) {
       continue;
     }
     inspected.push(rel);
-    checkNoNumericScoring(errors, rel, text);
+    // Sections, bullets, headings, and the Mermaid fence are
+    // parsed from comment-stripped text: a note that exists only
+    // inside <!-- ... --> is missing, not valid.
+    const visible = stripHtmlComments(text);
+    checkNoNumericScoring(errors, rel, visible);
     if (name === 'fitness') {
-      fitness = parseFitness(root, text,
+      fitness = parseFitness(root, visible,
         { runFitness: Boolean(options.runFitness) });
       errors.push(...fitness.errors);
       gaps.push(...(fitness.gaps || []));
     } else {
-      VALIDATORS[name](rel, text, errors);
+      VALIDATORS[name](rel, visible, errors);
     }
   }
   if (inspected.length === 0) {
@@ -1190,6 +1241,7 @@ if (require.main === module) {
 }
 
 module.exports = {
-  validateNotes, parseFitness, selfTest, NOTES, DEFAULT_REQUIRED,
+  validateNotes, parseFitness, selfTest, stripHtmlComments,
+  NOTES, DEFAULT_REQUIRED,
   ARC42_SECTIONS, Invalid, main,
 };

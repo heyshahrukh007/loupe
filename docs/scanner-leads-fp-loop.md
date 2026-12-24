@@ -289,6 +289,27 @@ controls registry, or the scanner rule — do not just keep refuting.
 A category with zero refutations and many findings is the opposite
 signal: nobody is checking the controls.
 
+A known finding re-filed as refuted closes only with a
+verified disposition (rejecting outcome, control verified and
+hashed in the tree at check time, unexpired, covering scope);
+a bare refutation or a control citation that does not exist
+pends closure (`refutedKnown`, exit 10; exit 1 under
+`--fail-on-new`). Library consumers handed an unvalidated
+document get the same discipline: SARIF `suppressionOf` and
+the scanner `gateFindings` re-check disposition validity
+(verdict/outcome compatibility, reason, expiry calendar +
+2-year horizon, covering scope, real owner, control shape),
+so `false-positive` on a confirmed finding, a missing
+control, expiry `9999-99-99`/`2999-01-01`, or `mitigated` +
+confirmed suppresses and gates nothing. Scanner-message
+redaction covers any `Authorization:` scheme (`ApiKey`,
+`Custom`, `X-Api-Key`, …), bare keyword values (`secret <v>`,
+`token <v>`, `x-api-key <v>`, `session <v>`, `credentials
+<v>`, `private key <v>`, `aws secret access key <v>`, `key
+is <v>`), and `curl -u user:pass` / `sshpass -p pass` shapes.
+Glob `?` is single-char in broad-allowlist judging: `sr?/**`
+and `s?c/**` match the `src` tree and are broad.
+
 SARIF export carries the decision: outcome findings export with
 `suppressions: [{ kind: "external", status: "accepted",
 justification: "false-positive: …; control src/guard.js:12; expires

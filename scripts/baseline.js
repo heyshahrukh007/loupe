@@ -47,7 +47,7 @@ const {
   INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
   validatePocFields, fixVerificationGaps, validateSpecVerdict,
   validateOutcomeFields, parseJsonStrict, gitInvocation,
-  SCOPE_NEGATIONS,
+  SCOPE_NEGATIONS, validOwner, isSecretCitationPath,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
@@ -65,6 +65,19 @@ const CONFIDENCE_RANK = { POSSIBLE: 0, LIKELY: 1, CONFIRMED: 2 };
 const VERDICT_RANK = { conditional: 1, confirmed: 2 };
 const VALUE_FLAGS = new Set(['root', 'findings', 'out', 'files', 'baseline']);
 const BOOL_FLAGS = new Set(['fail-on-new', 'fail-on-unclear', 'force', 'allow-unignored', 'allow-tracked-baseline', 'allow-gaps', 'allow-incomplete']);
+// Hoisted: scopeCovers runs per finding/scope token; compiling
+// the attached-negation RegExp (or rebuilding the forward set)
+// per token is quadratic bait on hostile scopes.
+const ATTACHED_NEGATION_RE = new RegExp(
+  '^(?:' + [...SCOPE_NEGATIONS]
+    .sort((a, b) => b.length - a.length).join('|') +
+  ')[:=](.+)$', 'i');
+const FORWARD_NEGATIONS = new Set([
+  'except', 'excluding', 'excepting', 'without', 'not', 'no',
+  'never', 'minus', 'omitting', 'skipping', 'ignoring',
+  'waiving', 'dropping', 'removing', 'exempting', 'apart',
+  'other', 'outside', 'beyond', 'non',
+]);
 const COMMAND_FLAGS = {
   create: new Set(['root', 'findings', 'out', 'files', 'force', 'allow-unignored', 'allow-gaps', 'allow-incomplete']),
   check: new Set(['root', 'findings', 'baseline', 'fail-on-new', 'fail-on-unclear', 'allow-tracked-baseline']),
@@ -368,6 +381,13 @@ function createBaseline(root, doc, options = {}) {
         title: finding.title,
         file: finding.file,
         category: finding.category,
+        // Material claim fields ride in the baseline so a later
+        // document that quietly rewrites the attack path, impact,
+        // or fix un-knows the finding instead of inheriting the
+        // baselined verdict for a different claim (S6).
+        ...(finding.attackPath ? { attackPath: finding.attackPath } : {}),
+        ...(finding.impact ? { impact: finding.impact } : {}),
+        ...(finding.fix ? { fix: finding.fix } : {}),
         ...(finding.sink ? { sink: finding.sink } : {}),
         ...(finding.condition ? { condition: finding.condition } : {}),
         ...(finding.invariants ? { invariants: finding.invariants } : {}),
@@ -467,6 +487,11 @@ function validateBaseline(baseline, options = {}) {
   }
   if (!baseline.files || typeof baseline.files !== 'object' || Array.isArray(baseline.files)) {
     errors.push('baseline files must be an object map of path to hash');
+  } else if (Object.keys(baseline.files).length > 200000) {
+    // Early exit at the cap: iterating 200k+ entries to build
+    // millions of error strings is a DoS, not validation.
+    errors.push('baseline files exceeds 200000 entries');
+    return errors;
   } else {
     for (const [file, hash] of Object.entries(baseline.files)) {
       // File-map keys are real filenames: spaces/%/# are legitimate here
@@ -482,13 +507,13 @@ function validateBaseline(baseline, options = {}) {
       }
     }
   }
-  if (baseline.files && Object.keys(baseline.files).length > 200000) {
-    errors.push('baseline files exceeds 200000 entries');
-  }
   if (!Array.isArray(baseline.findings)) {
     errors.push('baseline findings must be an array');
   } else {
-    if (baseline.findings.length > 10000) errors.push('baseline findings exceeds 10000 entries');
+    if (baseline.findings.length > 10000) {
+      errors.push('baseline findings exceeds 10000 entries');
+      return errors; // cap is fatal; do not iterate the rest
+    }
     const seen = new Set();
     baseline.findings.forEach((finding, index) => {
       const label = 'baseline findings[' + index + ']';
@@ -498,7 +523,8 @@ function validateBaseline(baseline, options = {}) {
       }
       errors.push(...unknownKeyErrors(finding, new Set([
         'id', 'severity', 'confidence', 'verdict', 'title', 'file',
-        'category', 'sink', 'condition', 'invariants', 'evidenceLevel',
+        'category', 'attackPath', 'impact', 'fix',
+        'sink', 'condition', 'invariants', 'evidenceLevel',
         'entryPoint', 'variantOf', 'family', 'standards', 'specVerdict',
         'scannerEvidence', 'poc', 'pocWaiver', 'trace',
         'fixVerification', 'outcome', 'outcomeReason',
@@ -614,6 +640,15 @@ function validateBaseline(baseline, options = {}) {
         errors.push(label + ': file is not in baseline files map');
       } else if (baseline.files && /^(link|secret|special):/.test(baseline.files[finding.file])) {
         errors.push(label + ': file is not content-hashed in baseline');
+      }
+      for (const field of ['attackPath', 'impact', 'fix']) {
+        if (finding[field] !== undefined &&
+            (typeof finding[field] !== 'string' ||
+             !finding[field].trim() || finding[field].length > 10000 ||
+             CONTROL_OR_BIDI.test(finding[field]))) {
+          errors.push(label + ': ' + field +
+            ' must be a non-empty bounded string when present');
+        }
       }
       for (const field of ['title', 'category', 'sink', 'condition']) {
         if (finding[field] !== undefined &&
@@ -734,6 +769,73 @@ function validateBaseline(baseline, options = {}) {
   return errors;
 }
 
+const SUPPRESSING_OUTCOMES = new Set([
+  'false-positive', 'used-in-tests', 'mitigated', 'accepted-risk',
+]);
+const TEST_CONTROL_PATH =
+  /(?:^|\/)(?:tests?|__tests__|spec|fixtures?|e2e)(?:\/|$)|\.(?:test|spec)\./;
+
+// Defensive disposition check for library consumers handed an
+// unvalidated document (SARIF suppression, scanner gate,
+// refuted re-filing): a disposition suppresses only when it is
+// internally valid — verdict compatible with the outcome
+// (false-positive + confirmed suppresses nothing, mitigated +
+// confirmed neither), a reason, an unexpired in-horizon expiry
+// (9999-99-99 and 2999-01-01 suppress nothing), a scope that
+// covers the file, a real owner for accepted-risk, and a
+// well-formed control citation where the outcome requires one.
+// Schema validation remains the first line; this is the second,
+// so skipping the validator cannot mint a suppression.
+function dispositionSuppresses(finding, now = new Date()) {
+  if (!isPlainObject(finding) ||
+      !SUPPRESSING_OUTCOMES.has(finding.outcome)) return false;
+  const verdict = verdictOf(finding);
+  const compatible = {
+    'false-positive': ['refuted'],
+    'used-in-tests': ['refuted'],
+    mitigated: ['refuted', 'conditional'],
+    'accepted-risk': ['confirmed', 'conditional'],
+  }[finding.outcome];
+  if (!compatible.includes(verdict)) return false;
+  if (typeof finding.outcomeReason !== 'string' ||
+      !finding.outcomeReason.trim() ||
+      finding.outcomeReason.length > 10000 ||
+      CONTROL_OR_BIDI.test(finding.outcomeReason)) return false;
+  const today = now.toISOString().slice(0, 10);
+  if (typeof finding.outcomeExpiresAt !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(finding.outcomeExpiresAt) ||
+      !validCalendarDate(finding.outcomeExpiresAt) ||
+      finding.outcomeExpiresAt < today ||
+      !expiryWithinHorizon(finding.outcomeExpiresAt, now)) return false;
+  if (finding.outcomeScope !== undefined &&
+      !scopeCovers(finding.outcomeScope, finding.file)) return false;
+  if (finding.outcome === 'accepted-risk') {
+    if (!validOwner(finding.outcomeOwner)) return false;
+  } else if (finding.outcomeOwner !== undefined) return false;
+  const controlRequired = ['false-positive', 'mitigated', 'used-in-tests']
+    .includes(finding.outcome);
+  if (controlRequired || finding.control !== undefined) {
+    const control = finding.control;
+    if (!isPlainObject(control) ||
+        !isRepoRelativePath(control.file) ||
+        /^(?:\.loupe|\.git)\//.test(control.file) ||
+        isSecretCitationPath(control.file) ||
+        !Number.isInteger(control.lineStart) ||
+        control.lineStart < 1 || control.lineStart > 10000000 ||
+        (control.lineEnd !== undefined &&
+          (!Number.isInteger(control.lineEnd) ||
+           control.lineEnd < control.lineStart ||
+           control.lineEnd - control.lineStart > 200)) ||
+        (control.name !== undefined &&
+          (typeof control.name !== 'string' ||
+           !control.name.trim() || control.name.length > 200 ||
+           CONTROL_OR_BIDI.test(control.name)))) return false;
+    if (finding.outcome === 'used-in-tests' &&
+        !TEST_CONTROL_PATH.test(control.file)) return false;
+  }
+  return true;
+}
+
 // Compare a fresh findings document + working tree against the baseline.
 // known: baselined, not escalated, file untouched (do not re-report, do
 // not block merge). new: confirmed/conditional and not known. resolved:
@@ -763,6 +865,7 @@ function compareBaseline(root, baseline, doc, options = {}) {
     rejectedReraise: [],
     expiredOutcomes: [],
     closurePending: [],
+    refutedKnown: [],
     unknownFixVerifications: [],
     falsePositiveShare: falsePositiveShare(baseline),
   };
@@ -856,11 +959,59 @@ function compareBaseline(root, baseline, doc, options = {}) {
   // Marker continuity: closure evidence must judge the same PoC the
   // baseline recorded, on the same marker — a different marker is a
   // different (possibly gaming) proof.
+  // The regression test must exist in this tree (and contain
+  // the named test when a name is given): a fixVerification
+  // citing a nonexistent test file is fabricated closure
+  // evidence, however complete the rest of the record looks.
+  const regressionFileCache = new Map();
+  const regressionTestGaps = (fv) => {
+    if (!isPlainObject(fv) || !isPlainObject(fv.regressionTest) ||
+        typeof fv.regressionTest.file !== 'string') return [];
+    const test = fv.regressionTest;
+    if (!isRepoRelativePath(test.file) ||
+        /^(?:\.loupe|\.git)\//.test(test.file) ||
+        isSecretCitationPath(test.file)) {
+      return ['regressionTest.file ' + test.file +
+        ' is not a canonical repository test path'];
+    }
+    let content = regressionFileCache.get(test.file);
+    if (content === undefined) {
+      try {
+        let current = path.resolve(root);
+        for (const part of test.file.split('/').slice(0, -1)) {
+          current = path.join(current, part);
+          if (fs.lstatSync(current).isSymbolicLink()) {
+            throw new Error('symlinked directory');
+          }
+        }
+        const stat = fs.lstatSync(path.join(root, test.file));
+        if (!stat.isFile()) throw new Error('not a regular file');
+        content = stat.size > MAX_BASELINE_BYTES ? null
+          : fs.readFileSync(path.join(root, test.file), 'utf8');
+      } catch (_) {
+        content = false;
+      }
+      regressionFileCache.set(test.file, content);
+    }
+    if (content === false) {
+      return ['regressionTest.file ' + test.file +
+        ' does not exist as a regular file in this tree; ' +
+        'closure evidence must cite a real regression test'];
+    }
+    if (typeof test.name === 'string' && test.name.trim() &&
+        (content === null || !content.includes(test.name))) {
+      return ['regressionTest.name "' + test.name +
+        '" does not appear in ' + test.file +
+        '; the cited test is stale or fabricated'];
+    }
+    return [];
+  };
   const closureGaps = (prior, fv) => {
     const gaps = fixVerificationGaps(fv);
     if (prior.poc && fv && fv.marker !== prior.poc.marker) {
       gaps.push('marker does not match the baselined poc.marker');
     }
+    gaps.push(...regressionTestGaps(fv));
     return gaps;
   };
   const closedIds = new Set();
@@ -881,6 +1032,59 @@ function compareBaseline(root, baseline, doc, options = {}) {
     } catch (_) { currentHash = null; }
     if (!prior.controlHash || currentHash !== prior.controlHash) {
       weakenedMitigations.add(prior.id);
+    }
+  }
+  // A known finding re-filed as refuted/unchecked is a closure
+  // claim, not presence: bare refuted (no outcome/control) used
+  // to count as "present" and bury a known HIGH at exit 0. It
+  // closes only with a verified disposition — a rejecting
+  // outcome whose cited control exists and hashes in THIS tree
+  // right now (a fresh false-positive citing a nonexistent
+  // control verifies nothing), unexpired, scope-covering, and
+  // not severity-downgraded. Anything else pends closure and
+  // gates in main (refutedKnown), like incomplete evidence.
+  const currentIds = new Set(current.map((finding) =>
+    fingerprint(finding)));
+  const verifiedRefutedIds = new Set();
+  const refutedKnownById = new Map();
+  for (const finding of securityFindings) {
+    const id = fingerprint(finding);
+    const prior = baselined.get(id);
+    if (!prior || closedIds.has(id) || currentIds.has(id) ||
+        !['refuted', 'unchecked'].includes(verdictOf(finding))) continue;
+    const reasons = [];
+    if (verdictOf(finding) === 'unchecked') {
+      reasons.push('re-filed as unchecked; an unchecked claim ' +
+        'cannot close a known finding');
+    } else if (!REJECTED_OUTCOMES.has(finding.outcome)) {
+      reasons.push('re-filed as refuted without a rejecting ' +
+        'outcome (false-positive/used-in-tests/mitigated) and ' +
+        'cited control; a bare refutation buries nothing');
+    } else if (!dispositionSuppresses(finding,
+        options.now || new Date())) {
+      reasons.push('refuted disposition is not internally valid ' +
+        '(reason, unexpired in-horizon expiry, covering scope, ' +
+        'and a well-formed control citation are required)');
+    } else {
+      try {
+        controlHash(root, finding.control);
+      } catch (error) {
+        reasons.push('cited control does not verify in this ' +
+          'tree: ' + error.message);
+      }
+    }
+    if (SEVERITY_RANK[finding.severity] <
+        SEVERITY_RANK[prior.severity]) {
+      reasons.push('re-filed at lower severity (' +
+        finding.severity + ' < baselined ' + prior.severity +
+        '); a downgrade cannot launder closure');
+    }
+    if (reasons.length) {
+      const entry = { id, severity: prior.severity, reasons };
+      result.refutedKnown.push(entry);
+      refutedKnownById.set(id, entry);
+    } else {
+      verifiedRefutedIds.add(id);
     }
   }
   const touchedDirs = new Set([...touched].map((file) => path.posix.dirname(file)));
@@ -943,7 +1147,34 @@ function compareBaseline(root, baseline, doc, options = {}) {
          finding.specVerdict.verdict !== prior.specVerdict.verdict ||
          finding.specVerdict.requirement !==
            prior.specVerdict.requirement ||
-         finding.specVerdict.source !== prior.specVerdict.source)));
+         finding.specVerdict.source !== prior.specVerdict.source)) ||
+      // Material weakening/change un-knows: evidence level
+      // downgraded (runtime -> source) or changed at all, entry
+      // point moved, attack path / impact / fix rewritten, PoC
+      // marker or artifact swapped, trace changed/dropped, or
+      // waiver reason changed. The baselined verdict judged the
+      // old claim; the new claim is new. (Fields absent from an
+      // old baseline are annotation when first added.)
+      (prior.evidenceLevel !== undefined &&
+        finding.evidenceLevel !== prior.evidenceLevel) ||
+      (prior.entryPoint !== undefined &&
+        finding.entryPoint !== prior.entryPoint) ||
+      (prior.attackPath !== undefined &&
+        finding.attackPath !== prior.attackPath) ||
+      (prior.impact !== undefined &&
+        finding.impact !== prior.impact) ||
+      (prior.fix !== undefined && finding.fix !== prior.fix) ||
+      (prior.poc !== undefined && finding.poc !== undefined &&
+        (finding.poc.marker !== prior.poc.marker ||
+         finding.poc.artifact !== prior.poc.artifact ||
+         finding.poc.reproducesOnBaseline !==
+           prior.poc.reproducesOnBaseline)) ||
+      (prior.trace !== undefined &&
+        JSON.stringify(finding.trace || null) !==
+          JSON.stringify(prior.trace)) ||
+      (prior.pocWaiver !== undefined &&
+        (!finding.pocWaiver ||
+         finding.pocWaiver.reason !== prior.pocWaiver.reason)));
     const unhashed = !Object.hasOwn(baseline.files, finding.file);
     const nearbyChange = touchedDirs.has(path.posix.dirname(finding.file));
     if (prior && closedIds.has(id)) {
@@ -952,8 +1183,15 @@ function compareBaseline(root, baseline, doc, options = {}) {
     else result.new.push(finding);
   }
   for (const prior of baseline.findings) {
-    if (closedIds.has(prior.id)) {
+    if (closedIds.has(prior.id) || verifiedRefutedIds.has(prior.id)) {
       result.resolved.push(prior.id);
+      continue;
+    }
+    if (refutedKnownById.has(prior.id)) {
+      result.closurePending.push({
+        id: prior.id, severity: prior.severity,
+        reasons: refutedKnownById.get(prior.id).reasons,
+      });
       continue;
     }
     if (presentIds.has(prior.id)) continue;
@@ -1067,7 +1305,12 @@ function scopeCovers(scope, file) {
       return parts.some(isNegPart) ? parts : [token];
     });
   const isNegation = (token) => {
-    if (!token || token.includes('/')) return false;
+    if (!token) return false;
+    // "src/a.js n/a" and "src/a.js to-do" cover nothing: these
+    // spellings carry a slash/hyphen the generic check misses.
+    if (['n/a', 'to-do', 'to-be-done', 'na'].includes(
+      token.toLowerCase())) return true;
+    if (token.includes('/')) return false;
     // Hyphenated prose negates (does-not-cover, non-covered);
     // a hyphenated path segment does not (no slash check above).
     return token.toLowerCase().split('-')
@@ -1080,10 +1323,7 @@ function scopeCovers(scope, file) {
     // can override a broader positive prefix ("src/ not:src/a.js").
     // Built from the same negation set so the attached and
     // spaced spellings cannot drift apart.
-    const attachedMatch = new RegExp(
-      '^(?:' + [...SCOPE_NEGATIONS]
-        .sort((a, b) => b.length - a.length).join('|') +
-      ')[:=](.+)$', 'i').exec(token);
+    const attachedMatch = ATTACHED_NEGATION_RE.exec(token);
     const attached = Boolean(attachedMatch);
     const clean = stripToken(attachedMatch ? attachedMatch[1] : token)
       .replace(/^\.\//, '').replace(/^\/+/, '')
@@ -1095,7 +1335,7 @@ function scopeCovers(scope, file) {
     let after = index + 1;
     const windowTokens = [];
     while (after < tokens.length &&
-        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|earmarked|queued|targeted|up|due|missing|needs|requires|lacks|awaits|coverage|inclusion|covering|needing|in|of|review|a|an|the|audit|on|with|under|needed|required|wanted|awaited|lacking|absent|outstanding|overdue|waiting|gap|none|to|going|became|become|becomes|—|–|-|:|=)$/i
+        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|earmarked|queued|targeted|up|due|missing|needs|requires|lacks|awaits|coverage|inclusion|covering|needing|in|of|review|a|an|the|audit|on|with|under|by|means|way|form|shape|entirely|never|been|being|no|not|needed|required|wanted|awaited|lacking|absent|outstanding|overdue|waiting|gap|none|to|going|became|become|becomes|—|–|-|:|=)$/i
           .test(tokens[after]) ||
          /^[a-z]+ly$/i.test(tokens[after]))) {
       windowTokens.push(tokens[after].toLowerCase());
@@ -1174,12 +1414,6 @@ function scopeCovers(scope, file) {
     // forward-binding form (except/excluding/not/without/...)
     // immediately governing a following path, with no copula
     // window before it ("src/ excluding src/a.js"), binds forward.
-    const FORWARD_NEGATIONS = new Set([
-      'except', 'excluding', 'excepting', 'without', 'not', 'no',
-      'never', 'minus', 'omitting', 'skipping', 'ignoring',
-      'waiving', 'dropping', 'removing', 'exempting', 'apart',
-      'other', 'outside', 'beyond', 'non',
-    ]);
     const bindsForward = isNegation(tokens[after]) &&
       windowTokens.length === 0 &&
       FORWARD_NEGATIONS.has((tokens[after] || '').toLowerCase()) &&
@@ -1203,7 +1437,7 @@ function scopeCovers(scope, file) {
     const afterPhrase = tokens.slice(index + 1, index + 9).join(' ')
       .toLowerCase();
     const phraseNegated =
-      /\b(unreviewed|unexamined|unchecked|uninspected|unaudited|yet to be (reviewed|checked|inspected|audited|covered)|to be (reviewed|checked|inspected|audited|covered|confirmed)|hasn'?t been|haven'?t been|hadn'?t been|falls? outside|outside (the )?scope|not (yet )?(reviewed|checked|inspected|audited))\b/
+      /\b(unreviewed|unexamined|unchecked|uninspected|unaudited|yet to be (reviewed|checked|inspected|audited|covered)|to be (reviewed|checked|inspected|audited|covered|confirmed)|hasn'?t been|haven'?t been|hadn'?t been|falls? outside|outside (the )?scope|outside coverage|entirely outside|by no means|in no way|never been (covered|reviewed|checked|inspected|audited)|to-do|to do|n\/a|not (yet )?(reviewed|checked|inspected|audited))\b/
         .test(afterPhrase);
     const negatedAfter = uncertain || coveredLater || phraseNegated ||
       (/^(is|are|does|do)$/i.test(tokens[0] || '') && index > 0 &&
@@ -1303,6 +1537,9 @@ function selfTest() {
     }] };
     fs.writeFileSync(path.join(root, 'src', 'guard.js'),
       'export function requireOwner() { return true; }\n');
+    fs.mkdirSync(path.join(root, 'tests'));
+    fs.writeFileSync(path.join(root, 'tests', 'records.test.js'),
+      '// regression pin\n');
     const fpDoc = { version: 1, findings: [...doc.findings, {
       id: 'F-2', severity: 'HIGH', confidence: 'LIKELY', verdict: 'refuted',
       verdictReason: 'owner guard on the path',
@@ -1532,6 +1769,7 @@ function main(argv) {
       ...(securityModel ? { securityModel } : {}),
       resolved: result.resolved,
       closurePending: result.closurePending,
+      refutedKnown: result.refutedKnown,
       unknownFixVerifications: result.unknownFixVerifications,
       unclear: result.unclear,
       refuted: result.refuted,
@@ -1549,7 +1787,12 @@ function main(argv) {
     // --fail-on-new it gates like a new finding (the suppression that
     // kept it quiet no longer holds).
     if (args['fail-on-new'] && result.rejectedReraise.length) return 1;
+    // An unverified refuted re-filing of a known finding gates
+    // like a new finding under --fail-on-new, and is incomplete
+    // (10) otherwise — never a clean burial.
+    if (args['fail-on-new'] && result.refutedKnown.length) return 1;
     if (result.closurePending.length ||
+        result.refutedKnown.length ||
         result.unknownFixVerifications.length ||
         result.rejectedReraise.length || result.expiredOutcomes.length ||
         (doc && isIncomplete(doc)) ||
@@ -1557,7 +1800,7 @@ function main(argv) {
           securityModel.problems.length ||
           securityModel.unresolvedExclusions.length ||
           securityModel.warnings.some((warning) =>
-            /symlinked-model|escaping-symlink-model|unresolved-exclusion|broad-exclusion|invariant-without/.test(warning.kind)) ||
+            /symlinked-model|escaping-symlink-model|unresolved-exclusion|broad-exclusion|invariant-without|unparsed-model-entry|duplicate-/.test(warning.kind)) ||
           (securityModel.unknownInvariantCitations || []).length))) return 10;
     return 0;
   } catch (error) {
@@ -1571,6 +1814,7 @@ if (require.main === module) process.exitCode = main(process.argv);
 module.exports = {
   createBaseline, compareBaseline, validateBaseline, hashTree, main,
   controlHash, falsePositiveShare, REJECTED_OUTCOMES, scopeCovers,
+  dispositionSuppresses,
   pickStandards, pickFixVerification,
   // Shared private-baseline file protections for scripts/design.js.
   inside, assertNoSymlinkDirs, isTracked, isIgnored,

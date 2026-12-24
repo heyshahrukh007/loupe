@@ -23,6 +23,8 @@
 // with no coverage ledger at all — absence of a ledger is not proof of
 // coverage), 64 invalid usage/input.
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { isAttackClass } = require('./standards');
 const {
   isPlainObject, CONTROL_OR_BIDI, isRepoRelativePath, unknownKeyErrors,
@@ -185,7 +187,13 @@ function validateCoverage(coverage) {
         }
         seenIds.add(unit.id);
       }
-      const triple = [unit.surface, unit.trust_boundary, unit.attack_class].join('|');
+      // Case/whitespace variants of the same triple are the same
+      // unit ("GET /x " vs "get  /x"): normalize before deduping,
+      // or a ledger can double-count one unit as two.
+      const norm = (value) => String(value || '').trim()
+        .replace(/\s+/g, ' ').toLowerCase();
+      const triple = [norm(unit.surface), norm(unit.trust_boundary),
+        norm(unit.attack_class)].join('|');
       if (seenTriples.has(triple)) {
         errors.push('coverage.units[' + index + ']: duplicate unit (same surface, ' +
           'trust_boundary, and attack_class as an earlier unit)');
@@ -244,6 +252,30 @@ function partialReasons(doc, options = {}) {
       !units.some((unit) => unit && unit.status === 'covered')) {
     reasons.push('no_covered_units');
   }
+  // A check that raised a finding in a document with no security
+  // findings is a contradiction (the validator rejects it; the
+  // summary must at least never call it complete).
+  if (units.some((unit) => unit && Array.isArray(unit.checks) &&
+        unit.checks.some((check) => check &&
+          check.result === 'finding_raised')) &&
+      !(doc && Array.isArray(doc.findings) && doc.findings.some(
+        (finding) => finding && finding.kind !== 'design'))) {
+    reasons.push('finding_raised_without_findings');
+  }
+  // Denominator honesty: a ledger that decided most units away
+  // (not_applicable/out_of_scope) and covered a sliver is not
+  // "100% complete" — the applicable denominator is tiny and
+  // the decisions themselves are the uninspected surface. It
+  // stays partial until the decided-away majority is justified
+  // by covering more, not by shrinking the denominator.
+  const decidedAway = units.filter((unit) => unit &&
+    ['not_applicable', 'out_of_scope'].includes(unit.status)).length;
+  const covered = units.filter((unit) => unit &&
+    unit.status === 'covered').length;
+  if (!options.allowNoCovered && units.length > 0 &&
+      decidedAway > units.length / 2 && decidedAway > covered) {
+    reasons.push('mostly_decided_away');
+  }
   return reasons;
 }
 
@@ -281,6 +313,15 @@ function summarizeCoverage(doc, options = {}) {
     counts,
     coveragePercent: denominator > 0
       ? Math.round((counts.covered / denominator) * 1000) / 10 : null,
+    // The honest denominator, always next to the percent: how
+    // many units were applicable, how many were decided away,
+    // and coverage of the whole ledger (not just the sliver
+    // that survived the decisions).
+    denominator,
+    applicableUnits: denominator,
+    decidedAway: counts.not_applicable + counts.out_of_scope,
+    coveredOfTotalPercent: units.length > 0
+      ? Math.round((counts.covered / units.length) * 1000) / 10 : null,
     deferred: idsWith('deferred'),
     blocked: idsWith('blocked'),
     notInspected: notInspectedOf(doc).map((entry) => entry.scope),
@@ -298,8 +339,41 @@ function unitId(surface, trustBoundary, attackClass) {
 }
 
 
+// Existence check for covered units' reviewed_paths against a
+// real tree (coverage.js --root): a covered claim over paths
+// that do not exist is fabricated coverage, however tidy the
+// ledger looks. Symlinked parents/files do not count — the
+// reviewed file must be a regular file in the tree.
+function reviewedPathProblems(doc, root) {
+  const problems = [];
+  for (const unit of unitsOf(doc)) {
+    if (!unit || unit.status !== 'covered' ||
+        !Array.isArray(unit.reviewed_paths)) continue;
+    for (const file of unit.reviewed_paths) {
+      let ok = false;
+      try {
+        let current = path.resolve(root);
+        for (const part of String(file).split('/').slice(0, -1)) {
+          current = path.join(current, part);
+          if (fs.lstatSync(current).isSymbolicLink()) throw new Error('symlink');
+        }
+        ok = fs.lstatSync(path.join(root, file)).isFile();
+      } catch (_) { ok = false; }
+      if (!ok) {
+        problems.push('coverage unit ' + (unit.id || '(no id)') +
+          ': reviewed_path ' + file + ' does not exist as a ' +
+          'regular file under --root; covered over a nonexistent ' +
+          'path is not coverage');
+      }
+    }
+  }
+  return problems;
+}
+
 module.exports = {
   validateCoverage,
+  reviewedPathProblems,
+  unitsOf,
   coverageOf,
   isPartial,
   partialReasons,

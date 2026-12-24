@@ -40,6 +40,14 @@ const {
 
 const SKIP_DIRS = skipDirs('vendor', '__tests__', '__mocks__', 'fixtures');
 const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|py)$/i;
+// Server languages this scanner does not parse. Their handlers
+// (Go http.HandleFunc, Ruby/Rails routes, PHP, Java, Rust, ...)
+// beside clean JS used to exit 0 with no gap: each such file is
+// a named gap instead, never silently uninspected.
+const UNINSPECTED_SERVER_EXT =
+  /\.(go|rb|php|java|kt|kts|scala|cs|rs|ex|exs|erl|hrl|lua|pl|pm|swift|groovy|clj|cljs|hs|ml|fs|vb|dart)$/i;
+const OTHER_TEST_FILE =
+  /(^test_|(_test|_spec|Test|Tests|_tests)\.[^.]+$)/;
 const TEST_FILE = /\.(test|spec)\.[^.]+$/i;
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -55,7 +63,7 @@ const CLASSIFICATIONS = [
 const ADMIN_SIGNAL = /\b(requireAdmin|adminOnly|isAdmin|checkAdmin|ensureAdmin|adminGuard|hasRole\s*\(\s*['"]admin|requireRole\s*\(\s*['"]admin|role\s*===?\s*['"]admin|isSuperAdmin|superAdminOnly|admin_required|requires_admin)\b/;
 const OWNER_SIGNAL = /\b(requireOwner|ownerOnly|assertOwner|checkOwnership|ensureOwner|verifyOwnership|isOwner)\b|ownerId\s*!==?\s*(req|request|ctx|context)\b|(req|request|ctx|context)\.[a-zA-Z.]*user\.?i?d?\s*!==?\s*[a-zA-Z.]*owner/i;
 const INTERNAL_SIGNAL = /\b(internalOnly|requireInternal|serviceToken|requireServiceAuth|machineOnly|localhostOnly|cronSecret|verifyCronSecret|internalAuth)\b|x-internal-(token|secret)/i;
-const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth|login_required|requires_auth|jwt_required|token_required|auth_required)\b/;
+const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth|requireUserSession|login_required|requires_auth|jwt_required|token_required|auth_required)\b/;
 const PUBLIC_SIGNAL = /\b(publicRoute|noAuth|allowAnonymous|anonymousOnly|skipAuth|isPublic)\b|@Public\s*\(/;
 const SIGNATURE_SIGNAL = /\b(constructEvent|verifySignature|verifyWebhook|validateSignature|timingSafeEqual)\b|createHmac\s*\([^)]*\)\s*\.update/;
 // A gate name assigned a falsy value is not a gate:
@@ -65,7 +73,7 @@ const SIGNATURE_SIGNAL = /\b(constructEvent|verifySignature|verifyWebhook|valida
 // Other shapes in the signal regex (hasRole('admin'),
 // ownerId !== req.user.id, x-internal-token) still count when
 // every named occurrence is negated this way.
-const NEGATED_VALUE = String.raw`(?:false|null|undefined|0|'false'|"false"|` + '`false`' + String.raw`)`;
+const NEGATED_VALUE = String.raw`(?:false|False|None|null|undefined|0|'false'|"false"|` + '`false`' + String.raw`)`;
 function isNegatedAt(chunk, endIndex) {
   return new RegExp(String.raw`^\s*[:=]\s*` + NEGATED_VALUE + String.raw`(?![\w$])`)
     .test(chunk.slice(endIndex));
@@ -97,7 +105,7 @@ const AUTH_NAMES = ['requireAuth', 'authenticate', 'isAuthenticated',
   'ensureLoggedIn', 'authGuard', 'AuthGuard', 'UseGuards',
   'requireSession', 'sessionAuth', 'bearerAuth', 'requireScope',
   'checkScope', 'hasScope', 'verifyAccessToken', 'clerkMiddleware',
-  'withAuth', 'login_required', 'requires_auth', 'jwt_required',
+  'withAuth', 'requireUserSession', 'login_required', 'requires_auth', 'jwt_required',
   'token_required', 'auth_required'];
 const ALL_GATE_NAMES = [...ADMIN_NAMES, ...OWNER_NAMES,
   ...INTERNAL_NAMES, ...AUTH_NAMES];
@@ -230,6 +238,7 @@ function isWriteName(name) {
 function collectFiles(root) {
   const files = [];
   const gaps = [];
+  const uninspected = [];
   const walk = (dir, depth = 0) => {
     if (depth > 100) {
       gaps.push({ scope: relPosix(root, dir) || '.',
@@ -251,7 +260,9 @@ function collectFiles(root) {
         try { isDirLink = fs.statSync(absolute).isDirectory(); } catch (_) { /* dangling */ }
         if (isDirLink && !SKIP_DIRS.has(entry.name.toLowerCase())) {
           gaps.push({ scope: relative, reason: 'symlinked directory not traversed; entry points under it are not inventoried' });
-        } else if (!isDirLink && SOURCE_EXT.test(entry.name) &&
+        } else if (!isDirLink &&
+            (SOURCE_EXT.test(entry.name) ||
+             UNINSPECTED_SERVER_EXT.test(entry.name)) &&
             !TEST_FILE.test(entry.name) && !DECL_FILE.test(entry.name)) {
           // A symlinked source file is not followed and must not
           // silently vanish from the inventory.
@@ -266,12 +277,19 @@ function collectFiles(root) {
           !/(^test_[^/]+|_test)\.py$/i.test(entry.name) &&
           !SECRET_NAME.test(entry.name)) {
         files.push(relative);
+      } else if (entry.isFile() &&
+          UNINSPECTED_SERVER_EXT.test(entry.name) &&
+          !TEST_FILE.test(entry.name) &&
+          !OTHER_TEST_FILE.test(entry.name) &&
+          !SECRET_NAME.test(entry.name)) {
+        uninspected.push(relative);
       }
     }
   };
   walk(root);
   files.sort();
-  return { files, gaps };
+  uninspected.sort();
+  return { files, gaps, uninspected };
 }
 
 // Length-preserving mask of comments, string contents, and regex
@@ -529,8 +547,7 @@ function globalAuthBefore(lines, reg) {
       const negated = negatedGateNamesBefore(maskCommentsAndStrings(
         lines.slice(0, i).join('\n') + '\n' +
         rawLine.slice(0, match.index)));
-      const probe = stripGateNames(
-        stripConditionalBodies(argsMasked), negated);
+      const probe = prepareGateChunk(argsMasked, negated, false);
       const admin = namedSignal(probe, ADMIN_SIGNAL, ADMIN_NAMES);
       const internal = namedSignal(probe, INTERNAL_SIGNAL, INTERNAL_NAMES);
       const auth = namedSignal(probe, AUTH_SIGNAL, AUTH_NAMES);
@@ -563,11 +580,378 @@ function stripConditionalGateOccurrences(chunk) {
     });
 }
 
+// Gate presence is not gate execution. A gate name in a chunk
+// counts only when it plausibly runs on the handler path:
+//  - optional-auth factories (authMiddleware({required:false}),
+//    requireAuth({optional:true})) do not require auth;
+//  - a key-only mention ({requireAuth: true}), a bare reference
+//    inside the handler body (const gate = requireAuth;), an
+//    or/and expression (requireAuth || handler), a gate inside
+//    an uncalled nested function, and code after an unconditional
+//    return never execute the gate;
+//  - a bare reference in registration position (middleware
+//    argument, decorator, Depends(requireAuth), preHandler
+//    config) and a call in the handler body do execute it.
+// Predicate names (isAdmin, isAuthenticated, isOwner) may be
+// booleans, so a bare predicate inside a handler still counts.
+const SIGNATURE_NAMES = ['constructEvent', 'verifySignature',
+  'verifyWebhook', 'validateSignature', 'timingSafeEqual'];
+const PREDICATE_NAMES = new Set(['isAdmin', 'isAuthenticated',
+  'isOwner', 'isSuperAdmin']);
+const OPTIONAL_GATE_ARGS =
+  /\b(?:required|mandatory|enforce)\s*[:=]\s*(?:false|False|0|'false'|"false"|`false`)\b|\boptional\s*[:=]\s*(?:true|True|1|'true'|"true"|`true`)\b/;
+
+function matchingClose(chunk, openIndex, open, close) {
+  let depth = 0;
+  for (let i = openIndex; i < chunk.length; i += 1) {
+    if (chunk[i] === open) depth += 1;
+    else if (chunk[i] === close) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return chunk.length - 1;
+}
+
+function gateCallAt(chunk, end) {
+  const rest = chunk.slice(end);
+  const open = /^\s*(?:\?\.)?\s*\(/.exec(rest);
+  if (!open) return null;
+  const openIndex = end + open[0].length - 1;
+  const closeIndex = matchingClose(chunk, openIndex, '(', ')');
+  return { args: chunk.slice(openIndex + 1, closeIndex), closeIndex };
+}
+
+function hasOptionalGate(chunk) {
+  const pattern = new RegExp(
+    '\\b(?:' + ALL_GATE_NAMES.join('|') + ')\\b', 'g');
+  let match;
+  while ((match = pattern.exec(chunk)) !== null) {
+    const call = gateCallAt(chunk, match.index + match[0].length);
+    if (call && OPTIONAL_GATE_ARGS.test(call.args)) return true;
+  }
+  return false;
+}
+
+function arrowParamsStart(chunk, arrowIndex) {
+  let i = arrowIndex - 1;
+  while (i >= 0 && /\s/.test(chunk[i])) i -= 1;
+  if (chunk[i] === ')') {
+    let depth = 0;
+    for (; i >= 0; i -= 1) {
+      if (chunk[i] === ')') depth += 1;
+      else if (chunk[i] === '(') {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    const before = chunk.slice(0, Math.max(0, i));
+    const asyncMatch = /\basync\s*$/.exec(before);
+    return asyncMatch ? i - asyncMatch[0].length : i;
+  }
+  while (i >= 0 && /[\w$]/.test(chunk[i])) i -= 1;
+  return i + 1;
+}
+
+function expressionEnd(chunk, start) {
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  for (let i = start; i < chunk.length; i += 1) {
+    const char = chunk[i];
+    if (char === '(') paren += 1;
+    else if (char === '[') bracket += 1;
+    else if (char === '{') brace += 1;
+    else if (char === ')') { if (!paren) return i; paren -= 1; }
+    else if (char === ']') { if (!bracket) return i; bracket -= 1; }
+    else if (char === '}') { if (!brace) return i; brace -= 1; }
+    else if ((char === ',' || char === ';') &&
+        !paren && !bracket && !brace) return i;
+  }
+  return chunk.length;
+}
+
+function jsFunctionRanges(chunk) {
+  const ranges = [];
+  const addRange = (exprStart, bodyStart, bodyEnd, braceBody, name) => {
+    if (ranges.some((range) => range.bodyStart === bodyStart &&
+        range.bodyEnd === bodyEnd)) return;
+    ranges.push({ exprStart, bodyStart, bodyEnd, braceBody,
+      name: name || null, parent: null, uncalled: false });
+  };
+  let match;
+  const functionPattern =
+    /\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{/g;
+  while ((match = functionPattern.exec(chunk)) !== null) {
+    const bodyStart = match.index + match[0].length - 1;
+    addRange(match.index, bodyStart,
+      matchingClose(chunk, bodyStart, '{', '}'), true, match[1]);
+  }
+  const arrowBrace = /=>\s*\{/g;
+  while ((match = arrowBrace.exec(chunk)) !== null) {
+    const bodyStart = match.index + match[0].length - 1;
+    addRange(arrowParamsStart(chunk, match.index), bodyStart,
+      matchingClose(chunk, bodyStart, '{', '}'), true, null);
+  }
+  const arrowExpr = /=>\s*(?!\{)/g;
+  while ((match = arrowExpr.exec(chunk)) !== null) {
+    const bodyStart = match.index + match[0].length;
+    addRange(arrowParamsStart(chunk, match.index), bodyStart,
+      expressionEnd(chunk, bodyStart), false, null);
+  }
+  const methodPattern =
+    /(?:^|[\n{;,])\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/gm;
+  while ((match = methodPattern.exec(chunk)) !== null) {
+    if (['if', 'for', 'while', 'switch', 'catch', 'function',
+      'return'].includes(match[1])) continue;
+    const bodyStart = match.index + match[0].length - 1;
+    const nameAt = match[0].indexOf(match[1]);
+    addRange(match.index + nameAt, bodyStart,
+      matchingClose(chunk, bodyStart, '{', '}'), true, match[1]);
+  }
+  ranges.sort((a, b) => a.bodyStart - b.bodyStart ||
+    b.bodyEnd - a.bodyEnd);
+  for (const range of ranges) {
+    const parents = ranges.filter((other) => other !== range &&
+      other.bodyStart < range.exprStart &&
+      range.exprStart < other.bodyEnd);
+    range.parent = parents.length
+      ? parents.sort((a, b) =>
+          (a.bodyEnd - a.bodyStart) - (b.bodyEnd - b.bodyStart))[0]
+      : null;
+    if (!range.parent) continue;
+    const before = chunk.slice(0, range.exprStart);
+    const assigned = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?$/
+      .exec(before) ||
+      /([A-Za-z_$][\w$]*)\s*[:=]\s*(?:async\s*)?$/.exec(before);
+    const boundName = assigned ? assigned[1] : range.name;
+    const afterBody = chunk.slice(range.bodyEnd, range.bodyEnd + 8);
+    if (/^\s*\)?\s*\(/.test(afterBody) && range.braceBody) {
+      continue;
+    }
+    if (boundName) {
+      const outside = chunk.slice(0, range.exprStart) + ' ' +
+        chunk.slice(range.bodyEnd);
+      const used = new RegExp(
+        '(?<![\\w$])' + boundName + '\\s*\\(|[(\\[,]\\s*' +
+        boundName + '\\s*[,)\\]]|\\.' + boundName + '\\s*\\(')
+        .test(outside);
+      range.uncalled = !used;
+    } else if (/(?:\(|,)\s*(?:async\s*)?$/.test(before)) {
+      range.uncalled = false;
+    } else {
+      range.uncalled = true;
+    }
+  }
+  return ranges;
+}
+
+let rangesCacheText = null;
+let rangesCacheValue = null;
+function jsFunctionRangesCache(chunk) {
+  if (rangesCacheText !== chunk) {
+    rangesCacheText = chunk;
+    rangesCacheValue = jsFunctionRanges(chunk);
+  }
+  return rangesCacheValue;
+}
+
+function blankAfterReturns(chunk, isPython) {
+  const chars = [...chunk];
+  const blank = (from, to) => {
+    for (let i = from; i < to && i < chars.length; i += 1) {
+      if (chars[i] !== '\n') chars[i] = ' ';
+    }
+  };
+  if (isPython) {
+    const lines = chunk.split('\n');
+    const indentOf = (line) => {
+      const match = /^[ \t]*/.exec(line);
+      return match[0].replace(/\t/g, '    ').length;
+    };
+    let offset = 0;
+    const offsets = lines.map((line) => {
+      const start = offset;
+      offset += line.length + 1;
+      return start;
+    });
+    lines.forEach((line, index) => {
+      if (!/^\s*return\b/.test(line)) return;
+      const returnIndent = indentOf(line);
+      for (let next = index + 1; next < lines.length; next += 1) {
+        if (!lines[next].trim()) continue;
+        if (indentOf(lines[next]) < returnIndent) break;
+        blank(offsets[next], offsets[next] + lines[next].length);
+      }
+    });
+    return chars.join('');
+  }
+  const ranges = jsFunctionRangesCache(chunk);
+  for (const range of ranges) {
+    if (!range.braceBody) continue;
+    let depth = 0;
+    let i = range.bodyStart;
+    while (i < range.bodyEnd) {
+      const nested = ranges.find((other) =>
+        other !== range && other.exprStart === i);
+      if (nested) { i = nested.bodyEnd + 1; continue; }
+      const char = chunk[i];
+      if (char === '{') depth += 1;
+      else if (char === '}') depth -= 1;
+      else if (depth === 1 && chunk.startsWith('return', i) &&
+          !/[\w$.]/.test(chunk[i - 1] || '') &&
+          !/[\w$]/.test(chunk[i + 6] || '')) {
+        let paren = 0;
+        let bracket = 0;
+        let brace = 0;
+        let j = i + 6;
+        for (; j < range.bodyEnd; j += 1) {
+          const inner = chunk[j];
+          if (inner === '(') paren += 1;
+          else if (inner === ')') paren -= 1;
+          else if (inner === '[') bracket += 1;
+          else if (inner === ']') bracket -= 1;
+          else if (inner === '{') brace += 1;
+          else if (inner === '}') brace -= 1;
+          else if (inner === ';' && !paren && !bracket && !brace) {
+            j += 1;
+            break;
+          }
+        }
+        blank(j, range.bodyEnd);
+        break;
+      }
+      i += 1;
+    }
+  }
+  return chars.join('');
+}
+
+function pythonGateContext(chunk, index) {
+  const lines = chunk.split('\n');
+  let offset = 0;
+  let lineIndex = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (index <= offset + lines[i].length) { lineIndex = i; break; }
+    offset += lines[i].length + 1;
+    lineIndex = i;
+  }
+  const indentOf = (line) =>
+    /^[ \t]*/.exec(line)[0].replace(/\t/g, '    ').length;
+  const line = lines[lineIndex] || '';
+  const defs = [];
+  lines.forEach((candidate, i) => {
+    const def = /^([ \t]*)(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/
+      .exec(candidate);
+    if (!def) return;
+    const indent = indentOf(candidate);
+    let end = lines.length;
+    for (let next = i + 1; next < lines.length; next += 1) {
+      if (lines[next].trim() && indentOf(lines[next]) <= indent) {
+        end = next;
+        break;
+      }
+      }
+    defs.push({ name: def[2], indent, start: i, end });
+  });
+  const containing = defs.filter((def) =>
+    def.start < lineIndex && lineIndex < def.end &&
+    indentOf(line) > def.indent);
+  const nestedUncalled = containing.some((def) => {
+    const isNested = defs.some((other) => other !== def &&
+      other.start < def.start && def.start < other.end);
+    if (!isNested) return false;
+    const outside = lines.filter((unused, i) =>
+      i < def.start || i >= def.end).join('\n');
+    return !new RegExp('(?<![\\w$])' + def.name + '\\s*\\(|[(\\[,]\\s*' +
+      def.name + '\\s*[,)\\]]').test(outside);
+  });
+  const lambdaAssigned =
+    /^\s*([A-Za-z_]\w*)\s*=\s*lambda\b/.exec(line);
+  let lambdaUncalled = false;
+  if (lambdaAssigned && index > offset + line.indexOf('lambda')) {
+    const outside = lines.filter((unused, i) => i !== lineIndex)
+      .join('\n');
+    lambdaUncalled = !new RegExp(
+      '(?<![\\w$])' + lambdaAssigned[1] + '\\s*\\(').test(outside);
+  }
+  return {
+    isDecorator: /^\s*@/.test(line),
+    insideDef: containing.length > 0,
+    uncalled: nestedUncalled || lambdaUncalled,
+  };
+}
+
+function stripNonExecutingGates(chunk, isPython) {
+  const names = [...ALL_GATE_NAMES, ...SIGNATURE_NAMES];
+  const ranges = isPython ? [] : jsFunctionRanges(chunk);
+  return chunk.replace(
+    new RegExp('\\b(?:' + names.join('|') + ')\\b', 'g'),
+    (name, offset) => {
+      const end = offset + name.length;
+      const before = chunk.slice(Math.max(0, offset - 160), offset);
+      const after = chunk.slice(end, end + 200);
+      const call = gateCallAt(chunk, end);
+      const isCall = Boolean(call) ||
+        /^\s*(?:\?\.)?\s*\.\s*(?:call|apply)\s*\(/.test(after);
+      if (/^\s*:(?!:)/.test(after)) return ' '.repeat(name.length);
+      if (/\bfunction\s*\*?\s*$/.test(before) ||
+          /\bdef\s+$/.test(before)) return ' '.repeat(name.length);
+      if (call && /^\s*\{/.test(chunk.slice(call.closeIndex + 1)) &&
+          /(?:^|[\n{;,])\s*(?:async\s+)?$/.test(before)) {
+        return ' '.repeat(name.length);
+      }
+      if (call && OPTIONAL_GATE_ARGS.test(call.args)) {
+        return ' '.repeat(name.length);
+      }
+      const containing = ranges.filter((range) =>
+        range.bodyStart < offset && offset < range.bodyEnd);
+      const insideFunction = containing.length > 0;
+      if (!isCall && (/^\s*(?:\|\||&&)/.test(after) ||
+          /(?:\|\||&&)\s*$/.test(before))) {
+        return ' '.repeat(name.length);
+      }
+      if (call && !insideFunction &&
+          /^\s*(?:\|\||&&)/.test(chunk.slice(call.closeIndex + 1))) {
+        return ' '.repeat(name.length);
+      }
+      if (isPython) {
+        const context = pythonGateContext(chunk, offset);
+        if (context.uncalled) return ' '.repeat(name.length);
+        if (context.insideDef && !context.isDecorator && !isCall &&
+            !PREDICATE_NAMES.has(name)) {
+          return ' '.repeat(name.length);
+        }
+        return name;
+      }
+      if (containing.some((range) => range.uncalled)) {
+        return ' '.repeat(name.length);
+      }
+      if (insideFunction && !isCall &&
+          !PREDICATE_NAMES.has(name) && !/@\s*$/.test(before)) {
+        return ' '.repeat(name.length);
+      }
+      return name;
+    });
+}
+
+function prepareGateChunk(chunk, negatedNames, isPython) {
+  return stripNonExecutingGates(
+    stripConditionalGateOccurrences(
+      blankAfterReturns(
+        stripGateNames(stripConditionalBodies(chunk), negatedNames),
+        isPython)),
+    isPython);
+}
+
 function classify(chunk, context) {
   const evidence = [];
-  const prepared = stripConditionalGateOccurrences(
-    stripGateNames(stripConditionalBodies(chunk),
-      context.negatedNames));
+  const prepared = prepareGateChunk(chunk, context.negatedNames,
+    Boolean(context.isPython));
+  if (hasOptionalGate(chunk)) {
+    evidence.push('optional-auth gate visible (required:false / ' +
+      'optional:true); it does not require authentication');
+  }
   const admin = namedSignal(prepared, ADMIN_SIGNAL, ADMIN_NAMES);
   const owner = namedSignal(prepared, OWNER_SIGNAL, OWNER_NAMES);
   const internal = namedSignal(prepared, INTERNAL_SIGNAL, INTERNAL_NAMES);
@@ -772,10 +1156,71 @@ function maskPhantomText(text) {
   return chars.join('');
 }
 
+// Python text masking, length-preserving: # comments and
+// triple-quoted strings (docstrings) are blanked so a
+// '# requireAuth' comment or a docstring route example cannot
+// classify or register. Single-line strings keep their content
+// for route-path detection unless they are code-shaped (a
+// string containing "@app.post('/fake')"), or blankStrings is
+// set for classification chunks (string contents are not code;
+// the literals admin/false/true survive like the JS masker).
+function maskPythonText(text, blankStrings) {
+  const chars = [...text];
+  const blank = (from, to) => {
+    for (let i = from; i < to && i < chars.length; i += 1) {
+      if (chars[i] !== '\n') chars[i] = ' ';
+    }
+  };
+  const codeShaped = (content) =>
+    /@[\w.]+\.(?:route|get|post|put|patch|delete)\s*\(/.test(content) ||
+    /\b[\w$]+\s*\.\s*(?:get|post|put|patch|delete|use|all|route|tool)\b/
+      .test(content);
+  let i = 0;
+  while (i < text.length) {
+    const char = text[i];
+    if (char === '#') {
+      const end = text.indexOf('\n', i);
+      const stop = end === -1 ? text.length : end;
+      blank(i, stop);
+      i = stop;
+    } else if (char === "'" || char === '"') {
+      const prefix = /([A-Za-z]{0,3})$/
+        .exec(text.slice(Math.max(0, i - 3), i));
+      const raw = prefix && /r/i.test(prefix[1]) &&
+        !/[\w]/.test(text[i - prefix[1].length - 1] || '');
+      const triple = text.startsWith(char.repeat(3), i);
+      if (triple) {
+        const close = text.indexOf(char.repeat(3), i + 3);
+        const contentEnd = close === -1 ? text.length : close;
+        blank(i + 3, contentEnd);
+        i = close === -1 ? text.length : close + 3;
+      } else {
+        let j = i + 1;
+        while (j < text.length && text[j] !== char &&
+            text[j] !== '\n') {
+          if (text[j] === '\\' && !raw) j += 1;
+          j += 1;
+        }
+        const content = text.slice(i + 1, j);
+        if ((blankStrings &&
+            !['admin', 'false', 'true'].includes(content)) ||
+            (!blankStrings && codeShaped(content))) {
+          blank(i + 1, j);
+        }
+        i = j + 1;
+      }
+    } else {
+      i += 1;
+    }
+  }
+  return chars.join('');
+}
+
 function scanFile(relative, text) {
-  const lines = maskPhantomText(text).split('\n');
-  const registrations = [];
   const isPython = /\.py$/i.test(relative);
+  const lines = (isPython ? maskPythonText(text, false)
+    : maskPhantomText(text)).split('\n');
+  const registrations = [];
   // Nest @Controller prefixes every route decorator below it in
   // the file (last prefix seen wins). Array prefixes inventory
   // each prefix; a dynamic prefix is named <dynamic> so its
@@ -825,12 +1270,16 @@ function scanFile(relative, text) {
     const startsHere = (match) => match.index < line.length ||
       (needsJoin && match.index <= line.length + 1);
 
+    // JS/TS route shapes only (!isPython guards below): in a
+    // Python file the same text (@app.post) is the Flask/FastAPI
+    // decorator below, and running both parsers inventoried it
+    // twice with divergent verdicts.
+    let match;
     // Fastify-style route({ method: 'POST', url: '/transfer' })
     // on any receiver; the object may span lines.
     const fastifyPattern =
       /([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.)?\s*\.\s*route\s*\(\s*\{/g;
-    let match;
-    while ((match = fastifyPattern.exec(probe)) !== null) {
+    while (!isPython && (match = fastifyPattern.exec(probe)) !== null) {
       if (!startsHere(match) || !isRouteReceiver(match[1])) continue;
       const window = lines.slice(index, index + 10).join(' ');
       const methodMatch = window.match(
@@ -846,7 +1295,7 @@ function scanFile(relative, text) {
     // Route chains: router.route('/x').get(h).post(h) — every
     // chained method, same line or on following '.' lines.
     ROUTE_CHAIN_START.lastIndex = 0;
-    while ((match = ROUTE_CHAIN_START.exec(probe)) !== null) {
+    while (!isPython && (match = ROUTE_CHAIN_START.exec(probe)) !== null) {
       if (!startsHere(match) || !isRouteReceiver(match[1])) continue;
       const receiver = normalizeReceiver(match[1]);
       const routePath = match[3];
@@ -891,7 +1340,7 @@ function scanFile(relative, text) {
     // Direct route calls, every match on the line, array paths
     // inventorying each literal path.
     ROUTE_CALL.lastIndex = 0;
-    while ((match = ROUTE_CALL.exec(probe)) !== null) {
+    while (!isPython && (match = ROUTE_CALL.exec(probe)) !== null) {
       if (!startsHere(match) || !isRouteReceiver(match[1])) continue;
       const method = (match[2] || match[3]).toUpperCase();
       const paths = match[5] !== undefined ? [match[5]]
@@ -910,7 +1359,7 @@ function scanFile(relative, text) {
     // handler; known middleware factories are not handlers.
     const usePattern =
       /([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.)?\s*\.\s*use\s*\(\s*(?:(['"`])(\/[^'"`]*)\2|\[\s*((?:['"`]\/[^'"`]*['"`]\s*,?\s*)+)\])\s*,([^;]*)/g;
-    while ((match = usePattern.exec(probe)) !== null) {
+    while (!isPython && (match = usePattern.exec(probe)) !== null) {
       if (!startsHere(match) || !isRouteReceiver(match[1])) continue;
       const argsText = match[5] || '';
       const argIdents = [...argsText.matchAll(
@@ -977,6 +1426,30 @@ function scanFile(relative, text) {
             name: relative, receiver: null });
         }
       }
+      // Nuxt/Nitro handlers: defineEventHandler (and cached/
+      // lazy variants) anywhere, plus default-export handlers
+      // under server/api or server/routes. A method suffix in
+      // the filename (transfer.post.ts) names the method.
+      const nuxtMethod = /\.(get|post|put|patch|delete|head|options)\.[^.]+$/i
+        .exec(relative);
+      const nuxtPattern =
+        /\b(?:defineEventHandler|defineCachedEventHandler|defineLazyEventHandler|eventHandler)\s*\(/g;
+      let nuxtFound = false;
+      while ((match = nuxtPattern.exec(line)) !== null) {
+        nuxtFound = true;
+        push({ index, column: match.index, kind: 'http-route',
+          method: nuxtMethod ? nuxtMethod[1].toUpperCase() : 'ALL',
+          name: relative, receiver: null });
+      }
+      if (!nuxtFound &&
+          /(^|\/)server\/(api|routes)\//.test(relative) &&
+          /\bexport\s+default\b/.test(line) &&
+          !registrations.some((r) => r.index === index)) {
+        push({ index, column: line.search(/\bexport\b/),
+          kind: 'http-route',
+          method: nuxtMethod ? nuxtMethod[1].toUpperCase() : 'ALL',
+          name: relative, receiver: null });
+      }
     }
     MCP_TOOL.lastIndex = 0;
     while ((match = MCP_TOOL.exec(probe)) !== null) {
@@ -1026,11 +1499,24 @@ function scanFile(relative, text) {
   }
   registrations.sort((a, b) => a.index - b.index ||
     (a.column || 0) - (b.column || 0));
+  const deduped = [];
+  const seenRegistrations = new Set();
+  for (const reg of registrations) {
+    const key = [reg.index, reg.column || 0, reg.kind,
+      reg.method || '', reg.name].join('|');
+    if (seenRegistrations.has(key)) continue;
+    seenRegistrations.add(key);
+    deduped.push(reg);
+  }
+  registrations.length = 0;
+  registrations.push(...deduped);
 
   const entries = [];
   for (const reg of registrations) {
-    const chunk = maskCommentsAndStrings(
-      windowText(lines, reg, registrations));
+    const chunk = isPython
+      ? maskPythonText(windowText(lines, reg, registrations), true)
+      : maskCommentsAndStrings(
+          windowText(lines, reg, registrations));
     const isWebhook = /webhook/i.test(reg.name || '') ||
       (reg.kind === 'http-route' &&
         /webhook/i.test(maskCommentsAndStrings(lines[reg.index])));
@@ -1060,7 +1546,8 @@ function scanFile(relative, text) {
       lines.slice(0, reg.index).join('\n') + '\n' +
       lines[reg.index].slice(0, reg.column || 0)));
     const verdict = classify(chunk,
-      { kind, name: reg.name, globalAuth, negatedNames });
+      { kind, name: reg.name, globalAuth, negatedNames,
+        isPython });
     const label = kind === 'http-route' || kind === 'webhook'
       ? reg.method + ' ' + reg.name : reg.name;
     entries.push({
@@ -1083,7 +1570,22 @@ function scanFile(relative, text) {
 }
 
 function inventoryEntryPoints(root) {
-  const { files, gaps } = collectFiles(root);
+  const { files, gaps, uninspected } = collectFiles(root);
+  for (const relative of uninspected.slice(0, 100)) {
+    const ext = relative.slice(relative.lastIndexOf('.'));
+    gaps.push({ scope: relative,
+      reason: 'uninspected server-language file (' + ext +
+        '); entry points in it are not inventoried — only ' +
+        'JS/TS and Python are scanned, so trace its handlers ' +
+        'manually' });
+  }
+  if (uninspected.length > 100) {
+    gaps.push({ scope: '.',
+      reason: uninspected.length + ' uninspected server-language ' +
+        'files in total (first 100 named above, e.g. ' +
+        uninspected[100] + '); their entry points are not ' +
+        'inventoried' });
+  }
   const entryPoints = [];
   let filesInspected = 0;
   let totalBytes = 0;
@@ -1146,6 +1648,8 @@ function inventoryEntryPoints(root) {
       'Nest @Controller() literal and array prefixes are resolved from the last prefix seen in the file (each array prefix inventoried); dynamic prefixes are named <dynamic>, and multiple controllers per file and controller-level guards in another file are not resolved.',
       'A file-level gate counts only on the same receiver as the route (or the app-like receiver conventionally mounting its router), unconditionally, with a literal scope covering the route; a gate on a differently-named router does not classify the route, and mounting itself is not traced.',
       'Negated ({requireLogin: false}), dead (if (false) {...}), and conditional (if (env) app.use(...)) gates never classify a route as gated; gate enforcement inside handler helpers in another file is not visible.',
+      'Gate presence is not execution: optional-auth factories (authMiddleware({required:false}), requireAuth({optional:true})), key-only mentions ({requireAuth: true}), bare references inside a handler, or/and expressions (requireAuth || handler), gates in uncalled nested functions, and gates after an unconditional return never classify a route as gated.',
+      'Only JS/TS and Python sources are scanned (Flask/FastAPI decorators in Python; Nuxt/Nitro defineEventHandler and server/api|routes default exports in JS/TS). Server-language files in other languages (Go, Ruby, PHP, Java, Rust, ...) are named gaps, not inventoried; Django/Rails/Spring-style routing in scanned languages can still be missed.',
     ],
     filesInspected,
     entryPoints,

@@ -189,7 +189,8 @@ function fenceTransition(line, fence) {
 // Entries are bullets under their section heading; indented
 // continuation lines belong to the entry above them.
 function parseModel(relative, text) {
-  const parsed = { file: relative, invariants: [], exclusions: [], acceptedRisks: [] };
+  const parsed = { file: relative, invariants: [], exclusions: [],
+    acceptedRisks: [], unparsed: [] };
   let section = null;
   let sectionLevel = 0;
   let current = null;
@@ -264,10 +265,25 @@ function parseModel(relative, text) {
     if (bullet) {
       current = { text: bullet[1].trim(), line: index + 1, file: relative };
       parsed[section].push(current);
-    } else if (current && /^\s+\S/.test(line)) {
+    } else if (current && /^\s+\S/.test(line) &&
+        !/^\s*\|/.test(line)) {
       current.text += ' ' + line.trim();
     } else if (line.trim()) {
+      // A non-bullet block inside a named section (a table row,
+      // a paragraph accepted risk) is policy the bullet parser
+      // cannot see: record it as unparsed so check surfaces it
+      // as a gap instead of silently exiting clean over an
+      // expired table-row risk. Contiguous lines are one block.
       current = null;
+      const last = parsed.unparsed[parsed.unparsed.length - 1];
+      if (last && last.section === section &&
+          last.endLine === index) {
+        last.text += ' ' + line.trim();
+        last.endLine = index + 1;
+      } else {
+        parsed.unparsed.push({ section, text: line.trim(),
+          line: index + 1, endLine: index + 1, file: relative });
+      }
     }
   });
   for (const invariant of parsed.invariants) {
@@ -464,21 +480,29 @@ function daysBetween(fromYmd, toYmd) {
 // suppresses nothing — it is a question, not a permission.
 function exclusionScope(entry) {
   // Negation-aware, with the same vocabulary as baseline
-  // scopeCovers (SCOPE_NEGATIONS from findings.js): "Scope:
-  // excludes/omit/skip/ignore/waive/drop/remove `src/a.js`",
-  // "everything but `src/a.js`", "`src/a.js` omitted / is exempt /
-  // waived / **excluded**", "category: authz excluded" and
-  // "excluded category: authz" all negate that mention. A mention
-  // negated anywhere removes that path/category (ambiguous = not
-  // scoped), and a scope that only negates (no positive path or
-  // category left) resolves nothing.
-  const text = entry.text;
-  const positivePaths = new Set();
-  const negatedPaths = new Set();
+  // scopeCovers (SCOPE_NEGATIONS from findings.js), erring wide:
+  // any negation token in the scope clause around a mention
+  // negates that mention. The clause is bounded by the previous
+  // / next scope mention and by sentence boundaries, so
+  // "Scope: `src/b.js` only, explicitly not `src/a.js`" scopes
+  // b and negates a, while long negation phrases still bind:
+  // "not in any way shape or form covering `src/a.js`",
+  // "`src/a.js` is in no way covered / by no means covered /
+  // remains entirely outside coverage / has never been
+  // covered", "category: authz is in no way covered", and
+  // "not in any way shape or form category: authz" all negate.
+  // A mention negated anywhere removes that path/category
+  // (ambiguous = not scoped), and a scope that only negates
+  // (no positive path or category left) resolves nothing.
+  const text = String(entry.text || '');
   const isNegToken = (token) => token.split('-')
     .some((part) => SCOPE_NEGATIONS.has(part));
   const clauseTokens = (chunk) => chunk.toLowerCase()
-    .split(/[^a-z']+/).filter(Boolean);
+    .replace(/[‘’]/g, "'").split(/[^a-z']+/).filter(Boolean);
+  // Collect every scope mention (backticked path, category list)
+  // with its span, so negation windows stop at neighbouring
+  // mentions instead of bleeding across them.
+  const mentions = [];
   const spanPattern = /`([^`\n]+)`/g;
   let spanMatch;
   while ((spanMatch = spanPattern.exec(text)) !== null) {
@@ -486,67 +510,101 @@ function exclusionScope(entry) {
     const broadSpan = ['.', './', '*', '**', '/', '**/*', './**']
       .includes(span);
     if (!broadSpan && !isPathLike(span)) continue;
-    const scopePath = span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, '');
-    const before = text.slice(Math.max(0, spanMatch.index - 80),
-      spanMatch.index);
-    const beforeClause = before.split(/[.;]/).pop();
-    const beforeTokens = clauseTokens(beforeClause).slice(-4);
-    const after = text.slice(spanMatch.index + spanMatch[0].length,
-      spanMatch.index + spanMatch[0].length + 40);
-    const negated =
-      beforeTokens.some(isNegToken) ||
-      /^\s*[*_~"'([{]*\s*(?:is|are|was|were|be|been|remains|stays)?\s*[*_~]*\s*(?:not\s+(?:covered|included)|out\s+of\s+scope|[a-z][a-z'-]*)\b/i
-        .test(after) &&
-        (() => {
-          const afterTokens = clauseTokens(after).slice(0, 3);
-          const words = afterTokens[0] &&
-            ['is', 'are', 'was', 'were', 'be', 'been', 'remains',
-              'stays'].includes(afterTokens[0])
-            ? afterTokens.slice(1) : afterTokens;
-          return words.length > 0 && isNegToken(words[0]);
-        })();
-    (negated ? negatedPaths : positivePaths).add(scopePath);
+    mentions.push({
+      kind: 'path',
+      value: span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, ''),
+      start: spanMatch.index,
+      end: spanMatch.index + spanMatch[0].length,
+    });
   }
-  const paths = [...positivePaths].filter((scopePath) =>
-    !negatedPaths.has(scopePath));
-  const positiveCategories = new Set();
-  const negatedCategories = new Set();
   const categoryPattern =
     /categor(?:y|ies)[:\s]+(\*\*?|[a-z][a-z0-9-]*(?:\s*,\s*(?:not\s+)?[a-z][a-z0-9-]*)*)/gi;
   let categoryMatch;
   while ((categoryMatch = categoryPattern.exec(text)) !== null) {
-    const before = text.slice(Math.max(0, categoryMatch.index - 40),
-      categoryMatch.index);
-    const beforeClause = before.split(/[.;]/).pop();
-    const clauseNegated = clauseTokens(beforeClause).slice(-3)
-      .some(isNegToken);
-    const after = text.slice(
-      categoryMatch.index + categoryMatch[0].length,
-      categoryMatch.index + categoryMatch[0].length + 30);
-    const afterTokens = clauseTokens(after).slice(0, 2);
-    const afterWords = afterTokens[0] &&
-      ['is', 'are', 'was', 'were'].includes(afterTokens[0])
-      ? afterTokens.slice(1) : afterTokens;
-    const afterNegated = afterWords.length > 0 &&
-      isNegToken(afterWords[0]);
-    const items = categoryMatch[1].split(',').map((raw) =>
-      raw.trim().toLowerCase());
+    mentions.push({
+      kind: 'category',
+      items: categoryMatch[1].split(',').map((raw) =>
+        raw.trim().toLowerCase()),
+      start: categoryMatch.index,
+      end: categoryMatch.index + categoryMatch[0].length,
+    });
+  }
+  mentions.sort((a, b) => a.start - b.start);
+  const FORWARD_NEGATIONS = new Set([
+    'not', 'no', 'never', 'except', 'excluding', 'excepting',
+    'without', 'minus', 'omitting', 'skipping', 'ignoring',
+    'waiving', 'dropping', 'removing', 'exempting', 'apart',
+    'other', 'beyond', 'non', 'but',
+  ]);
+  const mentionNegated = (mention, index) => {
+    const prevEnd = index > 0 ? mentions[index - 1].end : 0;
+    let before = text.slice(prevEnd, mention.start);
+    // A sentence boundary resets the clause: negation in the
+    // previous sentence does not bind this mention.
+    before = before.split(/[.;\n]/).pop();
+    // Wide window: "not in any way shape or form covering …"
+    // puts the negation eight tokens out.
+    if (clauseTokens(before).slice(-12).some(isNegToken)) return true;
+    const nextStart = index + 1 < mentions.length
+      ? mentions[index + 1].start : text.length;
+    let after = text.slice(mention.end, nextStart);
+    after = after.split(/[.;\n]/)[0];
+    // A dash starts the rationale ("category: authz — reports
+    // hold no member data"); negation there describes the
+    // rationale, not the scope mention before it.
+    after = after.split(/\s[—–]\s|\s--\s/)[0];
+    // Stop at a conjunction: "category: authz and other words"
+    // is prose after the mention, not a negation of it (the
+    // negation phrases that bind — "is in no way covered",
+    // "by no means covered" — sit before any "and").
+    const afterTokens = clauseTokens(after).slice(0, 8);
+    const andAt = afterTokens.indexOf('and');
+    if (andAt !== -1) afterTokens.length = andAt;
+    // A trailing forward-binding negation governs the NEXT
+    // mention ("`src/b.js` only, explicitly not `src/a.js`"),
+    // not this one: strip it before judging. A predicate
+    // negation ("`src/a.js` excluded, `src/b.js` covered")
+    // is not forward-binding and still negates this mention.
+    if (index + 1 < mentions.length) {
+      const stripped = [...afterTokens];
+      let sawForward = false;
+      while (stripped.length) {
+        const last = stripped[stripped.length - 1];
+        if (FORWARD_NEGATIONS.has(last)) sawForward = true;
+        else if (!['only', 'explicitly', 'also', 'just', 'and']
+          .includes(last)) break;
+        stripped.pop();
+      }
+      if (sawForward) {
+        return stripped.some(isNegToken);
+      }
+    }
+    return afterTokens.some(isNegToken);
+  };
+  const positivePaths = new Set();
+  const negatedPaths = new Set();
+  const positiveCategories = new Set();
+  const negatedCategories = new Set();
+  mentions.forEach((mention, index) => {
+    const negated = mentionNegated(mention, index);
+    if (mention.kind === 'path') {
+      (negated ? negatedPaths : positivePaths).add(mention.value);
+      return;
+    }
     // "category: authz, excluded" — a negation word in the list
     // negates the names in that list, it is not a category.
-    const listNegated = items.some((item) =>
+    const listNegated = mention.items.some((item) =>
       isNegToken(item.replace(/^not\s+/, '')));
-    for (const item of items) {
-      const itemNegated = clauseNegated || afterNegated ||
-        listNegated || item.startsWith('not ');
+    for (const item of mention.items) {
+      const itemNegated = negated || listNegated ||
+        item.startsWith('not ');
       const name = item.replace(/^not\s+/, '');
-      if (isNegToken(name) && name !== '*') {
-        // Negation word itself: mark the real names negated via
-        // listNegated above; do not record it as a category.
-        continue;
-      }
+      if (isNegToken(name) && name !== '*') continue;
       (itemNegated ? negatedCategories : positiveCategories).add(name);
     }
-  }
+  });
+  const paths = [...positivePaths].filter((scopePath) =>
+    !negatedPaths.has(scopePath));
   const categories = [...positiveCategories].filter((name) =>
     !negatedCategories.has(name));
   const broad = paths.some((scopePath) =>
@@ -632,6 +690,10 @@ const CONFIRMATION_QUALIFIERS = new Set([
   // Contraction stems (isn't -> isn + t after tokenizing).
   'isn', 'hasn', 'haven', 'wasn', 'weren', 'ain', 'don',
   'won', 'couldn', 'shouldn', 'wouldn',
+  // "confirmed partial/temp/basically/technically/reportedly",
+  // "confirmed until revoked" are qualified confirmations.
+  'partial', 'temp', 'basically', 'technically', 'reportedly',
+  'until', 'revoked', 'being', 'revocable', 'interim',
 ]);
 const CONFIRMATION_QUALIFIER_PHRASES = [
   ['in', 'progress'], ['under', 'review'], ['to', 'follow'],
@@ -648,6 +710,8 @@ const CONFIRMATION_QUALIFIER_PHRASES = [
   ['review', 'needed'], ['review', 'required'],
   ['signoff', 'awaited'], ['sign', 'off', 'awaited'],
   ['awaiting', 'signoff'], ['awaiting', 'review'],
+  ['for', 'the', 'time', 'being'], ['in', 'name'],
+  ['until', 'revoked'], ['time', 'being'],
 ];
 // A period after one of these (or a single-letter initial, or
 // between digits in a date/decimal) is not a sentence boundary.
@@ -726,10 +790,11 @@ function isConfirmedText(text, today) {
         ? afterTokens[at + 2].padStart(2, '0') : null;
       if (day && validCalendarDate(year + '-' + month + '-' + day) &&
           year + '-' + month + '-' + day > todayStr) return false;
-      if (!day && year > todayStr.slice(0, 4) &&
-          afterTokens.slice(0, at).some((token) =>
-            ['effective', 'for', 'during', 'starting', 'on', 'from',
-              'in', 'by', 'until'].includes(token))) return false;
+      // A bare future year after "confirmed" ("confirmed 2027")
+      // is a future-dated confirmation with or without a
+      // preposition; write the confirmation in its own sentence
+      // and the review-by date in the next.
+      if (!day && year > todayStr.slice(0, 4)) return false;
     }
     if (window.some((token, at) =>
         /^(by|in)$/.test(token) &&
@@ -923,6 +988,49 @@ function checkSecurityModel(root, options = {}) {
     }
   }
 
+  // Duplicate EXC/AR ids: ids are stable and never reused, the
+  // same rule invariants already enforce. A second EXC-1 with a
+  // wider scope must not hide behind the first one's review.
+  for (const [list, kind, label] of [
+    [exclusions, 'duplicate-exclusion', 'exclusion'],
+    [models.flatMap((model) => model.acceptedRisks),
+      'duplicate-accepted-risk', 'accepted risk'],
+  ]) {
+    const seenIds = new Map();
+    for (const entry of list) {
+      if (!entry.id) continue;
+      if (seenIds.has(entry.id)) {
+        problems.push({
+          kind, file: entry.file, line: entry.line,
+          message: entry.id + ' is defined more than once (first in ' +
+            seenIds.get(entry.id) + '); ' + label +
+            ' ids are stable and never reused',
+        });
+      } else {
+        seenIds.set(entry.id, entry.file);
+      }
+    }
+  }
+  // Non-bullet entries in named sections are uninspected policy:
+  // a gap (incomplete) plus a named warning, never invisible.
+  for (const model of models) {
+    for (const block of model.unparsed || []) {
+      warnings.push({
+        kind: 'unparsed-model-entry', file: block.file,
+        line: block.line,
+        message: 'non-bullet entry in the ' + block.section +
+          ' section is not parsed as policy (table rows and ' +
+          'paragraphs are invisible to the checker); rewrite it ' +
+          'as a bullet entry or move the prose out of the section',
+      });
+      gaps.push({
+        scope: block.file + ':' + block.line,
+        reason: 'unparsed non-bullet entry in ' + block.section +
+          ' section; policy there was not inspected',
+      });
+    }
+  }
+
   const acceptedRisks = [];
   const expiredAcceptedRisks = [];
   for (const model of models) {
@@ -1007,6 +1115,7 @@ function checkSecurityModel(root, options = {}) {
       ({ id, file, line, text, owner, reviewBy })),
     unresolvedExclusions,
     expiredAcceptedRisks,
+    unparsedEntries: models.flatMap((model) => model.unparsed || []),
     problems,
     warnings,
     gaps,

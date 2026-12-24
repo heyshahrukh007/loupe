@@ -58,6 +58,55 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 22 (review round 22)
+
+- Baseline closure: re-filing a known finding as refuted/accepted
+  no longer closes it silently — a verified disposition is
+  required, else closure stays pending (exit 10; 1 under
+  `--fail-on-new`); closure regression tests must exist on disk.
+  Scope negation is mention-based (`excluded in docs, src/a.js
+  covered` covers a.js); `by no means`/`to-do`/`n/a` negate.
+  Redaction covers any-scheme Authorization, bare keyword values,
+  and curl/sshpass credentials. Glob `?` broadens like `*`.
+  Placeholder owners are rejected; qualified confirmations
+  (`partial`/`temp`/`basically`/`until revoked`) do not confirm.
+  Coverage: `--root` must exist, `finding_raised` with zero
+  findings is invalid, duplicate triples normalize, and a ledger
+  mostly decided away (not_applicable/deferred) is partial.
+  Security-model non-bullet policy lines are gaps; duplicate
+  EXC/AR ids are problems. Known-finding weakening un-knows.
+- Entry-points: optional-auth factories (`required:false`,
+  `optional:true`) are not gates; gate presence is not execution
+  (comments/docstrings, key-only options, uncalled references,
+  `||` fallbacks, after-return gates do not authenticate);
+  Python routes inventory once; non-JS/Python server files are
+  named gaps; Nuxt/Nitro handlers are inventoried. Boundaries:
+  `importScripts` arguments are edges (non-literals gap), Vue
+  SFC script imports are edges. Corpus-check rejects derived
+  patterns that name a newline (single-line scan). Supply-chain
+  redacts every URL query/fragment value and examines
+  overrides/resolutions, peer, and bundled dependencies.
+  Pre-check flags env-fallback secret literals and PGP private
+  key blocks; patch sections reconcile `diff --git`/`---`/`+++`
+  (mismatch is a problem, destination drives checks); files mode
+  refuses symlinked parent directories; `.claude/`/`.cursor/`,
+  composer/deno/mise/gitmodules/Taskfile paths are sensitive.
+  pr-ledger convergence requires recorded `pr.baseRef` and the
+  latest round's `headSha`. pr-review requires `--findings` and
+  validates the comments file before any `gh` call.
+- Skill-audit: auto-executing configs (workflows, editor tasks,
+  devcontainers, composer/deno/mise tasks, yarn plugins,
+  envrc/husky/pre-commit, curl-pipe-shell) are tier-3 leads;
+  PNG trailing text chunks, entity-encoded SVG hrefs, and
+  `.npmrc`/`.env` carriers are inspected. check-deps:
+  case-insensitive extensions, unknown-extension relative loads
+  are problems, directory `main` resolves, any
+  `.constructor(...)` call flags. Contract-diff normalizes
+  absent/`true`/`{}` schema forms, aligns deprecation, and diffs
+  both alias surfaces. Design-notes strips HTML comments
+  fence/inline-code-aware. Regression tests:
+  `tests/whole-stack-r22a.test.js`, `r22b`, `r22c`.
+
 ### Whole-stack hardening round 21 (review round 21)
 
 - Scope negation survives punctuation/markdown (`excluded!`,

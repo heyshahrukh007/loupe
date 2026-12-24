@@ -789,8 +789,16 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     }
   }
 
-  const oldAdditional = oldObj.additionalProperties;
-  const newAdditional = newObj.additionalProperties;
+  // Subschema keywords share one semantic normalization: absent
+  // and true and {} all mean "anything allowed", so absent -> true
+  // is a no-op in either direction (it was breaking), and
+  // {type: string} -> true is an ordinary widening judged by
+  // direction, not an unprovable change. false stays distinct:
+  // nothing allowed.
+  const normalizeSubschema = (value) =>
+    value === undefined || value === true ? {} : value;
+  const oldAdditional = normalizeSubschema(oldObj.additionalProperties);
+  const newAdditional = normalizeSubschema(newObj.additionalProperties);
   if (canonical(oldAdditional) !== canonical(newAdditional)) {
     if (newAdditional === false && oldAdditional !== false) {
       push(changes, direction === 'output' ? 'compatible' : 'breaking',
@@ -805,48 +813,58 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
           ? 'additionalProperties opened on output; responses may ' +
             'now carry undeclared fields strict readers reject'
           : 'additionalProperties opened');
-    } else if (isPlainObject(oldAdditional) && isPlainObject(newAdditional)) {
+    } else {
       diffSchema(oldAdditional, newAdditional,
         path + '.*', direction, changes, depth + 1);
-    } else {
-      push(changes, 'breaking', 'additional-properties-changed', path,
-        'additionalProperties changed (values redacted)');
     }
   }
 
-  if (oldObj.items !== undefined || newObj.items !== undefined) {
-    if (oldObj.items === undefined) {
+  const oldItems = normalizeSubschema(oldObj.items);
+  const newItems = normalizeSubschema(newObj.items);
+  if (canonical(oldItems) !== canonical(newItems)) {
+    if (newItems === false && oldItems !== false) {
+      push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
+        'items-constraint-added', path + '[]',
+        'array items closed (items: false)');
+    } else if (oldItems === false && newItems !== false) {
+      push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
+        'items-constraint-removed', path + '[]',
+        'array items opened from items: false');
+    } else if (canonical(oldItems) === '{}') {
       push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
         'items-constraint-added', path + '[]', 'array item schema added');
-    } else if (newObj.items === undefined) {
+    } else if (canonical(newItems) === '{}') {
       push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
-        'items-constraint-removed', path + '[]', 'array item schema removed');
+        'items-constraint-removed', path + '[]',
+        'array item schema removed');
     } else {
-      diffSchema(oldObj.items, newObj.items,
+      diffSchema(oldItems, newItems,
         path + '[]', direction, changes, depth + 1);
     }
   }
-  if ((oldObj.propertyNames !== undefined ||
-       newObj.propertyNames !== undefined) &&
-      canonical(oldObj.propertyNames) !== canonical(newObj.propertyNames)) {
+  const oldNames = normalizeSubschema(oldObj.propertyNames);
+  const newNames = normalizeSubschema(newObj.propertyNames);
+  if (canonical(oldNames) !== canonical(newNames)) {
     // Boolean forms count: false -> true and absent -> false both
-    // move which property names are legal.
+    // move which property names are legal; absent -> true does not.
     push(changes, 'breaking', 'property-names-changed', path,
       'propertyNames constraint changed; compatibility cannot be ' +
       'proven from the snapshot');
   }
 }
 
-function errorCodes(tool) {
-  const raw = tool.errors !== undefined ? tool.errors : tool['x-errors'];
+function errorCodes(tool, key) {
+  const raw = key !== undefined ? tool[key]
+    : tool.errors !== undefined ? tool.errors : tool['x-errors'];
   if (!Array.isArray(raw)) return null;
   // The whole entry is the contract: a changed message/retryable/
   // status beside the same code is still a changed error contract.
   return raw.map((entry) => canonical(entry)).sort();
 }
 
-function authScopes(tool) {
-  const raw = tool.scopes !== undefined ? tool.scopes
+function authScopes(tool, key) {
+  const raw = key !== undefined ? tool[key]
+    : tool.scopes !== undefined ? tool.scopes
     : tool.requiredScopes !== undefined ? tool.requiredScopes
     : tool['x-auth-scopes'] !== undefined ? tool['x-auth-scopes']
     : isPlainObject(tool.auth) ? tool.auth.scopes
@@ -910,30 +928,89 @@ function diffTool(oldTool, newTool, changes) {
       }
     }
   }
-  const oldErrors = errorCodes(oldTool);
-  const newErrors = errorCodes(newTool);
-  if (canonical(oldErrors) !== canonical(newErrors)) {
-    push(changes, 'breaking', 'error-contract-changed', path,
-      'error contract changed (' +
-      (oldErrors ? oldErrors.length : 0) + ' code(s) to ' +
-      (newErrors ? newErrors.length : 0) +
-      ' code(s), values redacted); clients branching on error ' +
-      'codes need a decision');
+  // Alias surfaces are diffed like inputSchema/parameters: a lone
+  // alias rename (scopes -> requiredScopes, same list) is one
+  // surface, but when both aliases are declared the priority
+  // pick must not hide a change in the other one (scopes +
+  // requiredScopes with only requiredScopes widening to admin
+  // diffed as zero changes). Every declared alias is compared.
+  const errorKeys = ['errors', 'x-errors'];
+  const oldErrorKeys = errorKeys.filter((k) => oldTool[k] !== undefined);
+  const newErrorKeys = errorKeys.filter((k) => newTool[k] !== undefined);
+  const diffErrors = (key) => {
+    const oldErrors = errorCodes(oldTool, key);
+    const newErrors = errorCodes(newTool, key);
+    if (canonical(oldErrors) !== canonical(newErrors)) {
+      push(changes, 'breaking', 'error-contract-changed', path,
+        'error contract changed' +
+        (key ? ' in ' + key : '') + ' (' +
+        (oldErrors ? oldErrors.length : 0) + ' code(s) to ' +
+        (newErrors ? newErrors.length : 0) +
+        ' code(s), values redacted); clients branching on error ' +
+        'codes need a decision');
+    }
+  };
+  if (oldErrorKeys.length <= 1 && newErrorKeys.length <= 1) {
+    diffErrors(undefined);
+  } else {
+    for (const key of errorKeys) diffErrors(key);
   }
-  const oldScopes = authScopes(oldTool);
-  const newScopes = authScopes(newTool);
-  const authObjectChanged =
-    (isPlainObject(oldTool.auth) || isPlainObject(newTool.auth)) &&
-    canonical(oldTool.auth) !== canonical(newTool.auth);
-  if (authObjectChanged ||
-      (!isPlainObject(oldTool.auth) && !isPlainObject(newTool.auth) &&
-       canonical(oldScopes) !== canonical(newScopes))) {
-    push(changes, 'breaking', 'auth-scope-changed', path,
-      'auth scope changed (' +
-      (oldScopes ? oldScopes.length : 0) + ' scope(s) to ' +
-      (newScopes ? newScopes.length : 0) +
-      ' scope(s), values redacted); existing credentials may ' +
-      'stop working (or silently gain reach)');
+  const scopeKeys = ['scopes', 'requiredScopes', 'x-auth-scopes'];
+  const oldScopeKeys = scopeKeys.filter((k) => oldTool[k] !== undefined);
+  const newScopeKeys = scopeKeys.filter((k) => newTool[k] !== undefined);
+  const authSurfaces = (tool, keys) =>
+    keys.length + (tool.auth !== undefined ? 1 : 0);
+  const diffScopes = (key) => {
+    const oldScopes = authScopes(oldTool, key);
+    const newScopes = authScopes(newTool, key);
+    if (canonical(oldScopes) !== canonical(newScopes)) {
+      push(changes, 'breaking', 'auth-scope-changed', path,
+        'auth scope changed' +
+        (key ? ' in ' + key : '') + ' (' +
+        (oldScopes ? oldScopes.length : 0) + ' scope(s) to ' +
+        (newScopes ? newScopes.length : 0) +
+        ' scope(s), values redacted); existing credentials may ' +
+        'stop working (or silently gain reach)');
+    }
+  };
+  if (authSurfaces(oldTool, oldScopeKeys) <= 1 &&
+      authSurfaces(newTool, newScopeKeys) <= 1) {
+    const authObjectChanged =
+      (isPlainObject(oldTool.auth) || isPlainObject(newTool.auth)) &&
+      canonical(oldTool.auth) !== canonical(newTool.auth);
+    if (authObjectChanged) {
+      const oldScopes = authScopes(oldTool);
+      const newScopes = authScopes(newTool);
+      push(changes, 'breaking', 'auth-scope-changed', path,
+        'auth scope changed (' +
+        (oldScopes ? oldScopes.length : 0) + ' scope(s) to ' +
+        (newScopes ? newScopes.length : 0) +
+        ' scope(s), values redacted); existing credentials may ' +
+        'stop working (or silently gain reach)');
+    } else if (!isPlainObject(oldTool.auth) &&
+        !isPlainObject(newTool.auth)) {
+      diffScopes(undefined);
+    }
+  } else {
+    for (const key of scopeKeys) {
+      if (oldTool[key] !== undefined || newTool[key] !== undefined) {
+        diffScopes(key);
+      }
+    }
+    if (canonical(oldTool.auth) !== canonical(newTool.auth)) {
+      const oldScopes = isPlainObject(oldTool.auth)
+        ? authScopes({ scopes: oldTool.auth.scopes }, 'scopes')
+        : authScopes(oldTool, 'auth');
+      const newScopes = isPlainObject(newTool.auth)
+        ? authScopes({ scopes: newTool.auth.scopes }, 'scopes')
+        : authScopes(newTool, 'auth');
+      push(changes, 'breaking', 'auth-scope-changed', path,
+        'auth scope changed in auth (' +
+        (oldScopes ? oldScopes.length : 0) + ' scope(s) to ' +
+        (newScopes ? newScopes.length : 0) +
+        ' scope(s), values redacted); existing credentials may ' +
+        'stop working (or silently gain reach)');
+    }
   }
   const oldAnn = isPlainObject(oldTool.annotations) ? oldTool.annotations : {};
   const newAnn = isPlainObject(newTool.annotations) ? newTool.annotations : {};
@@ -964,10 +1041,15 @@ function diffTool(oldTool, newTool, changes) {
       'tool title changed (wording only)');
   }
   // Unknown tool fields are unprovable, like unknown schema
-  // keywords: security/permissions/execution/version/deprecated/
-  // _meta/rateLimit (or anything else this differ does not
+  // keywords: security/permissions/execution/version/_meta/
+  // rateLimit (or anything else this differ does not
   // classify) appearing, disappearing, or changing is breaking
   // until a human classifies it — never a silent clean diff.
+  // Tool-level `deprecated` is one of these: unlike the JSON
+  // Schema `deprecated` annotation (defined semantics, compatible
+  // marking above), a tool-level deprecated field is not part of
+  // the MCP tool shape this differ knows, and clients may read
+  // it as disabled/removed, so it breaks until classified.
   // Custom annotation hints get the same treatment; the four
   // known hints and annotation title are handled above.
   const HANDLED_TOOL_KEYS = new Set(['name', 'title', 'description',

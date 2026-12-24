@@ -2,8 +2,9 @@
 'use strict';
 
 // Boundary / cycle checker: the deterministic half of system-design
-// review. Parses import / export-from / require / dynamic-import
-// specifiers in JS/TS sources, builds the module graph, detects import
+// review. Parses import / export-from / require / dynamic-import /
+// Worker / importScripts specifiers in JS/TS sources and Vue SFC
+// <script> blocks, builds the module graph, detects import
 // cycles (strongly connected components), checks declared boundary
 // rules from .loupe/boundaries.json, and reports coupling metrics
 // (Ca / Ce / Instability per top-level module). Violations and cycles
@@ -95,9 +96,9 @@ const {
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
-const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|vue)$/i;
 const ASSET_EXT = /\.(json|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf|eot|md|txt|wasm|node)$/i;
-const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue'];
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -661,10 +662,57 @@ function makeLineAt(masked) {
   };
 }
 
+// Vue SFCs: only <script> blocks carry imports. Blank everything
+// else (template/style) length- and line-preserving so specifier
+// lines stay true, and surface <script src="..."> as an edge.
+// An unclosed <script> block is a named dynamic gap, not clean.
+function vueScriptText(text) {
+  const chars = [...text];
+  const blank = (from, to) => {
+    for (let i = from; i < to && i < chars.length; i += 1) {
+      if (chars[i] !== '\n') chars[i] = ' ';
+    }
+  };
+  const srcSpecifiers = [];
+  let unclosed = false;
+  blank(0, text.length);
+  const openPattern = /<script\b([^>]*)>/gi;
+  let match;
+  while ((match = openPattern.exec(text)) !== null) {
+    const contentStart = match.index + match[0].length;
+    const close = /<\/script\s*>/i.exec(text.slice(contentStart));
+    const contentEnd = close ? contentStart + close.index : text.length;
+    if (!close) unclosed = true;
+    for (let i = contentStart; i < contentEnd; i += 1) {
+      chars[i] = text[i];
+    }
+    const src = /\bsrc\s*=\s*(['"])([^'"]+)\1/i.exec(match[1]);
+    if (src) {
+      srcSpecifiers.push({
+        specifier: src[2], kind: 'vue-script-src',
+        line: text.slice(0, match.index).split('\n').length,
+        typeOnly: false,
+      });
+    }
+    openPattern.lastIndex = close
+      ? contentEnd + close[0].length : text.length;
+    if (!close) break;
+  }
+  return { text: chars.join(''), srcSpecifiers, unclosed };
+}
+
 // Returns { specifiers: [{specifier, kind, line, typeOnly}],
 //           dynamic: [{kind, line}] } — non-literal dynamic specifiers
 // are reported, never silently dropped.
-function parseSpecifiers(text) {
+function parseSpecifiers(text, relative = '') {
+  let vueSrc = [];
+  let vueUnclosed = false;
+  if (/\.vue$/i.test(relative)) {
+    const extracted = vueScriptText(text);
+    text = extracted.text;
+    vueSrc = extracted.srcSpecifiers;
+    vueUnclosed = extracted.unclosed;
+  }
   const { masked, strings } = maskSource(text);
   const lineAt = makeLineAt(masked);
   const specifiers = [];
@@ -684,7 +732,8 @@ function parseSpecifiers(text) {
     // Concatenated specifier: require('../infra/' + 'db.js') is a
     // non-literal specifier, not an edge to '../infra/'. The
     // literal placeholder followed by + is the tell.
-    if (kind === 'require' || kind === 'dynamic-import') {
+    if (['require', 'dynamic-import', 'import-scripts', 'worker',
+      'url', 'amd'].includes(kind)) {
       const placeholderAt = masked.indexOf(
         '\u0001' + index + '\u0002', at);
       if (placeholderAt !== -1 && /^\s*\+/.test(masked.slice(
@@ -849,6 +898,43 @@ function parseSpecifiers(text) {
       pushDynamic('worker', lineAt(match.index));
     }
   }
+  // Worker importScripts('./a.js', './b.js'): every literal
+  // argument is an edge like a Worker target; a non-literal or
+  // concatenated argument is a named gap, never silently dropped.
+  const importScriptsCall =
+    /\bimportScripts\s*(?:\?\.)?\s*\(/g;
+  while ((match = importScriptsCall.exec(masked)) !== null) {
+    if (/\bfunction\s*$/.test(masked.slice(0, match.index))) continue;
+    let depth = 1;
+    let i = match.index + match[0].length;
+    const argsStart = i;
+    while (i < masked.length && depth > 0) {
+      if (masked[i] === '(') depth += 1;
+      else if (masked[i] === ')') depth -= 1;
+      i += 1;
+    }
+    const argsText = masked.slice(argsStart, depth === 0 ? i - 1 : i);
+    const args = [];
+    let argDepth = 0;
+    let argStart = 0;
+    for (let j = 0; j < argsText.length; j += 1) {
+      const char = argsText[j];
+      if ('([{'.includes(char)) argDepth += 1;
+      else if (')]}'.includes(char)) argDepth -= 1;
+      else if (char === ',' && argDepth === 0) {
+        args.push(argsText.slice(argStart, j));
+        argStart = j + 1;
+      }
+    }
+    args.push(argsText.slice(argStart));
+    for (const arg of args) {
+      const trimmed = arg.trim();
+      if (!trimmed) continue;
+      const literal = /^\u0001(\d+)\u0002$/.exec(trimmed);
+      if (literal) add(literal[1], 'import-scripts', match.index, false);
+      else pushDynamic('import-scripts', lineAt(match.index));
+    }
+  }
   const urlLiteral =
     /\bnew\s+URL\s*\(\s*\u0001(\d+)\u0002\s*,\s*import\s*\.\s*meta\s*\.\s*url\s*\)/g;
   while ((match = urlLiteral.exec(masked)) !== null) {
@@ -865,6 +951,13 @@ function parseSpecifiers(text) {
         lineAt(match.index));
     }
   }
+  for (const entry of vueSrc) {
+    if (!specifiers.some((spec) => spec.specifier === entry.specifier &&
+        spec.line === entry.line)) {
+      specifiers.push(entry);
+    }
+  }
+  if (vueUnclosed) pushDynamic('vue-script', 1);
   specifiers.sort((a, b) => a.line - b.line);
   return { specifiers, dynamic };
 }
@@ -1498,7 +1591,7 @@ function checkBoundaries(root, options = {}) {
       continue;
     }
     filesInspected += 1;
-    const { specifiers, dynamic } = parseSpecifiers(text);
+    const { specifiers, dynamic } = parseSpecifiers(text, file);
     for (const entry of dynamic) {
       gaps.push({
         scope: cleanText(file) + ':' + entry.line,
@@ -1803,6 +1896,11 @@ function checkBoundaries(root, options = {}) {
         'concatenated specifiers are non-literal gaps. ' +
         'Include/exclude narrowing that removes source files is ' +
         'itself a gap: cycles in removed files are not checked.',
+      'Vue SFC <script> blocks (including <script src>) and ' +
+        'Worker importScripts literal arguments are edges like ' +
+        'imports; template/style blocks and non-literal ' +
+        'importScripts arguments are not checked (the latter are ' +
+        'named gaps).',
       'Relative asset imports (json/css/native .node/wasm and ' +
         'similar leaves) are boundary edges checked against ' +
         'rules, but are leaves for cycle/coupling purposes; ' +

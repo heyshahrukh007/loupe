@@ -88,9 +88,21 @@ YAML, TOML, INI, or XML config (`config.yaml` hooks,
 `config.toml` `mcp_servers`, ...), not only JSON — load-time
 shell injection in `.md`/`.markdown` skill text (inline ``!`...` ``
 and fenced ```` ```! ```` blocks), install scripts
-(`preinstall`/`install`/`postinstall`/`prepare`), escaping and
+(`preinstall`/`install`/`postinstall`/`prepare`, composer
+install/update events), auto-exec workspace/CI config (GitHub/
+GitLab/Azure/Bitbucket/CircleCI workflow definitions, VS Code
+`tasks.json` — `runOn: folderOpen` executes on open —
+devcontainer lifecycle commands/features, deno/mise task tables,
+yarn plugins/`yarnPath`, `.envrc`, `.husky`/`.githooks` hooks,
+pre-commit config, bun preload; tier 3), registry/credential
+config (`.npmrc`/`.yarnrc`/`.pnpmrc` registry or auth-token
+lines, yarn/bun registry settings; tier 3, values never shown),
+shipped `.env` assignments (tier 2, exec-shaped variables tier 3;
+a placeholder-only `.env.example` is documentation), escaping and
 internal symlinks, PNG text-chunk metadata (`tEXt`/`zTXt`/`iTXt`,
-keyword + instruction-shaped flag, payload never printed; a forged
+keyword + instruction-shaped flag, payload never printed,
+including text chunks appended after IEND and other trailing
+data as a named gap; a forged
 first-chunk length, chunk-cap overflow, or missing IEND is a named
 gap), JPEG EXIF/comment metadata (other image formats are a named
 gap, never tier 0), quoted frontmatter keys (`"hooks":`),
@@ -101,7 +113,9 @@ extensionless executable/shebang script content, hidden
 zero-width/bidi characters, bundled scripts, executable bits,
 process spawning, network calls, environment access, broad tool
 allowlists, script and event-handler attributes (`onload=`,
-`javascript:` hrefs) inside SVG/HTML, memory/config writes from
+`javascript:` hrefs — including entity-encoded spellings like
+`jav&#x61;script:`, decoded before judging) inside SVG/HTML,
+memory/config writes from
 code or shell (`appendFileSync('MEMORY.md')`, `echo >> MEMORY.md`),
 network reach in any bundled language (`fetch`, `httpx`,
 `os/exec` + curl in Go, `os.execute` in Lua, ...), and instructions

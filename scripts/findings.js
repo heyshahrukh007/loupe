@@ -227,6 +227,17 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'unfilled', 'orphaned', 'gone', 'quit', 'retired', 'leave',
   'away', 'maybe', 'tentative', 'tentatively', 'probably',
   'formerly', 'terminated', 'previous', 'temporary', 'interim',
+  // A role, a test fixture, or a person who is not here yet is
+  // not an accountable owner: hiring / test user / demo user /
+  // sample user / fake Alice / Alice (temp|test|demo|sample|
+  // fake|unavailable|vacation) / next Alice / incoming Alice /
+  // bot / system / admin are all no owner.
+  'hiring', 'test', 'testing', 'demo', 'sample', 'fake', 'temp',
+  'unavailable', 'vacation', 'next', 'incoming', 'bot', 'system',
+  'admin', 'administrator', 'guest', 'default', 'generic',
+  'shared', 'user', 'users', 'account', 'service', 'automated',
+  'automation', 'script', 'root', 'superuser', 'webmaster',
+  'postmaster', 'noreply', 'invalid', 'localhost',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -243,6 +254,13 @@ function ownerTokens(owner) {
 
 function validOwner(owner) {
   if (typeof owner !== 'string' || !owner.trim()) return false;
+  // "Alice?" is a question, not an owner; an address at a
+  // test/example/invalid domain (alice@test.com) names nobody
+  // accountable either (its tokens also trip the set below).
+  if (owner.includes('?')) return false;
+  if (/[@.]\s*(?:test|example|invalid|localhost|local)\b/i.test(owner)) {
+    return false;
+  }
   if (/\bn\s*[./]\s*a\b/i.test(owner)) return false;
   if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
   const tokens = ownerTokens(owner);
@@ -826,6 +844,20 @@ function validateFindings(doc, options = {}) {
   // class) + not_inspected. Optional for older documents; when present
   // the covered-evidence rule is enforced. See scripts/coverage.js.
   errors.push(...validateCoverage(doc.coverage));
+  // A covered unit whose check raised a finding, in a document
+  // with no security findings at all, is a contradiction: either
+  // the finding was dropped or the check result is fabricated.
+  // (Design findings do not satisfy a security coverage check.)
+  if (isPlainObject(doc.coverage) && Array.isArray(doc.coverage.units) &&
+      doc.coverage.units.some((unit) => isPlainObject(unit) &&
+        Array.isArray(unit.checks) && unit.checks.some((check) =>
+          isPlainObject(check) && check.result === 'finding_raised')) &&
+      !(Array.isArray(doc.findings) && doc.findings.some((finding) =>
+        isPlainObject(finding) && finding.kind !== 'design'))) {
+    errors.push('coverage check result "finding_raised" but the ' +
+      'document records no security findings; the raised finding ' +
+      'is missing or the check result is wrong');
+  }
   // Closure evidence for baselined findings: one fixVerification per
   // fingerprint. The finding itself may be absent from this document
   // (that is the point — it was fixed); the record is what lets the
@@ -915,6 +947,29 @@ function validateFindings(doc, options = {}) {
       byFingerprint.set(fingerprint(finding), finding);
     }
   });
+  // Memoized variant-chain cycle verdicts: each fingerprint is
+  // walked once and path-compressed, so a 10k-long chain is
+  // linear, not quadratic. A node whose chain enters a cycle
+  // cycles too (the unmemoized walk would loop on it).
+  const chainState = new Map(); // fingerprint -> true if cycles
+  const chainCycles = (start) => {
+    if (chainState.has(start)) return chainState.get(start);
+    const pathNodes = [];
+    const inPath = new Set();
+    let cursor = start;
+    let cycles = false;
+    for (;;) {
+      if (chainState.has(cursor)) { cycles = chainState.get(cursor); break; }
+      if (inPath.has(cursor)) { cycles = true; break; }
+      const node = byFingerprint.get(cursor);
+      if (!node || typeof node.variantOf !== 'string') break;
+      inPath.add(cursor);
+      pathNodes.push(cursor);
+      cursor = node.variantOf;
+    }
+    for (const node of pathNodes) chainState.set(node, cycles);
+    return cycles;
+  };
   doc.findings.forEach((finding, index) => {
     if (!isPlainObject(finding) || finding.kind === 'design' ||
         typeof finding.variantOf !== 'string') return;
@@ -928,15 +983,15 @@ function validateFindings(doc, options = {}) {
           'parent\'s family root (' + root + ')');
       }
     }
-    const seen = new Set();
-    let cursor = finding;
-    while (cursor && typeof cursor.variantOf === 'string') {
-      if (seen.has(cursor.variantOf)) {
-        errors.push(label + ': variantOf chain cycles');
-        break;
-      }
-      seen.add(cursor.variantOf);
-      cursor = byFingerprint.get(cursor.variantOf);
+    // Cycle check is memoized across findings (chainState, built
+    // once below the loop): walking the whole chain per finding
+    // is O(n^2) on a 10k chain. Here we only read the verdict
+    // for this finding's own fingerprint.
+    const own = typeof finding.category === 'string' &&
+      typeof finding.file === 'string' &&
+      typeof finding.title === 'string' ? fingerprint(finding) : null;
+    if (own && chainCycles(own)) {
+      errors.push(label + ': variantOf chain cycles');
     }
   });
   return errors;

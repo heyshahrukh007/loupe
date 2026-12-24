@@ -116,7 +116,13 @@ nothing (`(?!)`-style empty language), matches the
 empty string (`.*`), or carries fewer than four literal
 characters (`x`) is rejected as invalid input (exit 64) — it
 must match a witness synthesized from the pattern itself, or
-carry an `example` line it matches. A malformed derived file is
+carry an `example` line it matches. The scan probes line by
+line, so a derived pattern that names a newline (a regex
+joining two lines, or a multiline `example`) can never fire:
+it is rejected as invalid input (exit 64) with guidance to
+rewrite it as a single-line pattern with a single-line
+example, instead of satisfying derived-stack coverage while
+matching nothing. A malformed derived file is
 invalid input (exit 64); an unreadable or drifted corpus aborts
 the scan with zero candidates (exit 10) rather than sweeping
 from memory. The scan covers JS/TS plus Python, Ruby, Go, Java,
@@ -176,7 +182,9 @@ report/skip bars in Loupe's own words:
 ## Limits
 
 Seed patterns are line-shaped heuristics over source and config
-text, not a parser: multi-line config objects, computed defaults,
+text, not a parser, and derived patterns are held to the same
+line shape (newline patterns are rejected, above): multi-line
+config objects, computed defaults,
 and defaults inherited from library versions are found by the
 derived patterns and the verifier's trace, not by seeds alone. A
 clean scan means "no seed or derived pattern hit in the files
