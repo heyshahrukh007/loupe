@@ -479,7 +479,10 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'deferred', 'postponed', 'hold', 'upcoming', 'anticipated',
   'promised', 'delayed', 'blocked', 'maybe', 'probably',
   'possibly', 'likely', 'presumably', 'approval', 'backlog',
-  'provisional', 'upon', 'following', 'reviewed', 'awaited',
+  'provisional', 'upon', 'someday', 'sorta', 'theory',
+  'paper', 'principle', 'contingent', 'depending', 'barring',
+  'theoretically', 'hypothetically', 'nominally', 'allegedly',
+  'supposedly', 'presumptively', 'pipeline', 'roadmap',
   'outstanding', 'waiting', 'if', 'unless',
   'almost', 'nearly', 'barely', 'mostly', 'temporarily',
   'except', 'subject', 'non', 'half', 'partly', 'largely',
@@ -494,7 +497,11 @@ const CONFIRMATION_QUALIFIER_PHRASES = [
   ['subject', 'to'], ['in', 'principle'], ['except', 'for'],
   ['for', 'now'], ['in', 'part'], ['with', 'exceptions'],
   ['in', 'due', 'course'], ['at', 'some', 'point'],
-  ['to', 'come'], ['post', 'release'],
+  ['to', 'come'], ['post', 'release'], ['kind', 'of'],
+  ['to', 'be', 'reviewed'], ['once', 'reviewed'],
+  ['in', 'name', 'only'], ['one', 'day'],
+  ['down', 'the', 'line'], ['in', 'the', 'pipeline'],
+  ['on', 'the', 'roadmap'],
   ['with', 'caveats'], ['provided', 'that'],
 ];
 // A period after one of these (or a single-letter initial, or
@@ -548,7 +555,12 @@ function isConfirmedText(text) {
       .filter((entry) => entry.sentence === tokens[index].sentence)
       .map((entry) => entry.token);
     if (window.some((token) => token === '?' ||
-        CONFIRMATION_QUALIFIERS.has(token))) return false;
+        CONFIRMATION_QUALIFIERS.has(token) ||
+        /^q[1-4]$/.test(token))) return false;
+    if (window.some((token, at) =>
+        /^(by|in)$/.test(token) &&
+        /^20\d{2}$/.test(window[at + 1] || '') &&
+        !/^\d{1,2}$/.test(window[at + 2] || ''))) return false;
     for (const [first, second] of CONFIRMATION_QUALIFIER_PHRASES) {
       if (window.some((token, at) =>
         token === first && window[at + 1] === second)) return false;

@@ -230,11 +230,11 @@ function scanSpecifiers(text) {
         .replace(/\[\s*['"`]([A-Za-z]+)['"`]\s*\]/g, '.$1');
       if (/(?:^|[^\w$.]|globalThis\.|global\.)Object\s*\.\s*(assign|create|freeze|seal|setPrototypeOf|preventExtensions)\s*\)?\s*\.\s*(call|apply|bind)(\(|$)/
           .test(calleeText)) return true;
-      if (/\.\s*(push|unshift|add|set|splice|fill)\s*(?:\?\.)?\s*\)?$/
+      if (/\.\s*(push|unshift|add|set|splice|fill|concat)\s*(?:\?\.)?\s*\)?$/
           .test(calleeText)) return true;
       if (/\.\s*(push|unshift|add|set|splice|fill)\s*\)?\s*\.\s*(call|apply|bind)(\(|$)/
           .test(calleeText)) return true;
-      const receiver = /(?:^|[^\w$.]|globalThis\.|global\.)(Object|Promise|Array|Map|Proxy)\s*(?:\?\.)?\s*\.\s*([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\)?$/
+      const receiver = /(?:^|[^\w$.]|globalThis\.|global\.)(Object|Promise|Array|Map|Proxy|Reflect)\s*(?:\?\.)?\s*\.\s*([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\)?$/
         .exec(calleeText);
       if (receiver) {
         const byReceiver = {
@@ -248,6 +248,7 @@ function scanSpecifiers(text) {
           Array: ['from', 'of', 'fromAsync'],
           Map: ['groupBy'],
           Proxy: ['revocable'],
+          Reflect: ['defineProperty', 'setPrototypeOf', 'set'],
         };
         return byReceiver[receiver[1]].includes(receiver[2]);
       }
@@ -488,17 +489,23 @@ function scanSpecifiers(text) {
       if (specValue === 'node:module' || specValue === 'module') {
         // const m = require('node:module') / const {_load} = ...
         const beforeText = text.slice(0, captureEnd);
-        const alias = /([A-Za-z_$][\w$]*)\s*=\s*(?:require|import)\s*\(\s*$/
+        const alias = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*\(?\s*(?:await\s+)?\(?\s*(?:require|import)\s*\(\s*$/
           .exec(beforeText.slice(0, beforeText.lastIndexOf(
             specValue) - 1));
         if (alias) moduleAliases.add(alias[1]);
-        const destructure = /\{([^}]*)\}\s*=\s*(?:require|import)\s*\(\s*['"`]$/
+        const destructure = /\{([^}]*)\}\s*=\s*\(?\s*(?:await\s+)?\(?\s*(?:require|import)\s*\(\s*['"`]$/
           .exec(beforeText.slice(0,
             beforeText.lastIndexOf(specValue)));
-        if (destructure &&
-            /\b(_load|register|registerHooks)\b/
+        if (destructure) {
+          if (/\b(_load|register|registerHooks)\b/
               .test(destructure[1])) {
-          specs.push(NON_LITERAL_SPECIFIER);
+            specs.push(NON_LITERAL_SPECIFIER);
+          }
+          const moduleClass = /\bModule\s*(?::\s*([A-Za-z_$][\w$]*))?/
+            .exec(destructure[1]);
+          if (moduleClass) {
+            moduleAliases.add(moduleClass[1] || 'Module');
+          }
         }
       }
       let memberAt = close + 1;
@@ -776,8 +783,10 @@ function scanSpecifiers(text) {
       if (word) {
         const name = word.name;
         const after = word.end;
-        if ((name === 'class' || name === 'function') &&
-            prev === 'operator') pendingExprBody = true;
+        if ((name === 'class' || name === 'function' ||
+            name === 'async') && prev === 'operator') {
+          pendingExprBody = true;
+        }
         const memberAccess = (prev === 'dot' ||
             text[i - 1] === '#') &&
           !text.slice(Math.max(0, i - 100000), i)
@@ -899,7 +908,8 @@ function scanSpecifiers(text) {
           })()) {
             specs.push(NON_LITERAL_SPECIFIER);
           } else if (baseName === 'process' &&
-              chain[0] === 'dlopen') {
+              ['dlopen', 'binding', '_linkedBinding']
+                .includes(chain[0])) {
             specs.push(NON_LITERAL_SPECIFIER);
           } else if (chain.includes('require') ||
               chain.includes('_load') ||
@@ -1175,14 +1185,30 @@ function scanSpecifiers(text) {
                   walk = follow.end;
                 }
               }
-              const tamper = chain.some((memberName) =>
+              const tamper = (chain.some((memberName) =>
                   ['paths', 'children', 'globalPaths']
                     .includes(memberName)) &&
                 (['push', 'unshift', 'splice', 'fill']
                     .includes(last) ||
                  /^\s*(\[[^\]]*\]\s*)?=(?![=>])/
-                   .test(text.slice(cursor, cursor + 200)));
-              if (tamper) specs.push(NON_LITERAL_SPECIFIER);
+                   .test(text.slice(cursor, cursor + 200)))) ||
+                (chain.includes('constructor') &&
+                 chain.some((memberName) =>
+                   ['_extensions', 'registerHooks', 'wrap',
+                     '_cache', '_pathCache'].includes(memberName))) ||
+                (['parent', 'filename', 'id', 'loaded']
+                    .includes(last) &&
+                 /^\s*=(?![=>])/
+                   .test(text.slice(cursor, cursor + 20))) ||
+                (last === 'exports' &&
+                 /\bdelete\s*$/.test(text
+                   .slice(Math.max(0, i - 20), i)));
+              const iteratorExtract = /^\s*(?:\.\s*(?:values|entries)\s*)?\(\s*\)\s*\.\s*next\s*\(\s*\)\s*\.\s*value\s*(?:\[\s*1\s*\])?/
+                .exec(text.slice(cursor, cursor + 200));
+              if (iteratorExtract &&
+                  aliasPosition(i, cursor + iteratorExtract[0].length)) {
+                specs.push(NON_LITERAL_SPECIFIER);
+              } else if (tamper) specs.push(NON_LITERAL_SPECIFIER);
               else if (['find', 'findLast', 'filter']
                   .includes(last) &&
                   chain.some((memberName) =>
@@ -1194,7 +1220,7 @@ function scanSpecifiers(text) {
                   const cbBody = cbClose === -1 ? ''
                     : text.slice(cbOpen + 1, cbClose);
                   if (cbClose !== -1 &&
-                      (/=>\s*true\b/.test(cbBody) ||
+                      (/=>\s*(?:true|1|'[^']*'|"[^"]*"|\[\]|\(\{\}\)|!!)/.test(cbBody) ||
                        /^\s*[A-Za-z_$][\w$]*\s*$/.test(cbBody) ||
                        iterationLoader) &&
                       aliasPosition(i, cbClose + 1)) {
@@ -1218,8 +1244,14 @@ function scanSpecifiers(text) {
             specs.push(NON_LITERAL_SPECIFIER);
           }
         }
-        if (!memberAccess && moduleAliases.has(name)) {
+        if (!memberAccess && moduleAliases.has(name) &&
+            !new RegExp('function\\s*\\w*\\s*\\([^)]*\\b' +
+              name + '\\b[^)]*\\)\\s*\\{[^}]*$')
+              .test(text.slice(0, i))) {
           const member = readMember(after);
+          if (member && member.nonLiteral) {
+            specs.push(NON_LITERAL_SPECIFIER);
+          }
           if (member && ['_load', 'register', 'registerHooks',
               '_extensions', '_cache', '_pathCache', 'globalPaths']
               .includes(member.name)) {
@@ -1232,10 +1264,6 @@ function scanSpecifiers(text) {
               specs.push(NON_LITERAL_SPECIFIER);
             }
           }
-        }
-        if (!memberAccess && name === '_load') {
-          const end = scanCall(after, false);
-          if (end === null) specs.push(NON_LITERAL_SPECIFIER);
         }
         if (!memberAccess && (name === 'require' || name === 'import')) {
           const end = scanCall(after, name === 'require');

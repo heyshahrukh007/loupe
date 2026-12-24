@@ -381,6 +381,7 @@ function maskSource(text) {
   const parenStack = [];
   const braceStack = [];
   let pendingExprBody = false;
+  let wordStartPrev = '';
   let i = text.startsWith('#!') ? text.indexOf('\n') : 0;
   if (i === -1) i = text.length;
   masked += ' '.repeat(i);
@@ -586,8 +587,11 @@ function maskSource(text) {
       // Bounded buffer only: slicing the growing masked string here
       // would make masking quadratic on large files. A keyword as
       // a property name (x.return/2) is a value, not an operator.
-      if (!wordBuffer) memberWord = prevSignificant === '.' ||
-        prevSignificant === '#';
+      if (!wordBuffer) {
+        memberWord = prevSignificant === '.' ||
+          prevSignificant === '#';
+        wordStartPrev = prevSignificant;
+      }
       wordBuffer = (wordBuffer + char).slice(-12);
       if (!memberWord &&
           ['if', 'for', 'while', 'with', 'switch', 'catch']
@@ -595,8 +599,9 @@ function maskSource(text) {
         pendingControlParen = true;
       }
       if (!memberWord &&
-          ['class', 'function'].includes(wordBuffer) &&
-          '(,=:[!&|?;'.includes(prevSignificant)) {
+          ['class', 'function', 'async'].includes(wordBuffer) &&
+          (wordStartPrev === '' ||
+           '(,=:[!&|?;'.includes(wordStartPrev))) {
         pendingExprBody = true;
       }
       prevSignificant = !memberWord &&
@@ -681,9 +686,31 @@ function parseSpecifiers(text) {
     add(match[1], 'import', match.index, false);
   }
   const requirePattern =
-    /(?<![\w$])(?:\(\s*)?require(?:\s*\.\s*resolve)?\s*(?:\?\.)?\s*\)?\s*\(\s*\u0001(\d+)\u0002|(?<![\w$])module\s*\.\s*require\s*\(\s*\u0001(\d+)\u0002/g;
+    /(?<![\w$.])(?:\(\s*)?require(?:\s*\.\s*resolve)?\s*(?:\?\.)?\s*\)?\s*\(\s*\u0001(\d+)\u0002|(?<![\w$.])module\s*\.\s*require\s*\(\s*\u0001(\d+)\u0002/g;
   while ((match = requirePattern.exec(masked)) !== null) {
     add(match[1] || match[2], 'require', match.index, false);
+  }
+  // Computed-member / aliased require: edge is dynamic, never
+  // silently dropped. Literal placeholder still captures.
+  const computedRequire =
+    /(?<![\w$.])(?:module|require)\s*\[[^\]]*\]\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+  while ((match = computedRequire.exec(masked)) !== null) {
+    if (match[1]) add(match[1], 'require', match.index, false);
+    else dynamic.push({ kind: 'require', line: lineAt(match.index) });
+  }
+  const requireAlias =
+    /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*require(?![\w$.])/g;
+  const aliasNames = new Set();
+  while ((match = requireAlias.exec(masked)) !== null) {
+    aliasNames.add(match[1]);
+  }
+  for (const aliasName of aliasNames) {
+    const aliasCall = new RegExp(
+      '(?<![\\w$.])' + aliasName +
+      '\\s*\\(\\s*\\u0001(\\d+)\\u0002', 'g');
+    while ((match = aliasCall.exec(masked)) !== null) {
+      add(match[1], 'require', match.index, false);
+    }
   }
   const dynamicLiteral = /\bimport\s*\(\s*\u0001(\d+)\u0002/g;
   while ((match = dynamicLiteral.exec(masked)) !== null) {

@@ -950,7 +950,12 @@ const SCOPE_NEGATIONS = new Set([
   'coming', 'progress', 'follow', 'deferred', 'postponed',
   'delayed', 'upcoming', 'anticipated', 'promised', 'blocked',
   'backlog', 'unstarted', 'zero', 'hold', 'later', 'almost',
-  'mostly', 'partially', 'largely', 'eventually',
+  'mostly', 'partially', 'largely', 'eventually', 'someday',
+  'sorta', 'theory', 'paper', 'principle', 'subject',
+  'contingent', 'depending', 'assuming', 'provided', 'barring',
+  'tentatively', 'provisionally', 'theoretically',
+  'hypothetically', 'nominally', 'allegedly', 'supposedly',
+  'reportedly', 'pipeline', 'roadmap', 'following',
   'taken', 'kept', 'aside', 'off',
 ]);
 
@@ -1040,8 +1045,21 @@ function scopeCovers(scope, file) {
         /^a$/i.test(tokens[after + 2] || '') &&
         /^(week|month|day)$/i.test(tokens[after + 3] || '')) ||
        /^except$/i.test(tokens[after + 1] || '') ||
-       /^(partially|mostly|largely|pending|tbd|planned|todo|after|upon|when|once|eventually|post-)/i
+       /^(partially|mostly|largely|pending|tbd|planned|todo|after|upon|when|once|eventually|someday|theory|paper|principle|subject|contingent|depending|assuming|provided|barring|tentatively|provisionally|theoretically|hypothetically|nominally|allegedly|supposedly|reportedly|pipeline|roadmap|following|not|if|post-)/i
          .test(tokens[after + 1] || '') ||
+       (/^by$/i.test(tokens[after + 1] || '') &&
+        /^\d{4}$/.test(tokens[after + 2] || '')) ||
+       (/^(in|on)$/i.test(tokens[after + 1] || '') &&
+        /^(theory|paper|principle|pipeline|roadmap|name)$/i
+          .test(tokens[after + 2] || '')) ||
+       (/^(in|on)$/i.test(tokens[after + 1] || '') &&
+        /^the$/i.test(tokens[after + 2] || '') &&
+        /^(pipeline|roadmap)$/i.test(tokens[after + 3] || '')) ||
+       (/^one$/i.test(tokens[after + 1] || '') &&
+        /^day$/i.test(tokens[after + 2] || '')) ||
+       (/^down$/i.test(tokens[after + 1] || '') &&
+        /^the$/i.test(tokens[after + 2] || '')) ||
+       /-ish$/i.test(tokens[after] || '') ||
        (/^in$/i.test(tokens[after + 1] || '') &&
         /^q\d$/i.test(tokens[after + 2] || '')) ||
        (/^at$/i.test(tokens[after + 1] || '') &&
@@ -1066,6 +1084,7 @@ function scopeCovers(scope, file) {
          ['coverage', 'inclusion', 'covering', 'review',
            'audit'].includes(token)));
     const negatedAfter = uncertain || coveredLater ||
+      /-ish$/i.test(tokens[after] || '') ||
       windowNegated ||
       (isNegation(tokens[after]) && !bindsForward);
     // A later explicit inclusion resets earlier negations:
@@ -1087,7 +1106,8 @@ function scopeCovers(scope, file) {
       /\b(by|before)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|next)\b/i
         .test(beforeTokens.join(' ')) ||
       /\bnext\s+(sprint|week|release)\b/i
-        .test(beforeTokens.join(' '));
+        .test(beforeTokens.join(' ')) ||
+      /\bkind of\b/i.test(beforeTokens.join(' '));
     covering.push({ clean,
       negated: attached || negatedBefore || negatedAfter });
   });

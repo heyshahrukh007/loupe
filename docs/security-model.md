@@ -105,7 +105,10 @@ Rules the checker enforces or the review follows:
   placeholder/deferred/postponed/hold/upcoming/anticipated/
   promised/delayed/blocked/maybe/probably/possibly/likely/
   presumably/approval/backlog/provisional/upon/following/
-  reviewed/awaited/outstanding/waiting/if/unless/almost/nearly/
+  someday/sorta/theory/paper/principle/contingent/depending/
+  barring/theoretically/hypothetically/nominally/allegedly/
+  supposedly/presumptively/pipeline/roadmap/outstanding/
+  waiting/if/unless/almost/nearly/
   barely/mostly/temporarily/except/subject/non/half/partly/
   largely/mainly/hardly/caveats/assuming/provided/excluding/
   exceptions/exception plus contraction
@@ -113,7 +116,9 @@ Rules the checker enforces or the review follows:
   wouldn, the phrases "in progress" / "under review" / "to
   follow" / "subject to" / "in principle" / "except for" /
   "in due course" / "at some point" / "to come" /
-  "post release" /
+  "post release" / "kind of" / "to be reviewed" /
+  "once reviewed" / "in name only" / "one day" /
+  "down the line" / "in the pipeline" / "on the roadmap" /
   "for now" / "in part" / "with exceptions" / "with caveats" /
   "provided that", a "?" in the same sentence, and
   be/being/get/gets

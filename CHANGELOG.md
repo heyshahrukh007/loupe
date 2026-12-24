@@ -58,6 +58,26 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 16 (review round 16)
+
+- check-deps/boundaries: async function expressions and
+  boundaries function/class expressions divide, not regex.
+- Constructor tampering (`_extensions`/`registerHooks`/`wrap`),
+  computed/aliased/`{Module}`-destructured/`await import`
+  node:module loaders, truthy-literal find/filter alias,
+  iterator-extraction alias, `concat` storage, Reflect tamper,
+  `delete module.exports`, loader-state assignment, and
+  `process.binding` flag; local `_load` helpers stay clean.
+- Boundaries: computed-member and aliased require yield edges;
+  `foo.require()` no longer creates a false edge.
+- Baseline/security-model qualifier lists unified for
+  someday/sorta/theory/paper/principle/subject/contingent/
+  tentatively/allegedly/pipeline/roadmap/by-year/in-Q3 forms;
+  completed confirmations (`reviewed and confirmed`,
+  `confirmed following review`) confirm again.
+- Scanner: digit-free/POSIX/negated alphabet classes broad.
+  Published tarball now includes SECURITY_MODEL.md/CHANGELOG.md.
+
 ### Whole-stack hardening round 15 (review round 15)
 
 - check-deps/boundaries: division after object/class/function

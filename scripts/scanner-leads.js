@@ -759,10 +759,12 @@ function isBroadPattern(token, depth = 0) {
   // essentially every realistic path.
   const alphabet = /^(?:\^|\\A)?(?:\[[^\]]+\][*+]\/)?\[([^\]]+)\](?:[*+]|\{\d+,\d*\})\$?$/
     .exec(value);
+  if (/\[\[:(alnum|alpha):\][^\]]*\][*+]/.test(value) &&
+      value.includes('/')) return true;
+  if (/^\[!([^\]]+)\][*+]$/.test(value)) return true;
   if (alphabet && alphabet[1].includes('/') &&
       (alphabet[1].includes('\\w') ||
-       (alphabet[1].includes('a-z') &&
-        alphabet[1].includes('0-9')))) return true;
+       alphabet[1].includes('a-z'))) return true;
   // Grouped tree segment, capturing or not, nested or not:
   // (src|lib)/.*, ((?:src|lib))/.*, (?i:src)/.*,
   // (?<name>src)/.*, (?:src)/.* all normalize to the brace or

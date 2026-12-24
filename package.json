@@ -37,7 +37,9 @@
     "docs/",
     "evals/",
     "LICENSE",
-    "NOTICE"
+    "NOTICE",
+    "SECURITY_MODEL.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "install:loupe": "node scripts/install.js",
