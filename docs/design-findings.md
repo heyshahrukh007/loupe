@@ -225,10 +225,18 @@ non-empty Context/Decision/Consequences (deferral-only text —
 non-empty Confirmation and a real `Revisit-when` trigger
 ("when needed", "someday", "eventually", "if required",
 "as needed", "when appropriate" are invalid); supersession
-links resolve and are reciprocal; `Findings:` lists related finding
-ids/fingerprints. An `accepted-tradeoff` finding must link an ADR
-that exists and is `accepted` — checked on baseline create/check —
-because an acceptance without a decision record is just suppression.
+links resolve and are reciprocal; the ADR must name the finding it
+accepts. The naming spellings authors actually write all count: a
+plain, bulleted (`- Findings: D-1`), or bold (`**Findings:** D-1`)
+label, with ids backticked (``Findings: `D-1` ``), bracketed
+(`Findings: [D-1]`), or followed by a parenthetical note
+(`Findings: D-1 (dual-write)`), and prose acceptance in the record
+("This accepts finding D-1"). A bare mention with no label or
+acceptance verb, a negated acceptance, or naming a different
+finding (`D-999`) names nothing. An `accepted-tradeoff` finding
+must link an ADR that exists and is `accepted` and names it —
+checked on baseline create/check — because an acceptance without
+a decision record is just suppression.
 
 ### Decision-debt register
 
@@ -262,6 +270,29 @@ it is a note, not debt. `principal` is the one-off pay-down cost
 `open|paid|accepted|dropped`. Prioritise qualitatively by
 interest × frequency + risk against principal, with catastrophic
 gate debt non-compensable — no numeric debt score gates anything.
+
+Debt-register rules the validator enforces:
+
+- `title`, `interest`, and `trigger` must be substantive, but short
+  real names pass: a title `API`, a trigger `Q3`, interest `5h`.
+  Placeholder/deferral text (`x`, `TODO`, `someday`, `when needed`)
+  records no debt.
+- The `trigger` is the primary due mechanism and `dueDate` its
+  backstop. With a substantive trigger the backstop may sit up to
+  **5 years** out (a platform migration three years away is a real
+  horizon); with placeholder/deferral trigger text the usual
+  **2-year** horizon applies, and a date beyond even the longer
+  backstop (`9999-12-31`) is forever wearing a date costume.
+- Only an **open** debt past its `dueDate` is overdue (incomplete,
+  exit 10). `paid`, `accepted`, and `dropped` are decisions that
+  resolve the entry; a past `dueDate` on one of those is history,
+  not a debt that stays overdue forever.
+- A `deferred-debt` finding must be backed by an open, current
+  register entry naming it in `findingIds`. A shared entry may
+  also name findings outside the document being checked
+  (`["D-1", "D-2"]` audited for `D-1` only): the backing entry
+  must name a finding in the document, but its other ids need not
+  resolve against a partial audit.
 
 ```bash
 node <loupe>/scripts/design.js decisions validate --root .

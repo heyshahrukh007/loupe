@@ -921,6 +921,11 @@ function isConfirmedText(text, today) {
         joined.includes(' wind down ') ||
         joined.includes(' winding down ') ||
         joined.includes(' wound down ') ||
+        joined.includes(' closing down ') ||
+        joined.includes(' closed down ') ||
+        joined.includes(' maintenance mode ') ||
+        joined.includes(' on ice ') ||
+        joined.includes(' back burner ') ||
         /\bno longer (valid|applies|in effect)\b/.test(joined)) {
       return true;
     }

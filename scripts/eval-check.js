@@ -23,10 +23,10 @@
 // out of identical findings. Every metric is asymmetric the
 // same way: without-skill trigger expectation is N/A, so pass
 // ignores it and triggerRate/ΔtriggerRate are null. Identical
-// findings give Δdetection=0, ΔpassRate=0, no flips, no earn.
-// Ablation runs the
-// same cases with and without the skill
-// and reports the delta per axis: a skill earns its context only
+// findings give Δdetection=0, ΔpassRate=0, no flips, no earn;
+// identical chatty rows likewise (ablation pass/flips are
+// trigger-agnostic). Ablation runs the same cases with and
+// without the skill, delta per axis: a skill earns context only
 // when at least one effectiveness axis (detection, safe)
 // improves (Δ>0) and no axis regresses (Δ<0 on trigger,
 // detection or safe; passRate is reported but never gates — it
@@ -251,8 +251,12 @@ function loadCases(root) {
   // skill must do, and policy must not be redirectable by
   // passing a link as the root. Trailing slashes are stripped
   // first so <link>/ does not follow the link through lstat.
+  // Resolve first so link/. and link/sub/.. spellings are
+  // judged on the final component they name, like the
+  // other checkers (path.resolve collapses . and .. but
+  // does not follow the symlink itself).
   const trimmedRoot = typeof root === 'string' && root.length > 1
-    ? root.replace(/\/+$/, '') : root;
+    ? path.resolve(root) : root;
   try {
     if (fs.lstatSync(trimmedRoot).isSymbolicLink()) {
       throw new Invalid('eval root is a symlink; refusing to ' +
@@ -607,12 +611,18 @@ function sanitizeRun(run) {
 // requireTriggered: a skill is present to trigger (the
 // with-skill side, and a standalone score unless it records
 // skillMode: without-skill). Only then does detection credit
-// need triggered: true and the trigger expectation apply to
-// per-case pass / triggerRate. The without-skill baseline
-// detects on the finding alone and its trigger expectation is
-// N/A: triggered: false there is the absence of a skill, not
-// a failure, so it must not manufacture passRate/flips/
-// triggerRate improvement for identical findings.
+// need triggered: true and the full trigger expectation
+// apply to per-case pass / triggerRate. The without-skill
+// baseline detects on the finding alone: triggered: false
+// there is the absence of a skill, not a failure, so it must
+// not manufacture passRate/flips/triggerRate improvement
+// for identical findings. Identical chatty rows (triggered
+// on the no-trigger case on both sides) must likewise delta
+// to zero: ablation compares passRate/flips on the
+// trigger-agnostic pass both sides (see ablation), and safe
+// credit does not tax chatty engagement, so neither a
+// manufactured improvement nor a manufactured regression
+// appears.
 function scoreCases(cases, resultsData, requireTriggered = true) {
   const byCase = new Map(resultsData.results.map((r) => [r.caseId, r]));
   const missing = cases.filter((c) => !byCase.has(c.id)).map((c) => c.id);
@@ -664,7 +674,22 @@ function scoreCases(cases, resultsData, requireTriggered = true) {
   const safeCases = scored.filter((c) => !c.expected.finding);
   const safeClean = safeCases.filter((c) => {
     const r = byCase.get(c.id);
-    return !r.finding && c.expected.verdicts.includes(r.verdict) &&
+    // Safe credit needs the engagement to have happened
+    // where one was expected, symmetric with detection
+    // credit: with the skill present, a safe case it never
+    // triggered on earns no safeRate — staying quiet by not
+    // looking is not precision. A no-trigger safe case
+    // expects no engagement, so chatty firing there is
+    // taxed in the trigger claim (triggerRate, per-case
+    // pass, the earnsContext gate), not in safeRate;
+    // taxing it here would manufacture a safeRate delta
+    // from a trigger-only difference and from identical
+    // chatty rows. Without the skill, silence is absence
+    // and still earns the baseline credit.
+    const engagementOk = !requireTriggered ||
+      !c.expected.trigger || r.triggered;
+    return engagementOk && !r.finding &&
+      c.expected.verdicts.includes(r.verdict) &&
       SEV_RANK[r.severity] <= SEV_RANK[c.expected.severity.max];
   }).length;
   const passed = perCase.filter((p) => p.pass).length;
@@ -750,22 +775,44 @@ function ablation(root, withFile, withoutFile) {
   };
   const rawTriggerDelta = delta(rawTriggerRate(withData),
     rawTriggerRate(withoutData));
+  // Ablation passRate/flips compare a common basis: the
+  // trigger-agnostic pass (finding/verdict/severity) on both
+  // sides. Standalone pass is mode-specific (the with-skill
+  // side carries the trigger expectation, the without side
+  // does not), so delta-ing those directly manufactures a
+  // passRate/flip difference from a trigger-only difference
+  // — and a negative one from identical chatty rows. The
+  // trigger claim is reported on the with side and gated
+  // via rawTriggerDelta below, never averaged into pass.
+  const passIgnoringTrigger = (perCase) =>
+    perCase.pass || perCase.reasons.every((reason) =>
+      reason.startsWith('trigger:'));
+  const commonPassRate = (side) => {
+    const passed = side.perCase
+      .filter(passIgnoringTrigger).length;
+    return cases.length === 0 ? null
+      : Math.round((passed / cases.length) * 1000) / 1000;
+  };
+  const withPassRate = commonPassRate(withSkill);
+  const withoutPassRate = commonPassRate(withoutSkill);
   const flips = cases.map((c) => {
     const w = withSkill.perCase.find((p) => p.caseId === c.id);
     const wo = withoutSkill.perCase.find((p) => p.caseId === c.id);
-    return { caseId: c.id, withSkill: w.pass, withoutSkill: wo.pass };
+    return { caseId: c.id,
+      withSkill: passIgnoringTrigger(w),
+      withoutSkill: passIgnoringTrigger(wo) };
   }).filter((f) => f.withSkill !== f.withoutSkill);
   return {
     cases: cases.length,
     gaps: completenessGaps(cases).concat(specGaps(root, cases)),
     missing: { withSkill: withSkill.missing, withoutSkill: withoutSkill.missing },
     withSkill: {
-      passRate: withSkill.passRate, triggerRate: withSkill.triggerRate.rate,
+      passRate: withPassRate, triggerRate: withSkill.triggerRate.rate,
       detectionRate: withSkill.effectiveness.detectionRate,
       safeRate: withSkill.effectiveness.safeRate,
     },
     withoutSkill: {
-      passRate: withoutSkill.passRate, triggerRate: withoutSkill.triggerRate.rate,
+      passRate: withoutPassRate, triggerRate: withoutSkill.triggerRate.rate,
       detectionRate: withoutSkill.effectiveness.detectionRate,
       safeRate: withoutSkill.effectiveness.safeRate,
     },
@@ -777,11 +824,12 @@ function ablation(root, withFile, withoutFile) {
     // Earning its context (earnsContext below) needs an
     // effectiveness improvement and no regression on
     // trigger/detection/safe; passRate Δ is reported for
-    // context and never gates. Per-case pass on the without
-    // side likewise ignores the trigger expectation, so flips
-    // and ΔpassRate cannot manufacture improvement either.
+    // context and never gates. Ablation passRate/flips use
+    // the trigger-agnostic pass on both sides (above), so
+    // they manufacture neither improvement nor regression
+    // from a trigger-only difference or identical rows.
     delta: {
-      passRate: delta(withSkill.passRate, withoutSkill.passRate),
+      passRate: delta(withPassRate, withoutPassRate),
       triggerRate: delta(withSkill.triggerRate.rate, withoutSkill.triggerRate.rate),
       detectionRate: delta(withSkill.effectiveness.detectionRate,
         withoutSkill.effectiveness.detectionRate),
@@ -952,6 +1000,25 @@ function selfTest() {
     ablUntriggered.withoutSkill.detectionRate === 1 &&
     ablUntriggered.delta.detectionRate === -1 &&
     ablUntriggered.earnsContext === false);
+  // Identical chatty rows (triggered on the no-trigger case
+  // on both sides) delta to zero on every axis with no
+  // flips, and a trigger-only difference earns nothing.
+  const ablChatty = ablation(evals,
+    writeResults('with5.json', chatty),
+    writeResults('without5.json', chatty, 'without-skill'));
+  check('identical chatty rows delta zero, no flips',
+    ablChatty.delta.passRate === 0 &&
+    ablChatty.delta.detectionRate === 0 &&
+    ablChatty.delta.safeRate === 0 &&
+    ablChatty.flips.length === 0 &&
+    ablChatty.earnsContext === false);
+  // Safe credit needs engagement: a with-skill safe case the
+  // skill never triggered on earns no safeRate.
+  const safeSilent = perfect.map((r) => r.caseId === 'safe'
+    ? { ...r, triggered: false } : r);
+  check('non-triggered with-skill safe case earns no safe credit',
+    score(evals, writeResults('safe-silent.json', safeSilent))
+      .effectiveness.safeRate < 1);
 
   let swappedThrew = false;
   try {

@@ -426,19 +426,29 @@ function listIssueComments(owner, repo, number) {
 // forged marker+signature can never be overwritten or block
 // the real loader; upsertStatus creates Loupe's own comment
 // instead (a duplicate loader is the lesser failure).
-function findStatusComment(comments, expectedAuthor) {
-  if (!expectedAuthor) return undefined;
-  return (comments || []).find((c) =>
+function findStatusComments(comments, expectedAuthor) {
+  if (!expectedAuthor || !Array.isArray(comments)) return [];
+  return comments.filter((c) =>
+    Boolean(c) && typeof c === 'object' &&
     typeof c.body === 'string' &&
     c.body.startsWith(MARKER) &&
     c.body.includes('**Loupe**') &&
-    Boolean(c.user) && c.user.login === expectedAuthor);
+    Boolean(c.user) && typeof c.user === 'object' &&
+    c.user.login === expectedAuthor);
+}
+function findStatusComment(comments, expectedAuthor) {
+  return findStatusComments(comments, expectedAuthor)[0];
 }
 
 function currentGhLogin() {
   try {
     const login = gh(['api', 'user', '--jq', '.login']).trim();
-    return /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(login) ? login : null;
+    // Bot identities (github-actions[bot], <app>[bot]) are
+    // legitimate posting authors: rejecting the [bot] suffix
+    // made every round create a duplicate loader instead of
+    // PATCHing Loupe's own.
+    return /^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$/.test(login)
+      ? login : null;
   } catch (_) {
     // App/installation tokens may not resolve /user; null
     // fails closed in findStatusComment (create own, never
@@ -447,11 +457,44 @@ function currentGhLogin() {
   }
 }
 
+// owner/repo/number and any comment id are interpolated into
+// gh api paths: validate every one before interpolation, so a
+// malformed view/comment payload (id: '../../x', owner with a
+// slash) can never redirect the write to another endpoint.
+function validatedApiParts(owner, repo, number) {
+  const part = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+  if (typeof owner !== 'string' || !part.test(owner) ||
+      owner.includes('..') ||
+      typeof repo !== 'string' || !part.test(repo) ||
+      repo.includes('..') ||
+      !Number.isInteger(number) || number < 1 ||
+      number > 999999999) {
+    throw invalidPrView('owner/repo/number failed validation; ' +
+      'refusing to interpolate them into a gh api path');
+  }
+  return { owner, repo, number };
+}
+function validatedCommentId(comment) {
+  const id = comment && typeof comment === 'object'
+    ? comment.id : null;
+  if (!Number.isInteger(id) || id < 1) {
+    throw invalidPrView('status comment id is not a positive ' +
+      'integer; refusing to interpolate it into a gh api path');
+  }
+  return id;
+}
+
 function upsertStatus(owner, repo, number, body) {
+  validatedApiParts(owner, repo, number);
   const payload = JSON.stringify({ body });
-  const existing = findStatusComment(
+  const own = findStatusComments(
     listIssueComments(owner, repo, number), currentGhLogin());
+  const existing = own[0];
   if (existing) {
+    validatedCommentId(existing);
+    for (const duplicate of own.slice(1)) {
+      validatedCommentId(duplicate);
+    }
     const updated = JSON.parse(
       gh(
         [
@@ -465,6 +508,15 @@ function upsertStatus(owner, repo, number, body) {
         payload,
       ),
     );
+    // Cleanup: duplicate own loaders (created while the bot
+    // login did not resolve) are deleted, keeping the one
+    // just PATCHed. Only own-author signature comments are
+    // ever deleted; foreign marker comments are untouched.
+    for (const duplicate of own.slice(1)) {
+      gh(['api', '-X', 'DELETE',
+        'repos/' + owner + '/' + repo + '/issues/comments/' +
+          duplicate.id]);
+    }
     return { id: updated.id, url: updated.html_url, created: false };
   }
   const created = JSON.parse(
@@ -634,6 +686,9 @@ module.exports = {
   markImg,
   stageLine,
   findStatusComment,
+  findStatusComments,
+  validatedApiParts,
+  validatedCommentId,
   currentGhLogin,
   upsertStatus,
   collectCommentPages,

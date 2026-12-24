@@ -336,7 +336,6 @@ test('r30 B-M4 debt register substance, horizon, findingIds', () => {
   assert.deepEqual(bad({}), []);
   for (const overrides of [
     { dueDate: '9999-12-31' },
-    { dueDate: isoDays(3 * 365) },
     { trigger: 'someday' },
     { trigger: 'when needed' },
     { trigger: 'eventually' },
@@ -354,7 +353,8 @@ test('r30 B-M4 debt register substance, horizon, findingIds', () => {
     { findingIds: new Set(['D-999']) }).length > 0);
   assert.deepEqual(design.validateDebtRegister(legitDebt(),
     { findingIds: new Set(['D-1']) }), []);
-  // Past-due non-paid debt is overdue; paid is resolved.
+  // r31: only open past-due debt is overdue; paid, accepted
+  // and dropped are resolved decisions, not overdue forever.
   const overdue = design.overdueDebts({ debts: [
     { id: 'a', status: 'open', dueDate: isoDays(-1) },
     { id: 'b', status: 'accepted', dueDate: isoDays(-1) },
@@ -362,11 +362,11 @@ test('r30 B-M4 debt register substance, horizon, findingIds', () => {
     { id: 'd', status: 'paid', dueDate: isoDays(-1) },
     { id: 'e', status: 'open', dueDate: isoDays(30) },
   ] });
-  assert.deepEqual(overdue.map((debt) => debt.id), ['a', 'b', 'c']);
-  // Decisions validate: past-due accepted/dropped is
-  // incomplete (10), never clean; paid validates clean.
+  assert.deepEqual(overdue.map((debt) => debt.id), ['a']);
+  // Decisions validate: past-due open debt is incomplete
+  // (10), never clean; accepted/dropped/paid validate clean.
   for (const [status, code] of [
-    ['accepted', 10], ['dropped', 10], ['open', 10], ['paid', 0],
+    ['accepted', 0], ['dropped', 0], ['open', 10], ['paid', 0],
   ]) {
     const root = designRepo({}, legitDebt(
       { status, dueDate: isoDays(-30) }));
@@ -561,8 +561,7 @@ test('r30 S5 CJK ruleset syncs, stub laundering refused', () => {
     ['Lorem ipsum dolor sit amet\n', 'lorem full'],
     ['TODO placeholder xxxxxx\n', 'todo placeholder x'],
     ['```\n```\n', 'bare code fence'],
-    ['```\nReview carefully and report evidence\n```\n',
-      'fenced words only'],
+    ['```\nTODO later\n```\n', 'stub fenced words only'],
     ['Work in progress\n', 'work in progress'],
     ['Placeholder text here\n', 'placeholder text'],
     ['', 'empty'],

@@ -12,28 +12,56 @@ const ROOT = path.join(__dirname, '..');
 const LOUPE_TEMPLATE = path.join(ROOT, 'hooks', 'cursor-hooks.json');
 const PONYTAIL_ROOT = path.join(ROOT, 'vendor', 'ponytail');
 const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json');
-// Only the script actually executed counts, in exactly the
-// shape the templates install: bare node (or node.exe) plus a
-// double-quoted or unquoted script path as the first argument,
-// no extra arguments or environment. A loupe/ponytail path
-// appearing as a later argument (node evil.js
-// "/old/loupe/hooks/loupe-activate.js"), in an echo, behind a
-// pathed/quoted interpreter (/tmp/evil/node "...", "node"
-// "..."), or single-quoted/backslashed (spellings the template
-// never emits) is someone else's hook and must survive. A
+// Only the script actually executed counts. The interpreter
+// may be bare node/node.exe (exact lowercase: NODE.EXE is a
+// different spelling and survives), or a pathed node from a
+// known install layout (nvm/volta/fnm/asdf/mise/n, system
+// bin dirs, Program Files\\nodejs) — /tmp/evil/node and
+// C:/nodejs/node.exe are not install layouts and survive.
+// The script path may be double- or single-quoted or bare,
+// Windows-backslashed, and spelled with /./, //, or a
+// trailing slash; it is normalized before the ownership
+// suffix check. A loupe/ponytail path appearing as a later
+// argument (node evil.js "/old/loupe/hooks/..."), in an echo,
+// behind an env assignment, or with extra arguments / a
+// compound tail is someone else's hook and must survive. A
 // trailing ';' suffix after our own hook still recognises it.
 // Residual: a plain moved-checkout spelling (node
 // "/anywhere/loupe[-rNN]/hooks/loupe-activate.js") is
 // indistinguishable from a foreign tree with that name; that
 // is the documented caveat of suffix ownership.
+const PATHED_NODE = [
+  /^\/(?:usr\/local\/bin|usr\/bin|opt\/homebrew\/bin|opt\/local\/bin)\/node$/,
+  /(^|\/)\.nvm\/versions\/node\/[^/]+\/bin\/node$/,
+  /(^|\/)\.volta\/bin\/node$/,
+  /(^|\/)\.asdf\/installs\/nodejs\/[^/]+\/bin\/node$/,
+  /(^|\/)fnm\/node-versions\/[^/]+\/installation\/bin\/node$/,
+  /(^|\/)mise\/installs\/node\/[^/]+\/bin\/node$/,
+  /^\/usr\/local\/n\/versions\/node\/[^/]+\/bin\/node$/,
+  /^[A-Za-z]:\/Program Files(?: \(x86\))?\/nodejs\/node\.exe$/i,
+  /(^|\/)AppData\/Roaming\/nvm\/[^/]+\/node\.exe$/i,
+];
 function hookScriptPath(entry) {
   if (!entry || typeof entry.command !== 'string') return null;
-  const match = /^\s*(\S+)\s+(?:"([^"]+)"|([^\s;|&'"]+))/
+  const match = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&'"]+))/
     .exec(entry.command);
   if (!match) return null;
-  if (!/^node(\.exe)?$/i.test(match[1])) return null;
-  const script = match[2] || match[3] || '';
-  if (script.includes('\\')) return null;
+  const interpreter = (match[1] || match[2] || match[3] || '')
+    .replace(/\\/g, '/');
+  // A quoted bare interpreter ("node" ...) is a spelling
+  // the template never emits and survives; quoting is only
+  // recognized around a pathed install layout (Program
+  // Files), where the space requires it.
+  const quotedInterpreter = Boolean(match[1] || match[2]);
+  if (quotedInterpreter &&
+      (interpreter === 'node' || interpreter === 'node.exe')) {
+    return null;
+  }
+  if (interpreter !== 'node' && interpreter !== 'node.exe' &&
+      !PATHED_NODE.some((pattern) => pattern.test(interpreter))) {
+    return null;
+  }
+  const script = match[4] || match[5] || match[6] || '';
   const rest = entry.command.slice(match[0].length).trim();
   // A trailing ';' suffix still recognises our own hook; every
   // other rest — an '&&'/'||'/'|' chain, a $(...) substitution,
@@ -45,14 +73,23 @@ function hookScriptPath(entry) {
   if (/[$`;&|<>\n\r]/.test(script)) return null;
   // Relative traversal (../loupe/...) is not a moved checkout:
   // ownership needs an absolute script path.
-  const normalized = script.replace(/\\/g, '/');
-  if (!normalized.startsWith('/') &&
-      !/^[A-Za-z]:\//.test(normalized)) return null;
+  const slashed = script.replace(/\\/g, '/');
+  if (!slashed.startsWith('/') &&
+      !/^[A-Za-z]:\//.test(slashed)) return null;
+  // Normalize spelling: collapse //, drop /./ and a trailing
+  // slash, resolve .. lexically (never above the root/drive).
+  const drive = /^[A-Za-z]:/.exec(slashed);
+  const prefix = drive ? drive[0].toLowerCase() : '';
+  const segments = [];
+  for (const segment of slashed.slice(prefix.length).split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') { segments.pop(); continue; }
+    segments.push(segment);
+  }
   // Case is part of ownership: /old/LOUPE/HOOKS/... is a
   // different tree spelling, not this checkout moved. Only the
-  // drive letter / exe are case-folded (Windows).
-  return normalized.replace(/^[A-Za-z]:/, (drive) =>
-    drive.toLowerCase());
+  // drive letter is case-folded (Windows).
+  return prefix + '/' + segments.join('/');
 }
 
 function isLoupeHook(entry) {
@@ -78,11 +115,13 @@ function isPonytailHook(entry) {
   // Own vendored root, or loupe[-rNN]/vendor/ponytail/... from a
   // moved checkout, with a known template script name only:
   // ponytail-evil.js in a loupe-shaped tree is not a hook the
-  // template installs. A foreign vendor/ponytail tree
+  // template installs. Known names are the vendor templates'
+  // (cursor/claude-codex/qoder): activate, mode-tracker,
+  // subagent. A foreign vendor/ponytail tree
   // (evil/vendor/ponytail) is someone else's and must survive.
   return new RegExp('^' + root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
-      '/hooks/ponytail-(?:activate|mode-tracker)\\.js$').test(script) ||
-    /(^|\/)loupe(?:-r\d+)?\/vendor\/ponytail\/hooks\/ponytail-(?:activate|mode-tracker)\.js$/
+      '/hooks/ponytail-(?:activate|mode-tracker|subagent)\\.js$').test(script) ||
+    /(^|\/)loupe(?:-r\d+)?\/vendor\/ponytail\/hooks\/ponytail-(?:activate|mode-tracker|subagent)\.js$/
       .test(script);
 }
 

@@ -38,6 +38,43 @@ const MAX_SOURCE_BYTES = 1024 * 1024;
 const MAX_SOURCE_TOTAL_BYTES = 64 * 1024 * 1024;
 const SKIP_DIRS = skipDirs('vendor');
 
+// A symlinked --root is refused (64) however it is spelled:
+// lstat('link/'), lstat('link//') and lstat('link/.') all
+// follow the link and report a directory, so the final
+// component is judged after lexical normalization
+// (link/sub/.. normalizes to link). A '..' that traverses a
+// symlinked component (link/sub/../..) is refused too: the
+// directory it lands on is not the one the spelling names.
+// Remedy in both cases: pass the real directory.
+function symlinkedRoot(root) {
+  const text = String(root);
+  const segments = text.split(/[\\/]+/);
+  let prefix = path.isAbsolute(text) ? path.sep : '';
+  for (const segment of segments) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      let current = path.isAbsolute(text) ? path.sep : '';
+      for (const part of prefix.split(path.sep).filter(Boolean)) {
+        current = current === path.sep
+          ? path.sep + part : path.join(current || '.', part);
+        try {
+          if (fs.lstatSync(current).isSymbolicLink()) return true;
+        } catch (_) { /* missing: reported by the caller */ }
+      }
+      prefix = path.dirname(prefix || '.');
+      continue;
+    }
+    prefix = prefix ? path.join(prefix, segment) : segment;
+  }
+  const normalized = path.normalize(text)
+    .replace(/[/\\]+$/, '') || path.sep;
+  try {
+    return fs.lstatSync(normalized).isSymbolicLink();
+  } catch (_) {
+    return false;
+  }
+}
+
 function cleanText(value) {
   return String(value)
     .replace(new RegExp(CONTROL_OR_BIDI.source, 'gu'), '?')
@@ -324,6 +361,12 @@ function walk(root) {
 }
 
 function classify(root) {
+  if (symlinkedRoot(root)) {
+    throw new Invalid('root is a symlink (or traverses one ' +
+      'through ..): ' + root + '; refusing to classify ' +
+      'through a link. Pass the real directory as --root ' +
+      'and re-run.');
+  }
   let stat;
   try {
     stat = fs.lstatSync(root);
@@ -843,4 +886,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { classify, renderText, selfTest, PACKS, Invalid, main };
+module.exports = { classify, renderText, selfTest, PACKS, Invalid, main, symlinkedRoot };

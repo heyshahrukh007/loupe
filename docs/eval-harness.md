@@ -101,13 +101,24 @@ contradictory and invalid.
   non-triggered run is not the skill detecting anything. Without
   the skill there is nothing to trigger, so baseline detection
   counts on the finding alone. (A standalone `score` follows the
-  recorded `skillMode` the same way.) The asymmetry covers every
-  report metric: on the without-skill side the trigger
+  recorded `skillMode` the same way.) Safe credit is symmetric:
+  with the skill loaded, a safe case where engagement was
+  expected earns `safeRate` only when the skill triggered —
+  a safe-lookalike it never triggered on stayed clean by not
+  looking, which is not precision. Chatty firing on a
+  no-trigger case is taxed in the trigger claim (trigger-rate,
+  standalone per-case pass, the `earnsContext` gate), not in
+  `safeRate`: taxing it there would manufacture a safe-rate
+  delta from a trigger-only difference. The asymmetry covers
+  every report metric: on the without-skill side the trigger
   expectation is N/A — `triggered: false` there is the absence
-  of a skill, not a failure — so per-case pass ignores it,
+  of a skill, not a failure — so per-case pass ignores it and
   `triggerRate` is `null` (`applicable: false` in a standalone
-  score), and flips/`passRate` cannot manufacture improvement
-  for identical findings.
+  score). Ablation `passRate`/flips compare the
+  trigger-agnostic pass (finding/verdict/severity) on both
+  sides, so neither identical findings, identical chatty rows,
+  nor a trigger-only difference manufactures a pass-rate or
+  flip delta in either direction.
 
 These are never averaged into one score. A change can improve
 triggering while destroying precision, and the report must show that.
@@ -130,7 +141,11 @@ side only). Because baseline detection needs no trigger
 (above), identical findings on both sides give Δdetection = 0,
 ΔpassRate = 0, and no flips: an unaided model that already
 finds everything proves the skill earns nothing, however the
-`triggered` flags differ. Demanding `triggered` on the
+`triggered` flags differ. Identical rows outright — including
+triggering on the no-trigger case on both sides — likewise
+give ΔpassRate = Δdetection = ΔsafeRate = 0 and no flips
+(`delta.triggerRate` stays `null`, the without side having no
+trigger-rate claim). Demanding `triggered` on the
 without-skill side would zero that baseline and manufacture a
 Δ=1 improvement from nothing. The `earnsContext` gate still
 compares recorded engagement correctness on both sides, so a

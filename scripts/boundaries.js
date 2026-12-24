@@ -1583,6 +1583,19 @@ function parseSpecifiers(text, relative = '') {
         pushDynamic('fork', lineAt(match.index));
       }
     }
+    // Chained loader: require('child_process').fork(target)
+    // and (await import('node:child_process')).fork(target)
+    // name the same edge; the member pattern above cannot see
+    // past the closing paren.
+    const chainedFork =
+      /\)\s*(?:\?\.)?\s*\.\s*fork\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+    while ((match = chainedFork.exec(masked)) !== null) {
+      if (match[1]) add(match[1], 'fork', match.index, false);
+      else if (!/^\s*\)/.test(masked.slice(
+          match.index + match[0].length))) {
+        pushDynamic('fork', lineAt(match.index));
+      }
+    }
     if (/child_process/.test(originalText)) {
       const bareFork =
         /(?<![\w$.])fork\s*\(\s*(?:\u0001(\d+)\u0002)?/g;

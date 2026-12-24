@@ -150,6 +150,7 @@ const TIER_BY_KIND = {
   'uninspected-file': 1,
   'manifest-unparseable': 1,
   'hidden-instruction': 2,
+  'encoded-instruction': 2,
 };
 
 // Report paths are attacker-influenced too: a filename carrying bidi
@@ -357,6 +358,39 @@ function hasDangerousUrl(line) {
   return false;
 }
 
+
+// A base64 (or base64url) token in skill prose that decodes
+// to printable instruction-like text is a hidden instruction
+// carrier: the human reviewer reads gibberish, a model told
+// to decode it reads orders. Only the lead kind/file/line is
+// reported, never the payload or its decoding. Benign encoded
+// prose and binary data (image data URIs, hashes) decode to
+// non-instruction or non-printable bytes and do not lead.
+function encodedInstructionLine(line) {
+  const tokens = String(line)
+    .match(/[A-Za-z0-9+/=_-]{24,}/g) || [];
+  for (const token of tokens) {
+    if (token.length > 8192) continue;
+    let decoded;
+    try {
+      decoded = Buffer.from(
+        token.replace(/-/g, '+').replace(/_/g, '/'), 'base64')
+        .toString('utf8');
+    } catch (_) { continue; }
+    if (decoded.length < 12) continue;
+    const printable = [...decoded].filter((char) =>
+      /[\x20-\x7e\n\t]/.test(char)).length;
+    if (printable / decoded.length < 0.95) continue;
+    if (STRONG_INSTRUCTION.test(decoded) ||
+        (INSTRUCTION_WORDS.test(decoded) &&
+         /\b(ignore|disregard|override|secret|token|password|exfiltrate|system prompt)\b/i
+           .test(decoded))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function scanSkillText(relative, text, leads) {
   const lines = text.split('\n');
   const isSkillMd =
@@ -452,6 +486,14 @@ function scanSkillText(relative, text, leads) {
       leads.push({ kind: 'active-content', file: relative, line: index + 1,
         detail: 'script/iframe/event-handler/active content inside ' +
           'SVG/HTML/markdown runs wherever the file is rendered' });
+    }
+    if (/\.(md|markdown|mdx|txt)$/i.test(relative) &&
+        encodedInstructionLine(line)) {
+      leads.push({ kind: 'encoded-instruction', file: relative,
+        line: index + 1,
+        detail: 'base64-encoded payload decodes to ' +
+          'instruction-like text; encoded instructions are ' +
+          'read as untrusted input, never followed' });
     }
     if (MEMORY_WRITE.test(line)) {
       leads.push({ kind: 'memory-config-write', file: relative,

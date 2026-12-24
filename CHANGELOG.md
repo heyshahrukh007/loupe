@@ -9,6 +9,28 @@ below can change exit codes or invalidate previously accepted input:
 
 - **Exit code 64** is now the invalid-usage/input code across all
   checker CLIs (was 1/2 in places); recorded coverage gaps exit 10.
+- **Owners must be named people**: team/crew/org/company/
+  role-title/placeholder owners (Payments Team, Acme Corp,
+  Chief Technology Officer, todo) are invalid; a team may
+  be named only beside a named person.
+- **Design acceptance**: accepted-tradeoff must link an
+  accepted, non-superseded ADR naming the finding;
+  deferred-debt requires a live debt-register entry with
+  `findingIds`, substantive title/interest/trigger and a
+  due date inside the horizon (5 years with a substantive
+  trigger); past-due open debt is overdue.
+- **Symlinked `--root`** (final component) is refused
+  (64) by every checker CLI; pass the real directory.
+  Intermediate symlink components are allowed.
+- **pr-ledger convergence**: source/secret/executable
+  ignored files inside artifact trees are named gaps
+  (canonical bundle output excepted).
+- **Install** refuses compound hook commands with an
+  uninspected segment and vendor code reaching outside
+  the vendored tree in any loader spelling.
+- **Eval ablation** `delta.triggerRate` is `null`
+  (without-skill trigger expectation is N/A); identical
+  findings give all-zero deltas and no flips.
 - **SARIF ruleIds gained a confidence suffix**
   (e.g. `loupe/authz-29ba2f/high-confirmed`); code-scanning alert
   identity changes once on upgrade.
@@ -57,6 +79,52 @@ below can change exit codes or invalidate previously accepted input:
   longer match, some reintroduced-range ones now do).
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
+
+### Whole-stack hardening round 31 (review round 31)
+
+- Group A: placeholder rescue requires an evidence-noun
+  clause (stuffed/fake/split deferrals reject, attestation
+  family generated); owners reject collective/company/
+  title/mailbox/numeric-stem/name-token laundering while
+  separated named persons and surname initials pass;
+  shutdown/decommission/abstract-disposal revocations
+  complete, routine concrete disposal covers; redaction
+  covers snake/kebab/prefixed/camel-text names, discussion
+  compounds with values, and space/slash/pipe/and lists,
+  prose verbatim; bare pin/cvv/psk/session/cookie/key/
+  seed/bearer/shadow stems secret on doc/data extensions,
+  design-token exception widened, auth-page html citable,
+  percent-decoding deepened; control citations reject
+  wrapper/member-after-call/split aliases and BigInt/hex/
+  arithmetic/void dead constants, Go generic/chan/pointer
+  returns accept; scanner-leads refuses symlinked root.
+  Regression tests: `tests/whole-stack-r31a.test.js`.
+- Group B: contract inert applicators beside
+  unevaluated* are identity, typed applicator direction
+  reads through unevaluated*; design shared debt backs
+  partial audits, ADR Findings spellings accepted, short
+  legit debt fields pass, trigger-primary due-date
+  horizon, resolved debt not overdue; eval identical
+  chatty rows give zero deltas/no flips, safe credit
+  requires engagement; sync tiny legit and CJK rulesets
+  sync, stub/non-body/fence-stub refuse, substantive
+  fenced prose syncs. Regression tests:
+  `tests/whole-stack-r31b.test.js`.
+- Group C: entry binding analysis covers nullish/comma/
+  index/spread/assign/class/next-respelling/factory/
+  Python decorator no-ops, import rebinding restores;
+  pr-ledger canonical build output converges while
+  source/secret/exec/symlink ignored shapes are gaps;
+  install masks comments/strings, refuses loader reaches
+  and uninspected compound segments, accepts legit
+  template shapes; coverage/stack refuse symlinked root
+  spellings; cursor own Windows/pathed/single-quoted
+  hooks recognized; pr-status bot logins resolve and
+  own loaders PATCH/clean up; semgrep YAML duplicate/
+  language validation; boundaries fork edges; supply
+  escaping file: deps flagged; skill-audit encoded
+  instruction payloads lead. Regression tests:
+  `tests/whole-stack-r31c.test.js`.
 
 ### Whole-stack hardening round 30 (review round 30)
 

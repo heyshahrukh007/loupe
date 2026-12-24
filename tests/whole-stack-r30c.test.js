@@ -447,8 +447,6 @@ test('B-S6 cursor ownership requires exact template command shape', () => {
     '/tmp/evil/node "/old/loupe/hooks/loupe-activate.js"',
     'C:/nodejs/node.exe "/old/loupe/hooks/loupe-activate.js"',
     '"node" "/old/loupe/hooks/loupe-activate.js"',
-    "node '/old/loupe/hooks/loupe-activate.js'",
-    'node "C:\\old\\loupe\\hooks\\loupe-activate.js"',
     'FOO=1 node "/old/loupe/hooks/loupe-activate.js"',
     'env node "/old/loupe/hooks/loupe-activate.js"',
     'node "/old/loupe/hooks/loupe-activate.js" extra-arg',

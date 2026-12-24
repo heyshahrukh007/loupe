@@ -155,6 +155,13 @@ const PROSE_VALUE = '(?!(?:documented|documentation|' +
   'ceremony|derivation|notes?|guide|manual|reference|' +
   'overview|inventory|catalog|lifecycle|issuance|' +
   'revocation|distribution|examples?|' +
+  // Round 31 discussion nouns: "code coverage report",
+  // "link checker report", "url encoding reviewed",
+  // "auth middleware reviewed", "key escrow ceremony",
+  // "code signing certificate", "key-value pair
+  // documented" are prose, not values.
+  'coverage|checker|encoding|middleware|escrow|signing|' +
+  'report|certificate|pair|' +
   'equals?|set|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\\b)';
 const OPERATOR = '(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])';
 // Adjacent single-char operators (token~<v>, token~~=,
@@ -185,12 +192,45 @@ const KEYWORD_VALUE_RE = new RegExp(
 // rotation policy", "link expiry policy", "uri parsing
 // reviewed") keeps its words via PROSE_VALUE.
 const BARE_NAME = '(?:keys?|auths?|codes?|links?|uris?|urls?)';
+// Round 31 compound names: snake/kebab value/data/text
+// forms (key_value, auth_value, code_value, link_value,
+// uri_value, url_value, key-value, code-data), prefixed
+// compounds (webhook_url, signed_url, redirect_uri/url,
+// download_link, share_link, auth_url, callback_url,
+// db_uri, db_code, promo_code, coupon_code), and camel
+// text forms (codeText/linkText/uriText/urlText/keyText/
+// authText, webhookUrl) are credential names in operator,
+// bare-space, and word-operator forms alike. Prose after
+// them ("key-value pair documented", "webhook_url
+// parsing reviewed") keeps its words via PROSE_VALUE.
+const COMPOUND_NAME = '(?:(?:[A-Za-z0-9]+[_-])?' + BARE_NAME +
+  '(?:[_-]?(?:value|data|text))?\\d*|' +
+  // Camel suffix is case-sensitive: "curl -u user:<v>"
+  // is a curl command, not a *Url credential name.
+  '[A-Za-z][A-Za-z0-9]*(?-i:Url|Uri|Link|Code|Auth|Key)' +
+  '(?:Value|Data|Text)?)';
 const KEY_AUTH_VALUE_RE = new RegExp(
-  '\\b(' + BARE_NAME + '(?:value|data)?\\d*)' +
+  '\\b(' + COMPOUND_NAME + ')' +
   OPERATOR_OR_SEPARATOR + VALUE, 'gi');
 const BARE_NAME_VALUE_RE = new RegExp(
-  '\\b(' + BARE_NAME + '(?:value|data)?\\d*)\\s+' +
+  '\\b(' + COMPOUND_NAME + ')\\s+' +
   '(?:is\\s+)?' + PROSE_VALUE + VALUE, 'gi');
+// Discussion compounds followed by a value: "code review
+// <v>", "key ceremony <v>", "auth flow <v>", "token
+// rotation <v>", "signing keys are <v>" leak the value
+// after the discussion noun, while the prose forms ("code
+// review policy", "auth flow reviewed", "token rotation
+// policy", "key escrow ceremony", "code signing
+// certificate") keep their words via PROSE_VALUE.
+const DISCUSSION_VALUE_RE = new RegExp(
+  '\\b(code\\s+(?:review|coverage|signing)|' +
+  'link\\s+checker|url\\s+encoding|' +
+  'auth\\s+(?:middleware|flow|signing)|' +
+  'key\\s+(?:ceremony|escrow|rotation)|' +
+  'token\\s+(?:rotation|refresh)|secret\\s+scanning|' +
+  'password\\s+rotation|signing\\s+keys?|' +
+  'master\\s+key(?:\\s+ceremony)?|session\\s+key)' +
+  '\\s+(?:is\\s+|are\\s+)?' + PROSE_VALUE + VALUE, 'gi');
 // Word operators: "password is: <v>", "password is = <v>",
 // "password equals <v>", "password set to <v>",
 // "password is set to <v>", "password value is <v>",
@@ -201,7 +241,7 @@ const KEYWORD_WORD_VALUE_RE = new RegExp(
   'is\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
   'equals?\\s+|is\\s+)' + PROSE_VALUE + VALUE, 'gi');
 const KEY_AUTH_WORD_VALUE_RE = new RegExp(
-  '\\b(' + BARE_NAME + ')\\s+(?:value\\s+(?:is\\s+|equals?\\s+|[:=]\\s*)?|' +
+  '\\b(' + COMPOUND_NAME + ')\\s+(?:value\\s+(?:is\\s+|equals?\\s+|[:=]\\s*)?|' +
   'value\\s*[:=]\\s*|' +
   'is\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
   'equals?\\s+|is\\s+)' + PROSE_VALUE + VALUE, 'gi');
@@ -217,7 +257,7 @@ const CAMEL_BARE_RE = new RegExp('\\b([A-Za-z][A-Za-z0-9_-]*' +
       'login|otp|totp|mfa|sms|email|reset|confirmation|device|' +
       'pairing|invite|activation|unlock)Code(?:Value|Data)?|' +
       'magicLink|otpValue|' +
-      '(?:key|auth|code|link|uri|url)(?:Value|Data)|' +
+      '(?:key|auth|code|link|uri|url)(?:Value|Data|Text)|' +
       '[A-Za-z][A-Za-z0-9_-]*(?:Url|Uri|Code|Link|Auth))' +
       '\\s+(?:is\\s+)?' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
@@ -247,7 +287,7 @@ const GENERIC_BARE_RE = new RegExp('\\b(aws\\s+secret\\s+access\\s+key|' +
       '(?:\\s*[;,.]\\s+|\\s+(?:is\\s+)?)' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
       '|[^\\s,;}\\]\\]]+)', 'gi');
-const KEY_AUTH_IS_RE = new RegExp('\\b(' + BARE_NAME +
+const KEY_AUTH_IS_RE = new RegExp('\\b(' + COMPOUND_NAME +
       ')\\s+is\\s+' + PROSE_VALUE + '\\S+', 'gi');
 
 function sanitizeText(value, max = MAX_MESSAGE) {
@@ -483,7 +523,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // horse battery staple", "password is correct horse",
     // "password equals/set to/value is ..." redact whole;
     // prose ("password policy/rotation/reset flow") stays.
-    .replace(/\b(password|passwd|pwd)(\s*(?:(?:::=|~~=|~=|:=|=>|===|==|!=|->|<-|[:=|~&#@/\\])\s*|\s*[;,.]\s+|\s+is\s*[:=]\s*|\s+is\s+set\s+to\s+|\s+set\s+to\s+|\s+equals?\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+is\s+|\s+))(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|documented|documentation|refresh|scanning|enabled|manager|adoption|bucket|algorithm|configuration|parsing|attributes|timeout|renewal|cookie|the|a|an|and|or|for|to|in|on|of)\b)(?:\"[^\"]*\"|'[^']*'|[^.;]+)/gi,
+    .replace(/\b(password|passwd|pwd)(\s*(?:(?:::=|~~=|~=|:=|=>|===|==|!=|->|<-|[:=|~&#@/\\])\s*|\s*[;,.]\s+|\s+is\s*[:=]\s*|\s+is\s+set\s+to\s+|\s+set\s+to\s+|\s+equals?\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+is\s+|\s+))(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|documented|documentation|refresh|scanning|enabled|manager|adoption|bucket|algorithm|configuration|parsing|attributes|timeout|renewal|cookie|the|a|an|and|or|for|to|in|on|of)\b)(?:\"[^\"]*\"|'[^']*'|[^.;,]+)/gi,
       (match, name, sep) =>
         // "password correct horse battery staple is a
         // famous example" discusses the example; it is not
@@ -493,7 +533,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // A passphrase value is multi-word: redact to the end of
     // the sentence, not just the first word ("passphrase
     // correct horse battery staple" leaves nothing behind).
-    .replace(/\b(passphrase\s*(?:[:=]\s*|\s+is\s+|\s+))(?!(?:policy|rotation|handling|management|documented|required|flow|page|reviewed|the|a|an)\b)(?:"[^"]*"|'[^']*'|[^.;]+)/gi,
+    .replace(/\b(passphrase\s*(?:[:=]\s*|\s+is\s+|\s+))(?!(?:policy|rotation|handling|management|documented|required|flow|page|reviewed|the|a|an)\b)(?:"[^"]*"|'[^']*'|[^.;,]+)/gi,
       (match, prefix) =>
         /\bis an? (?:famous )?example\b/i.test(match)
           ? match : prefix + '[redacted]')
@@ -509,6 +549,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(KEYWORD_VALUE_RE, '$1=[redacted]')
     .replace(KEYWORD_WORD_VALUE_RE, '$1 [redacted]')
     .replace(KEY_AUTH_WORD_VALUE_RE, '$1 [redacted]')
+    .replace(DISCUSSION_VALUE_RE, '$1 [redacted]')
     // Bare cookie/otp/pin/cvv/wallet and space-spelled key
     // names ("cookie <v>", "otp <v>", "pin is 123456",
     // "cvv 123", "ssh key <v>", "deploy key <v>",
@@ -534,12 +575,16 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(GENERIC_BARE_RE, '$1 [redacted]')
     .replace(KEY_AUTH_IS_RE, '$1 is [redacted]')
     // Credential value lists: "password: <v>; <v2>",
-    // "codes: <v>, <v2>", "token=<v>; <v2>" — the second
-    // list item is a value too. Only credential-shaped
-    // items (digit- or symbol-bearing, or quoted) are
-    // eaten, so "; rotation policy" prose after a redacted
-    // value stays.
-    .replace(/(\b(?:password|passwd|pwd|passphrase|token|secret|credentials?|codes?|keys?|auths?|links?|uris?|urls?|api[_-]?keys?)\s*(?:[:=]\s*|\s+)\[redacted\])(?:\s*[;,]\s*(?:"[^"]*"|'[^']*'|[^\s;,]*\d[^\s;,]*|[A-Za-z0-9]+[-_][A-Za-z0-9_-]{5,}))+/gi,
+    // "codes: <v>, <v2>", "token=<v>; <v2>", and the
+    // space/slash/pipe/and spellings ("codes: <v> <v2>",
+    // "codes <v> <v2>" with no colon, "keys: <v>/<v2>",
+    // "links: <v>|<v2>", "auth: <v> and <v2>") — the
+    // second list item is a value too. Only
+    // credential-shaped items (digit- or symbol-bearing,
+    // or quoted) are eaten, so prose tails stay:
+    // "token: <v> rotation policy reviewed" and
+    // "password: <v>, rotation" keep their prose.
+    .replace(/(\b(?:password|passwd|pwd|passphrase|tokens?|secrets?|credentials?|codes?|keys?|auths?|links?|uris?|urls?|api[_-]?keys?)\s*(?:[:=]\s*|\s+)\[redacted\])(?:(?:\s*[;,/|]\s*|\s+and\s+|\s+)(?:"[^"]*"|'[^']*'|[^\s;,/|]*\d[^\s;,/|]*|[A-Za-z0-9]+[-_][A-Za-z0-9_-]{5,}))+/gi,
       '$1')
     // Command-line credential shapes: curl -u user:pass,
     // curl --user user:pass, sshpass -p pass / -ppass.
@@ -2397,6 +2442,25 @@ const USAGE = 'usage: node scripts/scanner-leads.js ' +
   'ingest|detect|config-audit|canary|canary-fixture|controls|gate ' +
   '[--root .] | --self-test (see docs/scanner-leads-fp-loop.md)';
 
+// A symlinked --root is refused (64) by every scanner-leads
+// root command (ingest/detect/config-audit/canary-fixture/
+// canary/controls), like the other checkers: following it
+// inspects a tree the caller did not name (detect used to
+// follow the link and exit 10). Only the final component
+// is refused — an intermediate symlinked component (the
+// user's own /tmp or home layout) is their environment;
+// pass the real directory as --root.
+function assertRootDirectory(root) {
+  const stat = fs.lstatSync(root);
+  if (stat.isSymbolicLink()) {
+    throw new Error('--root is a symlink; refusing to follow ' +
+      'it (pass the real directory): ' + root);
+  }
+  if (!stat.isDirectory()) {
+    throw new Error('--root is not a directory: ' + root);
+  }
+}
+
 function main(argv) {
   const gated = cliGate(argv.slice(2), {
     valueFlags: ['--root', '--out', '--sarif', '--expect-file',
@@ -2425,9 +2489,7 @@ function main(argv) {
       const args = parseFlags(rest, 1, ...commandFlags);
       if (args._.length) throw new Error('unexpected argument (redacted)');
       const root = path.resolve(args.root || '.');
-      if (!fs.statSync(root).isDirectory()) {
-        throw new Error('--root is not a directory: ' + root);
-      }
+      assertRootDirectory(root);
       if (command === 'detect') {
         const evidence = discoverSarif(root);
         const scanners = detectScanners();
@@ -2522,6 +2584,7 @@ function main(argv) {
         throw new Error('--expect-cwe must be a CWE-<n> id');
       }
       const root = path.resolve(args.root || '.');
+      assertRootDirectory(root);
       const parsed = leadsFromSarif(
         loadSarifFile(path.resolve(args.sarif)), { root });
       const verdict = canaryVerdict(dedupeLeads(parsed.leads), {
@@ -2549,6 +2612,7 @@ function main(argv) {
           '--root . [--file .loupe/controls.json]');
       }
       const root = path.resolve(args.root || '.');
+      assertRootDirectory(root);
       const file = path.resolve(root, args.file ||
         path.join('.loupe', 'controls.json'));
       let doc;

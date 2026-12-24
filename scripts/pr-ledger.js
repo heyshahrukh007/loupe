@@ -906,17 +906,82 @@ const IGNORED_SOURCE_EXTS = new Set([
   'scala', 'cs', 'fs', 'swift', 'c', 'h', 'cpp', 'cxx', 'cc',
   'hpp', 'sh', 'bash', 'zsh', 'ksh', 'ps1', 'psm1', 'bat',
   'cmd', 'com', 'exe', 'dll', 'so', 'dylib',
+  // Executable / code-carrying shapes that converged unseen
+  // inside artifact trees: native addons and wasm, jars,
+  // notebooks, component/template source, workflow/config
+  // YAML, scriptable SVG, and HTML outside canonical build
+  // output (coverage/index.html).
+  'wasm', 'node', 'jar', 'war', 'ear', 'class', 'dex', 'apk',
+  'ipa', 'msi', 'dmg', 'deb', 'rpm', 'ipynb', 'vue', 'svelte',
+  'astro', 'ejs', 'hbs', 'mustache', 'njk', 'liquid', 'svg',
+  'html', 'htm', 'yml', 'yaml',
 ]);
-function ignoredSecretShaped(base) {
+const IGNORED_CONFIG_BASES = new Set([
+  'dockerfile', 'containerfile', 'makefile', 'jenkinsfile',
+  'devcontainer.json', 'tasks.json', 'launch.json',
+  'run.xml',
+]);
+function ignoredSecretShaped(base, parts) {
   // .env.example/.sample/.template are inert templates, not
   // secrets; every other .env* is named wherever it hides.
   if (/\.(example|sample|template)$/.test(base)) return false;
+  if (parts && base === 'config.json' &&
+      parts.some((part) => part.toLowerCase() === '.docker')) {
+    return true;
+  }
+  const ext = base.includes('.')
+    ? base.slice(base.lastIndexOf('.') + 1) : '';
+  const dataExt = ['', 'txt', 'json', 'dat', 'yml', 'yaml',
+    'ini', 'cfg', 'conf', 'xml', 'env', 'asc', 'gpg', 'pgp',
+    'keytab'].includes(ext);
   return base === '.env' || base.startsWith('.env.') ||
-    /\.(pem|key|p12|pfx|keystore)$/.test(base) ||
+    base === '.envrc' || ext === 'env' ||
+    /\.(pem|key|p12|pfx|keystore|asc|gpg|pgp|keytab)$/
+      .test(base) ||
     /^id_(rsa|ed25519|ecdsa|dsa)(\.|$)/.test(base) ||
     base === 'credentials' || base.startsWith('credentials.') ||
-    ['.npmrc', '.pypirc', '.netrc'].includes(base) ||
-    /(^|[._-])secrets?([._-]|$)/.test(base);
+    base === '.git-credentials' ||
+    ['.npmrc', '.pypirc', '.netrc', 'kubeconfig',
+      '.kubeconfig'].includes(base) ||
+    /^service-account([._-]|$)/.test(base) ||
+    /(^|[._-])secrets?([._-]|$)/.test(base) ||
+    (dataExt &&
+      /(^|[._-])(tokens?|passwords?|passwd|auth|wallet|private[-_]?key)([._-]|$)/
+        .test(base));
+}
+// Canonical build output converges: bundle/index/main/app
+// (plus vendor/runtime/polyfills/chunk and hashed names) in
+// dist/build/.next, any script/style/html/map in build/ and
+// .next/ (build/*.js, .next/server/*.js), sourcemaps of
+// canonical bundles, and extensionless canonical names in
+// bin/ (bin/app). Everything else source/secret/executable
+// shaped in an artifact tree is named: src/dist/evil.js and
+// bin/deploy.js stay gaps.
+const CANONICAL_STEMS = new Set([
+  'bundle', 'index', 'main', 'app', 'vendor', 'runtime',
+  'polyfills', 'chunk',
+]);
+function canonicalBuildOutput(tree, base) {
+  const noMap = base.endsWith('.map')
+    ? base.slice(0, -'.map'.length) : base;
+  const ext = noMap.includes('.')
+    ? noMap.slice(noMap.lastIndexOf('.') + 1) : '';
+  const stem = ext ? noMap.slice(0, -(ext.length + 1)) : noMap;
+  const stemHead = stem.split('.')[0].split('-')[0];
+  const canonicalName = CANONICAL_STEMS.has(stem) ||
+    CANONICAL_STEMS.has(stemHead) ||
+    /^[a-z0-9_-]+\.[a-f0-9]{8,}$/.test(stem) ||
+    /^chunk[-.]/.test(stem);
+  if (tree === 'bin') {
+    return !base.includes('.') && canonicalName;
+  }
+  if (!['dist', 'build', '.next', 'out'].includes(tree)) {
+    return false;
+  }
+  if (!['js', 'mjs', 'cjs', 'css', 'html', 'htm', 'json', '']
+      .includes(ext)) return false;
+  if (tree === 'build' || tree === '.next') return true;
+  return canonicalName;
 }
 function ignoredFiles(root) {
   // No --directory collapse: a collapsed tree entry hides its
@@ -935,24 +1000,69 @@ function ignoredFiles(root) {
       index < parts.length - 1 && IGNORED_ARTIFACT_DIRS.has(part));
     if (artifactAt === -1) return true;
     const tree = parts[artifactAt];
-    if (tree === '.loupe' || tree === '.git') return false;
-    if (ignoredSecretShaped(base)) return true;
-    // Executable IDE config: tasks/launch run commands.
-    if (base === 'tasks.json' || base === 'launch.json' ||
-        base.endsWith('.code-workspace')) return true;
+    // Secret shape is judged before every exemption,
+    // including .loupe/.git and dependency trees:
+    // .loupe/.env, node_modules/pkg/.envrc, token.txt,
+    // auth.json, kubeconfig, wallet.dat, key.asc and kin
+    // are named wherever they hide.
+    if (ignoredSecretShaped(base, parts)) return true;
+    // Every ignored file is lstat-checked: a symlink inside
+    // an artifact tree (dist/link.bin -> /etc/passwd,
+    // dist/alias.bin -> ../src/a.js) hides its target's
+    // content from the scope guard and is named. The one
+    // canonical exception is a node_modules/.bin shim whose
+    // target resolves inside node_modules (npm/pnpm layout).
+    let stat = null;
+    try {
+      stat = fs.lstatSync(path.join(root, entry));
+    } catch (_) {
+      return true;
+    }
+    if (stat.isSymbolicLink()) {
+      const binShim = tree === 'node_modules' &&
+        parts[artifactAt + 1] === '.bin';
+      if (!binShim) return true;
+      try {
+        const target = fs.realpathSync(path.join(root, entry));
+        const modulesRoot = fs.realpathSync(path.join(root,
+          ...parts.slice(0, artifactAt + 1)));
+        if (target !== modulesRoot &&
+            !target.startsWith(modulesRoot + path.sep)) {
+          return true;
+        }
+      } catch (_) {
+        return true;
+      }
+      return false;
+    }
+    // Executable IDE/run config: tasks/launch/devcontainer
+    // and run configurations run commands.
+    if (IGNORED_CONFIG_BASES.has(base) ||
+        base.endsWith('.code-workspace') ||
+        base.endsWith('.run.xml') ||
+        parts.some((part) => part === 'runConfigurations')) {
+      return true;
+    }
+    if (tree === '.git') {
+      // Drive/VCS state converges, except executable hooks.
+      return parts[artifactAt + 1] === 'hooks' &&
+        !base.endsWith('.sample') &&
+        (stat.mode & 0o111) !== 0;
+    }
     if (IGNORED_DEPENDENCY_DIRS.has(tree)) return false;
+    // Canonical build output (dist/bundle.js, index.html,
+    // build/*.js, .next/server/*.js, bin/app) converges;
+    // .loupe drive state converges only when it is not
+    // source-shaped (.loupe/evil.js is named).
+    if (canonicalBuildOutput(tree, base)) return false;
     const ext = base.includes('.')
       ? base.slice(base.lastIndexOf('.') + 1) : '';
     if (IGNORED_SOURCE_EXTS.has(ext)) return true;
+    if (tree === '.loupe') return false;
     // Extensionless executable in a build tree (bin/deploy):
     // shape by mode, since the name carries no extension.
-    if (!base.includes('.')) {
-      try {
-        const stat = fs.lstatSync(path.join(root, entry));
-        if (stat.isSymbolicLink() ||
-            (stat.isFile() && (stat.mode & 0o111) !== 0)) return true;
-      } catch (_) { return true; }
-    }
+    if (!base.includes('.') && stat.isFile() &&
+        (stat.mode & 0o111) !== 0) return true;
     return false;
   }).sort();
 }

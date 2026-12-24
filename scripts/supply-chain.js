@@ -86,6 +86,31 @@ function cleanText(value) {
     .slice(0, 300);
 }
 
+// A file:/link:/portal: dependency whose path escapes the
+// repository root (file:../evil, file:/abs/path) installs
+// code from outside the measured tree with no registry
+// integrity — a flag, not merely an unmeasured gap, and
+// flagged even when the lockfile entry carries no resolved
+// URL for the non-registry check to see. A local path inside
+// the root (file:./packages/local) stays a gap: unmeasured,
+// but inside the tree under review.
+function escapingLocalRange(range) {
+  const match = /^(?:file|link|portal):(.+)$/i
+    .exec(String(range).trim());
+  if (!match) return false;
+  const target = match[1].trim().replace(/\\/g, '/');
+  if (/^(?:\/|~\/?|[A-Za-z]:\/)/.test(target)) return true;
+  let depth = 0;
+  for (const segment of target.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      depth -= 1;
+      if (depth < 0) return true;
+    } else depth += 1;
+  }
+  return false;
+}
+
 function readBounded(file, maxBytes, label) {
   let stat;
   try {
@@ -1609,10 +1634,26 @@ function scanSupplyChain(root, options = {}) {
         continue;
       }
       if (/^(?:workspace:|file:|link:|portal:)/i.test(rangeText)) {
-        gaps.push({ scope: 'declared-dependency',
-          reason: name + ' is declared as a local/workspace ' +
-            'dependency (' + redactUrl(rangeText) + '); its ' +
-            'contents are not measured by the lockfile' });
+        if (escapingLocalRange(rangeText)) {
+          flags.push({ kind: 'non-registry-source', package: name,
+            version: byName.get(name) && byName.get(name)[0]
+              ? byName.get(name)[0].version : null,
+            reachability: reachabilityOf(name),
+            detail: 'declared as ' + redactUrl(rangeText) +
+              ', a local path escaping the repository root' +
+              (byName.get(name) &&
+               byName.get(name).every((pkg) => !pkg.resolved)
+                ? ' with no resolved URL in the lockfile' : '') +
+              '; it installs code from outside the measured tree',
+            action: 'confirm this outside-root source is ' +
+              'intended, or vendor it inside the repository ' +
+              'and depend on the in-tree path' });
+        } else {
+          gaps.push({ scope: 'declared-dependency',
+            reason: name + ' is declared as a local/workspace ' +
+              'dependency (' + redactUrl(rangeText) + '); its ' +
+              'contents are not measured by the lockfile' });
+        }
         continue;
       }
       const alias = /^npm:((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)(?:@(.+))?$/i
@@ -1698,10 +1739,23 @@ function scanSupplyChain(root, options = {}) {
         continue;
       }
       if (/^(?:workspace:|file:|link:|portal:)/i.test(rangeText)) {
-        gaps.push({ scope: field,
-          reason: name + ' is declared in ' + field + ' as a ' +
-            'local/workspace dependency (' + redactUrl(rangeText) +
-            '); its contents are not measured by the lockfile' });
+        if (escapingLocalRange(rangeText)) {
+          flags.push({ kind: 'non-registry-source', package: name,
+            version: byName.get(name) && byName.get(name)[0]
+              ? byName.get(name)[0].version : null,
+            reachability: reachabilityOf(name),
+            detail: 'declared in package.json ' + field + ' as ' +
+              redactUrl(rangeText) + ', a local path escaping ' +
+              'the repository root; it installs code from ' +
+              'outside the measured tree',
+            action: 'confirm this outside-root source is ' +
+              'intended, or vendor it inside the repository' });
+        } else {
+          gaps.push({ scope: field,
+            reason: name + ' is declared in ' + field + ' as a ' +
+              'local/workspace dependency (' + redactUrl(rangeText) +
+              '); its contents are not measured by the lockfile' });
+        }
         continue;
       }
       const alias = /^npm:((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)(?:@(.+))?$/i
@@ -1972,6 +2026,16 @@ function scanSupplyChain(root, options = {}) {
         version: pkg.version, reachability: reachabilityOf(pkg.name),
         detail: 'package without an integrity hash in the lockfile',
         action: 'regenerate the lockfile so integrity is recorded' });
+    }
+    if (!pkg.resolved && escapingLocalRange(pkg.version || '')) {
+      flags.push({ kind: 'non-registry-source', package: pkg.name,
+        version: pkg.version, reachability: reachabilityOf(pkg.name),
+        detail: 'lockfile version is ' + redactUrl(pkg.version) +
+          ', a local path escaping the repository root with no ' +
+          'resolved URL; it installs code from outside the ' +
+          'measured tree',
+        action: 'confirm this outside-root source is intended, ' +
+          'or vendor it inside the repository' });
     }
     if (pkg.resolved && !/^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
       .test(pkg.resolved)) {

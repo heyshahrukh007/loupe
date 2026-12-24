@@ -21,7 +21,196 @@ function fail(message, exitCode = 1) {
   process.exit(exitCode);
 }
 
+// Mask comments and string/template/regex literals for the
+// vendored-code scan: a require('lodash'), import(name), or
+// the word createRequire inside a comment or string is prose,
+// not a loader, and must not refuse a legit vendor tree;
+// conversely require // comment\n('lodash') is a real loader
+// once the comment is blanked. String values are kept aside
+// and referenced from the masked code as \u0001<index>\u0002
+// placeholders so specifiers can still be inspected.
+function maskVendorCode(text) {
+  const strings = [];
+  let code = '';
+  let i = 0;
+  const blank = (chunk) => chunk.replace(/[^\n]/g, ' ');
+  while (i < text.length) {
+    const char = text[i];
+    const next = text[i + 1] || '';
+    if (char === '/' && next === '/') {
+      const end = text.indexOf('\n', i);
+      const stop = end === -1 ? text.length : end;
+      code += blank(text.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      const end = text.indexOf('*/', i + 2);
+      const stop = end === -1 ? text.length : end + 2;
+      code += blank(text.slice(i, stop));
+      i = stop;
+      continue;
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      let j = i + 1;
+      let value = '';
+      while (j < text.length) {
+        const c = text[j];
+        if (c === '\\') {
+          value += text.slice(j, j + 2);
+          j += 2;
+          continue;
+        }
+        if (char === '`' && c === '$' && text[j + 1] === '{') {
+          // Keep the interpolation marker in the value so an
+          // interpolated specifier is refused downstream;
+          // skip the balanced expression.
+          value += '${';
+          let depth = 1;
+          j += 2;
+          while (j < text.length && depth > 0) {
+            if (text[j] === '{') depth += 1;
+            else if (text[j] === '}') depth -= 1;
+            j += 1;
+          }
+          value += '}';
+          continue;
+        }
+        if (c === char) break;
+        if (char !== '`' && c === '\n') break;
+        value += c;
+        j += 1;
+      }
+      const stop = Math.min(j + 1, text.length);
+      strings.push(value);
+      code += '\u0001' + (strings.length - 1) + '\u0002' +
+        blank(text.slice(i, stop)).slice(0, 0);
+      // Preserve newlines inside template literals so line
+      // structure (and line-comment masking) stays true.
+      code += text.slice(i, stop).replace(/[^\n]/g, '')
+        .replace(/\n/g, '\n');
+      i = stop;
+      continue;
+    }
+    if (char === '/') {
+      // Regex literal vs division: a slash in expression
+      // position opens a regex; blank it so quotes or //
+      // inside it cannot confuse the masker.
+      const prev = code.replace(/\s+$/, '').slice(-1);
+      const prevWord = /([A-Za-z_$][\w$]*)$/
+        .exec(code.replace(/\s+$/, ''));
+      if (!prev || '(,=:[!&|?{};+-*%<>^~'.includes(prev) ||
+          (prevWord && ['return', 'typeof', 'case', 'in', 'of',
+            'new', 'delete', 'void', 'instanceof', 'yield',
+            'await', 'do', 'else'].includes(prevWord[1]))) {
+        let j = i + 1;
+        let inClass = false;
+        while (j < text.length) {
+          const c = text[j];
+          if (c === '\\') { j += 2; continue; }
+          if (c === '[') inClass = true;
+          else if (c === ']') inClass = false;
+          else if (c === '/' && !inClass) break;
+          else if (c === '\n') break;
+          j += 1;
+        }
+        if (text[j] === '/') {
+          let stop = j + 1;
+          while (/[a-z]/i.test(text[stop] || '')) stop += 1;
+          code += blank(text.slice(i, stop));
+          i = stop;
+          continue;
+        }
+      }
+    }
+    code += char;
+    i += 1;
+  }
+  return { code, strings };
+}
+
+// Template hook command: one or more inspected segments
+// joined by &&, ||, ;, or |. Each segment is
+// node|node.exe [safe flags] <script> [extra args], where
+// the script is $PONYTAIL_DIR/hooks/... (also ${PONYTAIL_DIR}
+// and the bare PONYTAIL_DIR spelling, single- or
+// double-quoted or bare, subdirectories allowed). Any
+// segment that is not that shape — echo, node /tmp/evil.js,
+// a substitution — is uninspected and refused, never
+// partially checked.
+function parseTemplateCommand(command) {
+  if (typeof command !== 'string' || !command.trim()) return null;
+  if (command.includes('$(') || command.includes('`') ||
+      /[\n\r<>]/.test(command)) return null;
+  const segments = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i];
+    if (quote) {
+      current += char;
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if ((char === '&' && command[i + 1] === '&') ||
+        (char === '|' && command[i + 1] === '|')) {
+      segments.push(current);
+      current = '';
+      i += 1;
+      continue;
+    }
+    if (char === ';' || char === '|' || char === '&') {
+      segments.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (quote) return null;
+  segments.push(current);
+  const scripts = [];
+  const DANGEROUS_FLAGS = /^(?:-r|--require|--import|--loader|--experimental-loader|--eval|-e|--input-type|--inspect|--inspect-brk)(?:=|$)/;
+  for (const segment of segments) {
+    const tokens = [];
+    const tokenPattern = /"([^"]*)"|'([^']*)'|(\S+)/g;
+    let token;
+    while ((token = tokenPattern.exec(segment)) !== null) {
+      tokens.push(token[1] ?? token[2] ?? token[3]);
+    }
+    if (tokens.length < 2) return null;
+    if (tokens[0] !== 'node' && tokens[0] !== 'node.exe') {
+      return null;
+    }
+    let at = 1;
+    while (at < tokens.length && tokens[at].startsWith('-')) {
+      if (DANGEROUS_FLAGS.test(tokens[at]) ||
+          !/^--[a-z][a-z0-9-]*(?:=[^\s]*)?$/.test(tokens[at])) {
+        return null;
+      }
+      at += 1;
+    }
+    if (at >= tokens.length) return null;
+    const script = /^(?:\$\{PONYTAIL_DIR\}|\$PONYTAIL_DIR|PONYTAIL_DIR)\/(hooks\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._-]*\.js)$/
+      .exec(tokens[at]);
+    if (!script) return null;
+    // Extra args are plain words/flags/quoted strings; a
+    // substitution or redirect was already refused above.
+    scripts.push(script[1]);
+  }
+  return scripts.length ? scripts : null;
+}
+
 function ensureVendor(root = ROOT) {
+  // Resolve first so link, link/, link//, link/. and
+  // link/sub/.. all judge the same final component: lstat
+  // on the unresolved spelling follows a trailing slash or
+  // /. through the link and reports a directory.
+  root = path.resolve(root);
   // A symlinked install root is refused like a symlinked
   // vendor component: every component check below would
   // otherwise resolve through a tree outside the checkout
@@ -133,23 +322,22 @@ function ensureVendor(root = ROOT) {
         'from an uninspected template shape');
     }
     for (const entry of entries) {
-      // Every command segment is inspected: the command must
-      // be exactly node "$PONYTAIL_DIR/hooks/<name>.js" (the
-      // $ spelling included). A compound command
-      // ('node "$PONYTAIL_DIR/hooks/x.js"; node /tmp/evil.js')
-      // carries a second, uninspected segment and is refused,
-      // never partially checked.
-      const match = entry && typeof entry.command === 'string' &&
-        /^node\s+(?:"\$?PONYTAIL_DIR\/(hooks\/[A-Za-z0-9][A-Za-z0-9._-]*\.js)"|\$?PONYTAIL_DIR\/(hooks\/[A-Za-z0-9][A-Za-z0-9._-]*\.js))$/
-          .exec(entry.command.trim());
-      if (!match) {
+      // Every command segment is inspected (see
+      // parseTemplateCommand): node.exe, single-quoted and
+      // ${PONYTAIL_DIR} spellings, safe node flags, extra
+      // args, hooks/sub/x.js, and compound commands whose
+      // every segment is inspected are accepted; a compound
+      // with an uninspected segment is refused whole.
+      const scripts = entry &&
+        parseTemplateCommand(entry.command);
+      if (!scripts) {
         refuse('vendor/ponytail/hooks/cursor-hooks.json contains ' +
           'an unsupported hook command for ' + event + ' (must be ' +
-          'exactly node "$PONYTAIL_DIR/hooks/<name>.js", no ' +
-          'compound or extra segments); refusing to install ' +
-          'uninspected hook code');
+          'node "$PONYTAIL_DIR/hooks/<name>.js" segments only, ' +
+          'no uninspected compound segment); refusing to ' +
+          'install uninspected hook code');
       }
-      executed.push(match[1] || match[2]);
+      executed.push(...scripts);
     }
   }
   if (!executed.length) {
@@ -213,58 +401,84 @@ function ensureVendor(root = ROOT) {
     // Every specifier form that can pull in code is scanned,
     // not only require('...'): dynamic import(), template-
     // literal and comment-separated spellings
-    // (require /*x*/ ('...'), require(`...`)), static
-    // import/export ... from, bare import, and
-    // require.resolve. A symlinked target reached through any
-    // of them supplies code from outside the checkout exactly
-    // like a plain require. Non-literal, interpolated, or
-    // concatenated specifiers cannot be inspected statically
-    // and fail closed, as do absolute/file: specifiers and
-    // bare package names (resolved outside vendor/ponytail);
-    // Node builtins are the only bare specifiers allowed.
-    if (/\bcreateRequire\b/.test(text)) {
-      refuse('vendor/ponytail/' + relLabel + ' uses ' +
-        'createRequire; its specifiers cannot be inspected ' +
-        'statically, so install would proceed over uninspected ' +
-        'hook code. Restore the real submodule checkout and ' +
-        're-run.');
+    // (require /*x*/ ('...'), require //x\n('...'),
+    // require(`...`)), static import/export ... from, bare
+    // import, and require.resolve. Comments and strings are
+    // masked first, so prose mentioning require('lodash'),
+    // import(name), or createRequire does not refuse a legit
+    // tree, while a real loader in any respelling does:
+    // require.call/apply, (require)(), const r = require,
+    // new Worker, child_process.fork, vm code execution,
+    // eval, the Function constructor, and process.dlopen all
+    // load or execute code no specifier names and fail
+    // closed. Non-literal, interpolated, or concatenated
+    // specifiers likewise fail closed, as do absolute/file:
+    // specifiers and bare package names (resolved outside
+    // vendor/ponytail); Node builtins are the only bare
+    // specifiers allowed.
+    const { code, strings } = maskVendorCode(text);
+    const uninspected = (what) => refuse(
+      'vendor/ponytail/' + relLabel + ' ' + what +
+      '; it cannot be inspected statically, so install would ' +
+      'proceed over uninspected hook code. Restore the real ' +
+      'submodule checkout and re-run.');
+    if (/\bcreateRequire\b/.test(code)) {
+      uninspected('uses createRequire');
     }
-    const comment = String.raw`(?:\/\*[\s\S]*?\*\/\s*)?`;
-    const dynamic = new RegExp(
-      String.raw`\b(?:require|import)\s*` + comment +
-      String.raw`(?:\.\s*resolve\s*)?\(\s*` + comment +
-      String.raw`(?![\x27\x22\x60])\S`);
-    if (dynamic.test(text)) {
-      refuse('vendor/ponytail/' + relLabel + ' loads code ' +
-        'through a non-literal require/import specifier; it ' +
-        'cannot be inspected statically, so install would ' +
-        'proceed over uninspected hook code. Restore the real ' +
-        'submodule checkout and re-run.');
+    // Bare require in any position other than a direct call
+    // or require.resolve/main/cache/extensions is an alias
+    // or indirect call (const r = require; r(...),
+    // require.call(null, ...), (require)(...)).
+    for (const match of code.matchAll(/(?<![\w$])require\b/g)) {
+      const rest = code.slice(match.index + 'require'.length);
+      if (/^\s*\(/.test(rest) ||
+          /^\s*\.\s*(?:resolve\s*\(|main\b|cache\b|extensions\b)/
+            .test(rest)) continue;
+      uninspected('aliases or indirectly calls require');
+    }
+    if (/\.\s*require\s*\(/.test(code)) {
+      uninspected('loads code through a member require');
+    }
+    const loaders = [
+      [/\bnew\s+Worker\s*\(/, 'starts a Worker'],
+      [/\.\s*fork\s*\(/, 'forks a child process'],
+      [/\bvm\s*\.\s*(?:runInThisContext|runInNewContext|runInContext|compileFunction|Script)\b/,
+        'executes code through vm'],
+      [/(?<![\w$.])(?:runInThisContext|runInNewContext|compileFunction)\s*\(/,
+        'executes code through vm'],
+      [/\bnew\s+Script\s*\(/, 'executes code through vm.Script'],
+      [/(?<![\w$.])eval\s*\(/, 'uses eval'],
+      [/\bFunction\s*\(/, 'uses the Function constructor'],
+      [/\.\s*dlopen\s*\(/, 'loads a native addon via dlopen'],
+    ];
+    for (const [pattern, what] of loaders) {
+      if (pattern.test(code)) uninspected(what);
+    }
+    if (strings.some((value) =>
+        /^(?:node:)?child_process$/.test(value)) &&
+        /(?<![\w$.])fork\s*\(/.test(code)) {
+      uninspected('forks a child process');
+    }
+    const dynamic = /\b(?:require|import)\s*(?:\.\s*resolve\s*)?\(\s*(?!\u0001)\S/;
+    if (dynamic.test(code)) {
+      uninspected('loads code through a non-literal ' +
+        'require/import specifier');
     }
     const specPatterns = [
-      new RegExp(String.raw`\brequire\s*` + comment +
-        String.raw`(?:\.\s*resolve\s*)?\(\s*` + comment +
-        String.raw`([\x27\x22\x60])([^\x27\x22\x60]+)\1`, 'g'),
-      new RegExp(String.raw`\bimport\s*` + comment +
-        String.raw`\(\s*` + comment +
-        String.raw`([\x27\x22\x60])([^\x27\x22\x60]+)\1`, 'g'),
-      new RegExp(String.raw`\b(?:import|export)\b[^\x27\x22\x60;]*?\bfrom\s*` +
-        comment + String.raw`([\x27\x22\x60])([^\x27\x22\x60]+)\1`, 'g'),
-      new RegExp(String.raw`\bimport\s+` + comment +
-        String.raw`([\x27\x22\x60])([^\x27\x22\x60]+)\1`, 'g'),
+      /\brequire\s*(?:\.\s*resolve\s*)?\(\s*\u0001(\d+)\u0002/g,
+      /\bimport\s*\(\s*\u0001(\d+)\u0002/g,
+      /\b(?:import|export)\b[^;]*?\bfrom\s*\u0001(\d+)\u0002/g,
+      /\bimport\s+\u0001(\d+)\u0002/g,
     ];
     const specs = new Map();
     for (const pattern of specPatterns) {
-      for (const match of text.matchAll(pattern)) {
-        const spec = match[2];
-        const after = text.slice(match.index + match[0].length)
+      for (const match of code.matchAll(pattern)) {
+        const spec = strings[Number(match[1])];
+        const after = code.slice(match.index + match[0].length)
           .trimStart();
         if (spec.includes('${') || after.startsWith('+')) {
-          refuse('vendor/ponytail/' + relLabel + ' loads code ' +
-            'through an interpolated/concatenated specifier; ' +
-            'it cannot be inspected statically, so install ' +
-            'would proceed over uninspected hook code. Restore ' +
-            'the real submodule checkout and re-run.');
+          uninspected('loads code through an ' +
+            'interpolated/concatenated specifier');
         }
         specs.set(spec, true);
       }
@@ -467,4 +681,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { ensureVendor, installSkills, installPonytailAndConfigure, scrubbedSkillsEnv, isCmdSafePath, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };
+module.exports = { ensureVendor, maskVendorCode, parseTemplateCommand, installSkills, installPonytailAndConfigure, scrubbedSkillsEnv, isCmdSafePath, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };

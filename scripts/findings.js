@@ -235,6 +235,9 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'assumed', 'postponed', 'untested', 'awaited',
   'unvalidated', 'uninspected', 'unexamined', 'unaudited',
   'unassessed', 'unevaluated', 'unproven',
+  // Round 31: Jane unendorsed/unattested is no owner.
+  'unendorsed', 'unattested', 'unratified', 'unauthorized',
+  'unauthorised',
 ]);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
@@ -316,6 +319,33 @@ const ROLE_OWNER_TOKENS = new Set([
   'international', 'industries', 'enterprises',
   'ventures', 'capital', 'uk', 'us', 'usa', 'eu', 'emea',
   'apac',
+  // Round 31 collective/org/title/mailbox words: Payments
+  // Crew/Guild/Chapter/Tribe/Unit/Function, Security
+  // Guild/Collective, AppSec Guild, Engineering Chapter;
+  // company suffixes (Foobar Technologies/Systems/
+  // Solutions/Labs/Holdings/Group/Partners/Associates/
+  // Consulting/Software/Security/LLP/SAS/NV/AB/Oy/SDN BHD/
+  // DMCC); titles (Chief Technology/Operating/Financial/
+  // Revenue Officer, Head of Security/Engineering,
+  // Managing Director, General/Chief Counsel, Data
+  // Protection Officer, Scrum Master, Agile Coach, Shift
+  // Lead); role mailboxes (secops@/devsecops@/csirt@/
+  // abuse@/hostmaster@, @acme/secops). A named person
+  // beside them in a separated segment stays valid
+  // (Payments Team (Alice Chen), Blue Team (Alice),
+  // Payments Team, Alice Chen); a single name token glued
+  // to the collective/org in one segment (Alice Team,
+  // Team Alice, alice-team, Corp Alice, Alice Acme) is
+  // name-token laundering and rejects, while role-word
+  // surnames (Bob Sales, Alice Co/Eu/Us/Uk/It/Hr) stay
+  // names.
+  'crew', 'guild', 'chapter', 'tribe', 'unit', 'function',
+  'collective', 'associates', 'consulting', 'llp', 'sas',
+  'nv', 'ab', 'oy', 'sdn', 'bhd', 'dmcc', 'technology',
+  'operating', 'financial', 'revenue', 'head', 'managing',
+  'counsel', 'protection', 'scrum', 'master', 'agile',
+  'coach', 'shift', 'secops', 'devsecops', 'csirt',
+  'abuse', 'hostmaster',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -326,6 +356,11 @@ const PLACEHOLDER_NUMERIC_STEMS = [
   'unreviewed', 'unchecked', 'skipped', 'deferred',
   'assumed', 'postponed', 'untested', 'awaited',
   'unvalidated',
+  // Round 31 numeric stems: uninspected2/unexamined2/
+  // unaudited2/unassessed2/unevaluated2/unproven2/xxxx2.
+  'uninspected', 'unexamined', 'unaudited', 'unassessed',
+  'unevaluated', 'unproven', 'xxxx', 'unendorsed',
+  'unattested', 'unratified',
 ];
 
 function ownerTokens(owner) {
@@ -351,15 +386,28 @@ function validOwner(owner) {
   if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
   const tokens = ownerTokens(owner);
   if (!tokens.length) return false;
-  // A bare one-character ASCII owner (x, a, j) names
-  // nobody accountable; initials of two or more characters
-  // (jd, ab) and an initial beside a name (J Chen) are a
-  // handle a reviewer can resolve, and a single CJK
-  // character is a full surname character, so only the
-  // bare ASCII single character rejects.
-  if (tokens.length === 1 && /^[a-z0-9]$/.test(tokens[0])) {
+  // A bare one-character owner (x, a, j, ß) names nobody
+  // accountable; initials of two or more characters (jd,
+  // ab) and an initial beside a name (J Chen) are a handle
+  // a reviewer can resolve, and a single CJK character is
+  // a full surname character. Split single characters
+  // (a b, x y, 1 2) and bare numbers name nobody either.
+  if (tokens.length === 1 && tokens[0].length === 1 &&
+      !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+        .test(tokens[0])) {
     return false;
   }
+  if (tokens.length > 1 &&
+      tokens.every((token) => /^[a-z0-9]$/.test(token))) {
+    return false;
+  }
+  if (tokens.every((token) => /^\d+$/.test(token))) {
+    return false;
+  }
+  // Bare lowercase initials (ab, like jd) are a handle;
+  // the uppercase company form (Foobar AB, Payments Team
+  // AB) is a legal suffix and rejects below.
+  if (owner.trim() === 'ab') return true;
   // A company legal suffix as the core tail is a company,
   // not a person (Foobar Corp, Acme Inc/LLC/Ltd/GmbH),
   // however name-like the word before it; a named person
@@ -369,7 +417,11 @@ function validOwner(owner) {
   if (coreForSuffix.length >= 2 &&
       ['corp', 'corporation', 'inc', 'llc', 'ltd',
        'limited', 'gmbh', 'company', 'plc', 'sa', 'ag',
-       'bv', 'pty', 'srl'].includes(
+       'bv', 'pty', 'srl', 'technologies', 'systems',
+       'solutions', 'labs', 'holdings', 'group', 'partners',
+       'associates', 'consulting', 'software', 'security',
+       'llp', 'sas', 'nv', 'ab', 'oy', 'dmcc', 'bhd',
+       'acme'].includes(
         coreForSuffix[coreForSuffix.length - 1])) {
     return false;
   }
@@ -379,14 +431,49 @@ function validOwner(owner) {
   // Alice (Blue Team) and Alice - Security team lead name
   // Alice. A named token is a letter token that is neither
   // a role/org word nor a placeholder.
-  if (tokens.some((token) => token === 'team' ||
-      token === 'teams')) {
-    const named = tokens.some((token) =>
-      /\p{L}/u.test(token) && token.length >= 2 &&
-      !ROLE_OWNER_TOKENS.has(token) &&
-      !PLACEHOLDER_OWNER_TOKENS.has(token) &&
-      token !== 'on' && token !== 'call');
-    if (!named) return false;
+  const namedTokens = (list) => list.filter((token) =>
+    /\p{L}/u.test(token) && token.length >= 2 &&
+    !ROLE_OWNER_TOKENS.has(token) &&
+    !PLACEHOLDER_OWNER_TOKENS.has(token) &&
+    token !== 'on' && token !== 'call');
+  const COLLECTIVES = ['team', 'teams', 'crew', 'guild',
+    'chapter', 'tribe', 'unit', 'function', 'collective',
+    'squad', 'squads', 'pod', 'pods', 'committee',
+    'committees', 'department', 'departments', 'division',
+    'divisions'];
+  if (tokens.some((token) => COLLECTIVES.includes(token))) {
+    if (!namedTokens(tokens).length) return false;
+  }
+  // Name-token laundering: one name token glued to a
+  // collective/org phrase in a single segment (Alice
+  // Payments Team, Team Alice, Alice Team, alice-team,
+  // team-alice, Corp Alice, Alice Acme) is a team/org
+  // wearing a first name. A structurally separated named
+  // person is accountable (Payments Team (Alice Chen),
+  // Blue Team (Alice), Payments Team, Alice Chen, Alice
+  // Chen (Blue Team), Alice - Security team lead), and a
+  // full name in the segment is a person with an
+  // affiliation. Role-word surnames are not collectives/
+  // orgs here (Bob Sales, Alice Co/Eu/Us/Uk/It/Hr pass).
+  const ORG_WORDS = ['corp', 'corporation', 'acme', 'inc',
+    'llc', 'ltd', 'limited', 'gmbh', 'company', 'plc',
+    'holdings', 'labs', 'systems', 'solutions',
+    'technologies', 'group', 'partners', 'associates',
+    'consulting', 'software', 'security', 'llp', 'sas',
+    'nv', 'ab', 'oy', 'sdn', 'bhd', 'dmcc', 'global',
+    'international', 'industries', 'enterprises',
+    'ventures', 'capital'];
+  if (!/^\S+@\S+$/.test(owner.trim())) {
+    const segments = owner.split(/[(),;]|\s[-\u2013\u2014]\s/);
+    for (const segment of segments) {
+      const segTokens = ownerTokens(segment);
+      if (namedTokens(segTokens).length === 1 &&
+          segTokens.some((token) =>
+            COLLECTIVES.includes(token) ||
+            ORG_WORDS.includes(token))) {
+        return false;
+      }
+    }
   }
   // Bare role/team/org: every token is a role word, so no
   // person is named. A name beside role words is a named
@@ -417,7 +504,16 @@ function validOwner(owner) {
   if (coreTokens.length && coreTokens.every((token) =>
     ROLE_OWNER_TOKENS.has(token)) &&
       owner.includes('(')) {
-    return false;
+    // A role core with a parenthesized NAMED person is
+    // that person (Payments Team (Alice Chen), Blue Team
+    // (Alice)); a parenthesized org (Product Team (Acme))
+    // is still a team.
+    const paren = owner.slice(owner.indexOf('(') + 1,
+      owner.lastIndexOf(')') === -1
+        ? undefined : owner.lastIndexOf(')'));
+    if (!namedTokens(ownerTokens(paren)).length) {
+      return false;
+    }
   }
   const atIndex = tokens.indexOf('at');
   if (atIndex > 0 && tokens.slice(0, atIndex).every((token) =>

@@ -622,7 +622,85 @@ function validateToolShape(tool, path) {
 // a lone if/then/else is then unsound, so those drops are
 // inhibited in that context. Drops that mark nothing (a lone
 // {} anyOf/oneOf branch, {} in allOf, empty maps,
-// dependentRequired) stay identity in every context.
+// dependentRequired) stay identity in every context, as do
+// applicators that cannot mark anything in a passing
+// evaluation: a vacuous anyOf whose real branches are inert
+// beside the collecting unevaluated* (all-false properties,
+// a type excluding object/array), a vacuous/typed
+// additionalProperties beside maxProperties: 0 (likewise
+// items/maxItems: 0), object/array keywords beside a type
+// excluding object/array, and a false additionalProperties
+// beside unevaluatedProperties: false with no composition
+// applicator that could evaluate an undeclared property
+// (likewise items/unevaluatedItems).
+
+// A normalized branch marks nothing evaluated (for the
+// dimension a collecting unevaluated* cares about) when every
+// applicator in it either cannot pass with a marked
+// property/item or marks none: properties/patternProperties
+// whose values are all false (a present property fails the
+// branch, an absent one marks nothing), a false
+// additionalProperties/items/unevaluated* (same reasoning), a
+// type excluding object/array, or maxProperties/maxItems: 0.
+// A typed or vacuous applicator marks what it lets through,
+// so it is not inert. `not` discards annotations.
+function isClosedNormalized(value) {
+  return value === false || canonical(value) === '{"not":{}}';
+}
+function branchMarksNothing(branch, collects) {
+  if (!isPlainObject(branch)) return false;
+  const typeExcludes = (type) => {
+    const set = typeSet(branch);
+    return set !== null && !set.has(type);
+  };
+  const subMarksNothing = (sub, dimension) =>
+    branchMarksNothing(sub, {
+      props: dimension === 'props', items: dimension === 'items',
+    });
+  const dimensionOk = (dimension) => {
+    if (dimension === 'props') {
+      if (typeExcludes('object') || branch.maxProperties === 0) {
+        return true;
+      }
+    } else if (typeExcludes('array') || branch.maxItems === 0) {
+      return true;
+    }
+    for (const [key, value] of Object.entries(branch)) {
+      if (dimension === 'props') {
+        if (['properties', 'patternProperties'].includes(key) &&
+            isPlainObject(value) &&
+            !Object.values(value).every(isClosedNormalized)) {
+          return false;
+        }
+        if (['additionalProperties', 'unevaluatedProperties']
+            .includes(key) && !isClosedNormalized(value)) {
+          return false;
+        }
+      } else {
+        if (key === 'prefixItems' && Array.isArray(value) &&
+            !value.every(isClosedNormalized)) return false;
+        if (['items', 'unevaluatedItems', 'contains']
+            .includes(key) && !isClosedNormalized(value)) {
+          return false;
+        }
+      }
+      if (['allOf', 'anyOf', 'oneOf'].includes(key) &&
+          Array.isArray(value) &&
+          !value.every((sub) => subMarksNothing(sub, dimension))) {
+        return false;
+      }
+      if (['if', 'then', 'else'].includes(key) &&
+          !subMarksNothing(value, dimension)) return false;
+      if (key === 'dependentSchemas' && isPlainObject(value) &&
+          !Object.values(value).every((sub) =>
+            subMarksNothing(sub, dimension))) return false;
+    }
+    return true;
+  };
+  return (!collects.props || dimensionOk('props')) &&
+    (!collects.items || dimensionOk('items'));
+}
+
 function normalizeForCompare(schema, depth = 0, collects = null) {
   if (schema === true) return {};
   if (schema === false) return { not: {} };
@@ -640,8 +718,62 @@ function normalizeForCompare(schema, depth = 0, collects = null) {
        !vacuousValue(schema.unevaluatedItems)),
   };
   const collectsAny = effective.props || effective.items;
+  const ownTypes = typeSet(schema);
+  const objectPossible = ownTypes === null || ownTypes.has('object');
+  const arrayPossible = ownTypes === null || ownTypes.has('array');
+  const stringPossible = ownTypes === null || ownTypes.has('string');
   const out = {};
   for (const [key, value] of Object.entries(schema)) {
+    // Keywords for a type this schema excludes are inert:
+    // {type: string, properties: {...},
+    // unevaluatedProperties: false} accepts and marks exactly
+    // what {type: string} does.
+    if (!objectPossible && ['properties', 'patternProperties',
+        'additionalProperties', 'unevaluatedProperties',
+        'required', 'minProperties', 'maxProperties',
+        'propertyNames', 'dependentRequired'].includes(key)) {
+      continue;
+    }
+    if (!arrayPossible && ['items', 'prefixItems', 'contains',
+        'minContains', 'maxContains', 'unevaluatedItems',
+        'minItems', 'maxItems', 'uniqueItems'].includes(key)) {
+      continue;
+    }
+    if (!stringPossible && ['minLength', 'maxLength', 'pattern']
+        .includes(key)) continue;
+    // With no properties/items allowed at all, the applicators
+    // that would evaluate them never apply and mark nothing:
+    // additionalProperties beside maxProperties: 0 (typed or
+    // vacuous) is identity beside unevaluatedProperties.
+    // (contains/required stay: they can make the schema
+    // unsatisfiable beside a zero maximum.)
+    if (schema.maxProperties === 0 && ['properties',
+        'patternProperties', 'additionalProperties',
+        'unevaluatedProperties', 'propertyNames',
+        'dependentRequired'].includes(key)) continue;
+    if (schema.maxItems === 0 && ['items', 'prefixItems',
+        'unevaluatedItems'].includes(key)) continue;
+    // additionalProperties: false beside
+    // unevaluatedProperties: false forbids exactly the
+    // undeclared properties the unevaluated constraint already
+    // forbids — unless a composition applicator could
+    // evaluate an undeclared property, where the false
+    // additionalProperties would still forbid it. Likewise
+    // items: false beside unevaluatedItems: false (contains
+    // could evaluate an item beyond the prefix).
+    const closedValue = (candidate) => candidate === false ||
+      (isPlainObject(candidate) &&
+       canonical(normalizeForCompare(candidate, depth + 1)) ===
+         '{"not":{}}');
+    const compositionKeys = ['allOf', 'anyOf', 'oneOf', 'if',
+      'then', 'else', 'dependentSchemas'];
+    if (key === 'additionalProperties' && closedValue(value) &&
+        closedValue(schema.unevaluatedProperties) &&
+        !compositionKeys.some((k) => k in schema)) continue;
+    if (key === 'items' && closedValue(value) &&
+        closedValue(schema.unevaluatedItems) &&
+        !compositionKeys.some((k) => k in schema) &&
+        !('contains' in schema)) continue;
     if (key === 'not' && value === false) continue;
     if (key === 'pattern' && (value === '' || value === '.*')) {
       continue;
@@ -751,10 +883,21 @@ function normalizeForCompare(schema, depth = 0, collects = null) {
       // Beside a collecting unevaluated*, the real branches
       // of a vacuous anyOf still mark properties/items
       // evaluated, so the anyOf must not drop unless every
-      // branch is vacuous (marks nothing). A lone {} oneOf
-      // marks nothing either and stays identity.
+      // branch marks nothing in a passing evaluation (vacuous,
+      // all-false properties, a type excluding the collected
+      // dimension — see branchMarksNothing; a sibling type or
+      // zero maximum that leaves nothing to collect also
+      // makes marking moot). A lone {} oneOf marks nothing
+      // either and stays identity.
+      const markingCollects = {
+        props: effective.props && objectPossible &&
+          schema.maxProperties !== 0,
+        items: effective.items && arrayPossible &&
+          schema.maxItems !== 0,
+      };
       if ((key === 'anyOf' && branches.some(vacuousBranch) &&
-           (!collectsAny || branches.every(vacuousBranch))) ||
+           branches.every((branch) => vacuousBranch(branch) ||
+             branchMarksNothing(branch, markingCollects))) ||
           (key === 'oneOf' && branches.length === 1 &&
            vacuousBranch(branches[0]))) {
         continue;
@@ -864,10 +1007,23 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   // minContains, reordered unevaluatedProperties branches, a
   // vacuous contains) beside a real change elsewhere must not
   // add a false unprovable-change breaking of its own.
+  const eitherExcludes = (type) => [oldObj, newObj].some((schema) => {
+    const set = typeSet(schema);
+    return set !== null && !set.has(type);
+  });
   const unhandled = [...new Set([...Object.keys(oldObj),
     ...Object.keys(newObj)])]
     .filter((key) => !HANDLED_SCHEMA_KEYS.has(key) &&
-      canonical(oldNorm[key]) !== canonical(newNorm[key]));
+      canonical(oldNorm[key]) !== canonical(newNorm[key]) &&
+      // A keyword inert on the side whose type excludes its
+      // dimension (dropped in normalization there) beside a
+      // type change is that type change, not a second
+      // unprovable change of its own.
+      !(['patternProperties', 'dependentSchemas',
+         'unevaluatedProperties'].includes(key) &&
+        eitherExcludes('object')) &&
+      !(['prefixItems', 'contains', 'unevaluatedItems']
+         .includes(key) && eitherExcludes('array')));
   if (unhandled.length > 0) {
     push(changes, 'breaking', 'unhandled-schema-change', path,
       'schema keyword(s) changed that this differ cannot prove ' +
@@ -877,6 +1033,12 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   // Type set, with integer as a subset of number.
   const oldTypes = typeSet(oldObj);
   const newTypes = typeSet(newObj);
+  // Keywords for a type both sides exclude are inert on both
+  // sides (see normalizeForCompare): beside a real change
+  // elsewhere they must not add a false breaking of their own.
+  const bothExclude = (type) =>
+    oldTypes !== null && !oldTypes.has(type) &&
+    newTypes !== null && !newTypes.has(type);
   if (canonical(oldObj.type) !== canonical(newObj.type)) {
     if (oldTypes && newTypes) {
       const removed = [...oldTypes].filter((t) => !newTypes.has(t));
@@ -969,6 +1131,7 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   // Format / pattern: a stronger guarantee on output is compatible,
   // a weaker one breaks parsers; on input the reverse.
   for (const key of ['format', 'pattern']) {
+    if (key === 'pattern' && bothExclude('string')) continue;
     // Vacuous patterns ('' / '.*', unanchored search) constrain
     // nothing in either direction: adding one beside a real
     // change must not add a false narrowing/widening.
@@ -1048,6 +1211,12 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   for (const key of [...LOWER_BOUNDS, ...UPPER_BOUNDS]
       .filter((key) => !['minimum', 'exclusiveMinimum', 'maximum',
         'exclusiveMaximum'].includes(key))) {
+    if ((['minLength', 'maxLength'].includes(key) &&
+         bothExclude('string')) ||
+        (['minItems', 'maxItems'].includes(key) &&
+         bothExclude('array')) ||
+        (['minProperties', 'maxProperties'].includes(key) &&
+         bothExclude('object'))) continue;
     // Zero minimums bind nothing (length/count are never
     // negative): minLength: 0 added beside a real change is
     // not a narrowing, in either direction.
@@ -1084,7 +1253,8 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
       'multipleOf changed from ' + short(oldObj.multipleOf) +
       ' to ' + short(newObj.multipleOf));
   }
-  if (Boolean(oldObj.uniqueItems) !== Boolean(newObj.uniqueItems)) {
+  if (!bothExclude('array') &&
+      Boolean(oldObj.uniqueItems) !== Boolean(newObj.uniqueItems)) {
     const tightened = Boolean(newObj.uniqueItems);
     push(changes,
       (tightened ? narrowedBreaks(direction) : widenedBreaks(direction))
@@ -1136,11 +1306,16 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   }
 
   // Object shape.
-  const oldProps = isPlainObject(oldObj.properties) ? oldObj.properties : {};
-  const newProps = isPlainObject(newObj.properties) ? newObj.properties : {};
-  const oldRequired = new Set(Array.isArray(oldObj.required)
+  const objectInert = bothExclude('object');
+  const oldProps = !objectInert && isPlainObject(oldObj.properties)
+    ? oldObj.properties : {};
+  const newProps = !objectInert && isPlainObject(newObj.properties)
+    ? newObj.properties : {};
+  const oldRequired = new Set(!objectInert &&
+    Array.isArray(oldObj.required)
     ? oldObj.required.filter((r) => typeof r === 'string') : []);
-  const newRequired = new Set(Array.isArray(newObj.required)
+  const newRequired = new Set(!objectInert &&
+    Array.isArray(newObj.required)
     ? newObj.required.filter((r) => typeof r === 'string') : []);
   const removedProps = Object.keys(oldProps)
     .filter((k) => !Object.hasOwn(newProps, k));
@@ -1195,7 +1370,19 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     if ('additionalProperties' in schema) {
       return { via: 'additionalProperties',
         schemas: [schema.additionalProperties],
-        closed: schema.additionalProperties === false };
+        closed: isClosedNormalized(
+          normalizeForCompare(schema.additionalProperties)) };
+    }
+    // With no additionalProperties, an unevaluatedProperties
+    // schema governs the undeclared property: false forbids
+    // it, a typed schema constrains it. Declaring a field
+    // beside unevaluatedProperties: false therefore widens
+    // (breaking on output), and removing one into it narrows.
+    if ('unevaluatedProperties' in schema) {
+      return { via: 'unevaluatedProperties',
+        schemas: [schema.unevaluatedProperties],
+        closed: isClosedNormalized(
+          normalizeForCompare(schema.unevaluatedProperties)) };
     }
     return null;
   };
@@ -1222,8 +1409,13 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
         'field declaration removed beside an invalid ' +
         'patternProperties pattern; compatibility cannot be proven');
     } else if (governed && governed.closed) {
-      push(changes, 'breaking', 'field-removed', path + '.' + removed,
-        'field declaration removed and additionalProperties is ' +
+      // The field is now forbidden: a narrowing, so it breaks
+      // input senders and is compatible on output (a required
+      // output field losing its guarantee breaks above).
+      push(changes,
+        narrowedBreaks(direction) ? 'breaking' : 'compatible',
+        'field-removed', path + '.' + removed,
+        'field declaration removed and ' + governed.via + ' is ' +
         'false; the field is now forbidden');
     } else if (governed) {
       // Removal still governed by additionalProperties /
@@ -1277,6 +1469,15 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
           path + '.' + added,
           'field declared beside an invalid patternProperties ' +
           'pattern; compatibility cannot be proven');
+      } else if (governed && governed.closed) {
+        // The field was forbidden and is now declared: a
+        // widening, compatible on input and breaking on
+        // output, where responses may now carry it.
+        push(changes,
+          widenedBreaks(direction) ? 'breaking' : 'compatible',
+          'field-added', path + '.' + added,
+          'field declared where ' + governed.via + ' previously ' +
+          'forbade it; the accepted set widens');
       } else if (governed && !governed.closed) {
         // Narrowing via declaration: the field was already
         // governed by additionalProperties/patternProperties,
@@ -1376,9 +1577,22 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
      Object.keys(normalizeForCompare(value)).length === 0);
   const collectingUnevaluated = (schema, key) =>
     key in schema && !vacuousSubschema(schema[key]);
+  // A vacuous applicator marks nothing when there is nothing
+  // to mark: a type excluding object/array, or a zero
+  // maximum, makes it inert beside the unevaluated constraint.
+  const markingPossible = (schema, key) => {
+    const types = typeSet(schema);
+    return key === 'additionalProperties'
+      ? (types === null || types.has('object')) &&
+        schema.maxProperties !== 0
+      : (types === null || types.has('array')) &&
+        schema.maxItems !== 0;
+  };
   const evaluatedMarkingChange = (key, unevaluatedKey, kind) => {
-    const oldMarks = key in oldObj && vacuousSubschema(oldObj[key]);
-    const newMarks = key in newObj && vacuousSubschema(newObj[key]);
+    const oldMarks = key in oldObj && vacuousSubschema(oldObj[key]) &&
+      markingPossible(oldObj, key);
+    const newMarks = key in newObj && vacuousSubschema(newObj[key]) &&
+      markingPossible(newObj, key);
     if (oldMarks === newMarks ||
         !(collectingUnevaluated(oldObj, unevaluatedKey) ||
           collectingUnevaluated(newObj, unevaluatedKey))) return;
@@ -1400,9 +1614,51 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   // false and {not: {}} both forbid everything: closed either way.
   const isClosed = (value) => value === false ||
     canonical(value) === '{"not":{}}';
-  const oldAdditional = normalizeSubschema(oldObj.additionalProperties);
-  const newAdditional = normalizeSubschema(newObj.additionalProperties);
-  if (canonical(oldAdditional) !== canonical(newAdditional) &&
+  // The effective applicator: with no additionalProperties /
+  // items, the unevaluated* schema governs the rest, so an
+  // absent applicator beside unevaluatedProperties: false is
+  // closed, not {} — removing a typed additionalProperties
+  // into that spelling narrows (breaking on input, compatible
+  // on output) and adding one widens, the reverse of the
+  // absent-means-anything reading. A vacuous applicator
+  // beside a collecting unevaluated* is already classified
+  // by evaluatedMarkingChange above, and an applicator inert
+  // on both sides (type-excluded or zero maximum) is no
+  // change at all.
+  // Only when the unevaluated schema itself is unchanged:
+  // a changed unevaluated* is already the unprovable breaking
+  // above, and re-reading the absent applicator through it
+  // would double-classify the same move.
+  const effectiveSubschema = (schema, key, unevaluatedKey) =>
+    key in schema ? normalizeSubschema(schema[key])
+      : unevaluatedKey in schema &&
+          canonical(normalizeForCompare(oldObj[unevaluatedKey])) ===
+            canonical(normalizeForCompare(newObj[unevaluatedKey])) &&
+          // A composition applicator (or contains, for items)
+          // could evaluate beyond the declared surface, so
+          // the absent applicator is not simply the
+          // unevaluated schema there.
+          !['allOf', 'anyOf', 'oneOf', 'if', 'then', 'else',
+            'dependentSchemas'].some((k) => k in schema) &&
+          !(key === 'items' && 'contains' in schema)
+        ? normalizeSubschema(schema[unevaluatedKey]) : {};
+  const vacuousMarkingOnly = (key, unevaluatedKey) =>
+    ((key in oldObj && vacuousSubschema(oldObj[key]) &&
+      !(key in newObj)) ||
+     (key in newObj && vacuousSubschema(newObj[key]) &&
+      !(key in oldObj))) &&
+    (collectingUnevaluated(oldObj, unevaluatedKey) ||
+     collectingUnevaluated(newObj, unevaluatedKey));
+  const applicatorInertBoth = (key) =>
+    !markingPossible(oldObj, key) && !markingPossible(newObj, key);
+  const oldAdditional = effectiveSubschema(oldObj,
+    'additionalProperties', 'unevaluatedProperties');
+  const newAdditional = effectiveSubschema(newObj,
+    'additionalProperties', 'unevaluatedProperties');
+  if (!applicatorInertBoth('additionalProperties') &&
+      !vacuousMarkingOnly('additionalProperties',
+        'unevaluatedProperties') &&
+      canonical(oldAdditional) !== canonical(newAdditional) &&
       !(isClosed(oldAdditional) && isClosed(newAdditional))) {
     if (isClosed(newAdditional) && !isClosed(oldAdditional)) {
       push(changes, direction === 'output' ? 'compatible' : 'breaking',
@@ -1423,9 +1679,13 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     }
   }
 
-  const oldItems = normalizeSubschema(oldObj.items);
-  const newItems = normalizeSubschema(newObj.items);
-  if (canonical(oldItems) !== canonical(newItems) &&
+  const oldItems = effectiveSubschema(oldObj, 'items',
+    'unevaluatedItems');
+  const newItems = effectiveSubschema(newObj, 'items',
+    'unevaluatedItems');
+  if (!applicatorInertBoth('items') &&
+      !vacuousMarkingOnly('items', 'unevaluatedItems') &&
+      canonical(oldItems) !== canonical(newItems) &&
       !(isClosed(oldItems) && isClosed(newItems))) {
     if (isClosed(newItems) && !isClosed(oldItems)) {
       push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
@@ -1451,7 +1711,7 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     oldObj.propertyNames === undefined ? {} : oldObj.propertyNames);
   const newNames = normalizeForCompare(
     newObj.propertyNames === undefined ? {} : newObj.propertyNames);
-  if (canonical(oldNames) !== canonical(newNames)) {
+  if (!objectInert && canonical(oldNames) !== canonical(newNames)) {
     // Boolean forms count: false -> true and absent -> false both
     // move which property names are legal; absent -> true does not.
     push(changes, 'breaking', 'property-names-changed', path,

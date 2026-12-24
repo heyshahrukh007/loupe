@@ -477,12 +477,12 @@ describe('whole-stack r1: boundaries, eval, contract, fitness, lib', () => {
     const report = ablation(path.join(ROOT, 'evals'),
       write('with.json', 'with-skill'),
       write('without.json', 'without-skill'));
-    // r30: identical rows, but the with-skill side alone
-    // carries the trigger expectation — triggering on the
-    // no-trigger case fails there and is N/A without the
-    // skill, so ΔpassRate is honestly negative, never a
-    // manufactured improvement.
-    assert.ok(report.delta.passRate < 0);
+    // r31: identical rows — triggering on the no-trigger
+    // case is recorded chatty engagement on both sides, so
+    // it fails both equally: ΔpassRate is 0 with no flips,
+    // never a manufactured improvement or regression.
+    assert.equal(report.delta.passRate, 0);
+    assert.deepEqual(report.flips, []);
     assert.equal(report.delta.triggerRate, null);
     assert.equal(report.earnsContext, false);
     const cli = run('eval-check.js', ['ablation',

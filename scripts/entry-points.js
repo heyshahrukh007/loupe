@@ -1258,7 +1258,10 @@ function noopInfo(constant) {
 }
 function nextNames(params) {
   const names = new Set(['next']);
-  if (params && params[2]) names.add(params[2]);
+  // params[2] is the next callback; any further names are
+  // local aliases of it (const n = next) collected by
+  // gateBodyIsNoop.
+  if (params) for (const param of params.slice(2)) names.add(param);
   return names;
 }
 function isNextCall(expr, params) {
@@ -1278,7 +1281,22 @@ function isNextCall(expr, params) {
   if (scheduled && names.has(scheduled[1])) return true;
   const timed = /^setTimeout\s*\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*0\s*)?\)$/
     .exec(text);
-  return Boolean(timed && names.has(timed[1]));
+  if (timed && names.has(timed[1])) return true;
+  // Respellings that still invoke next unconditionally:
+  // Reflect.apply(next, null, []), (0, next)(),
+  // next.bind(null)(), Promise.resolve().then(next).
+  const reflect = /^Reflect\s*\.\s*apply\s*\(\s*([A-Za-z_$][\w$]*)\s*,/
+    .exec(text);
+  if (reflect && names.has(reflect[1])) return true;
+  const comma = /^\(\s*[^,()]+,\s*([A-Za-z_$][\w$]*)\s*\)\s*\(\s*\)$/
+    .exec(text);
+  if (comma && names.has(comma[1])) return true;
+  const bound = /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\.\s*bind\s*\([\s\S]*\)\s*\(\s*\)$/
+    .exec(text);
+  if (bound && names.has(bound[1])) return true;
+  const promised = /^Promise\s*\.\s*resolve\s*\(\s*\)\s*\.\s*then\s*\(\s*([A-Za-z_$][\w$]*)\s*\)$/
+    .exec(text);
+  return Boolean(promised && names.has(promised[1]));
 }
 // Info for the callee of a call expression, or null when the
 // expression is not a plain identifier/member call.
@@ -1300,11 +1318,21 @@ function knownTruthiness(condition, params, getInfo) {
   if (/^[A-Za-z_$][\w$]*$/.test(text) && params.includes(text)) {
     return true;
   }
+  // A bound constant flag: const DENY = false; if (DENY)
+  // 401; next(); never rejects.
+  if (/^[A-Za-z_$][\w$]*$/.test(text)) {
+    const info = getInfo(text, true);
+    if (info && 'constant' in info &&
+        info.constant !== undefined) {
+      return Boolean(info.constant);
+    }
+  }
   const call = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*(?:\?\.)?\s*\([\s\S]*\)$/
     .exec(text);
   if (call) {
     const info = getInfo(call[1].replace(/\s+/g, ''), true);
-    if (info && info.kind === 'noop' && 'constant' in info) {
+    if (info && 'constant' in info &&
+        info.constant !== undefined) {
       return Boolean(info.constant);
     }
   }
@@ -1395,6 +1423,15 @@ function inertTryStatement(text, name, params, getInfo) {
     branchStatements('{' + body + '}').every((stmt) =>
       inertGateStatement(stmt, name, params, getInfo));
   if (!inertBody(catchBody) || !inertBody(finallyBody)) return false;
+  // try { check } catch {} finally { next() } (and the
+  // no-catch spelling) invokes next on every path, including
+  // a throwing check: the finally next() proceeds to the
+  // handler whatever the check did.
+  if (finallyBody !== null &&
+      branchStatements('{' + finallyBody + '}').some((stmt) =>
+        isNextCall(stmt.trim(), params))) {
+    return !/\b(?:return|throw)\b/.test(finallyBody);
+  }
   if (catchBody === null) {
     // try/finally propagates a throw: inert only if the try
     // body itself is inert.
@@ -1416,6 +1453,21 @@ function inertGateStatement(statement, name, params, getInfo) {
         .test(text) && text.endsWith(')')) return true;
   if (/^if\b/.test(text)) {
     return inertIfStatement(text, name, params, getInfo);
+  }
+  if (/^switch\b/.test(text)) {
+    // switch (1) { default: next() } and any switch whose
+    // every branch is inert proceeds either way.
+    const open = text.indexOf('{');
+    if (open === -1) return false;
+    const close = matchingClose(text, open, '{', '}');
+    const inner = text.slice(open + 1, close);
+    const branches = inner.split(
+      /\b(?:case\s+[^:]+|default)\s*:/).slice(1);
+    if (!branches.length) return false;
+    return branches.every((branch) =>
+      branchStatements(branch.replace(/\bbreak\s*;?/g, ''))
+        .every((stmt) =>
+          inertGateStatement(stmt, name, params, getInfo)));
   }
   if (/^try\b/.test(text)) {
     if (inertTryStatement(text, name, params, getInfo)) return true;
@@ -1467,6 +1519,23 @@ function inertGateStatement(statement, name, params, getInfo) {
   const callee = calleeInfo(expr, getInfo);
   if (callee && (callee.kind === 'noop' ||
       (!returned && callee.kind === 'predicate'))) return true;
+  // Discarded predicate respellings: !verifyToken(req);
+  // verifyToken(req) === true; void verifyToken(req);
+  // beside next() check nothing.
+  if (!returned) {
+    const stripped = stripOuterParens(expr
+      .replace(/^(?:!+|void\s+|await\s+)/, ''));
+    const innerCallee = calleeInfo(stripped, getInfo);
+    if (innerCallee && innerCallee.kind !== 'real') return true;
+    const compared = splitTopLevelOperator(stripped,
+      ['===', '!==', '==', '!=']);
+    if (compared) {
+      const leftCallee = calleeInfo(
+        stripOuterParens(compared[0].trim()
+          .replace(/^!+/, '')), getInfo);
+      if (leftCallee && leftCallee.kind !== 'real') return true;
+    }
+  }
   // Assignment/declaration of a non-call value (req.user =
   // {...}) beside next() sets context without checking; an
   // assigned known no-op/predicate result left unchecked
@@ -1534,7 +1603,7 @@ function splitTopLevelOperator(expr, operators) {
       for (const operator of operators) {
         if (expr.startsWith(operator, i)) {
           return [expr.slice(0, i),
-            expr.slice(i + operator.length)];
+            expr.slice(i + operator.length), operator];
         }
       }
     }
@@ -1545,8 +1614,32 @@ function gateBodyStatements(body) {
   return splitTopLevel(body.replace(/;\s*else\b/g, ' else'), ';');
 }
 function gateBodyIsNoop(name, params, body, getInfo) {
-  return gateBodyStatements(body).every((statement) =>
-    inertGateStatement(statement, name, params, getInfo));
+  const statements = gateBodyStatements(body);
+  // Local next aliases: const n = next; n(); and
+  // const n = next.bind(null); n();
+  const aliases = [];
+  const nextSet = nextNames(params);
+  for (const statement of statements) {
+    const alias = /^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)(?:\s*\.\s*bind\s*\([\s\S]*\))?\s*$/
+      .exec(statement.trim());
+    if (alias && nextSet.has(alias[2])) {
+      aliases.push(alias[1]);
+      nextSet.add(alias[1]);
+    }
+  }
+  const effective = aliases.length
+    ? params.concat(aliases) : params;
+  // An unconditional next() reached through only inert
+  // statements proceeds to the handler; a check after it
+  // (next(); if (!req.user) return 401;) gates nothing.
+  for (const statement of statements) {
+    const text = statement.trim()
+      .replace(/^return\b\s*/, '');
+    if (isNextCall(text, effective)) return true;
+    if (!inertGateStatement(statement, name, effective,
+        getInfo)) return false;
+  }
+  return true;
 }
 // Parse a function/arrow at `start` in masked text. Returns
 // {params, body, expression} or null when the value there is
@@ -1610,14 +1703,18 @@ function factoryAuthShaped(name, parsed) {
 // makeAuth() registration still classifies authenticated).
 function classifyGateFunction(name, parsed, getInfo) {
   if (!parsed) return REAL_INFO;
-  const factoryFrom = (innerParsed) => {
-    const inner = classifyGateFunction(name, innerParsed, getInfo);
+  const factoryFrom = (innerParsed, getter) => {
+    const inner = classifyGateFunction(name, innerParsed,
+      getter || getInfo);
     return {
       noop: inner.noop,
       kind: inner.noop ? 'noop' : 'real',
+      constant: inner.constant,
       factoryNoop: inner.noop,
-      factoryReal: !inner.noop,
-      factoryAuth: !inner.noop &&
+      factoryConstant: inner.constant,
+      factoryPredicate: inner.kind === 'predicate',
+      factoryReal: !inner.noop && inner.kind !== 'predicate',
+      factoryAuth: !inner.noop && inner.kind !== 'predicate' &&
         factoryAuthShaped(name, innerParsed),
     };
   };
@@ -1655,6 +1752,21 @@ function classifyGateFunction(name, parsed, getInfo) {
     if (callee && callee.kind === 'predicate') {
       return { noop: false, kind: 'predicate' };
     }
+    // Factory returning a selection: () => DEV ? noop :
+    // realAuth, () => null ?? noop, () => (0, noop).
+    if (splitTernary(expr) ||
+        splitTopLevelOperator(expr, ['??', '||', '&&']) ||
+        splitTopLevel(expr, ',').length > 1) {
+      const selected = evaluateGateValue(name, expr, getInfo);
+      if (selected.noop) {
+        return { noop: true, kind: 'noop', factoryNoop: true,
+          factoryReal: false,
+          factoryConstant: selected.constant };
+      }
+      if (selected.kind === 'predicate') {
+        return { noop: false, kind: 'predicate' };
+      }
+    }
     if (inertGateStatement('return ' + expr, name,
         parsed.params, getInfo)) return noopInfo(undefined);
     // Returning a check-shaped value (member, comparison,
@@ -1675,13 +1787,34 @@ function classifyGateFunction(name, parsed, getInfo) {
     .filter((statement) => /^return\b/.test(statement));
   const others = statements
     .filter((statement) => !/^return\b/.test(statement));
-  if (returns.length === 1 &&
-      others.every((statement) =>
-        inertGateStatement(statement, name, parsed.params, getInfo))) {
+  // Local bindings before the return (var mw = (req,res,
+  // next) => next(); return mw;) resolve through a local
+  // scope layered over the file bindings.
+  const locals = new Map();
+  const localGetInfo = (key, forFunctionBody) =>
+    locals.get(key) || getInfo(key, forFunctionBody);
+  let localsOk = true;
+  for (const statement of others) {
+    const declaration =
+      /^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([\s\S]*)$/
+        .exec(statement);
+    const assignmentLocal =
+      /^([A-Za-z_$][\w$]*)\s*=(?![=>])\s*([\s\S]*)$/
+        .exec(statement);
+    const local = declaration || assignmentLocal;
+    if (local && !parsed.params.includes(local[1])) {
+      locals.set(local[1],
+        evaluateGateValue(local[1], local[2], localGetInfo));
+    } else if (!inertGateStatement(statement, name,
+        parsed.params, localGetInfo)) {
+      localsOk = false;
+    }
+  }
+  if (returns.length === 1 && localsOk) {
     const expr = stripOuterParens(
       returns[0].replace(/^return\b\s*/, '').trim());
     const nested = parseGateFunction(expr, 0, name);
-    if (nested) return factoryFrom(nested);
+    if (nested) return factoryFrom(nested, localGetInfo);
     const constant = constantValue(expr);
     if (constant) return noopInfo(constant.value);
     if (isNextCall(expr, parsed.params)) return noopInfo(undefined);
@@ -1693,7 +1826,7 @@ function classifyGateFunction(name, parsed, getInfo) {
       return noopInfo(undefined);
     }
     if (alias) {
-      const target = getInfo(alias[1].replace(/\s+/g, ''), true);
+      const target = localGetInfo(alias[1].replace(/\s+/g, ''), true);
       if (target && target.noop) {
         return { noop: true, kind: 'noop', factoryNoop: true,
           factoryReal: false };
@@ -1705,12 +1838,27 @@ function classifyGateFunction(name, parsed, getInfo) {
       // whose product cannot be proven either way.
       return REAL_INFO;
     }
-    const callee = calleeInfo(expr, getInfo);
+    const callee = calleeInfo(expr, localGetInfo);
     if (callee && callee.kind === 'noop') {
       return noopInfo(callee.constant);
     }
     if (callee && callee.kind === 'predicate') {
       return { noop: false, kind: 'predicate' };
+    }
+    if (splitTernary(expr) ||
+        splitTopLevelOperator(expr, ['??', '||', '&&']) ||
+        splitTopLevel(expr, ',').length > 1 ||
+        /\[\s*\d+\s*\]$/.test(expr)) {
+      const selected = evaluateGateValue(name, expr,
+        localGetInfo);
+      if (selected.noop) {
+        return { noop: true, kind: 'noop', factoryNoop: true,
+          factoryReal: false,
+          factoryConstant: selected.constant };
+      }
+      if (selected.kind === 'predicate') {
+        return { noop: false, kind: 'predicate' };
+      }
     }
     if (parsed.params.length <= 1 ||
         PREDICATE_LIKE_NAME.test(name) ||
@@ -1739,7 +1887,36 @@ function evaluateGateValue(name, valueText, getInfo) {
   if (!text) return REAL_INFO;
   const constant = constantValue(text);
   if (constant) {
-    return constant.value ? REAL_INFO : noopInfo(constant.value);
+    return constant.value
+      ? { noop: false, kind: 'constant', constant: constant.value }
+      : noopInfo(constant.value);
+  }
+  // Comma expression: (0, noop) is noop.
+  const commaParts = splitTopLevel(text, ',');
+  if (commaParts.length > 1 &&
+      !text.startsWith('[') && !text.startsWith('{')) {
+    return evaluateGateValue(name,
+      commaParts[commaParts.length - 1], getInfo);
+  }
+  // Array literal / index access: const arr = [noop];
+  // const requireAuth = arr[0]; [noop][0].
+  if (text.startsWith('[') &&
+      matchingClose(text, 0, '[', ']') === text.length - 1) {
+    return { noop: false, kind: 'array',
+      elements: splitTopLevel(text.slice(1, -1), ',')
+        .map((element) =>
+          evaluateGateValue(name, element, getInfo)) };
+  }
+  const indexed = /^([\s\S]+)\[\s*(\d+)\s*\]$/.exec(text);
+  if (indexed) {
+    const base = stripOuterParens(indexed[1].trim());
+    const baseInfo = base.startsWith('[')
+      ? evaluateGateValue(name, base, getInfo)
+      : getInfo(base.replace(/\s+/g, ''), false);
+    if (baseInfo && Array.isArray(baseInfo.elements)) {
+      return baseInfo.elements[Number(indexed[2])] || REAL_INFO;
+    }
+    return REAL_INFO;
   }
   const parsed = parseGateFunction(text, 0, name);
   if (parsed) return classifyGateFunction(name, parsed, getInfo);
@@ -1769,11 +1946,33 @@ function evaluateGateValue(name, valueText, getInfo) {
     }
     return REAL_INFO;
   }
-  const logical = splitTopLevelOperator(text, ['||', '&&']);
+  const logical = splitTopLevelOperator(text, ['??', '||', '&&']);
   if (logical) {
-    const sides = logical.map((side) =>
-      evaluateGateValue(name, side, getInfo));
-    if (sides.some((side) => side.noop)) return noopInfo(undefined);
+    const [left, right] = [evaluateGateValue(name, logical[0],
+      getInfo), evaluateGateValue(name, logical[1], getInfo)];
+    const operator = logical[2];
+    const leftConstant = 'constant' in left &&
+      left.constant !== undefined ? left.constant : undefined;
+    // Constant left side decides: null ?? realAuth is
+    // realAuth, false || realAuth is realAuth, true &&
+    // noop is noop. Otherwise either side may be the gate
+    // that runs, so a no-op side launders it.
+    if (operator === '??' &&
+        (leftConstant === null || leftConstant === undefined) &&
+        'constant' in left) return right;
+    if (operator === '??' && leftConstant !== undefined &&
+        leftConstant !== null) return left;
+    if (operator === '||' && leftConstant !== undefined) {
+      return leftConstant ? left : right;
+    }
+    if (operator === '&&' && leftConstant !== undefined) {
+      return leftConstant ? right : left;
+    }
+    if (left.noop || right.noop) return noopInfo(undefined);
+    if (left.kind === 'predicate' &&
+        right.kind === 'predicate') {
+      return { noop: false, kind: 'predicate' };
+    }
     return REAL_INFO;
   }
   const bind = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*(?:\?\.)?\s*\.\s*bind\s*\(/
@@ -1792,7 +1991,12 @@ function evaluateGateValue(name, valueText, getInfo) {
   }
   const callee = calleeInfo(text, getInfo);
   if (callee) {
-    if (callee.factoryNoop) return noopInfo(undefined);
+    if (callee.factoryNoop) {
+      return noopInfo(callee.factoryConstant);
+    }
+    if (callee.factoryPredicate) {
+      return { noop: false, kind: 'predicate' };
+    }
     if (callee.factoryReal) return REAL_INFO;
     const bareName = name.split('.').pop();
     if (ALL_GATE_NAMES.includes(bareName) &&
@@ -1813,7 +2017,19 @@ function objectLiteralProperties(text) {
   const properties = [];
   for (const part of splitTopLevel(inner, ',')) {
     const prop = part.trim();
-    if (!prop || prop.startsWith('...')) continue;
+    if (!prop) continue;
+    if (prop.startsWith('...')) {
+      // Spread laundering: const auth = { ...{ requireAuth:
+      // noop } } and { ...base } carry the member bindings.
+      const spread = prop.slice(3).trim();
+      if (spread.startsWith('{')) {
+        properties.push(...(objectLiteralProperties(spread) ||
+          []));
+      } else if (/^[A-Za-z_$][\w$]*$/.test(spread)) {
+        properties.push({ spread });
+      }
+      continue;
+    }
     const getter = /^get\s+([A-Za-z_$][\w$]*)\s*\(\s*\)\s*\{/.exec(prop);
     if (getter) {
       const open = getter[0].length - 1;
@@ -1848,47 +2064,122 @@ function objectLiteralProperties(text) {
   }
   return properties;
 }
-function classifyPythonFunction(name, params, bodyLines) {
+function pyBodyInert(bodyLines, params, getInfo) {
+  if (!bodyLines.length) return false;
+  const lines = bodyLines.filter((line) =>
+    !/^@(?:functools\.)?wraps\s*\(/.test(line.text));
+  if (!lines.length) return false;
+  const directIndent = Math.min(...lines.map((line) => line.indent));
+  const discardedKnown = (text) => {
+    const call = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*\(/.exec(text);
+    if (!call || /^(?:abort|raise)$/.test(call[1])) return false;
+    if (!getInfo) return false;
+    const info = getInfo(call[1], true);
+    return Boolean(info && info.kind !== 'real');
+  };
+  const inertDirect = (text) =>
+    /^(?:pass|\.\.\.)$/.test(text) ||
+    /^return\s+(?:True|False|None|true|false|null|\d+)$/
+      .test(text) ||
+    params.some((param) =>
+      new RegExp('^return\\s+' + param + '(?:\\s*\\(|$)')
+        .test(text)) ||
+    // Discarded known check: check() then return f(...) —
+    // the result gates nothing.
+    discardedKnown(text) ||
+    // Assignment of a non-call / known value sets context.
+    /^[A-Za-z_][\w.]*\s*=[^=]/.test(text) &&
+      !/\babort\s*\(/.test(text);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.indent !== directIndent) continue;
+    const ifTrue = /^if\s+(True|1)\s*:$/.exec(line.text);
+    const ifFalse = /^if\s+(False|0|None)\s*:$/.exec(line.text);
+    if (ifTrue || ifFalse) {
+      const block = [];
+      let j = i + 1;
+      while (j < lines.length &&
+          lines[j].indent > directIndent) {
+        block.push(lines[j]);
+        j += 1;
+      }
+      if (ifTrue) {
+        // if True: return f(...) — everything after is dead
+        // code, including a following abort(401).
+        return block.length > 0 &&
+          pyBodyInert(block, params, getInfo) &&
+          block.some((entry) => /^return\b/.test(entry.text));
+      }
+      // if False: block is dead; judge the rest.
+      const rest = lines.slice(j);
+      return rest.length === 0 ||
+        pyBodyInert(rest, params, getInfo);
+    }
+    if (/^(?:if|elif|else|while|for|try|except|finally|raise|assert|with)\b/
+        .test(line.text) || /\babort\s*\(/.test(line.text)) {
+      return false;
+    }
+    if (!inertDirect(line.text)) return false;
+  }
+  return true;
+}
+function classifyPythonFunction(name, params, bodyLines, getInfo) {
   // bodyLines: [{indent, text}] with blank lines removed.
   if (!bodyLines.length) return REAL_INFO;
-  const directIndent = Math.min(...bodyLines.map((line) => line.indent));
-  const direct = bodyLines.filter((line) => line.indent === directIndent);
-  const inertLine = (line) =>
-    /^(?:pass|\.\.\.)$/.test(line) ||
-    /^return\s+(?:True|False|None|true|false|null|\d+)$/.test(line) ||
-    params.some((param) =>
-      new RegExp('^return\\s+' + param + '$').test(line));
-  const nestedAt = direct.findIndex((line) =>
-    /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(line.text));
-  if (nestedAt !== -1) {
-    const nestedName =
-      /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/
-        .exec(direct[nestedAt].text)[1];
-    const others = direct.filter((_, index) => index !== nestedAt);
-    const returnsNested = others.some((line) =>
-      new RegExp('^return\\s+' + nestedName + '$').test(line.text));
-    const inner = bodyLines.filter((line) =>
-      line.indent > directIndent);
-    // Pass-through decorator: inner wrapper only calls the
-    // wrapped function (or passes/returns a constant), with
-    // no conditional, raise, or abort — it checks nothing.
-    const innerInert = inner.length > 0 && inner.every((line) =>
-      /^(?:pass|\.\.\.)$/.test(line.text) ||
-      /^return\s+(?:True|False|None|\d+)$/.test(line.text) ||
-      params.some((param) =>
-        new RegExp('^return\\s+' + param + '\\s*\\(')
-          .test(line.text) ||
-        new RegExp('^return\\s+' + param + '$').test(line.text)));
-    if (returnsNested && innerInert &&
-        others.every((line) =>
-          inertLine(line.text) ||
-          new RegExp('^return\\s+' + nestedName + '$')
-            .test(line.text))) {
-      return noopInfo(undefined);
+  const lines = bodyLines.filter((line) =>
+    !/^@(?:functools\.)?wraps\s*\(/.test(line.text));
+  const directIndent = Math.min(...lines.map((line) => line.indent));
+  // Nested defs (wrapper or decorator-factory inner) with
+  // their bodies, in source order.
+  const nested = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].indent !== directIndent) continue;
+    const def = /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:->[^:]*)?:\s*(.*)$/
+      .exec(lines[i].text);
+    if (!def) continue;
+    const body = def[3].trim()
+      ? [{ indent: directIndent + 1, text: def[3].trim() }] : [];
+    let j = i + 1;
+    while (j < lines.length && lines[j].indent > directIndent) {
+      body.push(lines[j]);
+      j += 1;
+    }
+    nested.push({ name: def[1],
+      params: gateParamNames(def[2]), body, at: i });
+  }
+  const direct = lines.filter((line) =>
+    line.indent === directIndent);
+  if (nested.length) {
+    for (const inner of nested) {
+      const returnsInner = direct.some((line) =>
+        new RegExp('^return\\s+' + inner.name + '$')
+          .test(line.text));
+      if (!returnsInner) continue;
+      const others = direct.filter((line) =>
+        !/^(?:async\s+)?def\s+/.test(line.text) &&
+        !new RegExp('^return\\s+' + inner.name + '$')
+          .test(line.text));
+      const othersInert = others.every((line) =>
+        /^(?:pass|\.\.\.)$/.test(line.text) ||
+        /^[A-Za-z_]\w*\s*=[^=]/.test(line.text));
+      if (!othersInert) return REAL_INFO;
+      // Pass-through wrapper, identity decorator, or
+      // decorator factory returning either: the inner
+      // function checks nothing, however it is spelled
+      // (functools.wraps, if True return + dead abort,
+      // discarded known check then return).
+      const innerInfo = classifyPythonFunction(inner.name,
+        inner.params, inner.body, getInfo);
+      if (innerInfo.noop ||
+          pyBodyInert(inner.body, inner.params.concat(params), getInfo)) {
+        return { noop: true, kind: 'noop', factoryNoop: true,
+          factoryReal: false };
+      }
+      return REAL_INFO;
     }
     return REAL_INFO;
   }
-  if (direct.every((line) => inertLine(line.text))) {
+  if (pyBodyInert(lines, params, getInfo)) {
     const returned = direct
       .map((line) => /^return\s+(\S+)$/.exec(line.text))
       .filter(Boolean).map((match) => match[1]);
@@ -1902,9 +2193,51 @@ function classifyPythonFunction(name, params, bodyLines) {
   const returns = direct.filter((line) => /^return\b/.test(line.text));
   if (returns.length === 1 &&
       direct.every((line) =>
-        inertLine(line.text) || /^return\b/.test(line.text) ||
+        /^(?:pass|\.\.\.)$/.test(line.text) ||
+        /^return\b/.test(line.text) ||
         /^[A-Za-z_]\w*\s*=[^=]/.test(line.text))) {
     return { noop: false, kind: 'predicate' };
+  }
+  return REAL_INFO;
+}
+// Class decorator: class login_required: __call__ returns
+// self.f(...) (pass-through), or __call__(f) returns f
+// (factory identity). A conditional abort/session check in
+// __call__ stays real.
+function classifyPythonClass(name, bodyLines, getInfo) {
+  if (!bodyLines.length) return REAL_INFO;
+  const directIndent = Math.min(...bodyLines.map((line) =>
+    line.indent));
+  for (let i = 0; i < bodyLines.length; i += 1) {
+    if (bodyLines[i].indent !== directIndent) continue;
+    const def = /^(?:async\s+)?def\s+__call__\s*\(([^)]*)\)\s*(?:->[^:]*)?:\s*(.*)$/
+      .exec(bodyLines[i].text);
+    if (!def) continue;
+    const params = gateParamNames(def[1]);
+    const body = def[2].trim()
+      ? [{ indent: directIndent + 1, text: def[2].trim() }] : [];
+    let j = i + 1;
+    while (j < bodyLines.length &&
+        bodyLines[j].indent > directIndent) {
+      body.push(bodyLines[j]);
+      j += 1;
+    }
+    const restParams = params.slice(1);
+    const passThrough = body.length > 0 && body.every((line) => {
+      const text = line.text;
+      return /^(?:pass|\.\.\.)$/.test(text) ||
+        /^return\s+self\.[A-Za-z_]\w*\s*\(/.test(text) ||
+        restParams.some((param) =>
+          new RegExp('^return\\s+' + param + '(?:\\s*\\(|$)')
+            .test(text)) ||
+        /^[A-Za-z_][\w.]*\s*=[^=]/.test(text);
+    });
+    if (passThrough ||
+        pyBodyInert(body, restParams, getInfo)) {
+      return { noop: true, kind: 'noop', factoryNoop: true,
+        factoryReal: false };
+    }
+    return REAL_INFO;
   }
   return REAL_INFO;
 }
@@ -1934,6 +2267,50 @@ function trimBoundValue(valueText) {
 // source order. Returns { state: Map key -> info, negated:
 // Set of gate keys bound to a no-op, factoryAuth: Set of keys
 // whose call produces a real auth middleware }.
+// Class methods at brace depth 1 of a class body:
+// static requireAuth(req,res,next){next()} binds
+// Auth.requireAuth; an instance method binds through
+// const auth = new Auth(); auth.requireAuth.
+function parseClassMethods(body) {
+  const methods = [];
+  let depth = 1;
+  let i = 0;
+  while (i < body.length) {
+    const char = body[i];
+    if (char === '{') { depth += 1; i += 1; continue; }
+    if (char === '}') { depth -= 1; i += 1; continue; }
+    if (depth !== 1 || !/[A-Za-z_$]/.test(char)) { i += 1; continue; }
+    const rest = body.slice(i);
+    const head = /^(static\s+)?(?:async\s+)?(?:get\s+)?([A-Za-z_$][\w$]*)\s*\(/
+      .exec(rest);
+    if (!head || ['if', 'for', 'while', 'switch', 'catch']
+        .includes(head[2])) {
+      i += 1;
+      continue;
+    }
+    const open = head[0].length - 1;
+    const close = matchingClose(rest, open, '(', ')');
+    const tail = rest.slice(close + 1);
+    const braceAt = tail.search(/\S/);
+    if (braceAt === -1 || tail[braceAt] !== '{') {
+      i += head[0].length;
+      continue;
+    }
+    const bodyOpen = close + 1 + braceAt;
+    const bodyClose = matchingClose(rest, bodyOpen, '{', '}');
+    methods.push({
+      name: head[2],
+      isStatic: Boolean(head[1]),
+      parsed: {
+        params: gateParamNames(rest.slice(open + 1, close)),
+        body: rest.slice(bodyOpen + 1, bodyClose),
+        expression: false,
+      },
+    });
+    i += bodyClose + 1;
+  }
+  return methods;
+}
 function bindingAnalysisBefore(text) {
   const events = [];
   let match;
@@ -2001,7 +2378,7 @@ function bindingAnalysisBefore(text) {
   const assignment = new RegExp(
     '(?<![\\w$.])([A-Za-z_$][\\w$]*)' +
     '(?:\\s*\\.\\s*([A-Za-z_$][\\w$]*))?' +
-    '\\s*(?::[^=;{]{0,80})?=(?![=>])', 'g');
+    '\\s*(?::[^=;{\\n]{0,80})?=(?![=>])', 'g');
   while ((match = assignment.exec(text)) !== null) {
     const name = match[2] || match[1];
     if (!match[2] && ['const', 'let', 'var', 'function',
@@ -2042,17 +2419,136 @@ function bindingAnalysisBefore(text) {
       }
     }
     events.push({ index: match.index, key: match[1],
-      name: match[1],
-      info: classifyPythonFunction(match[1],
-        gateParamNames(match[2]), bodyLines) });
+      name: match[1], pyParams: gateParamNames(match[2]),
+      pyBody: bodyLines });
+  }
+  // Python class decorators and tuple rebinding:
+  // class login_required: def __call__...;
+  // login_required, other = noop, 1 (after an import, the
+  // rebinding is what runs).
+  const pyClass =
+    /^[ \t]*class[ \t]+([A-Za-z_]\w*)[ \t]*(?:\([^)]*\))?[ \t]*:[ \t]*([^\n]*)/gm;
+  while ((match = pyClass.exec(text)) !== null) {
+    const indent = /^[ \t]*/.exec(match[0])[0].length;
+    const bodyLines = match[2].trim()
+      ? [{ indent: indent + 1, text: match[2].trim() }] : [];
+    if (!bodyLines.length) {
+      for (const line of text.slice(match.index + match[0].length)
+          .split('\n').slice(1)) {
+        if (!line.trim()) continue;
+        const lineIndent = /^[ \t]*/.exec(line)[0].length;
+        if (lineIndent <= indent) break;
+        bodyLines.push({ indent: lineIndent, text: line.trim() });
+      }
+    }
+    events.push({ index: match.index, key: match[1],
+      name: match[1], pyClassBody: bodyLines });
+  }
+  const pyTuple =
+    /^[ \t]*([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)[ \t]*=(?!=)[ \t]*([^\n]+)/gm;
+  while ((match = pyTuple.exec(text)) !== null) {
+    const names = match[1].split(',').map((part) => part.trim());
+    const values = splitTopLevel(match[2], ',');
+    names.forEach((tupleName, position) => {
+      if (values[position]) {
+        events.push({ index: match.index, key: tupleName,
+          name: tupleName, valueText: values[position] });
+      }
+    });
+  }
+  // Python imports rebind names to the imported (real)
+  // implementation: login_required = noop followed by
+  // `from auth import login_required` runs the import, so
+  // the earlier no-op alias must not downgrade the gate.
+  const pyImport =
+    /^[ \t]*(?:from[ \t]+[\w.]+[ \t]+import[ \t]+\(?([^)\n]+)\)?|import[ \t]+([^\n]+))/gm;
+  while ((match = pyImport.exec(text)) !== null) {
+    const list = (match[1] || match[2] || '').split(',');
+    for (const part of list) {
+      const piece = part.trim();
+      if (!piece || piece === '*') continue;
+      const alias = /\bas[ \t]+([A-Za-z_]\w*)$/.exec(piece);
+      const bound = alias ? alias[1]
+        : (/^[A-Za-z_]\w*/.exec(piece) || [])[0];
+      if (bound) {
+        events.push({ index: match.index, key: bound,
+          name: bound, info: REAL_INFO });
+      }
+    }
+  }
+  // Class declarations: static methods bind Class.method,
+  // instance methods bind through new Class() below.
+  const classDeclaration =
+    /\bclass\s+([A-Za-z_$][\w$]*)(?:\s+extends\s+[A-Za-z_$][\w$.]*)?\s*\{/g;
+  while ((match = classDeclaration.exec(text)) !== null) {
+    const open = match.index + match[0].length - 1;
+    const close = matchingClose(text, open, '{', '}');
+    events.push({ index: match.index, className: match[1],
+      methods: parseClassMethods(text.slice(open + 1, close)) });
+  }
+  // Object.assign(auth, { requireAuth: noop }) statement.
+  const objectAssign =
+    /\bObject\s*\.\s*assign\s*\(\s*([A-Za-z_$][\w$]*)\s*,/g;
+  while ((match = objectAssign.exec(text)) !== null) {
+    const open = text.indexOf('(', match.index);
+    const close = matchingClose(text, open, '(', ')');
+    events.push({ index: match.index,
+      objectAssignTarget: match[1],
+      argsText: text.slice(open + 1, close) });
   }
   events.sort((a, b) => a.index - b.index);
   const fold = (lookup) => {
     const state = new Map();
+    const classes = new Map();
     const getInfo = (key, forFunctionBody) =>
       state.get(key) ||
       (forFunctionBody && lookup ? lookup.get(key) : null) || null;
+    const applyProperties = (key, properties) => {
+      for (const property of properties) {
+        if (property.spread) {
+          for (const [memberKey, info] of [...state]) {
+            if (memberKey.startsWith(property.spread + '.')) {
+              state.set(key + memberKey.slice(
+                property.spread.length), info);
+            }
+          }
+          continue;
+        }
+        state.set(key + '.' + property.name,
+          property.parsed
+            ? classifyGateFunction(property.name,
+                property.parsed, getInfo)
+            : evaluateGateValue(property.name,
+                property.valueText, getInfo));
+      }
+    };
     for (const event of events) {
+      if (event.className) {
+        classes.set(event.className, event.methods);
+        state.set(event.className, REAL_INFO);
+        for (const method of event.methods) {
+          if (method.isStatic) {
+            state.set(event.className + '.' + method.name,
+              classifyGateFunction(method.name, method.parsed,
+                getInfo));
+          }
+        }
+        continue;
+      }
+      if (event.objectAssignTarget) {
+        const args = splitTopLevel(event.argsText, ',');
+        for (const arg of args.slice(1)) {
+          const properties = objectLiteralProperties(
+            stripOuterParens(arg.trim()));
+          if (properties) {
+            applyProperties(event.objectAssignTarget, properties);
+          } else if (/^[A-Za-z_$][\w$]*$/.test(arg.trim())) {
+            applyProperties(event.objectAssignTarget,
+              [{ spread: arg.trim() }]);
+          }
+        }
+        continue;
+      }
       if (event.destructure !== undefined ||
           event.destructureArray !== undefined) {
         const rhs = stripOuterParens(
@@ -2096,6 +2592,16 @@ function bindingAnalysisBefore(text) {
         });
         continue;
       }
+      if (event.pyBody) {
+        state.set(event.key, classifyPythonFunction(event.name,
+          event.pyParams, event.pyBody, getInfo));
+        continue;
+      }
+      if (event.pyClassBody) {
+        state.set(event.key, classifyPythonClass(event.name,
+          event.pyClassBody, getInfo));
+        continue;
+      }
       if (event.info) {
         state.set(event.key, event.info);
         continue;
@@ -2111,13 +2617,55 @@ function bindingAnalysisBefore(text) {
         ? objectLiteralProperties(value) : null;
       if (properties && !event.key.includes('.')) {
         state.set(event.key, REAL_INFO);
-        for (const property of properties) {
-          state.set(event.key + '.' + property.name,
-            property.parsed
-              ? classifyGateFunction(property.name,
-                  property.parsed, getInfo)
-              : evaluateGateValue(property.name,
-                  property.valueText, getInfo));
+        applyProperties(event.key, properties);
+        continue;
+      }
+      const assignValue =
+        /^Object\s*\.\s*assign\s*\(([\s\S]*)\)$/.exec(value);
+      if (assignValue && !event.key.includes('.')) {
+        state.set(event.key, REAL_INFO);
+        const args = splitTopLevel(assignValue[1], ',');
+        for (const arg of args) {
+          const argProperties = objectLiteralProperties(
+            stripOuterParens(arg.trim()));
+          if (argProperties) {
+            applyProperties(event.key, argProperties);
+          } else if (/^[A-Za-z_$][\w$]*$/.test(arg.trim()) &&
+              arg.trim() !== event.key) {
+            applyProperties(event.key, [{ spread: arg.trim() }]);
+          }
+        }
+        continue;
+      }
+      const newInstance =
+        /^new\s+([A-Za-z_$][\w$]*)\s*\(/.exec(value);
+      if (newInstance && classes.has(newInstance[1]) &&
+          !event.key.includes('.')) {
+        state.set(event.key, REAL_INFO);
+        for (const method of classes.get(newInstance[1])) {
+          if (!method.isStatic) {
+            state.set(event.key + '.' + method.name,
+              classifyGateFunction(method.name, method.parsed,
+                getInfo));
+          }
+        }
+        continue;
+      }
+      const classExpression =
+        /^class(?:\s+[A-Za-z_$][\w$]*)?(?:\s+extends\s+[A-Za-z_$][\w$.]*)?\s*\{/
+          .exec(value);
+      if (classExpression && !event.key.includes('.')) {
+        const open = classExpression[0].length - 1;
+        const methods = parseClassMethods(value.slice(open + 1,
+          matchingClose(value, open, '{', '}')));
+        classes.set(event.key, methods);
+        state.set(event.key, REAL_INFO);
+        for (const method of methods) {
+          if (method.isStatic) {
+            state.set(event.key + '.' + method.name,
+              classifyGateFunction(method.name, method.parsed,
+                getInfo));
+          }
         }
         continue;
       }

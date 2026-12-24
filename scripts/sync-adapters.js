@@ -14,36 +14,179 @@ const { scanLines } = require('./pre-check');
 // every adapter and then pass --check: refuse before any
 // write, in check mode too (never clean).
 const MAX_RULESET_BYTES = 1024 * 1024;
-// Body bar: at least two words and six alphanumeric characters
-// outside headings/comments/code fences, and at least two
-// substantive words (six alphanumeric) once stub, deferral,
-// filler and lorem-ipsum vocabulary is removed — stub words
+// Body bar: at least two words and four alphanumeric
+// characters of real body text (see extractBodyText: not
+// frontmatter, headings, comments, <details>, image alt
+// text, link text, or indented code), and at least one
+// substantive word (three-plus letters, or four-plus CJK
+// characters) once stub, deferral, filler, function-word
+// and lorem-ipsum vocabulary is removed. One substantive
+// word is enough because tiny imperative rules are real
+// rules ("Work carefully.", "Add tests.", "Fix bugs.",
+// "Example first.", 仔细审查): the verb may be stub
+// vocabulary, the object is the substance. Stub phrases
 // beside filler ("TODO fix later please", "Coming soon
-// folks", "Lorem ipsum dolor", "TODO placeholder xxxxxx")
-// record no rules and must not launder a stub source into
-// every adapter. A substantive ruleset that merely mentions
-// a TODO ("Never leave TODO comments; report evidence")
-// keeps enough substantive remainder and syncs.
+// folks please wait patiently", "TODO: write the actual
+// rules here later please", a long lorem-ipsum passage,
+// CJK 待定/占位符/待办事项以后再写, or a repeated token like
+// "Banana banana") leave no substantive remainder and must
+// not launder a stub source into every adapter. A
+// substantive ruleset that merely mentions a TODO ("Never
+// leave TODO comments; report evidence") keeps a
+// substantive remainder and syncs. A fenced block counts
+// as body when its content is substantive prose (an empty
+// or text/markdown fence is a common way to embed a rule
+// block verbatim); a stub fence, or a language-tagged code
+// fence, does not.
 const MIN_BODY_WORDS = 2;
-const MIN_BODY_ALNUM = 6;
-const STUB_WORDS = new Set(['todo', 'tbd', 'tba', 'placeholder',
+const MIN_BODY_ALNUM = 4;
+const STUB_WORDS = new Set([
+  // Deferral / placeholder / filler.
+  'todo', 'tbd', 'tba', 'placeholder', 'coming', 'soon',
+  'stub', 'stubs', 'draft', 'wip', 'under', 'construction',
+  'later', 'please', 'folks', 'everyone', 'everybody',
+  'people', 'friends', 'eventually', 'someday', 'pending',
+  'awaiting', 'wait', 'waiting', 'patiently', 'patience',
+  'shortly', 'stay', 'tuned', 'watch', 'space', 'more',
+  'details', 'detail', 'information', 'info', 'updates',
+  'update', 'updated', 'thanks', 'thank', 'actual', 'real',
+  'rules', 'rule', 'title', 'heading', 'fill', 'filled',
+  'filling', 'insert', 'example', 'sample', 'dummy', 'fake',
+  'mock', 'progress',
+  // Imperative verbs that only count beside a substantive
+  // object ("Add tests" syncs on "tests").
+  'fix', 'fixing', 'write', 'writing', 'written', 'add',
+  'adding', 'work', 'working', 'content', 'text', 'here',
+  'there', 'now', 'goes', 'go', 'going',
+  // Function words.
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'it',
+  'its', 'is', 'are', 'be', 'been', 'being', 'was', 'were',
+  'will', 'shall', 'do', 'does', 'did', 'get', 'got', 'you',
+  'your', 'yours', 'our', 'we', 'us', 'in', 'on', 'of', 'to',
+  'for', 'and', 'or', 'but', 'with', 'as', 'at', 'by',
+  // Lorem-ipsum passage vocabulary.
   'lorem', 'ipsum', 'dolor', 'sit', 'amet', 'consectetur',
-  'adipiscing', 'elit', 'coming', 'soon', 'stub', 'stubs',
-  'draft', 'wip', 'under', 'construction', 'fix', 'later',
-  'please', 'folks', 'everyone', 'everybody', 'eventually',
-  'someday', 'pending', 'awaiting', 'write', 'writing',
-  'content', 'text', 'here', 'now', 'goes', 'add', 'adding',
-  'fill', 'insert', 'example', 'sample', 'dummy', 'fake',
-  'mock', 'progress', 'work']);
+  'adipiscing', 'elit', 'sed', 'eiusmod', 'tempor',
+  'incididunt', 'ut', 'labore', 'et', 'dolore', 'magna',
+  'aliqua', 'enim', 'ad', 'minim', 'veniam', 'quis',
+  'nostrud', 'exercitation', 'ullamco', 'laboris', 'nisi',
+  'aliquip', 'ex', 'ea', 'commodo', 'consequat', 'duis',
+  'aute', 'irure', 'reprehenderit', 'voluptate', 'velit',
+  'esse', 'cillum', 'eu', 'fugiat', 'nulla', 'pariatur',
+  'excepteur', 'sint', 'occaecat', 'cupidatat', 'non',
+  'proident', 'sunt', 'culpa', 'qui', 'officia', 'deserunt',
+  'mollit', 'anim', 'id', 'est', 'laborum',
+]);
+// CJK stub phrases (to-be-determined, placeholder, todo
+// items to write later, coming soon, under construction):
+// removed before counting substantive CJK characters, so a
+// longer CJK ruleset mentioning one still syncs on its
+// remainder.
+const CJK_STUB_PHRASES = ['待办事项以后再写', '待办事项',
+  '敬请期待', '以后再写', '占位符', '建设中', '施工中',
+  '待定', '占位', '待办', '暂定', '未定', '以后', '再写',
+  '稍后', '敬请', '期待'];
 // CJK scripts do not delimit words with spaces: each Han /
 // Hiragana / Katakana / Hangul character counts as a word,
 // so a substantive CJK ruleset is not refused for having
 // one whitespace-delimited token.
 const CJK_CHAR =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const CJK_ONE =
+  /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]$/u;
 function bodyWordTokens(text) {
   return text.replace(CJK_CHAR, ' $& ')
     .match(/[\p{L}\p{N}]+/gu) || [];
+}
+
+// Real body text only: frontmatter, HTML comments (an
+// unclosed comment swallows the rest), <details> blocks,
+// headings (ATX and setext), thematic breaks, reference
+// definitions, image alt text, link text, bare URLs, HTML
+// tags, and indented code blocks are not rules. Fenced
+// prose counts (see the body-bar comment); language-tagged
+// or code-shaped fence content does not.
+function extractBodyText(body) {
+  let text = String(body).replace(/^\uFEFF/, '');
+  text = text.replace(
+    /^(?:---|\+\+\+)[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.|\+\+\+)[ \t]*(?:\r?\n|$)/,
+    '');
+  text = text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  for (;;) {
+    const start = text.search(/<details\b/i);
+    if (start === -1) break;
+    const tail = text.slice(start);
+    const end = tail.search(/<\/details\s*>/i);
+    if (end === -1) { text = text.slice(0, start); break; }
+    text = text.slice(0, start) +
+      tail.slice(tail.indexOf('>', end) + 1);
+  }
+  const lines = [];
+  const rawLines = text.split(/\r?\n/);
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const fence = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)[^\n]*$/
+      .exec(rawLines[i]);
+    if (!fence) {
+      lines.push({ text: rawLines[i], fromFence: false });
+      continue;
+    }
+    const marker = fence[1][0];
+    const info = (fence[2] || '').toLowerCase();
+    const content = [];
+    i += 1;
+    for (; i < rawLines.length; i += 1) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/
+        .exec(rawLines[i]);
+      if (close && close[1][0] === marker &&
+          close[1].length >= fence[1].length) break;
+      content.push(rawLines[i]);
+    }
+    const proseFence = ['', 'text', 'txt', 'md', 'markdown',
+      'rules', 'rule'].includes(info);
+    const codeShaped = content.some((line) =>
+      /^\s*(?:const|let|var|function|return|import|export|class|def|if|for|while)\b[^.\n]*[;{}=]/.test(line) ||
+      /[{};]\s*$/.test(line.trim()) && /[=()]/.test(line));
+    if (proseFence && !codeShaped) {
+      for (const line of content) {
+        lines.push({ text: line, fromFence: true });
+      }
+    }
+  }
+  const kept = [];
+  let inList = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const { text: line, fromFence } = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    // Setext heading: a text line underlined with === or ---.
+    const next = lines[i + 1] && lines[i + 1].text;
+    if (next !== undefined && /^ {0,3}(?:=+|-+)[ \t]*$/.test(next) &&
+        !/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) {
+      i += 1;
+      continue;
+    }
+    if (/^ {0,3}#{1,6}(?:\s|$)/.test(line)) continue;
+    if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(line)) continue;
+    if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line)) {
+      continue;
+    }
+    if (/^ {0,3}\[[^\]]+\]:\s*\S+/.test(line)) continue;
+    const isList = /^ {0,3}(?:[-*+]|\d+[.)])\s+/.test(line);
+    const indented = /^(?:\t| {4,})/.test(line);
+    if (indented && !fromFence && !inList) continue;
+    if (isList) inList = true;
+    else if (!indented) inList = false;
+    kept.push(line
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/!\[[^\]]*\]\[[^\]]*\]/g, ' ')
+      .replace(/!\[[^\]]*\]/g, ' ')
+      .replace(/\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[[^\]]*\]\[[^\]]*\]/g, ' ')
+      .replace(/<https?:\/\/[^>\s]+>/gi, ' ')
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/<[^>]+>/g, ' '));
+  }
+  return kept.join('\n');
 }
 
 // Documented placeholder examples are not live keys: a token
@@ -157,32 +300,39 @@ function sync(checkOnly, root = ROOT) {
   }
   const body = fs.readFileSync(
     path.join(root, 'content', 'ruleset.md'), 'utf8');
-  // Meaningful body: words outside headings and HTML comments.
-  // No heading is required and no size beyond the body bar, so
-  // tiny and heading-less rulesets sync; empty, whitespace,
-  // heading-only and stub-vocabulary sources still refuse.
-  const bodyText = body.replace(/<!--[\s\S]*?-->/g, '')
-    // A bare code fence (or fenced block alone) is not a
-    // ruleset body: fenced content does not count toward
-    // the substantive bar; prose around a fence still does.
-    .replace(/^\s*(?:```|~~~)[^\n]*\n[\s\S]*?(?:^\s*(?:```|~~~)\s*$|$)/gm,
-      '')
-    .split('\n')
-    .filter((line) => line.trim().length > 0 &&
-      !/^\s{0,3}#{1,6}\s/.test(line) &&
-      !/^\s*(?:=+|-+)\s*$/.test(line))
-    .join('\n');
+  // Meaningful body: real body text (extractBodyText) past
+  // the body bar above. No heading is required and no size
+  // beyond the bar, so tiny and heading-less rulesets sync;
+  // empty, whitespace, heading-only, non-body-only and
+  // stub-vocabulary sources still refuse.
+  const bodyText = extractBodyText(body);
   const bodyWords = bodyWordTokens(bodyText);
   const bodyAlnum = bodyText.replace(/[^\p{L}\p{N}]/gu, '').length;
-  const substantiveWords = bodyWords.filter((word) =>
-    !STUB_WORDS.has(word.toLowerCase()) &&
-    !/^x+$/i.test(word) && !/^\d+$/.test(word));
-  const substantiveAlnum = substantiveWords
-    .reduce((sum, word) => sum + word.length, 0);
-  if (bodyWords.length < MIN_BODY_WORDS ||
-      bodyAlnum < MIN_BODY_ALNUM ||
-      substantiveWords.length < MIN_BODY_WORDS ||
-      substantiveAlnum < MIN_BODY_ALNUM) {
+  // A repeated token sequence ("Banana banana", 待定待定待定,
+  // 啊啊啊啊啊啊) is filler, not a rule, however long it is.
+  const lowered = bodyWords.map((word) => word.toLowerCase());
+  let repeated = false;
+  for (let period = 1; period < lowered.length; period += 1) {
+    if (lowered.length % period !== 0) continue;
+    if (lowered.every((word, at) =>
+        word === lowered[at % period])) {
+      repeated = true;
+      break;
+    }
+  }
+  let substantiveText = bodyText;
+  for (const phrase of CJK_STUB_PHRASES) {
+    substantiveText = substantiveText.split(phrase).join(' ');
+  }
+  const substantiveWords = bodyWordTokens(substantiveText)
+    .filter((word) => !STUB_WORDS.has(word.toLowerCase()) &&
+      !/^x+$/i.test(word) && !/^\d+$/.test(word));
+  const substantive = substantiveWords.some((word) =>
+      !CJK_ONE.test(word) && word.length >= 3) ||
+    substantiveWords.filter((word) => CJK_ONE.test(word))
+      .length >= 4;
+  if (repeated || bodyWords.length < MIN_BODY_WORDS ||
+      bodyAlnum < MIN_BODY_ALNUM || !substantive) {
     throw new Error('content/ruleset.md is empty or not a ' +
       'substantive ruleset (needs meaningful body text beyond ' +
       'any heading); refusing to sync or report clean');

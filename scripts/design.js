@@ -401,12 +401,16 @@ function isPlaceholderOrDeferral(value) {
 }
 
 // A debt title/interest/trigger must name something: at
-// least four alphanumeric characters and not placeholder or
-// deferral vocabulary ("x", "someday", "when needed" record
-// no debt). A short real word ("cost", "release") passes.
+// least two alphanumeric characters (short real names pass:
+// a title "API", a trigger "Q3", interest "5h"), not a
+// repeated single character, and not placeholder or
+// deferral vocabulary ("x", "TODO", "someday", "when
+// needed" record no debt).
 function isSubstantiveText(value) {
-  return typeof value === 'string' &&
-    value.replace(/[^\p{L}\p{N}]/gu, '').length >= 4 &&
+  if (typeof value !== 'string') return false;
+  const compact = value.replace(/[^\p{L}\p{N}]/gu, '');
+  return compact.length >= 2 &&
+    !/^(.)\1+$/u.test(compact) &&
     !isPlaceholderOrDeferral(value);
 }
 
@@ -432,6 +436,7 @@ function parseAdr(fileName, text) {
   }
   const fields = {};
   const sections = {};
+  const findingsLines = [];
   let section = null;
   for (const line of lines.slice(1)) {
     const heading = /^##\s+(.+?)\s*$/.exec(line);
@@ -441,6 +446,24 @@ function parseAdr(fileName, text) {
         errors.push(label + ': duplicate ## ' + heading[1] + ' section');
       }
       sections[section] = sections[section] || [];
+      continue;
+    }
+    // Findings naming is accepted in the spellings authors
+    // actually write, in the header or a section: a plain,
+    // bulleted, or bold "Findings:" label whose ids may be
+    // backticked, bracketed, or followed by a parenthetical
+    // note ("Findings: D-1 (dual-write)"). Prose acceptance
+    // ("This accepts finding D-1") is collected below. A
+    // bare mention without a label or acceptance verb names
+    // nothing.
+    const findingsLabel =
+      /^\s*(?:[-*+]\s+)?(?:\*\*Findings(?::\*\*|\*\*:)|Findings:)\s*(.*?)\s*$/i
+        .exec(line);
+    if (findingsLabel) {
+      if (findingsLines.length) {
+        errors.push(label + ': duplicate field "Findings"; ' +
+          'one value per field');
+      } else findingsLines.push(findingsLabel[1]);
       continue;
     }
     if (section) sections[section].push(line);
@@ -524,13 +547,38 @@ function parseAdr(fileName, text) {
   if (status === 'superseded' && !refs['superseded-by']) {
     errors.push(label + ': superseded ADR must name Superseded-by');
   }
-  const findingIds = fields.findings
-    ? fields.findings.split(',').map((value) => value.trim()).filter(Boolean)
-    : [];
-  for (const findingId of findingIds) {
+  const findingIds = [];
+  const addFindingId = (raw) => {
+    const findingId = String(raw).trim()
+      .replace(/^[`[(]+/, '').replace(/[`\]).;:]+$/, '');
+    if (!findingId) return;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(findingId)) {
       errors.push(label + ': bad finding id in Findings: ' + findingId);
+      return;
     }
+    if (!findingIds.includes(findingId)) findingIds.push(findingId);
+  };
+  for (const value of findingsLines) {
+    // Ids are comma/semicolon separated; a parenthetical
+    // note after an id ("D-1 (dual-write)") is annotation,
+    // not part of the id.
+    for (const part of value.replace(/\([^)]*\)/g, ' ')
+        .split(/[,;\s]+/)) {
+      addFindingId(part);
+    }
+  }
+  // Prose acceptance: "This accepts finding D-1" (also
+  // "accepting findings D-1 and D-2"). A negated acceptance
+  // ("does not accept finding D-1") names nothing.
+  const prose = lines.slice(1).join('\n');
+  for (const match of prose.matchAll(
+      /\baccept(?:s|ing|ed)?\s+(?:the\s+)?findings?\s+`?\[?([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s+and\s+`?\[?([A-Za-z0-9][A-Za-z0-9._-]*))?/gi)) {
+    const before = prose.slice(Math.max(0, match.index - 40),
+      match.index).toLowerCase();
+    if (/\b(?:not|never|no longer|n't)\s+(?:\w+\s+){0,2}$/
+        .test(before)) continue;
+    addFindingId(match[1]);
+    if (match[2]) addFindingId(match[2]);
   }
   return {
     errors,
@@ -692,6 +740,19 @@ function loadDecisions(dir, options = {}) {
   return { errors, adrs };
 }
 
+// Calendar-year horizon for a debt dueDate (Feb 29 clamps to
+// Feb 28); past dates are within it — overdue, not invalid.
+function dueDateWithinHorizon(ymd, from, years) {
+  if (years <= 2) return expiryWithinHorizon(ymd, from);
+  const fromDay = typeof from === 'string'
+    ? from.slice(0, 10) : from.toISOString().slice(0, 10);
+  const [y, m, d] = fromDay.split('-').map(Number);
+  if (!y || !m || !d) return false;
+  const limit = new Date(Date.UTC(y + years, m - 1, d));
+  if (limit.getUTCMonth() !== m - 1) limit.setUTCDate(0);
+  return ymd <= limit.toISOString().slice(0, 10);
+}
+
 // options.now pins the dueDate horizon clock; options.findingIds
 // (a Set/array of resolvable finding ids/fingerprints), when the
 // caller has the complete findings set, makes every debt's
@@ -751,13 +812,21 @@ function validateDebtRegister(register, options = {}) {
     if (debt.dueDate !== undefined && !isIsoDate(debt.dueDate)) {
       errors.push(label + ': dueDate must be an ISO date');
     } else if (debt.dueDate !== undefined &&
-        !expiryWithinHorizon(debt.dueDate.slice(0, 10),
-          options.now || new Date())) {
-      // Same 2-year horizon as acceptance expiry: a dueDate
-      // in 9999 is forever wearing a date costume.
-      errors.push(label + ': dueDate is more than 2 years out; ' +
-        'a debt due that far away is suppression without a ' +
-        'review date');
+        !dueDateWithinHorizon(debt.dueDate.slice(0, 10),
+          options.now || new Date(),
+          isSubstantiveText(debt.trigger) ? 5 : 2)) {
+      // The trigger is the primary due mechanism and the
+      // dueDate its backstop: with a substantive trigger the
+      // backstop may sit up to 5 years out (a platform
+      // migration three years away is a real horizon, not
+      // suppression). Without one — placeholder/deferral
+      // trigger text — the 2-year acceptance horizon applies,
+      // and a date beyond even the longer backstop (9999) is
+      // forever wearing a date costume either way.
+      errors.push(label + ': dueDate is more than ' +
+        (isSubstantiveText(debt.trigger) ? '5' : '2') +
+        ' years out; a debt due that far away is suppression ' +
+        'without a review date');
     }
     if (debt.status === 'open' && debt.dueDate === undefined &&
         !debt.trigger) {
@@ -790,15 +859,16 @@ function validateDebtRegister(register, options = {}) {
 }
 
 // Overdue debt is unfinished business, not a clean register:
-// a debt whose dueDate has passed and which is not paid
-// (open, accepted, or dropped — none of those resolves it) is
-// incomplete (exit 10 in decisions validate), exactly like an
-// expired acceptance. Only paid debt is resolved.
+// an open debt whose dueDate has passed is incomplete (exit
+// 10 in decisions validate), exactly like an expired
+// acceptance. Paid, accepted, and dropped are decisions that
+// resolve the entry — a past dueDate on one of those is
+// history, not a debt that stays overdue forever.
 function overdueDebts(register, now = new Date()) {
   if (!register || !Array.isArray(register.debts)) return [];
   const today = now.toISOString().slice(0, 10);
   return register.debts.filter((debt) => debt &&
-    ['open', 'accepted', 'dropped'].includes(debt.status) &&
+    debt.status === 'open' &&
     isIsoDate(debt.dueDate) &&
     debt.dueDate.slice(0, 10) < today);
 }
@@ -893,8 +963,6 @@ function decisionLinkErrors(root, doc, decisionsDir, options = {}) {
           debtFile + ': ' + error));
       } else {
         const now = options.now || new Date();
-        const resolvable = new Set(findings.flatMap((finding) =>
-          [finding.id, designFingerprint(finding)]));
         for (const finding of deferred) {
           const backing = register.debts.filter((debt) =>
             debt.findingIds.includes(finding.id) ||
@@ -905,21 +973,12 @@ function decisionLinkErrors(root, doc, decisionsDir, options = {}) {
               'deferral without a debt record is suppression');
             continue;
           }
-          // The backing entry's other findingIds must resolve
-          // against this document too: a register entry
-          // naming invented findings beside the real one is
-          // laundering. (Unrelated entries may name findings
-          // outside this document; only backing entries are
-          // resolved here.)
-          for (const debt of backing) {
-            for (const id of debt.findingIds) {
-              if (!resolvable.has(id)) {
-                linkErrors.push(finding.id + ': debt ' + debt.id +
-                  ' findingIds entry ' + id +
-                  ' does not resolve to a finding in this document');
-              }
-            }
-          }
+          // A backing entry may also name findings outside
+          // this document (a shared debt covering D-1 and
+          // D-2, audited here for D-1 only): the entry must
+          // name a finding in this document to back its
+          // deferral, but its other findingIds need not
+          // resolve against a partial audit.
           const live = backing.filter((debt) =>
             debt.status === 'open' &&
             !overdueDebts({ debts: [debt] }, now).length);
@@ -1176,8 +1235,8 @@ function decisionsCommand(args) {
       problems: overdue.map((debt) => debt.status + ' debt ' +
         debt.id + ' is overdue (dueDate ' + debt.dueDate +
         '); pay it, re-decide it, or move the date with a reason ' +
-        'recorded — an overdue debt that is not paid does not ' +
-        'validate clean'),
+        'recorded — an overdue open debt does not validate ' +
+        'clean'),
     } : {}),
   }, null, 2));
   return overdue.length ? 10 : 0;

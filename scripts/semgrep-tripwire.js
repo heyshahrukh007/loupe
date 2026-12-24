@@ -126,17 +126,24 @@ function yamlString(value) {
   return JSON.stringify(String(value));
 }
 
-// Strip comments and ruleid/ok annotations: what remains must be code.
+// Strip comments (including HTML comments), ruleid/ok
+// annotations, and string literals: what remains must be
+// code. An HTML-comment-only fixture (<!-- eval(x) -->) or a
+// string-literal-only fixture ("eval(x)") executes nothing
+// and canaries nothing.
 function fixtureHasCode(text) {
   const stripped = String(text)
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .split('\n')
     .map((line) => line
       .replace(/^\s*(\/\/|#|--)\s*(ruleid|ok|todoruleid)\s*:.*$/i, '')
       .replace(/^\s*(\/\/|#).*$/, ''))
     .join('\n')
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
+      ' ')
     .trim();
-  return stripped.length > 0;
+  return /[A-Za-z0-9_$]/.test(stripped);
 }
 
 function validateTripwireInput(input) {
@@ -214,6 +221,10 @@ function validateTripwireInput(input) {
        input.findingIds.some((id) => typeof id !== 'string' ||
          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)))) {
     errors.push('findingIds must be an array of finding id slugs');
+  } else if (Array.isArray(input.findingIds) &&
+      new Set(input.findingIds).size !== input.findingIds.length) {
+    errors.push('findingIds must not contain duplicates; a ' +
+      'duplicated id inflates the recurrence evidence');
   }
   for (const field of ['positive', 'negative']) {
     if (typeof input[field] === 'string' &&
@@ -334,9 +345,44 @@ function validateTripwireYaml(yaml, id) {
     errors.push('rule YAML must not contain document markers');
   }
   const body = yaml.split('\n').filter((line) => line && !line.startsWith('#'));
+  // Duplicate key lines are a parser differential (the last
+  // pattern/severity/category wins in YAML): reject any key
+  // that appears twice, not only a second rule id.
+  const keyCounts = new Map();
+  for (const line of body) {
+    const key = /^(?:  - )?(\s*[a-z][a-z-]*):/.exec(line);
+    if (!key) continue;
+    const name = key[1].trim();
+    keyCounts.set(name, (keyCounts.get(name) || 0) + 1);
+  }
+  for (const [name, count] of keyCounts) {
+    if (count > 1) {
+      errors.push('rule YAML has duplicate ' + name +
+        ' lines; a duplicated key is a parser differential');
+    }
+  }
+  // Languages must be known, non-empty, and duplicate-free:
+  // [bogus], [], and [javascript, javascript] are not rules
+  // Semgrep can run as written.
+  const languagesLine = body.find((line) =>
+    /^    languages: \[(.*)\]$/.exec(line));
+  if (languagesLine) {
+    const listed = /^    languages: \[(.*)\]$/
+      .exec(languagesLine)[1]
+      .split(',').map((entry) => entry.trim()).filter(Boolean);
+    if (!listed.length ||
+        listed.some((language) => !LANGUAGES.has(language)) ||
+        new Set(listed).size !== listed.length) {
+      errors.push('rule YAML languages must be known, ' +
+        'non-empty, and duplicate-free (' +
+        [...LANGUAGES].join(', ') + ')');
+    }
+  }
+  const escapedId = String(id == null ? '' : id)
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const required = [
     /^rules:$/,
-    new RegExp('^  - id: ' + id + '$'),
+    new RegExp('^  - id: ' + escapedId + '$'),
     /^    languages: \[[a-z, ]+\]$/,
     /^    severity: (ERROR|WARNING|INFO)$/,
     /^    message: ".*"$/,
