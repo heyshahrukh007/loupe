@@ -40,7 +40,13 @@ Rules the validator enforces (`scripts/validate-findings.js`):
   PoC, it is a waiver with a reason.
 - **Marker:** the exact output string emitted on exploitation. Before/
   after runs are judged on the marker appearing/disappearing, not on
-  exit codes or vibes.
+  exit codes or vibes. The marker is the output the PoC emits
+  when run, not a literal the artifact must contain: a PoC that
+  computes/prints the marker (or prints a status the marker
+  names) is legit proof, so baseline create does not require
+  the literal marker in the artifact — non-empty,
+  hash-recorded, and outside ephemeral trees is the artifact
+  check, and reproduced/blocked is judged on output.
 - **Reproduces on baseline:** a confirmed finding's PoC was run
   against the pre-fix code and exploited it
   (`reproducesOnBaseline: true`). An unrun or non-reproducing PoC is a
@@ -58,7 +64,7 @@ Rules the validator enforces (`scripts/validate-findings.js`):
 
 PoC artifacts live under `.loupe/poc/` (private, gitignored like the
 baseline — they are working exploits). Baseline create refuses an
-empty artifact, one that does not contain its marker, and one under
+empty artifact and one under
 `node_modules/`/`dist/`/other ephemeral trees, and records the
 artifact hash in the baseline `files` map (even under `.loupe/`,
 which the tree hash skips) so deleting or editing the PoC after

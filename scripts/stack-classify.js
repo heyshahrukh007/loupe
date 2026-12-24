@@ -171,6 +171,11 @@ const DEP_SIGNALS = [
   ['express-like', ['express', 'fastify', '@nestjs/core', 'koa', 'hono'], ['review-api-surface', 'review-authz', 'review-injection', 'review-transport'], 'HTTP server framework'],
   ['next', ['next'], ['review-frontend', 'review-api-surface', 'review-authz'], 'Next.js'],
   ['react', ['react', 'react-dom'], ['review-frontend'], 'React'],
+  ['angular', ['@angular/core', '@angular/common',
+    '@angular/router'], ['review-frontend'], 'Angular'],
+  ['vue', ['vue', 'nuxt'], ['review-frontend'], 'Vue'],
+  ['svelte', ['svelte', '@sveltejs/kit'],
+    ['review-frontend'], 'Svelte'],
   ['mongoose', ['mongoose', 'mongodb'], ['db-a-plus', 'review-injection', 'review-insecure-defaults'], 'MongoDB/Mongoose'],
   ['prisma', ['prisma', '@prisma/client'], ['db-a-plus'], 'Prisma'],
   ['sql-driver', ['pg', 'mysql2', 'better-sqlite3', 'sqlite3', 'knex', 'typeorm', 'sequelize', 'drizzle-orm'], ['db-a-plus', 'review-injection'], 'SQL driver/ORM'],
@@ -218,7 +223,10 @@ const TEXT_DEP_SIGNALS = [
   ['php-web', ['laravel/framework', 'symfony/framework-bundle'],
     ['review-api-surface', 'review-authz', 'review-injection'],
     'PHP web framework'],
-  ['jvm-web', ['spring-boot', 'spring-web', 'ktor', 'micronaut'],
+  ['jvm-web', ['spring-boot', 'spring-boot-starter-web',
+    'spring-boot-starter-webflux', 'spring-boot-starter-parent',
+    'spring-boot-starter', 'org.springframework.boot',
+    'spring-webmvc', 'spring-web', 'ktor', 'micronaut'],
     ['review-api-surface', 'review-authz', 'review-injection'],
     'JVM web framework'],
   ['go-web', ['gin-gonic/gin', 'labstack/echo', 'gofiber/fiber'],
@@ -399,9 +407,16 @@ function classify(root) {
           'requirements.txt manifest', ['review-supply-config'], file);
       }
       for (const [id, names, packs, label] of TEXT_DEP_SIGNALS) {
+        // Token boundaries allow / and . around the name:
+        // Go module paths (github.com/gin-gonic/gin,
+        // github.com/labstack/echo/v4) and dotted group ids
+        // carry the dependency name after a slash/dot, and a
+        // /vN major suffix follows it. A hyphen still joins
+        // a different package name (django-rest is not
+        // django), so it stays a joining character.
         const hit = names.find((name) => new RegExp(
-          '(^|[^a-z0-9_/-])' + name.replace(/[.*+?^${}()|[\]\\]/g,
-            '\\$&') + '([^a-z0-9_/-]|$)').test(text));
+          '(^|[^a-z0-9_-])' + name.replace(/[.*+?^${}()|[\]\\]/g,
+            '\\$&') + '([^a-z0-9_-]|$)').test(text));
         if (hit) addSignal(id, label, packs, file + ' (dep: ' + hit + ')');
       }
     }

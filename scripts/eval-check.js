@@ -811,10 +811,40 @@ function ablation(root, withFile, withoutFile) {
   // the delta may compare two models and nothing in the
   // record proves otherwise, so it is a named gap and
   // earns no context either.
-  const modelOf = (data) => (data.run &&
-      typeof data.run.model === 'string' &&
-      data.run.model.trim()
-    ? data.run.model.trim().replace(/\s+/g, ' ') : null);
+  // A placeholder model name (unknown, n/a, tbd, todo,
+  // default, latest, x, none, and their kin) records no
+  // model at all: both sides naming the same placeholder
+  // proves nothing about comparing like with like, so it
+  // is the missing-model gap and earns no context. A
+  // real model name (model-a, gpt-5, claude-sonnet-4-5)
+  // is not a placeholder: matching is whole-name, never
+  // substring.
+  const PLACEHOLDER_MODEL_TOKENS = new Set([
+    'unknown', 'na', 'tbd', 'tba', 'tbc', 'todo',
+    'default', 'latest', 'x', 'xx', 'xxx', 'none', 'null',
+    'undefined', 'placeholder', 'model', 'unspecified',
+    'specified', 'recorded', 'missing', 'pending', 'example',
+    'test', 'dummy', 'auto', 'current', 'same', 'any',
+    'generic', 'unnamed', 'redacted', 'not', 'no', 'name',
+    'fill', 'insert', 'your', 'here', 'value',
+  ]);
+  const isPlaceholderModel = (value) => {
+    const compact = value.toLowerCase()
+      .replace(/[^a-z0-9]+/g, '');
+    if (compact === 'na') return true;
+    const tokens = value.toLowerCase()
+      .split(/[^a-z0-9]+/).filter(Boolean);
+    // Punctuation-only ('-', '?') names no model either.
+    return tokens.length === 0 ||
+      tokens.every((token) =>
+        PLACEHOLDER_MODEL_TOKENS.has(token));
+  };
+  const modelOf = (data) => {
+    if (!data.run || typeof data.run.model !== 'string' ||
+        !data.run.model.trim()) return null;
+    const model = data.run.model.trim().replace(/\s+/g, ' ');
+    return isPlaceholderModel(model) ? null : model;
+  };
   const withModel = modelOf(withData);
   const withoutModel = modelOf(withoutData);
   const modelMismatch = withModel !== null &&
@@ -879,8 +909,10 @@ function ablation(root, withFile, withoutFile) {
            'earns no context']
         : modelMissing
           ? ['ablation model missing: with/without runs must ' +
-             'both record a non-empty model; an unrecorded ' +
-             'model confounds the delta and earns no context']
+             'both record a non-empty, non-placeholder model ' +
+             '(unknown/n/a/tbd/default/latest/none record no ' +
+             'model); an unrecorded model confounds the ' +
+             'delta and earns no context']
           : []),
     modelMismatch,
     modelMissing,

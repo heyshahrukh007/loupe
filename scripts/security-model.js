@@ -185,7 +185,24 @@ const POLICY_QUALIFIERS = 'proposed|draft|pending|inactive|' +
   'disabled|suspended|unconfirmed|formerly|expired|tentative|' +
   'provisional|planned|archived|superseded|obsolete|retired|' +
   'paused|rejected|revoked|removed|withdrawn|denied|refused|' +
-  'invalid|void|unaccepted|deprecated|former|previous';
+  'invalid|void|unaccepted|deprecated|former|previous|' +
+  // Round 37: cancelled/canceled, rescinded, unapproved,
+  // under-review, deactivated, annulled, terminated, lapsed,
+  // unreviewed, awaiting, nonactive headings are not live
+  // policy either, in prefix, trailing, or bare position.
+  'cancelled|canceled|rescinded|unapproved|under[- ]review|' +
+  'deactivated|annulled|terminated|lapsed|unreviewed|' +
+  'awaiting|non[- ]?active';
+// Descriptive qualifiers (round 37): historical / legacy /
+// outdated / stale / future / upcoming / old / past close a
+// section only as the heading's qualifier — prefix
+// ("Legacy exclusions"), trailing parenthetical/dash
+// ("Exclusions (historical)"), or bare ("### Historical").
+// Trailing descriptive prose stays live: "Exclusions for
+// legacy API" and "Accepted risks from past incidents" are
+// scoped live policy, not dead headings.
+const POLICY_WEAK_QUALIFIERS =
+  'historical|legacy|outdated|stale|future|upcoming|old|past';
 function stripHeadingPrefix(text) {
   let out = text;
   for (let i = 0; i < 3; i += 1) {
@@ -201,15 +218,20 @@ function isNegatedPolicyHeading(heading) {
     .replace(/[*_`#]/g, ' ').replace(/\s+/g, ' ').trim());
   const noun = '(?:invariants?|exclusions?|accepted\\s+risks?)';
   if (new RegExp('^(?:not|no|never|non[- ]?|we\\s+(?:do\\s+not|don.t|reject|refuse)|do\\s+not\\s+accept|' +
-      POLICY_QUALIFIERS + ')\\b[^.]*\\b' + noun +
+      POLICY_QUALIFIERS + '|' + POLICY_WEAK_QUALIFIERS +
+      ')\\b[^.]*\\b' + noun +
       '\\b').test(text)) return true;
+  if (new RegExp('\\b' + noun +
+      '\\b\\s*(?:\\(|\\[|\\u2014|\\u2013|-|:)\\s*(?:' +
+      POLICY_WEAK_QUALIFIERS + ')\\b').test(text)) return true;
   if (new RegExp('\\b' + noun + '\\b[^.]*\\b(?:' +
       POLICY_QUALIFIERS + '|not accepted|no longer|we reject|' +
       'we do not|not granted|not approved|do not accept|' +
       "don't accept)\\b").test(text)) return true;
   // A bare qualifier/rejection subheading ("### Draft",
   // "### Expired") inside a live section ends it the same way.
-  return new RegExp('^(?:' + POLICY_QUALIFIERS +
+  return new RegExp('^(?:' + POLICY_QUALIFIERS + '|' +
+    POLICY_WEAK_QUALIFIERS +
     '|not accepted|no longer accepted|on hold)$').test(text);
 }
 
@@ -308,20 +330,55 @@ function tagAttributes(inner) {
   return attrs;
 }
 function isHiddenTag(tag, attrs) {
-  if (tag === 'template' || tag === 'script' || tag === 'style') {
+  // Round 37: noscript/iframe/object/xmp/head/title content
+  // is not rendered policy either (fallback, raw-text, or
+  // document-head content), like template/script/style.
+  if (['template', 'script', 'style', 'noscript', 'iframe',
+    'object', 'xmp', 'head', 'title', 'textarea', 'noframes']
+    .includes(tag)) {
     return true;
   }
   if (attrs.has('hidden')) return true;
   if (tag === 'details' && !attrs.has('open')) return true;
-  if ((attrs.get('aria-hidden') || '').toLowerCase() === 'true') {
+  // Spaced aria-hidden (aria-hidden = " true ") hides too;
+  // tagAttributes already absorbs the spaces around "=".
+  if ((attrs.get('aria-hidden') || '').trim().toLowerCase() ===
+      'true') {
     return true;
   }
+  // CSS comments cannot launder a declaration
+  // (display/*x*/:none, display:/*x*/none).
   const style = (attrs.get('style') || '').toLowerCase()
+    .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\s+/g, '');
-  if (/display:none|visibility:hidden/.test(style)) return true;
+  if (/display:none|visibility:(?:hidden|collapse)/.test(style)) {
+    return true;
+  }
+  // Round 37 invisible styles: opacity:0, font-size:0,
+  // color:transparent, offscreen positioning/text-indent,
+  // zero-size clipped boxes, scale(0). Partial opacity and
+  // small-but-nonzero sizes stay visible controls.
+  if (/opacity:0(?:\.0+)?(?:%|;|$|!)/.test(style) ||
+      /font-size:0(?:\.0+)?(?:px|em|rem|%|pt)?(?:;|$|!)/.test(style) ||
+      /color:transparent(?:;|$|!)/.test(style) ||
+      /text-indent:-[1-9]\d{2,}/.test(style) ||
+      /position:(?:absolute|fixed)[^;]*;?(?:left|top):-[1-9]\d{2,}/.test(style) ||
+      /(?:left|top):-[1-9]\d{2,}[^;]*;?position:(?:absolute|fixed)/.test(style) ||
+      /clip:rect\(0(?:px)?[, ]0(?:px)?[, ]0(?:px)?[, ]0(?:px)?\)/.test(style) ||
+      /clip-path:inset\((?:50|100)%\)/.test(style) ||
+      /transform:scale\(0(?:\.0+)?\)/.test(style) ||
+      /content-visibility:hidden/.test(style) ||
+      (/width:0(?:px)?(?:;|$)/.test(style) &&
+       /height:0(?:px)?(?:;|$)/.test(style) &&
+       /overflow:hidden/.test(style))) {
+    return true;
+  }
   const classes = (attrs.get('class') || '').toLowerCase()
-    .split(/\s+/);
-  return classes.includes('hidden') || classes.includes('invisible');
+    .split(/\s+/).map((name) => name.split(':').pop());
+  return classes.some((name) => ['hidden', 'invisible',
+    'd-none', 'sr-only', 'visually-hidden', 'visuallyhidden',
+    'screen-reader-only', 'opacity-0', 'display-none']
+    .includes(name));
 }
 function visibleLines(lines) {
   const state = { comment: false, stack: [], pending: null,
@@ -463,7 +520,8 @@ function visibleLines(lines) {
       state.stack.push({
         tag,
         hidden: isHiddenTag(tag, attrs),
-        raw: tag === 'script' || tag === 'style',
+        raw: ['script', 'style', 'xmp', 'title', 'textarea',
+          'iframe'].includes(tag),
       });
     }
     if (!state.fence && !state.comment && !state.codeRun &&
@@ -1016,7 +1074,10 @@ function exclusionScope(entry) {
     'categor(?:y|ies)\\s*(?:[:=]\\s*|\\s+)(?:' +
     '([`"\\\'])([^`"\\\']*)\\1|\\[([^\\]]*)\\]|\\(([^)]*)\\)|' +
     '(\\*\\*?|-|\\u2014|\\u2013|' +
-    '[a-z][a-z0-9_-]*(?:\\s*,\\s*(?:not\\s+)?[a-z][a-z0-9_-]*)*))',
+    '(?:(?:not|excluding|except|never|no|non)[-\\s]+)?' +
+    '[a-z][a-z0-9_-]*(?:\\s*,\\s*' +
+    '(?:(?:not|excluding|except|never|no|non)[-\\s]+)?' +
+    '[a-z][a-z0-9_-]*)*))',
     'gi');
   let categoryMatch;
   while ((categoryMatch = categoryPattern.exec(text)) !== null) {
@@ -1143,13 +1204,31 @@ function exclusionScope(entry) {
     }
     // "category: authz, excluded" — a negation word in the list
     // negates the names in that list, it is not a category.
+    // Round 37: negation INSIDE the category value
+    // (category: not/excluding/except/non- authz, or a negated
+    // list item) is an unresolved restriction: mark it with
+    // the empty category (broad below) so it never widens to
+    // path-only. Negation before the mention ("Not category:
+    // authz; category: injection") is mention-level and the
+    // later positive category still resolves.
+    const negatedValue = (item) =>
+      /^(?:not|excluding|except|never|no|non)[-\s]+[a-z]/.test(item) ||
+      ['not', 'excluding', 'except', 'never', 'non'].includes(item);
+    const stripNegation = (item) => item.replace(
+      /^(?:not|excluding|except|never|no|non)[-\s]+/, '');
     const listNegated = mention.items.some((item) =>
-      isNegToken(item.replace(/^not\s+/, '')));
+      isNegToken(stripNegation(item)));
+    if (!negated && (listNegated ||
+        mention.items.some(negatedValue))) {
+      positiveCategories.add('');
+    }
     for (const item of mention.items) {
       const itemNegated = negated || listNegated ||
-        item.startsWith('not ');
-      const name = item.replace(/^not\s+/, '');
+        negatedValue(item);
+      const name = stripNegation(item);
       if (isNegToken(name) && name !== '*') continue;
+      if (['not', 'excluding', 'except', 'never', 'non']
+        .includes(item)) continue;
       (itemNegated ? negatedCategories : positiveCategories).add(name);
     }
   });

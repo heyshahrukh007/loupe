@@ -88,21 +88,45 @@ Rules the checker enforces or the review follows:
   accepted risk resolves nothing and suppresses nothing, and
   a confirmation inside one confirms nothing — including
   multiline tags, nested blocks, and blocks whose apparent
-  close sits inside a comment or code span. An open
-  `<details open>`, a plain `<div>`, and a self-closing
-  `<details/>` hide nothing. A negated or not-yet-live
+  close sits inside a comment or code span. Non-rendered
+  containers hide too (`<noscript>`, `<iframe>`, `<object>`,
+  `<xmp>`, `<head>`, `<title>`, `<textarea>`, `<noframes>`),
+  as do invisible styles/classes: `opacity:0`,
+  `font-size:0`, `color:transparent`, offscreen positioning
+  or `text-indent`, a CSS comment inside the declaration
+  (`display/*x*/:none`), spaced `aria-hidden = " true "`,
+  and the `d-none` / `sr-only` / `visually-hidden` classes.
+  An open `<details open>`, a plain `<div>`, a self-closing
+  `<details/>`, partial opacity, and small-but-nonzero text
+  hide nothing. A negated or not-yet-live
   heading ("Not exclusions", "Exclusions we rejected",
   "No accepted risks", "Proposed/draft/pending/inactive/
   disabled/suspended/unconfirmed/formerly/expired
   exclusions", "We do not accept exclusions") opens no
   policy section and ends a live one, numbered/appendix
   prefixes included; plain "1. Exclusions" / "Appendix:
-  Exclusions" stay live. A bare scope name (`Scope: admin`,
+  Exclusions" stay live. Dead headings close a section the
+  same way: cancelled/canceled, rescinded, unapproved,
+  under-review, deactivated, annulled, terminated, lapsed,
+  unreviewed, awaiting, and nonactive in prefix, trailing,
+  or bare position, and the descriptive qualifiers
+  historical/legacy/outdated/stale/future/upcoming/old/past
+  as the heading's qualifier ("Legacy exclusions",
+  "Exclusions (historical)", bare "### Historical").
+  Trailing descriptive prose stays live: "Exclusions for
+  legacy API" and "Accepted risks from past incidents" are
+  scoped live policy, not dead headings. A bare scope name (`Scope: admin`,
   `Scope: Makefile`, `Scope: Dockerfile`) is a path
   restriction, never dropped to category-only, and category
   forms `category=authz`, ``category=`authz` ``,
   `category=""`, `category: -` parse as restrictions (an
-  empty category is unresolved, not path-only). In a nested
+  empty category is unresolved, not path-only). A negated
+  category value (`category: not/excluding/except/non-
+  authz`, quoted, bracketed, or a negated list item such
+  as `category: [authz, not xss]`) is likewise an
+  unresolved/broad restriction: it never widens to
+  path-only and suppresses nothing, while a plain
+  `category: authz` resolves and suppresses only authz. In a nested
   model a bare filename scope names
   the file beside the model (`auth.js` in
   `src/SECURITY_MODEL.md` is `src/auth.js`, never the root

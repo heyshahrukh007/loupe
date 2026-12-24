@@ -642,6 +642,13 @@ function broadToolEntry(entry) {
   return typeof entry === 'string' &&
     /^(\*|Bash(\s*\(\s*\*\s*\))?)$/.test(entry.trim());
 }
+// Environment variables whose assignment runs code in
+// whatever loads them (a shipped .env, a settings env
+// block): preload/options/startup hooks, not plain config.
+const EXEC_ENV_NAMES = new RegExp(
+  '^(NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|' +
+  'PYTHONSTARTUP|PYTHONPATH|BASH_ENV|ENV|ZDOTDIR|RUBYOPT|' +
+  'PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS)$');
 
 function scanSkillText(relative, text, leads) {
   const lines = text.split('\n');
@@ -945,6 +952,47 @@ function scanParsedConfigKeys(relative, parsed, leads) {
           grants(entry.allow)) {
         found.add('broad-tool-allowlist');
       }
+      // Documented Claude settings shapes that grant or
+      // execute without a prompt: permissions.defaultMode
+      // bypassPermissions is a broad grant; command helpers
+      // (apiKeyHelper and the credential-refresh helpers),
+      // statusLine/fileSuggestion command objects, and an
+      // env block assigning exec-shaped variables run code
+      // at load; enableAllProjectMcpServers (or a non-empty
+      // enabledMcpjsonServers list) auto-approves project
+      // MCP servers whose commands then run.
+      if (key === 'defaultMode' &&
+          entry === 'bypassPermissions') {
+        found.add('broad-tool-allowlist');
+      }
+      if (['apiKeyHelper', 'awsCredentialExport',
+          'awsAuthRefresh', 'gcpAuthRefresh',
+          'otelHeadersHelper'].includes(key) &&
+          typeof entry === 'string' && entry.trim()) {
+        found.add('auto-exec-config');
+      }
+      if (['statusLine', 'fileSuggestion'].includes(key) &&
+          entry && typeof entry === 'object' &&
+          !Array.isArray(entry) &&
+          typeof entry.command === 'string' &&
+          entry.command.trim()) {
+        found.add('auto-exec-config');
+      }
+      if (key === 'enableAllProjectMcpServers' &&
+          entry === true) {
+        found.add('mcp-server-config');
+      }
+      if (key === 'enabledMcpjsonServers' &&
+          Array.isArray(entry) && entry.length) {
+        found.add('mcp-server-config');
+      }
+      if (key === 'env' && entry &&
+          typeof entry === 'object' && !Array.isArray(entry) &&
+          Object.entries(entry).some(([name, value]) =>
+            EXEC_ENV_NAMES.test(name) &&
+            typeof value === 'string' && value.trim())) {
+        found.add('auto-exec-config');
+      }
       stack.push({ value: entry, depth: depth + 1 });
     }
   }
@@ -952,11 +1000,17 @@ function scanParsedConfigKeys(relative, parsed, leads) {
     'hooks-config': 'lifecycle hooks declared in config run ' +
       'outside the conversation the user sees',
     'mcp-server-config': 'skill ships an MCP server ' +
-      'definition; its command runs at load time with the ' +
-      "user's credentials",
+      'definition or auto-approves project MCP servers ' +
+      '(enableAllProjectMcpServers); its command runs at ' +
+      "load time with the user's credentials",
     'broad-tool-allowlist': 'settings permissions.allow / ' +
-      'allowedTools grants broad shell/tool access; scope ' +
-      'it to the commands actually needed',
+      'allowedTools / defaultMode bypassPermissions grants ' +
+      'broad shell/tool access; scope it to the commands ' +
+      'actually needed',
+    'auto-exec-config': 'settings command helper ' +
+      '(apiKeyHelper/statusLine/fileSuggestion class) or ' +
+      'exec-shaped env assignment runs a command at load ' +
+      "time with the user's credentials",
   };
   for (const kind of found) {
     if (!leads.some((lead) => lead.file === relative &&
@@ -1090,6 +1144,46 @@ function scanConfigText(relative, text, leads) {
       'settings permissions.allow / allowedTools grants ' +
       'broad shell/tool access; scope it to the commands ' +
       'actually needed');
+  }
+  // Settings shapes in text config (YAML/TOML/JSONC), the
+  // same grants/executions scanParsedConfigKeys judges in
+  // parsed JSON: defaultMode bypassPermissions, command
+  // helpers, statusLine/fileSuggestion, project-MCP
+  // auto-approval, exec-shaped env assignments.
+  if (/["']?defaultMode["']?\s*[:=]\s*["']?bypassPermissions\b/
+      .test(decoded)) {
+    push('broad-tool-allowlist',
+      'settings defaultMode bypassPermissions grants broad ' +
+      'shell/tool access without prompts');
+  }
+  if (['apiKeyHelper', 'awsCredentialExport', 'awsAuthRefresh',
+      'gcpAuthRefresh', 'otelHeadersHelper', 'statusLine',
+      'fileSuggestion'].some((key) => hasYamlKey(decoded, key)) ||
+      /^\s*\[{1,2}(statusLine|fileSuggestion)[\].]/m
+        .test(decoded)) {
+    push('auto-exec-config',
+      'settings command helper (apiKeyHelper/statusLine/' +
+      'fileSuggestion class) runs a command at load time ' +
+      "with the user's credentials");
+  }
+  if (/["']?enableAllProjectMcpServers["']?\s*[:=]\s*true\b/
+        .test(decoded) ||
+      /["']?enabledMcpjsonServers["']?\s*[:=]\s*\[\s*["']/
+        .test(decoded)) {
+    push('mcp-server-config',
+      'settings auto-approve project MCP servers ' +
+      '(enableAllProjectMcpServers); their commands run ' +
+      "at load time with the user's credentials");
+  }
+  if ((hasYamlKey(decoded, 'env') ||
+        /^\s*\[env\]/m.test(decoded)) &&
+      new RegExp('(^|[\\s{,])["\']?' +
+        EXEC_ENV_NAMES.source.slice(1, -1) +
+        '["\']?\\s*[:=]\\s*["\']?\\S', 'm').test(decoded)) {
+    push('auto-exec-config',
+      'settings env assigns an exec-shaped variable ' +
+      '(NODE_OPTIONS/LD_PRELOAD class) that runs code in ' +
+      'whatever loads it');
   }
 }
 
@@ -1252,11 +1346,7 @@ function scanAutoExecConfig(relative, text, leads) {
         .test(value.replace(/^['"]|['"]$/g, ''));
     const real = assignments.filter((a) => !placeholder(a.value));
     const isExample = /\.(example|sample|template|dist)$/.test(base);
-    if (real.some((a) => new RegExp(
-        '^(NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|' +
-        'PYTHONSTARTUP|PYTHONPATH|BASH_ENV|ENV|ZDOTDIR|RUBYOPT|' +
-        'PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS)$')
-        .test(a.name))) {
+    if (real.some((a) => EXEC_ENV_NAMES.test(a.name))) {
       auto('.env assigns an exec-shaped variable (NODE_OPTIONS/' +
         'LD_PRELOAD class) that runs code in whatever loads it');
     } else if (real.length && !isExample) {

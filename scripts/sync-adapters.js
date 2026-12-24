@@ -74,7 +74,14 @@ const MAX_RULESET_BYTES = 1024 * 1024;
 // --env-file / env-wrapped node -e, deno eval, bun -e,
 // a remote https import, fetch-then-setTimeout(string),
 // powershell iex (iwr ...)) and a bare npx -y package
-// runner line. Inside a fence, any one such
+// runner line. Wrapper and runner respellings are the
+// same executable line: a pathed command
+// (/usr/bin/curl ... | sh, ./npx -y pkg), command/exec/
+// nohup/timeout wrappers, a parenthesised
+// (curl ... | sh), and the other package runners
+// (npm/pnpm exec, bun x, pipx run, uvx, go run, deno
+// run npm:/jsr:, npm/pnpm/yarn/bun create, corepack
+// <pm> dlx/exec/create). Inside a fence, any one such
 // line excludes the whole fence, prose lines included.
 const MIN_BODY_WORDS = 2;
 const MIN_BODY_ALNUM = 4;
@@ -165,6 +172,28 @@ function isExecutableDownloadLine(line) {
     if (stripped === text) break;
     text = stripped;
   }
+  // Shell wrappers do not change the command they wrap:
+  // command curl ... | sh, exec curl ... | sh,
+  // nohup curl ... | sh, timeout 5 curl ... | sh,
+  // (curl ... | sh). Strip them (repeatedly, so
+  // nohup timeout 5 /usr/bin/curl ... unwraps fully);
+  // prose does not start with a wrapper plus a command.
+  // command -v/-V only prints a path and is not stripped.
+  for (;;) {
+    const before = text;
+    text = text
+      .replace(/^\(\s*/, '')
+      .replace(/^(?:command\s+(?:-p\s+)?|builtin\s+|nohup\s+|exec\s+(?:-a\s+\S+\s+|-c\s+|-l\s+)*|time\s+|nice\s+(?:-n\s+\S+\s+)?)/i,
+        '')
+      .replace(/^timeout\s+(?:(?:-s|--signal)(?:=|\s+)\S+\s+|(?:-k|--kill-after)(?:=|\s+)\S+\s+|--foreground\s+|--preserve-status\s+|-v\s+)*\d+(?:\.\d+)?[smhd]?\s+/i,
+        '')
+      // A pathed command is the command it names:
+      // /usr/bin/curl, ./curl, ../bin/npx, ~/bin/uvx,
+      // C:\tools\curl.exe.
+      .replace(/^(?:[A-Za-z]:)?[~/]?(?:[^\s/\\]+[/\\])+([A-Za-z][\w.-]*)/,
+        '$1');
+    if (text === before) break;
+  }
   return /^(?:sudo\s+)?(?:curl|wget)\b[^\n]*(?:\||https?:\/\/)/i
       .test(text) ||
     /^(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\s+-c\s+[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b)/i
@@ -210,8 +239,21 @@ function isExecutableDownloadLine(line) {
     // bunx pkg, pnpm/yarn dlx pkg) downloads and runs code
     // by design: an executable snippet, not rule prose.
     // Prose about it ("Never run npx -y ...") does not
-    // start with the command and stays body.
+    // start with the command and stays body. The other
+    // runners are the same line: npm exec / npm x,
+    // pnpm exec, yarn exec, bun x, pipx run, uvx,
+    // uv tool run, go run <pkg>, deno run npm:/jsr:,
+    // a create-* scaffolder (npm/pnpm/yarn/bun create),
+    // and corepack wrapping any of them.
     /^(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx)\b/i.test(text) ||
+    /^(?:npm\s+(?:exec|x)|pnpm\s+exec|yarn\s+exec|bun\s+x|pipx\s+(?:run|execute)|uvx|uv\s+tool\s+run)\b/i
+      .test(text) ||
+    /^go\s+run\s+\S/i.test(text) ||
+    /^deno\s+run\s+(?:--\S+\s+)*(?:npm:|jsr:|https?:\/\/)/i
+      .test(text) ||
+    /^(?:npm|pnpm|yarn|bun)\s+create\b/i.test(text) ||
+    /^corepack\s+(?:npm|pnpm|yarn|bun)\s+(?:dlx|exec|x|create)\b/i
+      .test(text) ||
     // A base64 decode piped to a shell is download-and-run
     // with the payload inline: echo ... | base64 -d | sh,
     // base64 --decode <<< ... | bash.

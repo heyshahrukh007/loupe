@@ -98,9 +98,30 @@ const cleanFields = (object, fields) => {
 // eaten, distinct files colliding). Space/#/% round-trip
 // as %20/%23/%25; control/invisible characters (never in a
 // validated path) become U+FFFD before encoding.
+// Round 37: a traversal/absolute URI (a/b/../c.js,
+// ..%2fsecret, src/%2e%2e/x, /etc/passwd, C:\\x, //host/x)
+// exports as a redaction marker, never a uri code scanning
+// would resolve outside the repo. A dotfile segment
+// (src/..hidden/a.js) is not traversal and stays.
+const isTraversalPath = (file) => {
+  if (typeof file !== 'string') return false;
+  let decoded = file;
+  for (let level = 0; level < 3; level += 1) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    } catch (_) { break; }
+  }
+  const normalized = decoded.split('\\').join('/');
+  return normalized.startsWith('/') ||
+    /^[a-z][a-z0-9+.-]*:/i.test(normalized) ||
+    normalized.split('/').some((segment) =>
+      segment === '..' || segment === '..;');
+};
 const cleanPath = (file) => {
   if (typeof file !== 'string' || !file ||
-      isSecretCitationPath(file)) {
+      isSecretCitationPath(file) || isTraversalPath(file)) {
     return '[redacted-path]';
   }
   const literal = file.slice(0, 500).replace(
@@ -368,12 +389,14 @@ function suppressionOf(finding, now = new Date()) {
   const justification = [finding.outcome + ': ' +
     (finding.outcomeReason || finding.verdictReason || ''),
   finding.control
-    ? 'control ' + (isSecretCitationPath(finding.control.file)
+    ? 'control ' + (isSecretCitationPath(finding.control.file) ||
+        isTraversalPath(finding.control.file)
         ? '[redacted-path]' : finding.control.file) + ':' +
       finding.control.lineStart
     : '',
   finding.outcomeScope
-    ? 'scope ' + (isSecretCitationPath(finding.outcomeScope)
+    ? 'scope ' + (isSecretCitationPath(finding.outcomeScope) ||
+        isTraversalPath(finding.outcomeScope)
         ? '[redacted-path]' : finding.outcomeScope) : '',
   finding.outcomeExpiresAt ? 'expires ' + finding.outcomeExpiresAt : '']
     .filter(Boolean).join('; ');
@@ -457,7 +480,8 @@ function toSarif(doc, version, options = {}) {
     runProperties.loupeCoverageGaps = gapsOf(doc).map((gap) => {
       const cleaned = cleanFields(gap, ['scope', 'reason', 'id']);
       if (isPlainObject(gap) &&
-          isSecretCitationPath(gap.scope)) {
+          isSecretCitationPath(gap.scope) ||
+          isTraversalPath(gap.scope)) {
         cleaned.scope = '[redacted-path]';
       }
       return cleaned;
@@ -476,7 +500,7 @@ function toSarif(doc, version, options = {}) {
       deferred: summary.deferred.map((id) => clean(id, 200)),
       blocked: summary.blocked.map((id) => clean(id, 200)),
       notInspected: summary.notInspected.map((scope) =>
-        isSecretCitationPath(scope)
+        isSecretCitationPath(scope) || isTraversalPath(scope)
           ? '[redacted-path]' : clean(scope, 1000)),
     };
   }
@@ -535,7 +559,8 @@ function toSarif(doc, version, options = {}) {
             outcome: finding.outcome,
             outcomeReason: clean(finding.outcomeReason),
             ...(finding.outcomeScope
-              ? { outcomeScope: isSecretCitationPath(finding.outcomeScope)
+              ? { outcomeScope: isSecretCitationPath(finding.outcomeScope) ||
+                    isTraversalPath(finding.outcomeScope)
                   ? '[redacted-path]'
                   : clean(finding.outcomeScope, 500) } : {}),
             ...(finding.outcomeOwner

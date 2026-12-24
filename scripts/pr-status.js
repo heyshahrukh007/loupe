@@ -96,8 +96,19 @@ function sanitizeInline(value, maxChars) {
 // Query pairs split on ';' as well as '&' (?a=1;token=... is a
 // credential pair, not a value of a), for validation and for
 // redaction alike; an encoded %3B is a value, not a separator.
+// Matrix parameters and path pairs publish the same way:
+// /review;token=... (matrix), /token/... (a credential name
+// segment followed by its value segment), /token=... and
+// /token:... segment pairs, and the same shapes in a
+// fragment path (#/token/..., #review;token=...) are
+// invalid on the CLI path and redacted on the direct-build
+// path. Bare refresh is a credential name too (the refresh
+// token shorthand, beside refresh_token); benign look-alikes
+// (page, author, cheap, recovery_page, code_review) and
+// benign matrix/path pairs (/review;page=1, /page/1) stay
+// valid.
 const CREDENTIAL_PARAM =
-  /^(access[-_]?token|api[-_]?key|api[-_]?secret|assertion|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|code[-_]?verifier|cookie|cookies|credential|credentials|id[-_]?token|jwt|key|magic[-_]?link|otp|otp[-_]?code|passwd|totp|mfa[-_]?code|recovery[-_]?codes?|backup[-_]?codes?|authkey|sessionkey|password|pat|pin|private|private[-_]?key|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|set[-_]?cookie|sid|sig|signature|ticket|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature|authcode|totpcode|verificationcode|logincode|resetcode|securitycode|accesscode|passcode|passphrase|seed[-_]?phrase|mnemonic|csrf|xsrf|saml[-_]?response|2fa|two[-_]?factor(?:[-_]?code)?|user[-_]?pass|pass)$/i;
+  /^(access[-_]?token|api[-_]?key|api[-_]?secret|assertion|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|code[-_]?verifier|cookie|cookies|credential|credentials|id[-_]?token|jwt|key|magic[-_]?link|otp|otp[-_]?code|passwd|totp|mfa[-_]?code|recovery[-_]?codes?|backup[-_]?codes?|authkey|sessionkey|password|pat|pin|private|private[-_]?key|private[-_]?token|pwd|refresh[-_]?token|refresh|secret|session|session[-_]?token|set[-_]?cookie|sid|sig|signature|ticket|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature|authcode|totpcode|verificationcode|logincode|resetcode|securitycode|accesscode|passcode|passphrase|seed[-_]?phrase|mnemonic|csrf|xsrf|saml[-_]?response|2fa|two[-_]?factor(?:[-_]?code)?|user[-_]?pass|pass)$/i;
 const CREDENTIAL_COMPONENTS = new Set([
   'token', 'tokens', 'secret', 'secrets', 'password',
   'passwords', 'passwd', 'pwd', 'credential', 'credentials',
@@ -207,6 +218,79 @@ function redactParams(text) {
     return key + (pair ? pair[2] : '=') + 'REDACTED';
   }).join('');
 }
+// Matrix/path credential pairs: a segment may carry
+// matrix pairs (review;token=...;page=1), be a pair
+// itself (token=..., token:...), or be a credential
+// name whose value is the next segment (token/...).
+// Redaction rewrites only the credential values;
+// validation is "redaction would change it". Benign
+// segments and pairs pass through byte-identical.
+function redactPathSegment(segment, prevCredentialName) {
+  const parts = String(segment).split(';');
+  let changed = false;
+  const redactPair = (pair) => {
+    const match = /^([^=:]+)([=:])/.exec(pair);
+    const key = match ? match[1] : pair;
+    if (isSecretShapedValue(key)) {
+      changed = true;
+      return 'REDACTED';
+    }
+    if (match && (isCredentialParamName(key) ||
+        isSecretShapedValue(pair))) {
+      changed = true;
+      return key + match[2] + 'REDACTED';
+    }
+    if (!match && isSecretShapedValue(pair)) {
+      changed = true;
+      return 'REDACTED';
+    }
+    return pair;
+  };
+  let head = parts[0];
+  if (prevCredentialName && head) {
+    // The value segment of a /token/<value> pair; any
+    // matrix pairs riding on it are judged below.
+    if (head !== 'REDACTED') changed = true;
+    head = 'REDACTED';
+  } else if (head) {
+    let decoded = head;
+    try {
+      decoded = decodeURIComponent(head);
+    } catch (_) { /* keep the raw spelling */ }
+    if (decoded !== head &&
+        (decoded.includes('/') || decoded.includes('=')) &&
+        redactPathname('/' + decoded) !== '/' + decoded) {
+      // Encoded separator laundering (token%2F...,
+      // token%3D...): the whole segment is the pair.
+      changed = true;
+      head = 'REDACTED';
+    } else {
+      head = redactPair(head);
+    }
+  }
+  const matrix = parts.slice(1).map(redactPair);
+  return { text: [head, ...matrix].join(';'), changed,
+    headName: parts[0].split(/[=:]/)[0] };
+}
+function redactPathname(pathname) {
+  let prevCredentialName = false;
+  return String(pathname || '').split('/').map((segment) => {
+    const result = redactPathSegment(
+      segment, prevCredentialName);
+    // A credential-name segment with no pair value of
+    // its own takes the next segment as its value:
+    // /token/<value>, /review/token/<value>/x.
+    const head = segment.split(';')[0];
+    prevCredentialName = Boolean(head) &&
+      !/[=:]/.test(head) &&
+      isCredentialParamName(head);
+    return result.text;
+  }).join('/');
+}
+function pathnameHasCredential(pathname) {
+  return isSecretShapedValue(pathname) ||
+    redactPathname(pathname) !== String(pathname || '');
+}
 // Fragment credentials ride in several shapes:
 // #access_token=x, #/callback?access_token=x,
 // #access_token:x, and a bare JWT fragment.
@@ -224,8 +308,14 @@ function fragmentHasCredential(hash) {
   // AKIA... with no parameter name), including one riding
   // in a fragment path segment (#/callback/<secret>), as
   // well as the pair-shaped forms.
+  const pathPart = raw.split('?')[0];
   return isSecretShapedValue(raw) ||
-    hasCredentialParams(fragmentParts(hash).text);
+    hasCredentialParams(fragmentParts(hash).text) ||
+    // Fragment path/matrix pairs: #/token/..., #token/...,
+    // #review;token=... publish like pathname pairs.
+    ((pathPart.includes('/') || pathPart.includes(';')) &&
+      pathnameHasCredential(
+        pathPart.startsWith('/') ? pathPart : '/' + pathPart));
 }
 function isValidReviewUrl(value) {
   if (typeof value !== 'string' || !value ||
@@ -234,9 +324,11 @@ function isValidReviewUrl(value) {
   try {
     const url = new URL(value);
     if (url.username || url.password) return false;
-    // A secret-shaped path segment publishes exactly like a
-    // query value, so it refuses too.
-    if (isSecretShapedValue(url.pathname)) return false;
+    // A secret-shaped path segment, a matrix pair
+    // (/review;token=...), or a path credential pair
+    // (/token/...) publishes exactly like a query value,
+    // so it refuses too.
+    if (pathnameHasCredential(url.pathname)) return false;
     if (hasCredentialParams(url.search.replace(/^\?/, ''))) {
       return false;
     }
@@ -255,23 +347,36 @@ function redactReviewUrl(value) {
     const url = new URL(value);
     url.username = '';
     url.password = '';
-    if (isSecretShapedValue(url.pathname)) {
-      url.pathname = url.pathname.split('/').map((segment) =>
-        isSecretShapedValue(segment) ? 'REDACTED' : segment)
-        .join('/');
-    }
+    url.pathname = redactPathname(url.pathname);
     if (url.search) {
       url.search = '?' +
         redactParams(url.search.replace(/^\?/, ''));
     }
     if (fragmentHasCredential(url.hash)) {
-      const parts = fragmentParts(url.hash);
-      // Pair-shaped fragments redact pair by pair (benign
-      // pairs survive); a bare secret-shaped fragment has
-      // no pair to keep, so the whole fragment redacts.
-      url.hash = hasCredentialParams(parts.text)
-        ? parts.prefix + redactParams(parts.text)
-        : 'REDACTED';
+      const raw = url.hash.replace(/^#/, '');
+      const queryAt = raw.indexOf('?');
+      const pathPart = queryAt === -1 ? raw
+        : raw.slice(0, queryAt);
+      if (pathPart.includes('/') || pathPart.includes(';')) {
+        // Fragment path/matrix pairs redact like pathname
+        // pairs, benign segments surviving; a query tail
+        // (#/callback?access_token=...) redacts pair-wise.
+        const hadSlash = pathPart.startsWith('/');
+        const redactedPath = redactPathname(
+          hadSlash ? pathPart : '/' + pathPart);
+        url.hash = (hadSlash ? redactedPath
+            : redactedPath.replace(/^\//, '')) +
+          (queryAt === -1 ? ''
+            : '?' + redactParams(raw.slice(queryAt + 1)));
+      } else {
+        const parts = fragmentParts(url.hash);
+        // Pair-shaped fragments redact pair by pair (benign
+        // pairs survive); a bare secret-shaped fragment has
+        // no pair to keep, so the whole fragment redacts.
+        url.hash = hasCredentialParams(parts.text)
+          ? parts.prefix + redactParams(parts.text)
+          : 'REDACTED';
+      }
     }
     return url.href;
   } catch (_) {

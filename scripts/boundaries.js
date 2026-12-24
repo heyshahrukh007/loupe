@@ -1500,18 +1500,41 @@ function parseSpecifiers(text, relative = '') {
   // import td from 'testdouble'; td.replace(...)) carry
   // the same meaning. td.replace(obj, 'method') is the
   // object-method form and names no module, so it is
-  // ignored rather than gapped.
+  // ignored rather than gapped. The same loaders in
+  // their other spellings name the same module:
+  // proxyquireStrict(path, stubs),
+  // proxyquire.noPreserveCache()(path, stubs) (and the
+  // computed proxyquire['load'] / ['noPreserveCache']
+  // forms), a destructured mock-require
+  // (const { default: mr } = require('mock-require')),
+  // rewiremock(path).with(stub), mockery.registerMock
+  // (path, stub), computed stub members
+  // (td['replace'](path), mockery['registerMock'](path)),
+  // and an Object.assign stub copy
+  // (const stub = Object.assign({}, td); stub.replace
+  // (path), Object.assign({}, jest).mock(path)).
   {
     const loaderPackages = new Map([
       ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
       ['mock-require', 'mockRequire'],
       ['testdouble', 'td'],
+      ['rewiremock', 'rewiremock'],
+      ['rewiremock/node', 'rewiremock'],
+      ['rewiremock/webpack', 'rewiremock'],
+      ['mockery', 'mockery'],
     ]);
     const bareLoaders = new Map([
       ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
       ['mockRequire', 'mockRequire'],
+      ['proxyquireStrict', 'proxyquire'],
+      ['rewiremock', 'rewiremock'],
     ]);
     const replaceObjects = new Set(['td', 'testdouble']);
+    const mockeryObjects = new Set(['mockery']);
+    // Bare functions destructured from a loader object:
+    // const { replace } = require('testdouble');
+    // const { registerMock } = require('mockery');
+    const bareMemberLoaders = new Map();
     const aliasPattern =
       /(?:\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:require\s*(?:\?\.)?\s*\(\s*|import\s*(?:\?\.)?\s*\(\s*)\u0001(\d+)\u0002|\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*\u0001(\d+)\u0002|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*require\s*(?:\?\.)?\s*\(\s*\u0001(\d+)\u0002)/g;
     while ((match = aliasPattern.exec(masked)) !== null) {
@@ -1521,7 +1544,86 @@ function parseSpecifiers(text, relative = '') {
       const kind = loaderPackages.get(pkg);
       if (!alias || !kind) continue;
       if (kind === 'td') replaceObjects.add(alias);
+      else if (kind === 'mockery') mockeryObjects.add(alias);
       else bareLoaders.set(alias, kind);
+    }
+    // A curried loader bound to a name carries it too:
+    // const pq = proxyquire.noPreserveCache(); pq(path).
+    const curriedPattern =
+      /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*(?:noCallThru|callThru|preserveCache|noPreserveCache)\b|(?:\?\.)?\s*\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*\)/g;
+    while ((match = curriedPattern.exec(masked)) !== null) {
+      if (match[3] && !['noCallThru', 'callThru',
+          'preserveCache', 'noPreserveCache'].includes(
+            (strings[Number(match[3])] || {}).value)) continue;
+      if (bareLoaders.get(match[2]) === 'proxyquire') {
+        bareLoaders.set(match[1], 'proxyquire');
+      }
+    }
+    // Destructured bindings carry the loader too:
+    // const { default: mr } = require('mock-require');
+    // const { default: pq } = require('proxyquire');
+    // import { default as mr } from 'mock-require';
+    // const { replace: rep } = require('testdouble');
+    // const { registerMock } = require('mockery');
+    const destructurePattern =
+      /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:require\s*(?:\?\.)?\s*\(\s*|import\s*(?:\?\.)?\s*\(\s*)\u0001(\d+)\u0002|\bimport\s*\{([^}]*)\}\s*from\s*\u0001(\d+)\u0002/g;
+    while ((match = destructurePattern.exec(masked)) !== null) {
+      const pkg = (strings[Number(match[2] || match[4])] || {})
+        .value;
+      const kind = loaderPackages.get(pkg);
+      if (!kind) continue;
+      const entries = (match[1] || match[3] || '')
+        .split(',').map((entry) => entry.trim())
+        .filter(Boolean);
+      for (const entry of entries) {
+        const parsed =
+          /^([A-Za-z_$][\w$]*)(?:\s*(?::|as)\s*([A-Za-z_$][\w$]*))?$/
+            .exec(entry);
+        if (!parsed) continue;
+        const property = parsed[1];
+        const alias = parsed[2] || parsed[1];
+        if (property === 'default') {
+          if (kind === 'td') replaceObjects.add(alias);
+          else if (kind === 'mockery') {
+            mockeryObjects.add(alias);
+          } else bareLoaders.set(alias, kind);
+        } else if (kind === 'td' && property === 'replace') {
+          bareMemberLoaders.set(alias, 'replace');
+        } else if (kind === 'mockery' &&
+            ['registerMock', 'registerSubstitute',
+              'registerAllowable', 'registerAllowables']
+              .includes(property)) {
+          bareMemberLoaders.set(alias, 'registerMock');
+        }
+      }
+    }
+    // Destructured from a known object in-file:
+    // const { replace: rep } = td;
+    // const { registerMock } = mockery;
+    const objectDestructure =
+      /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([A-Za-z_$][\w$]*)\b/g;
+    while ((match = objectDestructure.exec(masked)) !== null) {
+      const source = match[2];
+      const isTd = replaceObjects.has(source);
+      const isMockery = mockeryObjects.has(source);
+      if (!isTd && !isMockery) continue;
+      for (const entry of match[1].split(',')
+          .map((part) => part.trim()).filter(Boolean)) {
+        const parsed =
+          /^([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?$/
+            .exec(entry);
+        if (!parsed) continue;
+        const alias = parsed[2] || parsed[1];
+        if (isTd && parsed[1] === 'replace') {
+          bareMemberLoaders.set(alias, 'replace');
+        }
+        if (isMockery &&
+            ['registerMock', 'registerSubstitute',
+              'registerAllowable', 'registerAllowables']
+              .includes(parsed[1])) {
+          bareMemberLoaders.set(alias, 'registerMock');
+        }
+      }
     }
     const callArgs = (openParen) => {
       let depth = 0;
@@ -1609,15 +1711,22 @@ function parseSpecifiers(text, relative = '') {
       // mockRequire.reRequire/stop(path) name a module too.
       const member = new RegExp(
         '(?<![\\w$.])' + escapeName(name) +
-        '\\s*(?:\\?\\.|\\.)\\s*' +
-        '(load|noCallThru|callThru|preserveCache|reRequire|stop)' +
-        '\\b\\s*(?:\\?\\.)?\\s*\\(', 'g');
+        '(?:\\s*(?:\\?\\.|\\.)\\s*' +
+        '(load|noCallThru|callThru|preserveCache|' +
+        'noPreserveCache|reRequire|stop)\\b' +
+        '|\\s*(?:\\?\\.)?\\s*\\[\\s*\\u0001(\\d+)\\u0002\\s*\\])' +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
       while ((match = member.exec(masked)) !== null) {
+        const method = match[1] ||
+          (strings[Number(match[2])] || {}).value;
+        if (!['load', 'noCallThru', 'callThru',
+            'preserveCache', 'noPreserveCache', 'reRequire',
+            'stop'].includes(method)) continue;
         const openParen = match.index + match[0].length - 1;
-        if (['load', 'reRequire', 'stop'].includes(match[1])) {
+        if (['load', 'reRequire', 'stop'].includes(method)) {
           loaderCall(match.index, openParen,
             { stubKeys: kind === 'proxyquire' &&
-                match[1] === 'load' });
+                method === 'load' });
         } else {
           const inner = callArgs(openParen);
           const restAt = openParen + inner.length + 2;
@@ -1629,6 +1738,150 @@ function parseSpecifiers(text, relative = '') {
               { stubKeys: kind === 'proxyquire' });
           }
         }
+      }
+    }
+    // Object.assign stub copies: const stub =
+    // Object.assign({}, td); stub.replace(path) and
+    // Object.assign({}, jest).mock(path) name the module
+    // through the copied stub object, as does a member
+    // copy (Object.assign({}, { replace: td.replace })).
+    const assignStubObjects = new Map();
+    const stubKindOf = (source) => {
+      if (replaceObjects.has(source)) return 'td';
+      if (mockeryObjects.has(source)) return 'mockery';
+      if (source === 'jest' || source === 'vi') return 'jest';
+      if (source === 'mock') return 'nodeMock';
+      return null;
+    };
+    const assignPattern =
+      /\bObject\s*(?:\?\.|\.)\s*assign\s*(?:\?\.)?\s*\(\s*\{\s*\}\s*,\s*(?:([A-Za-z_$][\w$]*)|\{\s*([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*\u0001(\d+)\u0002\s*\])\s*\})\s*\)/g;
+    const assignDirect = [];
+    while ((match = assignPattern.exec(masked)) !== null) {
+      let kind = null;
+      let memberName = null;
+      if (match[1]) {
+        kind = stubKindOf(match[1]);
+      } else {
+        memberName = match[2];
+        const sourceKind = stubKindOf(match[3]);
+        const sourceMember = match[4] ||
+          (strings[Number(match[5])] || {}).value;
+        if (sourceKind && sourceMember === memberName) {
+          kind = sourceKind;
+        }
+      }
+      if (!kind) continue;
+      const end = match.index + match[0].length;
+      const before = masked.slice(
+        Math.max(0, match.index - 80), match.index);
+      const bound =
+        /(?:\b(?:const|let|var)\s+|(?<![\w$.]))([A-Za-z_$][\w$]*)\s*=\s*$/
+          .exec(before);
+      if (bound) {
+        assignStubObjects.set(bound[1],
+          { kind, memberName });
+      } else {
+        assignDirect.push({ end, kind, memberName,
+          at: match.index });
+      }
+    }
+    const stubMemberCall = (kind, memberName, at,
+        openParen) => {
+      if (memberName && !['replace', 'mock', 'module',
+          'registerMock', 'registerSubstitute',
+          'registerAllowable', 'registerAllowables',
+          'doMock', 'requireActual', 'importActual',
+          'requireMock', 'unmock', 'deepUnmock', 'setMock',
+          'unstable_mockModule'].includes(memberName)) {
+        return;
+      }
+      loaderCall(at, openParen,
+        { objectForm: kind === 'td' });
+    };
+    for (const direct of assignDirect) {
+      const rest = masked.slice(direct.end);
+      const call =
+        /^\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(/
+          .exec(rest);
+      if (!call) continue;
+      const memberName = call[1] ||
+        (strings[Number(call[2])] || {}).value;
+      if (direct.memberName &&
+          memberName !== direct.memberName) continue;
+      stubMemberCall(direct.kind, memberName, direct.at,
+        direct.end + call[0].length - 1);
+    }
+    for (const [name, stub] of assignStubObjects) {
+      const callPattern = new RegExp(
+        '(?<![\\w$.])' + escapeName(name) +
+        '(?:\\s*(?:\\?\\.|\\.)\\s*([A-Za-z_$][\\w$]*)' +
+        '|\\s*(?:\\?\\.)?\\s*\\[\\s*\\u0001(\\d+)\\u0002\\s*\\])' +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      while ((match = callPattern.exec(masked)) !== null) {
+        const memberName = match[1] ||
+          (strings[Number(match[2])] || {}).value;
+        if (stub.memberName &&
+            memberName !== stub.memberName) continue;
+        stubMemberCall(stub.kind, memberName, match.index,
+          match.index + match[0].length - 1);
+      }
+    }
+    // Computed / plain stub assignment then call:
+    // stub.replace = td.replace; stub.replace(path) and
+    // stub['registerMock'] = mockery.registerMock.
+    const stubAssign =
+      /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*\u0001(\d+)\u0002\s*\])\s*=\s*([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*\u0001(\d+)\u0002\s*\])/g;
+    while ((match = stubAssign.exec(masked)) !== null) {
+      const memberName = match[2] ||
+        (strings[Number(match[3])] || {}).value;
+      const sourceMember = match[5] ||
+        (strings[Number(match[6])] || {}).value;
+      const kind = stubKindOf(match[4]);
+      if (!kind || memberName !== sourceMember) continue;
+      assignStubObjects.set(match[1], { kind, memberName });
+      const callPattern = new RegExp(
+        '(?<![\\w$.])' + escapeName(match[1]) +
+        '(?:\\s*(?:\\?\\.|\\.)\\s*' +
+        escapeName(memberName) + '\\b' +
+        '|\\s*(?:\\?\\.)?\\s*\\[\\s*\\u0001(\\d+)\\u0002\\s*\\])' +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      let call;
+      while ((call = callPattern.exec(masked)) !== null) {
+        if (call[1] && (strings[Number(call[1])] || {})
+            .value !== memberName) continue;
+        if (call.index < match.index) continue;
+        stubMemberCall(kind, memberName, call.index,
+          call.index + call[0].length - 1);
+      }
+    }
+    for (const name of mockeryObjects) {
+      const register = new RegExp(
+        '(?<![\\w$.])' + escapeName(name) +
+        '(?:\\s*(?:\\?\\.|\\.)\\s*' +
+        '(registerMock|registerSubstitute|' +
+        'registerAllowable|registerAllowables)\\b' +
+        '|\\s*(?:\\?\\.)?\\s*\\[\\s*\\u0001(\\d+)\\u0002\\s*\\])' +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      while ((match = register.exec(masked)) !== null) {
+        const method = match[1] ||
+          (strings[Number(match[2])] || {}).value;
+        if (!['registerMock', 'registerSubstitute',
+            'registerAllowable', 'registerAllowables']
+            .includes(method)) continue;
+        loaderCall(match.index,
+          match.index + match[0].length - 1, {});
+      }
+    }
+    for (const [name, memberName] of bareMemberLoaders) {
+      const bare = new RegExp(
+        '(?<![\\w$.])' + escapeName(name) +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      while ((match = bare.exec(masked)) !== null) {
+        if (/\bfunction\s*$/.test(
+            masked.slice(0, match.index))) continue;
+        loaderCall(match.index,
+          match.index + match[0].length - 1,
+          { objectForm: memberName === 'replace' });
       }
     }
     for (const name of replaceObjects) {

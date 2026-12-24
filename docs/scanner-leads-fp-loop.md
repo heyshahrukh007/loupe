@@ -34,7 +34,9 @@ Default evidence location is `scanner-evidence/*.sarif` at the repo
 root. Ingestion normalizes each result to a lead — tool, rule id, CWE
 when the rule carries one (tags, taxonomy relationships, or the rule
 id), canonical repo-relative `file:line`, sanitized message — and
-deduplicates by **CWE + sink** (`file:line`): two scanners flagging
+deduplicates by **CWE + sink** (`file:line`) — a CWE range tag
+(`cwe-79-89`, `CWE-79..CWE-89`) names no single CWE and mints
+no id, never the first id of the range: two scanners flagging
 the same weakness at the same sink are one lead with two sources, not
 two hunts. Leads start `untriaged`; a suppression recorded in the
 SARIF marks the lead `scanner-suppressed`, which is noted, never
@@ -133,7 +135,9 @@ This reads `.gitleaks.toml`, `.gitleaksignore`, `.semgrep.yml/.yaml`,
 `.semgrepignore`, `osv-scanner.toml`, `zizmor.yml`,
 `.zizmor.yml`, `zizmor.yaml`, `.github/zizmor.yml`,
 `.github/zizmor.yaml`, CodeQL and Checkov configs (and TruffleHog
-config names) as text and flags every
+config names), `sonar-project.properties` / `sonar.properties`
+(`sonar.exclusions=…`), `.bandit` / `bandit.yaml` / `bandit.yml` /
+`bandit.toml`, and `.eslintignore` as text and flags every
 allowlist/exclusion/ignored-vuln/stopword/inline-suppression entry
 at file:line — including multiline YAML blocks (`paths:` /
 `exclude:` / `- "**"`, `paths-ignore:`, `skip-path:` lists) and
@@ -146,7 +150,17 @@ they silence a rule wholesale), including broad lists under
 `exclude_paths` / `excludes` / `excluded_paths` /
 `ignored_paths` / `ignores` / `whitelist` / `allow` /
 `allow_list` / `skip_paths` / `bypass` / `exceptions` /
-`overrides` / `disabled_rules` / `suppress` keys.
+`overrides` / `disabled_rules` / `suppress` keys. The key
+vocabulary is generic: an exclusion stem
+(exclude/ignore/skip/suppress/disabled/omit/allowlist and
+kin) plus an optional object suffix
+(patterns/paths/dirs/files/checks/rules/globs/regex), in
+snake, kebab, or camel spelling (`exclude_patterns`,
+`excludePatterns`, `ignored-globs`, `skip_checks`,
+`sonar.exclusions`), and block, inline, indented, and
+list-nested forms (`scanner:` then `skip-dirs: ["src/**"]`,
+`- exclude: ["**"]`) flag broad exactly like the top-level
+block form.
 Whole-tree spellings include `apps/**`, `src/{a,b}/**`,
 case-insensitive `SRC/**`, and root-escaping `../**`. Quoted and dotted keys (`"exclude":`,
 `'exclude':`, `"paths-ignore":`, `paths.exclude:`) are the same
@@ -209,28 +223,45 @@ any of them. Discovery is bounded and symlink-safe (symlinked
 directories are not followed; a symlinked config itself is a
 broad `symlinked-config` finding, and a config over 1 MiB is a
 broad `oversized-config` finding to audit by hand). A file is
-discovered when, within three directory levels of the root, it
-is any of:
+discovered when, within four directory levels of the root
+(`a/b/c/d/config.yml` is the deepest shape), it is any of:
 
 - scanner-named — the filename contains `semgrep`, `gitleaks`,
   `trufflehog`, `trivy`, `snyk`, `codeql`, `checkov`, `zizmor`,
-  `osv`, or `scanner` with a `.yml`/`.yaml`/`.toml`/`.json`/
-  `.ini`/`.cfg`/`.conf` extension (or is a scanner-named
-  `*ignore` file);
+  `osv`, `scanner`, `sonar`, `bandit`, or `eslint` with a
+  `.yml`/`.yaml`/`.toml`/`.json`/`.ini`/`.cfg`/`.conf`
+  extension (or is a scanner-named `*ignore` file);
+- inside a scanner-named directory — any path segment above
+  the file contains one of those scanner names (`scanner`
+  included, `eslint` excluded), and the file is config-like
+  (a config extension, or a `config`/`main`/`rules`/
+  `settings`/`policy`/`ignore` basename), whatever it is
+  called: `tools/scanner/config.yml`, `tools/scanner/config`,
+  `config/semgrep/main.yml`, `config/semgrep/main`;
 - an audited-list basename in a subdirectory (e.g.
   `tools/.gitleaks.toml`);
 - a root- or one-level-down YAML/TOML config of any name
   (except under `.github/`), or a root-level JSON config other
-  than package/composer/jsconfig/tsconfig manifests.
+  than package/composer/jsconfig/tsconfig manifests. Known
+  non-scanner basenames leave this generic sweep — a
+  `codecov.yml` `ignore: ["**"]` is coverage config, not a
+  scanner exclusion, and does not block: `codecov.yml/.yaml`
+  (dotted or not), `dependabot.yml/.yaml`,
+  `docker-compose.yml/.yaml`, `compose.yml/.yaml`,
+  `mkdocs.yml/.yaml`, `_config.yml/.yaml`,
+  `.readthedocs.yml/.yaml`, `readthedocs.yml/.yaml`, and
+  `netlify.toml`. (The narrowing is only for the generic
+  sweep; the same basename inside a scanner-named directory
+  or on the audited list is still audited.)
 
 CI workflows and package manifests are not swept in by name
 alone. The walk skips `.git`, `node_modules`, `.loupe`, `dist`,
 `build`, `coverage`, `vendor`, and `.next`, and stops after 200
 discovered configs / 5000 visited entries. **Workaround for a
-config outside that scope** (deeper than three levels, inside a
+config outside that scope** (deeper than four levels, inside a
 skipped tree, or scanner flags embedded in CI YAML): it is not
 inspected — move or rename it into a discovered shape (a
-scanner-named file within three levels, or an audited basename),
+scanner-named file within four levels, or an audited basename),
 or audit it by hand and record it in the coverage ledger's
 `not_inspected`. Either way `config-audit` keeps its named
 not-inspected gap and exits **10**, never clean, because
@@ -401,7 +432,14 @@ and `GOCSPX-`/`xai-`/`sbp_`/`cfat_`/`ya29.`/`gsk_`/`r8_`/
 `dckr_pat_`/`re_`/`pscale_`/`squ_`/`sqa_`/`hvs.`/`dp.st.`/
 `nfp_`/`bkua_`/`phx_`/`glrt-`/`gldt-`/`secret_`/`pul-`/
 `CCIPAT_`/`EAAA…`/`key-…`/Airtable `pat<id>.<secret>` tokens,
-and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/`deployKey=`/`licenseKey=`/`wallet=` names, plus any
+and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/`deployKey=`/`licenseKey=`/`wallet=` names, XML credential elements
+(`<Password>`, `<Secret>`, `<Token>`, `<apiKey>`, namespaced
+or with attributes), archive/user command credentials
+(`zip -P <v>` / `-P<v>` / `-rP <v>`, `7z`/`rar`/`unrar`
+`-p<v>` / `-p <v>`, `net user <name> <v> [/add]` — the
+prompt forms `net user <name> *` and `rar -p-` stay), and
+bare-space npm credential names (`_authToken <v>`, `_auth
+<v>`, `_password <v>`), plus any
 `Authorization:` scheme (`ApiKey`,
 `Custom`, `X-Api-Key`, …), bare keyword values (`secret <v>`,
 `token <v>`, `x-api-key <v>`, `session <v>`, `credentials <v>`, `private key <v>`, `aws secret access key <v>`, `key is <v>`), and `curl -u user:pass` / `sshpass -p pass` shapes.

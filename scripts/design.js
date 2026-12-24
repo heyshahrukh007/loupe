@@ -641,7 +641,12 @@ function parseAdr(fileName, text) {
   // D-1 is false", "it is false that this accepts..."),
   // and a future/hypothetical one ("we will/would accept
   // finding D-1") name nothing: only a present/past
-  // acceptance in a declarative sentence counts. A
+  // acceptance in a declarative sentence counts. Nobody/
+  // no-one/hardly subjects, if/hypothetically/in-theory/
+  // suppose/imagine/example moods, proposal/draft/proposed
+  // subjects, false/premature markers, plan-eventually,
+  // reported speech, and quoted/blockquoted acceptance
+  // likewise name nothing. A
   // negated acceptance
   // names nothing, however long the negation runs: "does
   // not, under any circumstances whatsoever in this
@@ -715,6 +720,39 @@ function parseAdr(fileName, text) {
           .test(sentence) &&
          /\b(?:false|untrue|incorrect|not true)\b/
            .test(sentenceTail))) continue;
+    // Non-accepting subjects and moods name nothing: nobody/
+    // no one accepts, hardly/scarcely accepts, a conditional
+    // or hypothetical acceptance (if / hypothetically / in
+    // theory / suppose / imagine / for example), a proposal/
+    // draft/proposed decision as subject, a bare false
+    // marker, a premature acceptance, a plan to accept
+    // eventually, and reported speech ("the report says
+    // this accepts...") are not this record accepting.
+    // Quoted or blockquoted acceptance is quoted text, not
+    // a naming. Markers scope to the clause like negation,
+    // so a real acceptance in the next sentence still names.
+    if (/\b(?:nobody|no[ -]one|none|hardly|scarcely|barely)\b/
+          .test(clause) ||
+        /\b(?:if|hypothetically|theoretically|in theory|suppose|supposing|imagine|assuming|for example|example)\b/
+          .test(clause) ||
+        /\b(?:proposal|draft|proposed)\b/.test(clause) ||
+        /\bfalse\b/.test(clause) ||
+        /\bpremature(?:ly)?\b/.test(sentence) ||
+        /\beventually\b/.test(clause) ||
+        /^\s*,?\s*(?:if|eventually)\b/.test(sentenceTail) ||
+        /\b(?:is|was)\s+(?:false|untrue|incorrect)\b/
+          .test(sentenceTail) ||
+        /\b(?:says|said|claims|claimed)\b/.test(clause) ||
+        /\b(?:report|article|document|memo|email|note)\s+(?:states|stated|notes|noted)\b/
+          .test(clause)) continue;
+    const lineStart = prose.lastIndexOf('\n', match.index) + 1;
+    const paragraph = before.slice(
+      Math.max(before.lastIndexOf('\n\n'),
+        before.lastIndexOf('\n#')) + 1);
+    if (/^\s*>/.test(prose.slice(lineStart, match.index)) ||
+        (paragraph.match(/"/g) || []).length % 2 === 1 ||
+        /["'\u2018\u201c`]\s*$/.test(clause.trimEnd()) ||
+        clause.includes('\u201c')) continue;
     addFindingId(match[1]);
     if (match[2]) addFindingId(match[2]);
   }

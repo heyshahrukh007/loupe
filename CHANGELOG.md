@@ -125,30 +125,112 @@ below can change exit codes or invalidate previously accepted input:
   shape is refused at install until the allowlist, that
   doc, and its tests are updated together; there is no
   override flag.
-- **Scanner custom configs are audited**: `config-audit`
-  and `ingest` now also discover custom scanner configs
-  (scope and workaround in
+- **Scanner custom and generic configs are audited**:
+  `config-audit` and `ingest` now also discover custom
+  scanner configs (scope and workaround in
   `docs/scanner-leads-fp-loop.md`); a broad exclusion in
   one (e.g. `custom-scanner.yml`) trips the gate
-  (exit 1) exactly like one in `.semgrep.yml`.
+  (exit 1) exactly like one in `.semgrep.yml`. Discovery
+  also sweeps generic root/one-level-down YAML/TOML and
+  root-level JSON configs, not only scanner-named files,
+  so a broad exclusion-shaped entry in a generic config
+  trips the same gate even when the file was never a
+  scanner config. Known non-scanner basenames (codecov,
+  dependabot, compose, mkdocs, and kin) are excluded
+  from that generic sweep; an unknown generic config can
+  still false-positive — tracked in Known limitations
+  below; narrow the entry, there is no override flag.
 - **Security-model policy parsing**: exclusions, invariants,
   and accepted risks inside HTML comments or `<details>`
   blocks, and under negated headings ("Not exclusions"),
-  are not policy and suppress nothing; in a nested model
-  a bare filename scope resolves beside the model
-  (`auth.js` in `src/SECURITY_MODEL.md` is `src/auth.js`,
-  not the root file); an anchored glob scope
-  (`src/admin/**`) matches, an unanchored glob (`**/*.js`)
-  is unresolved. Models relying on the old reading lose
-  that suppression on upgrade. Details:
+  are not policy and suppress nothing — nor are ones
+  hidden in `<template>`/`<script>` blocks or a hidden
+  element (`<div hidden>`, `display:none`), including
+  multiline/nested blocks and proposed/draft/pending/
+  formerly headings. Qualifier/revocation tokens negate
+  the scope, category, or confirmation they qualify
+  (one shared token set with `outcomeScope`: "category:
+  authz — excluded", "`src/a.js` was covered" resolve
+  nothing). A bare scope name (`Scope: admin`) is a path
+  restriction, never dropped to category-only, and
+  category forms `category=authz`, ``category=`authz` ``,
+  `category=""`, and `category: -` parse as restrictions
+  (an empty category is unresolved, not path-only); in a
+  nested model a bare filename scope resolves beside the
+  model (`auth.js` in `src/SECURITY_MODEL.md` is
+  `src/auth.js`, not the root file); an anchored glob
+  scope (`src/admin/**`) matches, an unanchored glob
+  (`**/*.js`) is unresolved. Models relying on the old
+  reading lose that suppression on upgrade. Details:
   `docs/security-model.md`.
-- **Eval fixtures and ablation model**: a fixture
-  hardlinked to another fixture (same case or another
-  case) or to a `case.json` is invalid (exit 64) —
-  fixtures must be independent files. An ablation whose
-  with/without runs record different `run.model` values
-  is a named gap (exit 10) and earns no context, however
-  positive the delta; re-run both sides on one model.
+- **Eval fixtures and ablation model**: a fixture with
+  any hardlink — any second link name for its inode,
+  whether another fixture (same case or another case), a
+  `case.json`, the skill's own files, or any file outside
+  the case — is invalid (exit 64); fixtures must be
+  independent files, the only name for their inode. An
+  ablation whose with/without runs record different
+  `run.model` values is a named gap (exit 10) and earns
+  no context, however positive the delta; a missing or
+  empty `run.model` on either side is the same named gap
+  and likewise earns nothing (an unrecorded model cannot
+  prove the delta compares one model) — record the model
+  on both runs and re-run both sides on one model.
+- **Coverage placeholders and secrets**: `FIXME` is a
+  placeholder marker exactly like `TODO`, anywhere in a
+  coverage unit's `surface`/`trust_boundary`/`reason`,
+  its `reviewed_paths`, or a check's
+  `invariant`/`method` — such a ledger is invalid, not
+  covered. Secret-shaped values (live-key shapes, bearer
+  tokens, credential assignments, credential URLs)
+  pasted into `surface`/`trust_boundary` or a check's
+  `invariant`/`method` are likewise invalid, and
+  `reviewed_paths`/`not_inspected` scopes naming
+  secret/private paths (`.loupe/`, `.git/`, `.env`,
+  credentials/key files) claim no coverage; ordinary
+  prose about secrets ("token refresh flow") stays
+  valid, and placeholder/secret errors redact the value.
+- **Baseline PoC artifact**: `baseline.js create` refuses
+  a `poc` artifact that is empty (or whitespace-only) or
+  under an ephemeral tree (`.git`/`node_modules`/`dist`/
+  `build`/`.next`/`coverage`/`.turbo`, any path
+  component) — build/third-party output is not proof.
+  The artifact's hash is recorded in the baseline `files`
+  map even under `.loupe/`, so deleting or editing the
+  PoC after baselining is a detected change that
+  un-knows/pends the finding. The artifact is **not**
+  required to contain the marker literally (that check
+  was dropped): `marker` remains required and is the
+  output judged reproduced/blocked before/after, however
+  the PoC constructs it.
+- **Round-37 verdict tightenings**: security-model
+  exclusions hidden by opacity/utility classes/
+  noscript/iframe/title/object/xmp/head/offscreen/
+  zero-font/transparent forms, or under cancelled/
+  historical/rescinded/unapproved/under-review/future/
+  deactivated (and kin) headings, are not policy; a
+  negated category (`category: not authz`, `excluding
+  authz`, `non-authz`) is unresolved and never widens
+  to path-only. Scanner broad-exclusion keys in many
+  spellings/forms trip the gate, and sonar/bandit/
+  `.eslintignore` configs are audited. Entry-points
+  unconditional `next()` after a fallthrough 401
+  (try/switch/constant loops/iteration/alias/Promise/
+  emitter/callback forms) is review-required;
+  boundaries DI loaders (proxyquireStrict, mock-require,
+  rewiremock, mockery, computed/Object.assign stubs)
+  cross-domain; sync wrapped/pathed download-exec and
+  package-runner bare lines refuse; pr-status path/
+  matrix credential pairs are invalid/redacted;
+  coverage secret assignments in reason/id/scope are
+  invalid; eval placeholder model names earn nothing
+  (missing-model gap, exit 10); skill-audit documented
+  settings exec/bypass/MCP/env shapes lead; supply
+  prerelease locked versions must satisfy the npm
+  prerelease tuple rule and empty `||` alternatives
+  flag; design ADR non-acceptance prose does not name
+  an owner. Models/configs/ledgers relying on the old
+  reading lose that pass on upgrade.
 
 ### Whole-stack hardening round 33 (review round 33)
 
@@ -272,8 +354,8 @@ below can change exit codes or invalidate previously accepted input:
   multiline/nested details are not policy; proposed/
   draft/pending/formerly headings closed; bare path and
   category-form scope restrictions parse, empty category
-  unresolved; baseline PoC must be non-empty, contain
-  its marker, live outside ephemeral trees, hash recorded
+  unresolved; baseline PoC must be non-empty, live
+  outside ephemeral trees, hash recorded
   so deletion/edit un-knows; placeholder errors redact
   everywhere; sanitize JSON/XML/CLI credential forms;
   scanner discovery scanner-named dirs, one-line JSON,
@@ -296,47 +378,30 @@ below can change exit codes or invalidate previously accepted input:
   scanner discovery, security-model and eval contracts.
   Tests: whole-stack-r36a/b/b2.
 
-### Known limitations (backlog, not release blockers)
+### Whole-stack hardening round 37 (review round 37)
 
-- pr-ledger canonical grammar false-positives on some
-  legit `dist/`/`out/` build output (`bundle.min.js`,
-  digit-free 8-char hashes, `main-es2015.js`,
-  `vendors~main.js`, extra `.html` pages): clean the
-  build tree before checking.
-- Cursor own-hook recognition misses some node layouts
-  (Chocolatey/proto/Nix/snap and non-home installs of
-  recognized managers), and a compound own hook
-  (`node …/loupe-activate.js; /usr/bin/notify-done`) is
-  foreign: reinstall duplicates it, uninstall leaves it
-  (CLI says "No recognized Loupe hooks"); bare `node`
-  or manual edit works.
-- pr-status cleanup failure exits 0 with `ok:true`;
-  consumers must inspect `cleanup.failed` (documented in
-  `docs/pr-status.md`).
-- Design debt horizon is shape-based, not semantic:
-  substantive-looking nonsense can unlock 5 years, some
-  short legit triggers cap at 2 years.
-- `cleanText` helper is duplicated across five scripts
-  with divergent bounds/replacement characters
-  (consolidation deferred, not behavior-neutral).
-- entry-points.js heuristic is ~8k lines; split/ceiling
-  deferred, false positives fail closed to review.
-- Install's exact child-process allowlist will refuse a
-  legitimate future Ponytail hook shape until a maintainer
-  reviews and allowlists it (deliberate fail-closed
-  trade-off; no override flag, see
-  `docs/vendor-ponytail.md`).
-- Scanner custom-config discovery is bounded (depth,
-  caps, skipped trees — see
-  `docs/scanner-leads-fp-loop.md`); configs outside that
-  scope and CI-embedded scanner flags stay uninspected,
-  so `config-audit` remains exit 10, never clean.
-- Plain `/evil/loupe/hooks/…` (and vendor Ponytail)
-  commands are
-  indistinguishable from a moved checkout and are
-  treated as own; corpus `.txt`/`.md` files gap in scan
-  mode until inspected; intermediate symlinked `--root`
-  components are allowed (final component refused).
+- Security-model hidden/non-rendered forms and
+  qualifier/revocation headings are not policy; negated
+  category never widens; sanitize XML/zip/7z/rar/
+  net-user/npm-authToken forms; scanner exclusion-key
+  spellings/forms, sonar/bandit/.eslintignore audited,
+  known non-scanner basenames excluded from generic
+  sweep; PoC literal-marker containment dropped;
+  placeholder fixme/coming-soon/insert forms; CWE
+  range tags do not mint an id; SARIF traversal URIs
+  redacted.
+- Entry unconditional next after fallthrough 401;
+  boundaries DI-loader spellings; sync wrapped/pathed
+  download-exec and package runners; pr-status path/
+  matrix credential pairs; coverage secret fields;
+  eval placeholder models earn nothing.
+- Design ADR non-acceptance prose; stack gin/echo and
+  Spring Boot routing, angular/vue/svelte signals;
+  skill-audit settings bypass/helper/MCP/env shapes;
+  supply prerelease tuple rule and empty `||`.
+- Breaking/docs disclosure updated; Known limitations
+  moved after all round sections. Tests:
+  whole-stack-r37a/b/b2.
 
 ### Whole-stack hardening round 32 (review round 32)
 
@@ -1583,6 +1648,61 @@ writer) migrated across CLIs, coverage-ledger extraction removing
 the coverage→findings cycle (boundaries allowlist now empty),
 missing-root crashes exit 64, controls registry name-at-line
 verification, fitness entries pointing at real repo checks.
+
+### Known limitations (backlog, not release blockers)
+
+- pr-ledger canonical grammar false-positives on some
+  legit `dist/`/`out/` build output (`bundle.min.js`,
+  digit-free 8-char hashes, `main-es2015.js`,
+  `vendors~main.js`, extra `.html` pages): clean the
+  build tree before checking. Descriptive named chunks
+  are the same gap: a route/feature-named chunk
+  (`settings.<hash>.js`, `checkout-<hash>.js`) is not a
+  canonical stem, so it is a named gap even
+  hash-suffixed; only canonical-stem/numeric chunks
+  converge.
+- Scanner generic-config discovery can still
+  false-positive on unknown non-scanner root/near-root
+  YAML/TOML/JSON configs whose entries merely look like
+  broad exclusions (known non-scanner basenames such as
+  codecov/dependabot/compose/mkdocs are excluded): the
+  gate trips (exit 1) with no override. Narrowing the
+  exclusion-shaped entry is the only fix until the
+  discovery backlog item narrows the sweep further.
+- Cursor own-hook recognition misses some node layouts
+  (Chocolatey/proto/Nix/snap and non-home installs of
+  recognized managers), and a compound own hook
+  (`node …/loupe-activate.js; /usr/bin/notify-done`) is
+  foreign: reinstall duplicates it, uninstall leaves it
+  (CLI says "No recognized Loupe hooks"); bare `node`
+  or manual edit works.
+- pr-status cleanup failure exits 0 with `ok:true`;
+  consumers must inspect `cleanup.failed` (documented in
+  `docs/pr-status.md`).
+- Design debt horizon is shape-based, not semantic:
+  substantive-looking nonsense can unlock 5 years, some
+  short legit triggers cap at 2 years.
+- `cleanText` helper is duplicated across five scripts
+  with divergent bounds/replacement characters
+  (consolidation deferred, not behavior-neutral).
+- entry-points.js heuristic is ~8k lines; split/ceiling
+  deferred, false positives fail closed to review.
+- Install's exact child-process allowlist will refuse a
+  legitimate future Ponytail hook shape until a maintainer
+  reviews and allowlists it (deliberate fail-closed
+  trade-off; no override flag, see
+  `docs/vendor-ponytail.md`).
+- Scanner custom-config discovery is bounded (depth,
+  caps, skipped trees — see
+  `docs/scanner-leads-fp-loop.md`); configs outside that
+  scope and CI-embedded scanner flags stay uninspected,
+  so `config-audit` remains exit 10, never clean.
+- Plain `/evil/loupe/hooks/…` (and vendor Ponytail)
+  commands are
+  indistinguishable from a moved checkout and are
+  treated as own; corpus `.txt`/`.md` files gap in scan
+  mode until inspected; intermediate symlinked `--root`
+  components are allowed (final component refused).
 
 ## 1.1.0
 

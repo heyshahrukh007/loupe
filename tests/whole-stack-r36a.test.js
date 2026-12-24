@@ -4,9 +4,10 @@
 // comment/code closes) are not policy; proposed/draft/etc.
 // headings close a section (numbered/appendix included);
 // bare admin/Makefile/Dockerfile scopes and category=/""/''/
-// backtick/- forms parse as restrictions; empty/no-marker/
-// node_modules/dist PoCs refused and post-baseline PoC
-// deletion detected via the recorded files hash; placeholder
+// backtick/- forms parse as restrictions; empty/
+// node_modules/dist PoCs refused (a no-marker-literal PoC
+// is accepted since round 37: the marker is its output) and
+// post-baseline PoC deletion detected via the recorded files hash; placeholder
 // errors redact the value (findings + standards CVSS);
 // sanitize JSON-quoted OAuth names, EncryptedAssertion/
 // SignatureValue XML, mysqldump/mongo/mongosh/podman/helm -p,
@@ -194,11 +195,10 @@ const pocFinding = (artifact, marker = 'LOUPE-POC-F1') => ({
 });
 
 describe('r36a M4 poc proof and deletion detection', () => {
-  it('empty/no-marker/ephemeral poc refused', () => {
+  it('empty/ephemeral poc refused', () => {
     for (const [artifact, content] of [
       ['.loupe/poc/f-1.js', ''],
       ['.loupe/poc/f-1.js', ' \n'],
-      ['.loupe/poc/f-1.js', 'console.log(1);\n'],
       ['node_modules/poc/f-1.js', 'LOUPE-POC-F1\n'],
       ['dist/f-1.js', 'LOUPE-POC-F1\n'],
       ['src/dist/f-1.js', 'LOUPE-POC-F1\n'],

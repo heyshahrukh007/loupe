@@ -567,6 +567,11 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       (match, value) => (/[0-9+/=]/.test(value) ||
         (value.match(/[A-Z]/g) || []).length >= 2
         ? 'Basic [redacted]' : match))
+    // Round 37 XML credential elements: <Password>, <Secret>,
+    // <Token>, <apiKey> (and kin, namespaced, with attributes)
+    // carry the value as element text, not an assignment.
+    .replace(/<((?:[A-Za-z0-9_-]+:)?(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|credentials?|authToken|apiKey))(?:\s[^>]*)?>(?:[\s\S]*?<\/\1\s*>|[^<]+)/gi,
+      '<$1>[redacted]</$1>')
     // Cookie header, name=value pairs or a bare value
     // ("set-cookie: <v>", "Cookie: <v>"): the whole value goes.
     .replace(/\b((?:set-)?cookie\s*:\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+|[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
@@ -640,6 +645,11 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // whole.
     .replace(/<((?:[A-Za-z0-9_-]+:)?(?:SAMLResponse|EncryptedAssertion|EncryptedData|Assertion|SignatureValue|Signature|CipherValue))(?:\s[^>]*)?>(?:[\s\S]*?<\/\1\s*>|[^<]+)/gi,
       '<$1>[redacted]</$1>')
+    // npm credential names in bare-space form too:
+    // _authToken <v>, _auth <v>, _password <v>,
+    // npm config set //registry/:_authToken <v>.
+    .replace(/\b(_authToken|_auth|_password|npmAuthToken)(\s*(?:[:=]\s*|\s+))(?!\[redacted\])(?:"[^"]*"|'[^']*'|\S+)/g,
+      '$1$2[redacted]')
     .replace(/["']?\b(client[_-]?assertion|code[_-]?verifier|saml[_-]?response|encrypted[_-]?assertion|signature[_-]?value|assertions?|signatures?|psk|id[_-]?token|oauth[_-]?token)["']?(\s*(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*)(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
       '$1$2[redacted]')
     .replace(/["']?\b(client[_-]?assertion|code[_-]?verifier|saml[_-]?response|encrypted[_-]?assertion|signature[_-]?value|assertions?|signatures?|psk|id[_-]?token|oauth[_-]?token)["']?(\s+(?:is\s+)?)(?!(?:verification|handling|rotation|validation|policy|reviewed|management|required|flow|page|expiry|generation|renewal|configuration|parsing|attributes|timeout|format|length|creation|usage|use|based|only|scheme|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\b)(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
@@ -692,6 +702,17 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1')
     // Command-line credential shapes: curl -u user:pass,
     // curl --user user:pass, sshpass -p pass / -ppass.
+    // Round 37 archive/user command credentials: zip -P <v>
+    // / -P<v> / combined -rP <v>, 7z/7za/rar/unrar -p<v> /
+    // -p <v> (a bare -p- is rar's no-password form, kept),
+    // net user <name> <v> [/add] (a bare * is the prompt
+    // form, kept; a /flag third token is no password).
+    .replace(/(\bzip\b[^\n]*?\s-[A-Za-z]*P)(?:=|\s+|(?=\S))(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
+    .replace(/(\b(?:7z|7za|7zr|rar|unrar)\b[^\n]*?\s-p)(?:=|\s+|(?=\S))(?:"[^"]*"|'[^']*'|(?!-\s|-$)\S+)/gi,
+      '$1[redacted]')
+    .replace(/(\bnet(?:\.exe)?\s+user\s+\S+\s+)(?!\*\s|\*$|\/)(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
     .replace(/(\bcurl\b[^\n]*?\s(?:-u|--user)(?:\s+|=))[^\s:]+:\S+/gi,
       '$1[redacted]')
     .replace(/(\bcurl\b[^\n]*?\s-u)[^\s:]+:\S+/gi, '$1[redacted]')
@@ -787,12 +808,21 @@ function normalizeUri(uri, root) {
 }
 
 function cweFromRule(rule, ruleId) {
+  // Round 37: a CWE range (cwe-79-89, CWE-79..CWE-89,
+  // cwe/79-89) names no single CWE; minting the first id
+  // would dedupe/tag the lead as a class it may not be.
+  const isRange = (value) =>
+    /cwe[-_/]?\d+\s*(?:-|\.\.|\/|to)\s*(?:cwe[-_/]?)?\d+/i
+      .test(String(value || ''));
   const candidates = [];
   const props = isPlainObject(rule && rule.properties) ? rule.properties : {};
-  if (typeof props.cwe === 'string') candidates.push(props.cwe);
+  if (typeof props.cwe === 'string' && !isRange(props.cwe)) {
+    candidates.push(props.cwe);
+  }
   if (Array.isArray(props.tags)) {
     for (const tag of props.tags) {
       if (typeof tag !== 'string') continue;
+      if (isRange(tag)) continue;
       const match = tag.match(/cwe[-/](\d{1,5})\b/i);
       if (match) candidates.push('CWE-' + match[1]);
     }
@@ -800,10 +830,11 @@ function cweFromRule(rule, ruleId) {
   if (Array.isArray(rule && rule.relationships)) {
     for (const rel of rule.relationships) {
       const id = rel && rel.target && rel.target.id;
-      if (typeof id === 'string') candidates.push(id.toUpperCase());
+      if (typeof id === 'string' && !isRange(id)) candidates.push(id.toUpperCase());
     }
   }
-  const fromId = String(ruleId || '').match(/cwe[-_]?(\d{1,5})\b/i);
+  const fromId = isRange(ruleId) ? null
+    : String(ruleId || '').match(/cwe[-_]?(\d{1,5})\b/i);
   if (fromId) candidates.push('CWE-' + fromId[1]);
   for (const candidate of candidates) {
     const normalized = candidate.trim().toUpperCase();
@@ -1194,6 +1225,12 @@ const CONFIG_FILES = [
   'codeql-config.yml', 'codeql-config.yaml',
   '.github/codeql/codeql-config.yml', '.github/codeql/codeql-config.yaml',
   '.checkov.yml', '.checkov.yaml',
+  // Round 37: sonar/bandit/eslintignore exclusions silence
+  // analysis exactly like semgrep/gitleaks ones; leaving
+  // them unaudited made ingest clean over a broad exclusion.
+  'sonar-project.properties', 'sonar.properties',
+  '.bandit', 'bandit.yaml', 'bandit.yml', 'bandit.toml',
+  '.eslintignore',
 ];
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
@@ -1202,7 +1239,18 @@ const CONFIG_PATTERNS = [
   // follow { or , not only line start. skip-dirs/skip_dirs/
   // skipDirs and the excluded/ignored-dirs kin are exclusion
   // keys like skip-path.
-  { kind: 'exclusion', re: /(?:^|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(paths|exclude|excludes|excluded|excluded-paths|excluded[_-]paths|exclude[_-]paths|paths-ignore|ignore|ignores|ignored|ignored[_-]paths|ignore[_-]paths|skip|skip-path|skip[_-]paths|skip-check|skip-framework|skip[-_]?dirs?|skipdirs|excluded[-_]?dirs?|exclude[-_]?dirs?|ignored[-_]?dirs?|ignore[-_]?dirs?|skip[-_]?files?|excluded[-_]?files?|whitelist|allow|allow[_-]list|bypass|exceptions|overrides|disabled[_-]rules|suppress(?:ions?)?)["']?\s*[:=]/i },
+  // Round 37: the key vocabulary is generic -- a stem
+  // (exclude/ignore/skip/suppress/disabled/omit/allowlist)
+  // plus an optional object suffix (patterns/paths/dirs/
+  // files/checks/rules/globs/regex), in snake, kebab, or
+  // camel spelling (exclude_patterns, excludePatterns,
+  // ignored-globs, skip_checks, sonar.exclusions) -- and an
+  // indented or list-nested inline value (scanner:\n
+  // skip-dirs: ["src/**"]) is the same exclusion as the
+  // top-level block form. Bare disabled/skipped stay
+  // disabled-rule keys (disabled: true), not exclusions;
+  // only suffixed forms (disabled_rules) are exclusions.
+  { kind: 'exclusion', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(?:paths(?:[-_]?(?:ignore|exclude|excluded))?|(?:excludes?|excluded|exclusions?|ignores?|ignored|skip|suppress(?:ions?|ed)?|allowlist|allow[_-]?list|whitelist|bypass|exceptions|overrides|omit|omitted)(?:[-_]?(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?))?|(?:disabled|skipped)[-_]?(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?)|allow|skips)["']?\s*[:=]/i },
   { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(disable|disabled|skipped)["']?\s*[:=]\s*["']?(true|yes|1|\[)/i },
   // enabled:false/0 / active:false / severity:off|none /
   // mode:off|disabled|none / level:off / status|state:disabled
@@ -2002,7 +2050,7 @@ function discoverCustomConfigs(root) {
       if (known.has(rel)) continue;
       const name = entry.name.toLowerCase();
       const scannerNamed =
-        /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner)/.test(name) &&
+        /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner|sonar|bandit|eslint)/.test(name) &&
         /\.(ya?ml|toml|json|ini|cfg|conf)$/.test(name);
       // A scanner-named directory makes its config files
       // scanner configs whatever they are called:
@@ -2010,13 +2058,22 @@ function discoverCustomConfigs(root) {
       // config/semgrep/main.yml, config/semgrep/main.
       const segments = rel.toLowerCase().split('/');
       const scannerDir = segments.slice(0, -1).some((segment) =>
-        /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner)/.test(segment));
+        /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner|sonar|bandit)/.test(segment));
       const configLike = /\.(ya?ml|toml|json|ini|cfg|conf)$/
           .test(name) ||
         /^(?:config|main|rules?|settings|policy|ignore)$/
           .test(name.replace(/\.[^.]*$/, ''));
       const knownBaseElsewhere = knownBases.has(entry.name);
-      const rootConfig = depth <= 1 &&
+      const nonScannerBase = [
+        'codecov.yml', 'codecov.yaml', '.codecov.yml',
+        '.codecov.yaml', 'dependabot.yml', 'dependabot.yaml',
+        'docker-compose.yml', 'docker-compose.yaml',
+        'compose.yml', 'compose.yaml', 'mkdocs.yml',
+        'mkdocs.yaml', '_config.yml', '_config.yaml',
+        '.readthedocs.yml', '.readthedocs.yaml',
+        'readthedocs.yml', 'readthedocs.yaml', 'netlify.toml',
+      ].includes(name);
+      const rootConfig = depth <= 1 && !nonScannerBase &&
         !rel.startsWith('.github/') &&
         (/\.(ya?ml|toml)$/.test(name) ||
          (depth === 0 && /\.json$/.test(name) &&
@@ -2024,7 +2081,7 @@ function discoverCustomConfigs(root) {
             'jsconfig.json'].includes(name) &&
           !/^tsconfig.*\.json$/.test(name)));
       const ignoreNamed = /ignore$/.test(name) &&
-        /(scanner|semgrep|gitleaks|trivy|checkov|snyk)/.test(name);
+        /(scanner|semgrep|gitleaks|trivy|checkov|snyk|eslint|sonar|bandit)/.test(name);
       if (scannerNamed || (scannerDir && configLike) ||
           knownBaseElsewhere || rootConfig || ignoreNamed) {
         found.push(rel);
@@ -2111,6 +2168,18 @@ function auditScannerConfigs(root) {
       'suppress', 'suppression', 'suppressions',
     ]);
     const isIgnoreFile = /(?:ignore)$/.test(relative);
+    // Round 37: block entries under any generic exclusion
+    // key (exclude_patterns / ignorePatterns / skip_checks /
+    // exclusions / sonar.exclusions ...) are exclusions,
+    // judged by the same stem+suffix vocabulary as the
+    // inline pattern above, separators removed.
+    const isExclusionKey = (key) => {
+      if (!key) return false;
+      if (EXCLUSION_KEYS.has(key)) return true;
+      const flat = key.replace(/[-_]/g, '');
+      return /^(?:paths(?:ignore|exclude|excluded)?|(?:excludes?|excluded|exclusions?|ignores?|ignored|skip|suppress(?:ions?|ed)?|allowlist|whitelist|bypass|exceptions|overrides|omit|omitted)(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?)?|(?:disabled|skipped)(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?)|allow|skips)$/
+        .test(flat);
+    };
     // Simple YAML anchors/aliases: "x: &excl [\"**\"]" +
     // "exclude: *excl" hides the broad list behind the alias.
     // Resolve the anchor text (inline value, or the following
@@ -2145,7 +2214,7 @@ function auditScannerConfigs(root) {
       const indent = /^\s*/.exec(line)[0].length;
       // Quoted ("exclude":) and dotted (paths.exclude:) keys
       // are the same exclusion key as the bare spelling.
-      const keyMatch = /^(\s*)["']?([A-Za-z0-9_.-]+)["']?\s*[:=]\s*(.*)$/
+      const keyMatch = /^(\s*)(?:-\s+)?["']?([A-Za-z0-9_.-]+)["']?\s*[:=]\s*(.*)$/
         .exec(line);
       const keyName = keyMatch
         ? keyMatch[2].toLowerCase().split('.').pop() : null;
@@ -2173,7 +2242,7 @@ function auditScannerConfigs(root) {
           detail: sanitizeText(line, 200),
         });
       }
-      if (keyMatch && EXCLUSION_KEYS.has(keyName)) {
+      if (keyMatch && isExclusionKey(keyName)) {
         const value = keyMatch[3].trim()
           .replace(/^&[A-Za-z0-9_-]+\s*/, '');
         if (!value || value === '[' || value === '{') {

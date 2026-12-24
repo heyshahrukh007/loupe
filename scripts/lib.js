@@ -839,8 +839,8 @@ function foldConfusables(value) {
 // (options.terseReason), never as check evidence or a
 // disposition reason (an accepted-risk reason of "later" or
 // "awaiting review" suppresses nothing).
-const PLACEHOLDER_ANYWHERE = new Set(
-  ['todo', 'tbd', 'tba', 'tbc', 'xxx', 'xxxx', 'wip']);
+const PLACEHOLDER_ANYWHERE = new Set( // r37: fixme too
+  ['todo', 'tbd', 'tba', 'tbc', 'xxx', 'xxxx', 'wip', 'fixme']);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2, wip3): the owner rule already knew these;
 // evidence/reason text now shares the shape.
@@ -860,7 +860,7 @@ const PLACEHOLDER_EXACT = new Set([
   // Round 31 un- attestation forms.
   'unattested', 'unratified', 'unendorsed', 'unauthorized',
   'unauthorised', 'unpermitted', 'unconsented', 'unapproved',
-]);
+  'fixme', 'insert']); // r37 placeholder forms
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
@@ -922,10 +922,10 @@ const PLACEHOLDER_PHRASES = (() => {
     ['to', 'be', 'confirmed'], ['to', 'be', 'checked'],
     ['in', 'review'], ['on', 'hold'], ['example', 'text'],
     ['sample', 'text'], ['lorem', 'ipsum'],
-    ['none', 'provided'], ['none', 'given'],
-    ['reason', 'here'], ['evidence', 'here'],
-    ['insert', 'reason'], ['add', 'reason'],
-    ['fill', 'this', 'in'], ['open', 'question'],
+    ['none', 'provided'], ['none', 'given'], ['reason', 'here'], ['evidence', 'here'],
+    ['insert', 'reason'], ['add', 'reason'], ['coming', 'soon'], ['fix', 'me'], // r37
+    ['insert', 'details'], ['insert', 'text'], ['insert', 'content'], ['insert', 'here'],
+    ['insert', 'description'], ['insert', 'summary'], ['fill', 'this', 'in'], ['open', 'question'],
     ...QUALIFIER_PHRASES.filter((phrase) =>
       PLACEHOLDER_QUALIFIER_PHRASES.has(phrase.join(' '))),
   ];
@@ -1373,7 +1373,7 @@ function isHardDeferral(phrase) {
   if (['needs', 'need', 'requires', 'require', 'waiting',
       'await', 'awaiting', 'will', 'shall', 'must', 'should',
       'pending', 'fake', 'mock', 'stub', 'example', 'sample',
-      'dummy', 'placeholder', 'insert', 'add', 'fill',
+      'dummy', 'placeholder', 'insert', 'add', 'fill', 'coming',
       'enter', 'provide', 'being', 'still', 'lorem', 'none',
       'unattested', 'unratified', 'unendorsed',
       'unauthorized', 'unauthorised', 'unpermitted',

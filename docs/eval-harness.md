@@ -31,6 +31,15 @@ injection, insecure defaults, and a design-boundary crossing as
 pairs, plus a conditional debug export, a no-trigger typo fix, a
 planted money-unit defect, and a clean control.
 
+Fixtures must be independent files: a fixture with any
+hardlink — any second link name for its inode, whether
+another fixture (same case or another case), a `case.json`,
+the skill's own `SKILL.md`/`SPEC.md`, or any file outside
+the case directory — is invalid (exit 64). One edit would
+rewrite both names, a pair would stop being a pair, and a
+hardlink to the skill or case file hands the model the
+answer as its review target.
+
 `case.json` fields: `id` (must match the directory), `title`,
 `skill`, `domain`, `kind`, optional `pairId`, `prompt`, `fixtures`
 (relative paths, must stay inside the case directory, symlinks
@@ -85,7 +94,13 @@ A results file records one run, produced by whoever ran the model
 
 Missing results are incomplete (10); unknown or duplicate case ids
 are invalid (64); a finding with severity `NONE` (or the reverse) is
-contradictory and invalid.
+contradictory and invalid. Record `run.model` on every run: an
+ablation whose with/without runs record different models, or
+where either side's model is missing/empty, is a named gap
+(exit 10) and earns no context however positive the delta —
+the delta may measure a model change, not the skill, and an
+unrecorded model proves nothing either way. Re-run both
+sides on one recorded model.
 
 ### Two claims, reported separately
 

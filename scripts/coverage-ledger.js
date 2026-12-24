@@ -68,7 +68,9 @@ function isPlaceholder(value, options) {
     (typeof value === 'string' && /\bfixme\b/i.test(value));
 }
 
-// A secret-shaped value pasted into a surface/method (a
+// A secret-shaped value pasted into any ledger text field
+// (surface, trust_boundary, invariant, method, reason,
+// scope, id): a
 // live key, a bearer token, a credential assignment) must
 // not ride into the ledger or its exports. Ordinary prose
 // about secrets ("token refresh flow", "secret scanning",
@@ -85,7 +87,7 @@ function secretShapedText(value) {
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(value) ||
     /\bBearer\s+[A-Za-z0-9._-]{16,}/.test(value) ||
     /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value) ||
-    /\b(?:api[_-]?key|secret|token|password|passwd|credential)s?\s*[:=]\s*["']?[^\s"']{8,}/i
+    /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|credential|auth[_-]?code|private[_-]?key|refresh)[A-Za-z0-9_-]*\s*[:=]\s*["']?[^\s"']{8,}/i
       .test(value) ||
     /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]{4,}@/i.test(value);
 }
@@ -111,6 +113,13 @@ function validateUnit(unit, index) {
       unit.id.split('/').some((part) => !part || part === '.' || part === '..')) {
     errors.push(label + ': id must be a stable slug (lowercase letters, digits, ' +
       '".", "_", "-", "/"; derive it from surface/boundary/class, never renumber)');
+  }
+  if (secretShapedText(unit.id)) {
+    // A secret-shaped slug (sk-live-...) passes the slug
+    // shape; it is still a credential, never an id.
+    errors.push(label + ': id carries a secret-shaped value ' +
+      '(value redacted); a coverage unit id is a stable ' +
+      'slug, never a credential');
   }
   checkString(errors, unit.surface, label + ': surface', 500);
   checkString(errors, unit.trust_boundary, label + ': trust_boundary', 500);
@@ -140,6 +149,11 @@ function validateUnit(unit, index) {
         '(value redacted); a decided-away / ' +
         'deferred / blocked unit needs a real reason a reviewer ' +
         'can check');
+    }
+    if (secretShapedText(unit.reason)) {
+      errors.push(label + ': reason carries a secret-shaped ' +
+        'value (value redacted); a reason explains the ' +
+        'decision, never a credential');
     }
   }
   if (unit.reviewed_paths !== undefined) {
@@ -337,6 +351,17 @@ function validateCoverage(coverage) {
         errors.push(label + ': reason is a placeholder ' +
           '(value redacted); a not_inspected ' +
           'entry needs a real reason a reviewer can check');
+      }
+      // A credential assignment or secret-shaped value in
+      // the scope, reason, or id publishes exactly like
+      // one in a surface/method: invalid, value redacted.
+      for (const field of ['scope', 'reason', 'id']) {
+        if (secretShapedText(entry[field])) {
+          errors.push(label + ': ' + field +
+            ' carries a secret-shaped value (value ' +
+            'redacted); a not_inspected entry names a ' +
+            'surface and a reason, never a credential');
+        }
       }
       if (entry.id !== undefined) checkString(errors, entry.id, label + ': id', 200);
     });

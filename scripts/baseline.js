@@ -371,7 +371,7 @@ function pickFixVerification(fv) {
 }
 
 // A baselined PoC artifact must be real proof in this tree:
-// a regular, non-empty file containing its marker, outside
+// a regular, non-empty file, outside
 // ephemeral/skipped trees (node_modules/dist/build/... —
 // third-party or build output that vanishes on reinstall and
 // is never hashed). .loupe/poc/ is the private home; create
@@ -430,11 +430,12 @@ function pocArtifactProblem(root, poc) {
     return 'poc artifact is empty; an empty PoC reproduces ' +
       'nothing (path redacted)';
   }
-  if (!content.includes(Buffer.from(poc.marker))) {
-    return 'poc artifact does not contain its marker; the ' +
-      'recorded proof cannot emit the marker it is judged ' +
-      'by (path redacted)';
-  }
+  // Round 37 (Ponytail): the marker is the OUTPUT the PoC
+  // emits when run, not a literal the artifact must contain
+  // -- a PoC that computes/prints the marker (or prints a
+  // status the marker names) is legit proof. Non-empty,
+  // hash-recorded, and outside ephemeral trees is the
+  // artifact check; reproduced/blocked is judged on output.
   return null;
 }
 function currentPocHash(root, artifact) {
@@ -473,7 +474,7 @@ function createBaseline(root, doc, options = {}) {
         ' — it could never be detected as changed');
     }
     // A baselined PoC must exist at create time as real proof:
-    // non-empty, containing its marker, outside ephemeral
+    // non-empty, outside ephemeral
     // trees (pocArtifactProblem). Its hash is recorded in
     // files even under .loupe/ (which hashTree skips), so a
     // later deletion/edit is detected by compare.

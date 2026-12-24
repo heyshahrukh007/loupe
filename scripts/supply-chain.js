@@ -1122,14 +1122,37 @@ function comparatorSatisfied(token, version) {
   }
   return cmp(bumped(partial, 2)) < 0;
 }
+// npm prerelease rule: a prerelease version satisfies a
+// comparator set only when some comparator in the set
+// names the same [major, minor, patch] tuple with a
+// prerelease of its own. ^1.0.0 does not cover
+// 1.2.0-beta, * does not cover 1.0.0-alpha, and
+// ^1.2.3-beta.1 covers 1.2.3-beta.2 and 1.2.4 but not
+// 1.2.4-beta.1.
+function prereleaseCovered(partials, version) {
+  const parts = semverParts(version);
+  if (!parts || !parts.prerelease) return true;
+  const strip = (part) => String(part).replace(/^0+(?=\d)/, '');
+  return partials.some((partial) => partial.prerelease &&
+    strip(partial.major) === parts.core[0] &&
+    strip(partial.minor || '0') === parts.core[1] &&
+    strip(partial.patch || '0') === parts.core[2]);
+}
 function alternativeSatisfied(alternative, version) {
   const text = alternative.trim();
-  if (!text) return true; // empty alternative is *
+  if (!text) {
+    // A bare empty range is * in npm, and * still excludes
+    // prereleases. An empty alternative beside || is
+    // invalid, judged in overrideRangeMismatch.
+    const parts = semverParts(version);
+    return parts ? !parts.prerelease : null;
+  }
   const hyphen = /^(\S+)\s+-\s+(\S+)$/.exec(text);
   if (hyphen) {
     const low = parsePartialVersion(hyphen[1]);
     const high = parsePartialVersion(hyphen[2]);
     if (!low || !high || !semverParts(version)) return null;
+    if (!prereleaseCovered([low, high], version)) return false;
     if (semverCompare(version, partialBase(low)) < 0) {
       return false;
     }
@@ -1144,16 +1167,30 @@ function alternativeSatisfied(alternative, version) {
   const tokens = text.replace(/(>=|<=|>|<|=|~|\^)\s+/g, '$1')
     .split(/\s+/).filter(Boolean);
   let undecidable = false;
+  const partials = [];
   for (const token of tokens) {
     const result = comparatorSatisfied(token, version);
     if (result === false) return false;
     if (result === null) undecidable = true;
+    const partial = parsePartialVersion(
+      token.replace(/^(>=|<=|>|<|=|~|\^)/, ''));
+    if (partial) partials.push(partial);
   }
-  return undecidable ? null : true;
+  if (undecidable) return null;
+  return prereleaseCovered(partials, version);
 }
 function overrideRangeMismatch(rangeText, locked) {
   if (!locked || !locked.length) return false;
   const alternatives = String(rangeText).split('||');
+  // A trailing/leading/doubled || leaves an empty
+  // alternative: the range is invalid in npm, so no
+  // locked version satisfies what was declared, however
+  // well another alternative matches.
+  if (alternatives.length > 1 &&
+      alternatives.some((alternative) => !alternative.trim())) {
+    return locked.some((pkg) =>
+      pkg.version && semverParts(pkg.version));
+  }
   return locked.every((pkg) => {
     if (!pkg.version || !semverParts(pkg.version)) return false;
     // Mismatch only when every alternative is provably
