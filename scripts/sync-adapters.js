@@ -78,7 +78,12 @@ const MAX_RULESET_BYTES = 1024 * 1024;
 // same executable line: a pathed command
 // (/usr/bin/curl ... | sh, ./npx -y pkg), command/exec/
 // nohup/timeout wrappers, a parenthesised
-// (curl ... | sh), and the other package runners
+// (curl ... | sh), interpreter -c/-e command
+// substitution, deno run -A / deno x, xargs/busybox
+// pipelines, shell -c curl-pipe, yarnpkg and
+// pnpm --package runners, python -m pipx,
+// clone-and-run, rundll32 FileProtocolHandler, and
+// the other package runners
 // (npm/pnpm exec, bun x, pipx run, uvx, go run, deno
 // run npm:/jsr:, npm/pnpm/yarn/bun create, corepack
 // <pm> dlx/exec/create). Inside a fence, any one such
@@ -183,7 +188,7 @@ function isExecutableDownloadLine(line) {
     const before = text;
     text = text
       .replace(/^\(\s*/, '')
-      .replace(/^(?:command\s+(?:-p\s+)?|builtin\s+|nohup\s+|exec\s+(?:-a\s+\S+\s+|-c\s+|-l\s+)*|time\s+|nice\s+(?:-n\s+\S+\s+)?)/i,
+      .replace(/^(?:command\s+(?:-p\s+)?|builtin\s+|nohup\s+|exec\s+(?:-a\s+\S+\s+|-c\s+|-l\s+)*|time\s+|nice\s+(?:-n\s+\S+\s+)?|busybox\s+|xargs\s+(?:(?:-I\s*\S+|-n\s*\d+|-P\s*\d+|-d\s*\S+|-t|-r|-0|--[^\s]+(?:=\S+)?)\s+)*)/i,
         '')
       .replace(/^timeout\s+(?:(?:-s|--signal)(?:=|\s+)\S+\s+|(?:-k|--kill-after)(?:=|\s+)\S+\s+|--foreground\s+|--preserve-status\s+|-v\s+)*\d+(?:\.\d+)?[smhd]?\s+/i,
         '')
@@ -196,7 +201,25 @@ function isExecutableDownloadLine(line) {
   }
   return /^(?:sudo\s+)?(?:curl|wget)\b[^\n]*(?:\||https?:\/\/)/i
       .test(text) ||
-    /^(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\s+-c\s+[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b)/i
+    /^(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\s+-c\s+[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b|\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\b)/i
+      .test(text) ||
+    // Interpreter -c/-e running a fetched command
+    // substitution: python3 -c "$(curl ...)",
+    // node -e "$(curl ...)", ruby/perl -e "$(wget ...)".
+    /^(?:python3?|node|nodejs|ruby|perl|php)(?:\.exe)?\s+(?:-\w+\s+)*?-(?:c|e)\b[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b)/i
+      .test(text) ||
+    // A pipeline feeding xargs a downloader piped to a
+    // shell: echo <url> | xargs curl | sh (the bare
+    // xargs curl | sh spelling unwraps above).
+    /\|\s*xargs\b[^\n]*\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\b/i
+      .test(text) ||
+    // git clone followed by running the cloned script:
+    // git clone <url> && ./repo/run.sh (also ; / cd forms).
+    /^git\s+clone\b[^\n]*(?:&&|;|\|\|)\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:\.\/|~\/|\/[\w.-]+\/|\w[\w.-]*\/)[\w./-]*(?:\.(?:sh|bash|zsh|py|js|mjs|pl|rb)|\/run[\w.-]*|\/[\w.-]+)(?:\s|$)/i
+      .test(text) ||
+    // rundll32 url.dll,FileProtocolHandler <url> opens
+    // (and may run) the remote target.
+    /^rundll32(?:\.exe)?\b[^\n]*\bFileProtocolHandler\b[^\n]*https?:\/\//i
       .test(text) ||
     // Process substitution feeds the download straight to
     // a shell/interpreter: bash <(curl ...), bash < <(curl
@@ -232,8 +255,12 @@ function isExecutableDownloadLine(line) {
           .test(text) &&
          /(?:\beval\b|\bFunction\s*\(|\bvm\s*\.\s*run|child_process|\bset(?:Timeout|Interval)\s*\(\s*(?:[A-Za-z_$][\w$]*\s*[,)]|['"`]))/i
           .test(text)))) ||
-    // deno/bun running a remote module directly.
-    /^(?:deno|bun)\s+run\s+(?:--\S+\s+)*https?:\/\//i
+    // deno/bun running a remote module directly
+    // (deno run -A https://...: short flags count too).
+    /^(?:deno|bun)\s+run\s+(?:-{1,2}\S+(?:=\S+)?\s+)*https?:\/\//i
+      .test(text) ||
+    /^deno\s+x\b/i.test(text) ||
+    /^python3?(?:\.exe)?\s+-m\s+(?:pipx\s+(?:run|execute)|uvx|uv\s+tool\s+run)\b/i
       .test(text) ||
     // A bare package-runner line (npx -y pkg, npx pkg,
     // bunx pkg, pnpm/yarn dlx pkg) downloads and runs code
@@ -245,14 +272,19 @@ function isExecutableDownloadLine(line) {
     // uv tool run, go run <pkg>, deno run npm:/jsr:,
     // a create-* scaffolder (npm/pnpm/yarn/bun create),
     // and corepack wrapping any of them.
-    /^(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx)\b/i.test(text) ||
-    /^(?:npm\s+(?:exec|x)|pnpm\s+exec|yarn\s+exec|bun\s+x|pipx\s+(?:run|execute)|uvx|uv\s+tool\s+run)\b/i
+    /^(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx|yarnpkg\s+dlx)\b/i
+      .test(text) ||
+    /^(?:npm\s+(?:exec|x)|pnpm\s+exec|yarn\s+exec|yarnpkg\s+exec|bun\s+x|pipx\s+(?:run|execute)|uvx|uv\s+tool\s+run)\b/i
+      .test(text) ||
+    // pnpm --package=<pkg> dlx / pnpm --package <pkg> dlx
+    // (flags before the runner subcommand).
+    /^pnpm\s+(?:--package(?:=\S+|\s+\S+)\s+|--\S+(?:=\S+)?\s+)+(?:dlx|exec|create)\b/i
       .test(text) ||
     /^go\s+run\s+\S/i.test(text) ||
-    /^deno\s+run\s+(?:--\S+\s+)*(?:npm:|jsr:|https?:\/\/)/i
+    /^deno\s+run\s+(?:-{1,2}\S+(?:=\S+)?\s+)*(?:npm:|jsr:|https?:\/\/)/i
       .test(text) ||
-    /^(?:npm|pnpm|yarn|bun)\s+create\b/i.test(text) ||
-    /^corepack\s+(?:npm|pnpm|yarn|bun)\s+(?:dlx|exec|x|create)\b/i
+    /^(?:npm|pnpm|yarn|yarnpkg|bun)\s+create\b/i.test(text) ||
+    /^corepack\s+(?:npm|pnpm|yarn|yarnpkg|bun)\s+(?:dlx|exec|x|create)\b/i
       .test(text) ||
     // A base64 decode piped to a shell is download-and-run
     // with the payload inline: echo ... | base64 -d | sh,

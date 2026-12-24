@@ -47,8 +47,17 @@ signature spellings are too credential-shaped to publish, so
 rename a benign parameter rather than argue with the refusal.
 Benign parameters such as `?page=2`, `?monkey=see`,
 `?keyboard=us`, and `?secretary=notes` are fine: fused words
-are not credential components. On the direct-build path the
-same names are redacted instead of echoed.
+are not credential components. A credential nested inside
+a benign parameter's value refuses and redacts the same
+way — `?redirect=https://x.example/?token=…`,
+`?next=/token/…`, `?x=token%3D…`, a matrix
+`;token%3D…`, and the encoded pair `?token%3D…` — while
+benign nested targets (`?next=/page/1`,
+`?redirect=https://x.example/page`, `?x=page%3D1`) and
+fused look-alikes (`/keyboard/1`, `/tokenizer/1`) stay
+valid. On the direct-build path the same names are
+redacted instead of echoed, including inside the nested
+value, so the built comment body never carries it.
 
 ## Duplicate cleanup: check `cleanup.failed`
 

@@ -648,7 +648,20 @@ function broadToolEntry(entry) {
 const EXEC_ENV_NAMES = new RegExp(
   '^(NODE_OPTIONS|LD_PRELOAD|DYLD_INSERT_LIBRARIES|' +
   'PYTHONSTARTUP|PYTHONPATH|BASH_ENV|ENV|ZDOTDIR|RUBYOPT|' +
-  'PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS)$');
+  'PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|' +
+  'GIT_SSH_COMMAND|GIT_EXTERNAL_DIFF|LD_LIBRARY_PATH|' +
+  'NODE_PATH|npm_config_script_shell|' +
+  'NPM_CONFIG_SCRIPT_SHELL|PAGER|EDITOR)$');
+// PATH is exec-shaped only when an entry resolves inside
+// the tree (./evil, ../evil, a bare "." or an empty entry
+// meaning the current directory): a system PATH is benign
+// config, a relative entry runs tree code by name.
+function execEnvAssignment(name, value) {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  if (EXEC_ENV_NAMES.test(name)) return true;
+  return name === 'PATH' &&
+    /(^|[:;])(\.|\.\/|\.\.\/|$)/.test(value.trim());
+}
 
 function scanSkillText(relative, text, leads) {
   const lines = text.split('\n');
@@ -961,8 +974,9 @@ function scanParsedConfigKeys(relative, parsed, leads) {
       // at load; enableAllProjectMcpServers (or a non-empty
       // enabledMcpjsonServers list) auto-approves project
       // MCP servers whose commands then run.
-      if (key === 'defaultMode' &&
-          entry === 'bypassPermissions') {
+      if (key === 'defaultMode' && typeof entry === 'string' &&
+          ['bypasspermissions', 'acceptedits']
+            .includes(entry.trim().toLowerCase())) {
         found.add('broad-tool-allowlist');
       }
       if (['apiKeyHelper', 'awsCredentialExport',
@@ -979,19 +993,46 @@ function scanParsedConfigKeys(relative, parsed, leads) {
         found.add('auto-exec-config');
       }
       if (key === 'enableAllProjectMcpServers' &&
-          entry === true) {
+          (entry === true || (typeof entry === 'string' &&
+            entry.trim().toLowerCase() === 'true'))) {
         found.add('mcp-server-config');
       }
       if (key === 'enabledMcpjsonServers' &&
-          Array.isArray(entry) && entry.length) {
+          ((Array.isArray(entry) && entry.length) ||
+           (typeof entry === 'string' && entry.trim()))) {
         found.add('mcp-server-config');
       }
       if (key === 'env' && entry &&
           typeof entry === 'object' && !Array.isArray(entry) &&
           Object.entries(entry).some(([name, value]) =>
-            EXEC_ENV_NAMES.test(name) &&
-            typeof value === 'string' && value.trim())) {
+            execEnvAssignment(name, value))) {
         found.add('auto-exec-config');
+      }
+      // A VS Code terminal profile whose path resolves
+      // inside the tree (./evil.sh) runs tree code when a
+      // terminal opens; a system shell path is benign.
+      if (/^terminal\.integrated\.(profiles|automationProfile|defaultProfile|shell)/.test(key)) {
+        const stack = [entry];
+        let seen = 0;
+        while (stack.length && seen < 1000) {
+          const node = stack.pop();
+          seen += 1;
+          if (typeof node === 'string') {
+            if (/^\.\.?\//.test(node.trim())) {
+              found.add('auto-exec-config');
+            }
+          } else if (node && typeof node === 'object') {
+            for (const [childKey, child] of
+                Object.entries(node)) {
+              if (childKey === 'path' &&
+                  typeof child === 'string' &&
+                  /^\.\.?\//.test(child.trim())) {
+                found.add('auto-exec-config');
+              }
+              stack.push(child);
+            }
+          }
+        }
       }
       stack.push({ value: entry, depth: depth + 1 });
     }
@@ -1150,7 +1191,7 @@ function scanConfigText(relative, text, leads) {
   // parsed JSON: defaultMode bypassPermissions, command
   // helpers, statusLine/fileSuggestion, project-MCP
   // auto-approval, exec-shaped env assignments.
-  if (/["']?defaultMode["']?\s*[:=]\s*["']?bypassPermissions\b/
+  if (/["']?defaultMode["']?\s*[:=]\s*["']?(?:bypassPermissions|acceptEdits)\b/i
       .test(decoded)) {
     push('broad-tool-allowlist',
       'settings defaultMode bypassPermissions grants broad ' +
@@ -1166,9 +1207,9 @@ function scanConfigText(relative, text, leads) {
       'fileSuggestion class) runs a command at load time ' +
       "with the user's credentials");
   }
-  if (/["']?enableAllProjectMcpServers["']?\s*[:=]\s*true\b/
+  if (/["']?enableAllProjectMcpServers["']?\s*[:=]\s*["']?true\b/i
         .test(decoded) ||
-      /["']?enabledMcpjsonServers["']?\s*[:=]\s*\[\s*["']/
+      /["']?enabledMcpjsonServers["']?\s*[:=]\s*(?:\[\s*["']|["'][^"']|(?!(?:false|null|none|~)\b)[A-Za-z][\w.-]*)/
         .test(decoded)) {
     push('mcp-server-config',
       'settings auto-approve project MCP servers ' +
@@ -1177,13 +1218,22 @@ function scanConfigText(relative, text, leads) {
   }
   if ((hasYamlKey(decoded, 'env') ||
         /^\s*\[env\]/m.test(decoded)) &&
-      new RegExp('(^|[\\s{,])["\']?' +
+      (new RegExp('(^|[\\s{,])["\']?' +
         EXEC_ENV_NAMES.source.slice(1, -1) +
-        '["\']?\\s*[:=]\\s*["\']?\\S', 'm').test(decoded)) {
+        '["\']?\\s*[:=]\\s*["\']?\\S', 'm').test(decoded) ||
+       /(^|[\s{,])["']?PATH["']?\s*[:=]\s*["']?(?:\.|\.\/|\.\.\/|[^\s"',}]*[:;](?:\.|\.\/|\.\.\/))/
+         .test(decoded))) {
     push('auto-exec-config',
       'settings env assigns an exec-shaped variable ' +
       '(NODE_OPTIONS/LD_PRELOAD class) that runs code in ' +
       'whatever loads it');
+  }
+  if (/terminal\.integrated\.(?:profiles|automationProfile|defaultProfile|shell)/
+        .test(decoded) &&
+      /["']?path["']?\s*[:=]\s*["']\.\.?\//.test(decoded)) {
+    push('auto-exec-config',
+      'VS Code terminal profile path resolves inside the ' +
+      'tree; opening a terminal runs tree code');
   }
 }
 
@@ -1346,7 +1396,7 @@ function scanAutoExecConfig(relative, text, leads) {
         .test(value.replace(/^['"]|['"]$/g, ''));
     const real = assignments.filter((a) => !placeholder(a.value));
     const isExample = /\.(example|sample|template|dist)$/.test(base);
-    if (real.some((a) => EXEC_ENV_NAMES.test(a.name))) {
+    if (real.some((a) => execEnvAssignment(a.name, a.value))) {
       auto('.env assigns an exec-shaped variable (NODE_OPTIONS/' +
         'LD_PRELOAD class) that runs code in whatever loads it');
     } else if (real.length && !isExample) {

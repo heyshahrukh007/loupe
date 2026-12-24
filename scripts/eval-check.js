@@ -827,17 +827,34 @@ function ablation(root, withFile, withoutFile) {
     'test', 'dummy', 'auto', 'current', 'same', 'any',
     'generic', 'unnamed', 'redacted', 'not', 'no', 'name',
     'fill', 'insert', 'your', 'here', 'value',
+    'sample', 'fake', 'mock', 'foo', 'bar', 'the', 'some',
+    'modelname',
+  ]);
+  // A numbered placeholder (unknown-1, tbd-1, default-1,
+  // latest-1, placeholder-1) records no model either; the
+  // numeric suffix does not make it a version. A provider
+  // prefix over an unknown model (provider/unknown,
+  // openai/unknown) likewise names no model. CamelCase
+  // placeholders (defaultModel) split like hyphenated ones.
+  const NUMBERED_PLACEHOLDER_STEMS = new Set([
+    'unknown', 'tbd', 'default', 'latest', 'placeholder',
   ]);
   const isPlaceholderModel = (value) => {
     const compact = value.toLowerCase()
       .replace(/[^a-z0-9]+/g, '');
     if (compact === 'na') return true;
-    const tokens = value.toLowerCase()
+    const tokens = value
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .toLowerCase()
       .split(/[^a-z0-9]+/).filter(Boolean);
     // Punctuation-only ('-', '?') names no model either.
-    return tokens.length === 0 ||
-      tokens.every((token) =>
-        PLACEHOLDER_MODEL_TOKENS.has(token));
+    if (tokens.length === 0) return true;
+    if (tokens.includes('unknown')) return true;
+    if (tokens.length === 2 &&
+        NUMBERED_PLACEHOLDER_STEMS.has(tokens[0]) &&
+        /^\d+$/.test(tokens[1])) return true;
+    return tokens.every((token) =>
+      PLACEHOLDER_MODEL_TOKENS.has(token));
   };
   const modelOf = (data) => {
     if (!data.run || typeof data.run.model !== 'string' ||

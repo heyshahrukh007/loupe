@@ -58,7 +58,8 @@ const {
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
   QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
   foldConfusables,
-  isPlaceholderText, controlNameAt, stripBenignClauses,
+  isPlaceholderText, POC_EPHEMERAL_DIRS, controlNameAt,
+  stripBenignClauses,
   benignClauseLength,
   cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
 } = require('./lib');
@@ -379,8 +380,8 @@ function pickFixVerification(fv) {
 // (hashTree skips .loupe/), so deleting or editing the PoC
 // after baselining is a detected change, not a silent loss
 // of the closure evidence.
-const POC_EPHEMERAL_DIRS = new Set(['.git', 'node_modules',
-  'dist', 'build', '.next', 'coverage', '.turbo']);
+// POC_EPHEMERAL_DIRS is the shared lib.js set (round 38:
+// tmp/vendor/generated/venv/build-output trees included).
 function pocArtifactProblem(root, poc) {
   const artifact = poc && poc.artifact;
   if (typeof artifact !== 'string' ||

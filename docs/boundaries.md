@@ -223,13 +223,30 @@ carried in every report:
   (`require('node:module')._load('../infra/db.js', module,
   false)` and the `['_load']` bracket spelling), and
   test-framework module references (`jest.mock(...)`,
-  `vi.mock(...)`, `jest.requireActual(...)`,
-  `vi.importActual(...)`, and the
-  `doMock`/`requireMock`/`unmock`/`setMock` spellings, dot
-  or bracket) are edges like `require`/`import` of the same
-  specifier — a domain file naming an infrastructure module
-  through any of them crosses a domain→infrastructure rule,
-  and a non-literal target is a named gap. AMD
+  `vi.mock(...)`, `vitest.mock(...)`,
+  `jest.requireActual(...)`, `vi.importActual(...)`, and
+  the `doMock`/`requireMock`/`unmock`/`setMock` spellings,
+  dot, bracket, or computed-concatenated
+  (`jest['do' + 'Mock'](...)`)) are edges like
+  `require`/`import` of the same specifier — a domain
+  file naming an infrastructure module through any of
+  them crosses a domain→infrastructure rule, and a
+  non-literal target is a named gap. Dependency-injection
+  test loaders are the same edge through every aliasing
+  spelling: `proxyquire(...)`, `require('proxyquire')(...)`,
+  `require('proxyquire').noCallThru()(...)`,
+  `require('mock-require')(...)`, a plain/object/array
+  alias (`const pq = proxyquire; pq(...)`,
+  `const o = { pq: proxyquire }; o.pq(...)`,
+  `const [pq] = [proxyquire]; pq(...)`),
+  `proxyquire.call/apply(...)`,
+  `Reflect.apply(proxyquire, ...)`, a destructured or
+  aliased jest (`const { mock } = jest; mock(...)`,
+  `const j = jest; j.mock(...)`), `rewiremock.proxy(...)`,
+  and a namespace import's default
+  (`import * as pq from 'proxyquire'; pq.default(...)`);
+  same-domain targets stay clean and non-literal targets
+  are named gaps. AMD
   dependency arrays (`define(['./a'], …)`), worker targets
   (`new Worker(new URL('./w.js', import.meta.url))`), worker
   `importScripts('../infra/x.js')` literal arguments (every

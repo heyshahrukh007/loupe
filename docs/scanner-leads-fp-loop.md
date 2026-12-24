@@ -137,7 +137,9 @@ This reads `.gitleaks.toml`, `.gitleaksignore`, `.semgrep.yml/.yaml`,
 `.github/zizmor.yaml`, CodeQL and Checkov configs (and TruffleHog
 config names), `sonar-project.properties` / `sonar.properties`
 (`sonar.exclusions=…`), `.bandit` / `bandit.yaml` / `bandit.yml` /
-`bandit.toml`, and `.eslintignore` as text and flags every
+`bandit.toml`, `.eslintignore`, flat-config
+`eslint.config.js/.mjs/.cjs` (`ignores: ["**"]`), and
+`.trivyignore.yaml/.yml` as text and flags every
 allowlist/exclusion/ignored-vuln/stopword/inline-suppression entry
 at file:line — including multiline YAML blocks (`paths:` /
 `exclude:` / `- "**"`, `paths-ignore:`, `skip-path:` lists) and
@@ -153,11 +155,20 @@ they silence a rule wholesale), including broad lists under
 `overrides` / `disabled_rules` / `suppress` keys. The key
 vocabulary is generic: an exclusion stem
 (exclude/ignore/skip/suppress/disabled/omit/allowlist and
-kin) plus an optional object suffix
-(patterns/paths/dirs/files/checks/rules/globs/regex), in
+kin — including `ignored_vulnerabilities`/`ignored_cves`/
+`skip_cves`/`allowed_cves`, `blocklist`/`denylist`,
+`waivers`, `exemptions`, `exempt_paths`, `muted`,
+`silenced_rules`, `not_analyzed`, `no_scan`, `unscanned`,
+`filesToIgnore`, `pathsToExclude`, `excludeFromScan`,
+`scan_exclusions`/`source_exclusions`/`rule_exclusions`,
+and excluded/ignored/exclude `sources`/`modules`/
+`packages`) plus an optional object suffix
+(patterns/paths/dirs/files/checks/rules/globs/regex/
+vulnerabilities/cves/sources/modules/packages), in
 snake, kebab, or camel spelling (`exclude_patterns`,
 `excludePatterns`, `ignored-globs`, `skip_checks`,
-`sonar.exclusions`), and block, inline, indented, and
+`sonar.exclusions`, and a dotted tail after the stem as in
+`sonar.issue.ignore.allfile=**`), and block, inline, indented, and
 list-nested forms (`scanner:` then `skip-dirs: ["src/**"]`,
 `- exclude: ["**"]`) flag broad exactly like the top-level
 block form.
@@ -166,7 +177,15 @@ case-insensitive `SRC/**`, and root-escaping `../**`. Quoted and dotted keys (`"
 `'exclude':`, `"paths-ignore":`, `paths.exclude:`) are the same
 exclusion key as the bare spelling, and simple YAML anchors/
 aliases are resolved (`x: &excl ["**"]` + `exclude: *excl` is
-broad; an unresolved alias in an exclusion is broad). Extension-wide spellings (`**/*.js`,
+broad; an unresolved alias in an exclusion is broad). A
+wildcard vulnerability id — osv-scanner `[[IgnoredVulns]]`
+with `id = "*"`, `.trivyignore.yaml` `vulnerabilities:`
+with `- id: "*"` — ignores every vulnerability and is
+broad; a named id (`CVE-…`) is a narrow entry. Narrow
+entries stay narrow: `waivers: ["dist"]`,
+`exclude_paths: ["src/generated/**"]`, `skips: ["B101"]`
+are reported, not broad, and known non-scanner configs
+(`codecov.yml` and kin) stay out of the generic sweep. Extension-wide spellings (`**/*.js`,
 `src/**/*.js`, `**.{js,ts}`, `src/**.{js,ts}`, `**.{js}`,
 `.*\.js`, `^.*\.(js|ts)$`), case-insensitive tree spellings
 (`(?i)SRC/.*`, `(?i:SRC)/.*`), and quoted-literal trees

@@ -103,7 +103,11 @@ function sanitizeInline(value, maxChars) {
 // fragment path (#/token/..., #review;token=...) are
 // invalid on the CLI path and redacted on the direct-build
 // path. Bare refresh is a credential name too (the refresh
-// token shorthand, beside refresh_token); benign look-alikes
+// token shorthand, beside refresh_token). A credential
+// nested in a benign value (?redirect=https://x/?token=...,
+// ?next=/token/..., ?x=token%3D..., ;token%3D...,
+// ?token%3D...) is invalid/redacted the same way;
+// benign look-alikes
 // (page, author, cheap, recovery_page, code_review) and
 // benign matrix/path pairs (/review;page=1, /page/1) stay
 // valid.
@@ -197,10 +201,73 @@ function isCredentialParamName(key) {
 function paramPairs(text) {
   return String(text || '').split(/([&;])/);
 }
+// A credential nested inside a benign parameter's value
+// publishes exactly like a top-level pair:
+// ?redirect=https://x.example/?token=<value>,
+// ?next=/token/<value>, ?x=token%3D<value> (encoded
+// separator), ?token%3D<value> (the pair itself encoded).
+// The scanner matches a credential name at a pair/path
+// boundary (start, ? & # ; / =, or their %3F/%26/%3B/%2F
+// encodings) followed by a separator (=, :, /, %3D,
+// %253D, %3A) and a value. Fused look-alikes never match:
+// monkey/keyboard/tokenizer are not credential names.
+const NESTED_CREDENTIAL =
+  /(^|[?&#;/=]|%3F|%26|%3B|%2F|%3D)([A-Za-z][A-Za-z0-9_-]*)((?:=|%3D|%253D|:|%3A)|\/)([^&#;\s]*)/gi;
+function nestedCredentialIn(text) {
+  const value = String(text || '');
+  NESTED_CREDENTIAL.lastIndex = 0;
+  let found;
+  while ((found = NESTED_CREDENTIAL.exec(value)) !== null) {
+    const segment = found[3] === '/'
+      ? found[4].split('/')[0] : found[4].split(/%26|%3F/i)[0];
+    if (segment && isCredentialParamName(found[2])) {
+      return true;
+    }
+    // A benign outer pair (?next=/token/<value>,
+    // ?redirect=https://x/?token=<value>) must not
+    // swallow the nested pair inside its value: resume
+    // scanning just past its name and separator.
+    NESTED_CREDENTIAL.lastIndex = found.index +
+      found[1].length + found[2].length;
+  }
+  return false;
+}
+function redactNestedCredential(text) {
+  const value = String(text || '');
+  let out = '';
+  let pos = 0;
+  NESTED_CREDENTIAL.lastIndex = 0;
+  let found;
+  while ((found = NESTED_CREDENTIAL.exec(value)) !== null) {
+    const headEnd = found.index + found[1].length +
+      found[2].length + found[3].length;
+    const segment = found[3] === '/'
+      ? found[4].split('/')[0] : found[4].split(/%26|%3F/i)[0];
+    if (!segment || !isCredentialParamName(found[2])) {
+      out += value.slice(pos, headEnd);
+      pos = headEnd;
+      // Rescan from the separator so it can bound a
+      // nested pair (?x=token%3D<value>); pos already
+      // past it, so it is not echoed twice.
+      NESTED_CREDENTIAL.lastIndex =
+        headEnd - found[3].length;
+      continue;
+    }
+    out += value.slice(pos, headEnd) + 'REDACTED';
+    // Keep (and rescan) any tail past the redacted
+    // segment: /token/<value>/x, token%3D<value>%26page=1.
+    pos = headEnd + segment.length;
+    NESTED_CREDENTIAL.lastIndex = pos;
+  }
+  return out + value.slice(pos);
+}
 function hasCredentialParams(text) {
   return paramPairs(text).some((chunk, at) =>
     at % 2 === 0 && chunk !== '' &&
     (isCredentialParamName(chunk.split(/[=:]/)[0]) ||
+      // Nested/encoded credential inside the value (or
+      // the chunk itself is an encoded pair).
+      nestedCredentialIn(chunk) ||
       // Secret-shaped value under a benign name, or a bare
       // secret-shaped chunk with no name at all.
       isSecretShapedValue(chunk)));
@@ -213,6 +280,18 @@ function redactParams(text) {
     // A secret-shaped key is itself the credential: redact
     // the whole chunk rather than echoing the key.
     if (isSecretShapedValue(key)) return 'REDACTED';
+    if (pair && isCredentialParamName(key)) {
+      return key + pair[2] + 'REDACTED';
+    }
+    // Nested/encoded credential: redact only the nested
+    // value, keeping the benign outer pair
+    // (?x=token%3DREDACTED, ?next=/token/REDACTED).
+    // An encoded pair with no plain separator
+    // (?token%3D<value>) lands here too, so the value
+    // never survives inside the echoed key.
+    if (nestedCredentialIn(chunk)) {
+      return redactNestedCredential(chunk);
+    }
     if (!isCredentialParamName(key) &&
         !isSecretShapedValue(chunk)) return chunk;
     return key + (pair ? pair[2] : '=') + 'REDACTED';
@@ -243,6 +322,12 @@ function redactPathSegment(segment, prevCredentialName) {
     if (!match && isSecretShapedValue(pair)) {
       changed = true;
       return 'REDACTED';
+    }
+    // Encoded matrix pair: ;token%3D<value> has no plain
+    // separator, but decodes to the same credential pair.
+    if (nestedCredentialIn(pair)) {
+      changed = true;
+      return redactNestedCredential(pair);
     }
     return pair;
   };

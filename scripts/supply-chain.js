@@ -1179,8 +1179,64 @@ function alternativeSatisfied(alternative, version) {
   if (undecidable) return null;
   return prereleaseCovered(partials, version);
 }
+// A declared range that is not a valid range at all
+// (empty, a bare operator, ^x, a single |, a dangling
+// prerelease dash, leading-zero core components, an empty
+// prerelease identifier) installs nothing the lockfile can
+// measure: invalid, never undecidable-clean. Bare tag
+// words (latest, beta) and URL/colon spellings stay
+// undecidable here, as before.
+function invalidDeclaredRange(rangeText) {
+  const text = String(rangeText).trim();
+  if (!text) return true;
+  const strictPartial = (partial) => {
+    const core = [partial.major, partial.minor, partial.patch];
+    if (core.some((part) => part !== null &&
+        /^0\d/.test(part))) return false;
+    return !(partial.prerelease &&
+      partial.prerelease.split('.').some((part) =>
+        /^0\d+$/.test(part)));
+  };
+  for (const alternative of text.split('||')) {
+    const alt = alternative.trim();
+    if (!alt || alt.includes('|')) return true;
+    const hyphen = /^(\S+)\s+-\s+(\S+)$/.exec(alt);
+    const tokens = hyphen ? [hyphen[1], hyphen[2]]
+      : alt.replace(/(>=|<=|>|<|=|~|\^)\s+/g, '$1')
+        .split(/\s+/).filter(Boolean);
+    for (const token of tokens) {
+      if (['*', 'x', 'X'].includes(token)) continue;
+      if (token.includes(':') || token.includes('/')) continue;
+      const match = /^(>=|<=|>|<|=|~|\^)?(.+)$/.exec(token);
+      const op = match[1] || '';
+      const rest = match[2];
+      if (/^[xX*]$/.test(rest)) return true;
+      const partial = parsePartialVersion(rest);
+      if (!partial) {
+        if (!op && /^[A-Za-z][A-Za-z0-9._-]*$/.test(token)) {
+          continue;
+        }
+        return true;
+      }
+      if (!strictPartial(partial)) return true;
+    }
+  }
+  return false;
+}
+// A locked version must be exact strict semver: 01.2.0,
+// v1.2.0, and 1.2 are not versions a lockfile measures,
+// however lenient OSV spelling normalization is elsewhere.
+function strictLockedVersion(version) {
+  return /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+    .test(String(version).trim());
+}
 function overrideRangeMismatch(rangeText, locked) {
   if (!locked || !locked.length) return false;
+  if (invalidDeclaredRange(rangeText)) {
+    return locked.some((pkg) => pkg.version);
+  }
+  if (locked.some((pkg) => pkg.version &&
+      !strictLockedVersion(pkg.version))) return true;
   const alternatives = String(rangeText).split('||');
   // A trailing/leading/doubled || leaves an empty
   // alternative: the range is invalid in npm, so no
@@ -1871,6 +1927,17 @@ function scanSupplyChain(root, options = {}) {
           action: 'confirm the alias target is intended and ' +
             'review it under its real name, or depend on it ' +
             'directly' });
+        if (alias[2] && locked &&
+            overrideRangeMismatch(alias[2], locked)) {
+          flags.push({ kind: 'declared-not-locked',
+            package: name, version: locked[0].version,
+            reachability: reachabilityOf(name),
+            detail: 'declared as npm:' + lockedName + '@' +
+              redactUrl(alias[2]) + ' but the lockfile measures ' +
+              lockedName + '@' + locked[0].version,
+            action: 'regenerate the lockfile from package.json ' +
+              'and re-scan' });
+        }
         continue;
       }
       if (alias && alias[2] && locked &&
@@ -1994,6 +2061,19 @@ function scanSupplyChain(root, options = {}) {
           action: 'confirm the alias target is intended and ' +
             'review it under its real name, or depend on it ' +
             'directly' });
+        if (alias[2] && locked &&
+            overrideRangeMismatch(alias[2], locked)) {
+          flags.push({ kind: 'declared-not-locked',
+            package: name, version: locked[0].version,
+            reachability: reachabilityOf(name),
+            detail: 'declared in package.json ' + field +
+              ' as an alias redirect to ' + lockedName + '@' +
+              redactUrl(alias[2]) + ' but the lockfile measures ' +
+              lockedName + '@' + locked[0].version +
+              '; the redirect target version is not in the lockfile',
+            action: 'regenerate the lockfile from package.json ' +
+              'and re-scan' });
+        }
         continue;
       }
       if (alias && alias[2] && locked &&

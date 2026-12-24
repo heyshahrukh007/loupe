@@ -844,7 +844,7 @@ const PLACEHOLDER_ANYWHERE = new Set( // r37: fixme too
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2, wip3): the owner rule already knew these;
 // evidence/reason text now shares the shape.
-const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|xxx+|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
+const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
 const PLACEHOLDER_EXACT = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'example',
   'dummy', 'undecided', 'unknown', 'none', 'xxx', 'wip',
@@ -860,7 +860,7 @@ const PLACEHOLDER_EXACT = new Set([
   // Round 31 un- attestation forms.
   'unattested', 'unratified', 'unendorsed', 'unauthorized',
   'unauthorised', 'unpermitted', 'unconsented', 'unapproved',
-  'fixme', 'insert']); // r37 placeholder forms
+  'fixme', 'insert', 'details', 'lorem', 'blah', 'asdf']);
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
@@ -926,6 +926,7 @@ const PLACEHOLDER_PHRASES = (() => {
     ['insert', 'reason'], ['add', 'reason'], ['coming', 'soon'], ['fix', 'me'], // r37
     ['insert', 'details'], ['insert', 'text'], ['insert', 'content'], ['insert', 'here'],
     ['insert', 'description'], ['insert', 'summary'], ['fill', 'this', 'in'], ['open', 'question'],
+    ['details', 'here'], ['replace', 'me'], ['fill', 'in'], ['to', 'be', 'added'], ['under', 'construction'], ['stay', 'tuned'], ['more', 'soon'], ['insert', 'name'], ['add', 'details'], // r38 placeholder dispositions
     ...QUALIFIER_PHRASES.filter((phrase) =>
       PLACEHOLDER_QUALIFIER_PHRASES.has(phrase.join(' '))),
   ];
@@ -1374,7 +1375,7 @@ function isHardDeferral(phrase) {
       'await', 'awaiting', 'will', 'shall', 'must', 'should',
       'pending', 'fake', 'mock', 'stub', 'example', 'sample',
       'dummy', 'placeholder', 'insert', 'add', 'fill', 'coming',
-      'enter', 'provide', 'being', 'still', 'lorem', 'none',
+      'enter', 'provide', 'being', 'still', 'lorem', 'none', 'replace', 'details', 'stay', 'more',
       'unattested', 'unratified', 'unendorsed',
       'unauthorized', 'unauthorised', 'unpermitted',
       'unconsented', 'unapproved']
@@ -1383,7 +1384,7 @@ function isHardDeferral(phrase) {
       (first === 'yet' && phrase[1] === 'to')) return true;
   if (['under review', 'under consideration',
       'under investigation', 'in progress', 'in review',
-      'on hold', 'held for review'].includes(phrase.join(' '))) {
+      'on hold', 'held for review', 'under construction'].includes(phrase.join(' '))) {
     return true;
   }
   if (['required', 'needed', 'outstanding', 'awaited',
@@ -3269,6 +3270,21 @@ function isMatchAllPattern(pattern) {
   });
 }
 
+// PoC artifact ephemeral trees (round 38): tmp/temp/cache,
+// vendor/third-party, generated/out/target/bin/obj, venvs,
+// and framework build dirs vanish or regenerate like
+// node_modules/dist, so an artifact under any of them (any
+// path segment, e.g. src/generated/) is not proof.
+// .loupe/poc/ is the private home and stays accepted.
+// One set for findings validation and baseline create.
+const POC_EPHEMERAL_DIRS = new Set([
+  '.git', 'node_modules', 'dist', 'build', '.next',
+  'coverage', '.turbo', 'tmp', 'temp', '.cache', 'vendor',
+  'third_party', 'third-party', 'generated', 'out',
+  'target', 'bin', 'obj', '.venv', 'venv', '__pycache__',
+  '.nuxt', '.output', 'bower_components', 'pods',
+  '.gradle', '.terraform',
+]);
 // TypeScript declaration files are not runtime source; one
 // definition so checkers cannot drift (.d.ts/.d.mts/.d.cts).
 const DECL_FILE = /\.d\.(ts|mts|cts)$/i;
@@ -3299,6 +3315,7 @@ module.exports = {
   INVISIBLE_STRIP,
   PLACEHOLDER_PHRASES,
   isPlaceholderText,
+  POC_EPHEMERAL_DIRS,
   isSecretCitationPath,
   controlNameAt,
   CONTROL_OR_BIDI,

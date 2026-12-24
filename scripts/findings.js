@@ -18,7 +18,7 @@ const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   QUALIFIER_NEGATIONS, isPlaceholderText, isSecretCitationPath,
-  foldConfusables, parseJsonStrict, findDuplicateJsonKeys,
+  POC_EPHEMERAL_DIRS, foldConfusables, parseJsonStrict, findDuplicateJsonKeys,
   cliGate,
 } = require('./lib');
 
@@ -250,8 +250,9 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   // person whose identity or clearance is withheld names
   // nobody accountable.
   'unvetted', 'uncleared', 'withheld', 'undisclosed',
-  'confidential',
-]);
+  'confidential', // r38: replace me/add details/insert-name
+  'replace', 'details', 'insert', 'fixme', 'blah', 'asdf',
+  'lorem', 'ipsum']); // blah/asdf/lorem ipsum: no owner
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
 // DevOps, IT, Ops, Operations, Support, Helpdesk, Admins,
@@ -419,7 +420,7 @@ const PLACEHOLDER_NUMERIC_STEMS = [
   'unnamed', 'unidentified', 'redacted',
   // Round 34 numeric stems: the unvetted kin.
   'unvetted', 'uncleared', 'withheld', 'undisclosed',
-  'confidential',
+  'confidential', 'fixme',
 ];
 
 function ownerTokens(owner) {
@@ -955,8 +956,7 @@ function validatePocFields(finding, label, verdict) {
           // and proves nothing about this repo. .loupe/poc/
           // is the private home; baseline records its hash.
           poc.artifact.split('/').some((part) =>
-            ['.git', 'node_modules', 'dist', 'build', '.next',
-              'coverage', '.turbo'].includes(part.toLowerCase()))) {
+            POC_EPHEMERAL_DIRS.has(part.toLowerCase()))) {
         errors.push(label + ': poc.artifact must be a canonical ' +
           'repository-relative path (e.g. .loupe/poc/<id>.js), never a ' +
           'secret-named file or under node_modules/dist/build ' +

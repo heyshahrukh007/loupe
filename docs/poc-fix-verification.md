@@ -64,8 +64,14 @@ Rules the validator enforces (`scripts/validate-findings.js`):
 
 PoC artifacts live under `.loupe/poc/` (private, gitignored like the
 baseline — they are working exploits). Baseline create refuses an
-empty artifact and one under
-`node_modules/`/`dist/`/other ephemeral trees, and records the
+empty artifact and one under an ephemeral tree — any path
+segment naming `node_modules`/`dist`/`build`, `tmp`/`temp`/
+`.cache`, `vendor`/`third_party`, `generated` (including
+`src/generated/`), `out`/`target`/`bin`/`obj`, `.venv`/`venv`/
+`__pycache__`, `.nuxt`/`.output`, `bower_components`, `Pods`,
+`.gradle`, or `.terraform` — third-party, generated, or
+build output that vanishes or regenerates is not proof.
+`.loupe/poc/` stays accepted. Baseline create records the
 artifact hash in the baseline `files` map (even under `.loupe/`,
 which the tree hash skips) so deleting or editing the PoC after
 baselining is detected and un-knows the finding. They are

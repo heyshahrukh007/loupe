@@ -745,6 +745,52 @@ function parseAdr(fileName, text) {
         /\b(?:says|said|claims|claimed)\b/.test(clause) ||
         /\b(?:report|article|document|memo|email|note)\s+(?:states|stated|notes|noted)\b/
           .test(clause)) continue;
+    // Hedged, revoked, conditional, and third-party
+    // acceptance likewise names nothing: perhaps/maybe/
+    // possibly, supposedly/allegedly/apparently/seemingly/
+    // purportedly, arguably/in-principle/on-paper/nominally,
+    // conditionally or subject-to-approval, accepted-but-
+    // revoked / until-revoked, an old ADR or a previously
+    // accepted claim, once-approved/when-the-board-agrees/
+    // unless-costs-rise conditions, a vendor/Alice/someone/
+    // anyone subject, expect/hope/considering to accept, a
+    // whether-it-is-open question, accepting-would-be-wrong,
+    // strikethrough, a template, few/rarely subjects, and
+    // trailing "accept: no" / "not really" are not this
+    // record accepting. Fail-closed only: assuming/for-
+    // example acceptance stays unnamed (backlog), never
+    // loosened here.
+    const clauseWords = clause.trim().split(/\s+/)
+      .filter(Boolean);
+    const clauseLine = clause.split('\n').pop().trim();
+    if (/\b(?:perhaps|maybe|possibly|supposedly|allegedly|apparently|seemingly|purportedly|arguably|nominally|conditionally|in principle|on paper)\b/
+          .test(sentence) ||
+        /\bsubject to (?:approval|review|confirmation|consent|sign-?off)\b/
+          .test(sentence) ||
+        /\brevok\w*\b/.test(sentenceTail) ||
+        /\brevoked\b/.test(clause) ||
+        /\bold (?:adr|decision|record|version)\b/.test(clause) ||
+        /\bpreviously\b/.test(clause) ||
+        /\bonce (?:approved|agreed|confirmed|signed|accepted)\b/
+          .test(clause) ||
+        /\bunless\b/.test(clause) ||
+        /^(?:when|once|unless)\b/.test(clauseLine) ||
+        /^\s*,?\s*(?:when|once|unless|if)\b/
+          .test(sentenceTail) ||
+        /(?:vendor|alice|someone|anyone)(?:\s+\w+ly)?\s*$/
+          .test(clause.trim()) ||
+        clauseWords.slice(-4).some((word) =>
+          /^(?:expect\w*|hope\w*|hoping|considering)$/
+            .test(word)) ||
+        /\bwhether\b/.test(clause) ||
+        /\bwould be (?:wrong|premature|a mistake)\b/
+          .test(sentenceTail) ||
+        /\b(?:is|remains) open\b/.test(sentenceTail) ||
+        clause.includes('~~') || sentenceTail.includes('~~') ||
+        /\btemplate\b/.test(clause) ||
+        /\b(?:few|rarely)\b/.test(clause) ||
+        /^\s*[:,]\s*no\b/.test(sentenceTail) ||
+        /\bnot really\b/.test(sentenceTail)) continue;
     const lineStart = prose.lastIndexOf('\n', match.index) + 1;
     const paragraph = before.slice(
       Math.max(before.lastIndexOf('\n\n'),

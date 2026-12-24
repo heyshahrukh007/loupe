@@ -202,7 +202,20 @@ const POLICY_QUALIFIERS = 'proposed|draft|pending|inactive|' +
 // legacy API" and "Accepted risks from past incidents" are
 // scoped live policy, not dead headings.
 const POLICY_WEAK_QUALIFIERS =
-  'historical|legacy|outdated|stale|future|upcoming|old|past';
+  'historical|legacy|outdated|stale|future|upcoming|old|past|' +
+  // Round 38: prior/defunct/discontinued/sunset and the
+  // example/sample/template/illustrative/hypothetical and
+  // forthcoming/anticipated/coming/next families, plus
+  // out-of-date/earlier/voided/invalidated/retiring/dated,
+  // close a section in the same qualifier positions
+  // ("Prior exclusions", "Exclusions (example)",
+  // "Exclusions — discontinued", "Exclusions: prior",
+  // bare "### Template"). Trailing descriptive prose
+  // ("Exclusions for prior incidents") stays live.
+  'prior|defunct|discontinued|sunset|example|sample|' +
+  'template|illustrative|hypothetical|forthcoming|' +
+  'anticipated|out[- ]of[- ]date|earlier|voided|' +
+  'invalidated|retiring|dated|next|coming';
 function stripHeadingPrefix(text) {
   let out = text;
   for (let i = 0; i < 3; i += 1) {
@@ -227,12 +240,14 @@ function isNegatedPolicyHeading(heading) {
   if (new RegExp('\\b' + noun + '\\b[^.]*\\b(?:' +
       POLICY_QUALIFIERS + '|not accepted|no longer|we reject|' +
       'we do not|not granted|not approved|do not accept|' +
-      "don't accept)\\b").test(text)) return true;
+      "don't accept|not in effect|in abeyance)\\b")
+      .test(text)) return true;
   // A bare qualifier/rejection subheading ("### Draft",
   // "### Expired") inside a live section ends it the same way.
   return new RegExp('^(?:' + POLICY_QUALIFIERS + '|' +
     POLICY_WEAK_QUALIFIERS +
-    '|not accepted|no longer accepted|on hold)$').test(text);
+    '|not accepted|no longer accepted|on hold|' +
+    'not in effect|in abeyance)$').test(text);
 }
 
 function sectionOf(heading) {
@@ -329,17 +344,102 @@ function tagAttributes(inner) {
   }
   return attrs;
 }
-function isHiddenTag(tag, attrs) {
+// One invisible-declaration judgement for inline style and
+// <style>-block rules alike. Input is lowercased, CSS
+// comments stripped, whitespace removed. Round 38 siblings:
+// opacity:.0, filter:opacity(0), color rgba(...,0) /
+// #0000 / #00000000, font-size:.0px, font:0/0,
+// transform scale(0,0)/scaleX(0)/translateX(-9999px),
+// margin-left:-9999px, height/max-height:0 with
+// overflow:hidden, clip-path inset(50% 50%) /
+// inset(100% ...). Near-invisible nonzero values
+// (opacity:.01, font-size:1px) stay visible by design.
+function styleDeclHides(style) {
+  const zero = '(?:0(?:\\.0+)?|\\.0+)';
+  if (/display:none|visibility:(?:hidden|collapse)/.test(style) ||
+      /content-visibility:hidden/.test(style)) {
+    return true;
+  }
+  if (new RegExp('opacity:' + zero + '(?:%|;|$|!)').test(style) ||
+      new RegExp('filter:[^;]*opacity\\(' + zero + '%?\\)')
+        .test(style) ||
+      new RegExp('font-size:' + zero +
+        '(?:px|em|rem|%|pt|vh|vw)?(?:;|$|!)').test(style) ||
+      new RegExp('font:' + zero +
+        '(?:px|em|rem|%|pt)?(?:/[^;]*)?(?:;|$)').test(style) ||
+      /color:transparent(?:;|$|!)/.test(style) ||
+      new RegExp('color:(?:rgba?|hsla?)\\([^)]*[,/]' +
+        zero + '\\)').test(style) ||
+      /color:#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)(?:;|$|!)/
+        .test(style) ||
+      /text-indent:-[1-9]\d{2,}/.test(style) ||
+      /margin(?:-left|-right)?:-[1-9]\d{2,}/.test(style) ||
+      /position:(?:absolute|fixed)[^;]*;?(?:left|top):-[1-9]\d{2,}/.test(style) ||
+      /(?:left|top):-[1-9]\d{2,}[^;]*;?position:(?:absolute|fixed)/.test(style) ||
+      /clip:rect\(0(?:px)?[, ]0(?:px)?[, ]0(?:px)?[, ]0(?:px)?\)/.test(style) ||
+      /clip-path:inset\((?:100%(?:[,)]|[^)]*)|50%(?:\)|,?50%))/
+        .test(style) ||
+      new RegExp('transform:[^;]*(?:scale\\(' + zero +
+        '(?:,' + zero + ')?\\)|scale[xy]\\(' + zero +
+        '\\)|translate[xy]?\\(-[1-9]\\d{2,})').test(style) ||
+      (new RegExp('(?:width|max-width|height|max-height):' +
+          zero + '(?:px)?(?:;|$|!)').test(style) &&
+       /overflow:hidden/.test(style))) {
+    return true;
+  }
+  return false;
+}
+// <style>-block rules hide by class/id exactly like an
+// inline style: .gone{display:none} + class="gone" and
+// #gone{display:none} + id="gone" are not rendered policy.
+// Only simple class/id selectors (optionally element-
+// qualified) are judged; a rule inside a fenced example
+// is literal text and hides nothing.
+function styleBlockRules(lines) {
+  const rules = { classes: new Set(), ids: new Set() };
+  let fence = null;
+  const text = lines.filter((line) => {
+    const transition = fenceTransition(line, fence);
+    if (transition !== undefined) {
+      fence = transition;
+      return false;
+    }
+    return !fence;
+  }).join('\n');
+  for (const block of text.matchAll(
+      /<style(?:\s[^>]*)?>([\s\S]*?)(?:<\/style\s*>|$)/gi)) {
+    const css = block[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const declarations = rule[2].toLowerCase()
+        .replace(/\s+/g, '');
+      if (!styleDeclHides(declarations)) continue;
+      for (const selector of rule[1].split(',')) {
+        const match = /^(?:[a-z][a-z0-9-]*)?([.#])([A-Za-z0-9_-]+)$/
+          .exec(selector.trim());
+        if (!match) continue;
+        if (match[1] === '.') rules.classes.add(match[2]);
+        else rules.ids.add(match[2]);
+      }
+    }
+  }
+  return rules;
+}
+function isHiddenTag(tag, attrs, rules) {
   // Round 37: noscript/iframe/object/xmp/head/title content
   // is not rendered policy either (fallback, raw-text, or
   // document-head content), like template/script/style.
+  // Round 38: datalist options, canvas/video/audio fallback,
+  // and an SVG <desc> are not rendered either.
   if (['template', 'script', 'style', 'noscript', 'iframe',
-    'object', 'xmp', 'head', 'title', 'textarea', 'noframes']
+    'object', 'xmp', 'head', 'title', 'textarea', 'noframes',
+    'datalist', 'canvas', 'video', 'audio', 'desc']
     .includes(tag)) {
     return true;
   }
   if (attrs.has('hidden')) return true;
   if (tag === 'details' && !attrs.has('open')) return true;
+  // A closed <dialog> renders nothing; <dialog open> shows.
+  if (tag === 'dialog' && !attrs.has('open')) return true;
   // Spaced aria-hidden (aria-hidden = " true ") hides too;
   // tagAttributes already absorbs the spaces around "=".
   if ((attrs.get('aria-hidden') || '').trim().toLowerCase() ===
@@ -351,36 +451,24 @@ function isHiddenTag(tag, attrs) {
   const style = (attrs.get('style') || '').toLowerCase()
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\s+/g, '');
-  if (/display:none|visibility:(?:hidden|collapse)/.test(style)) {
+  if (styleDeclHides(style)) return true;
+  if (rules && attrs.get('id') &&
+      rules.ids.has(attrs.get('id').trim())) {
     return true;
   }
-  // Round 37 invisible styles: opacity:0, font-size:0,
-  // color:transparent, offscreen positioning/text-indent,
-  // zero-size clipped boxes, scale(0). Partial opacity and
-  // small-but-nonzero sizes stay visible controls.
-  if (/opacity:0(?:\.0+)?(?:%|;|$|!)/.test(style) ||
-      /font-size:0(?:\.0+)?(?:px|em|rem|%|pt)?(?:;|$|!)/.test(style) ||
-      /color:transparent(?:;|$|!)/.test(style) ||
-      /text-indent:-[1-9]\d{2,}/.test(style) ||
-      /position:(?:absolute|fixed)[^;]*;?(?:left|top):-[1-9]\d{2,}/.test(style) ||
-      /(?:left|top):-[1-9]\d{2,}[^;]*;?position:(?:absolute|fixed)/.test(style) ||
-      /clip:rect\(0(?:px)?[, ]0(?:px)?[, ]0(?:px)?[, ]0(?:px)?\)/.test(style) ||
-      /clip-path:inset\((?:50|100)%\)/.test(style) ||
-      /transform:scale\(0(?:\.0+)?\)/.test(style) ||
-      /content-visibility:hidden/.test(style) ||
-      (/width:0(?:px)?(?:;|$)/.test(style) &&
-       /height:0(?:px)?(?:;|$)/.test(style) &&
-       /overflow:hidden/.test(style))) {
-    return true;
-  }
+  // Tailwind important spellings (!hidden, hidden!,
+  // sm:!hidden) hide like the bare class.
   const classes = (attrs.get('class') || '').toLowerCase()
-    .split(/\s+/).map((name) => name.split(':').pop());
+    .split(/\s+/).map((name) => name.split(':').pop()
+      .replace(/^!+|!+$/g, ''));
   return classes.some((name) => ['hidden', 'invisible',
     'd-none', 'sr-only', 'visually-hidden', 'visuallyhidden',
     'screen-reader-only', 'opacity-0', 'display-none']
-    .includes(name));
+    .includes(name) ||
+    (rules && rules.classes.has(name)));
 }
 function visibleLines(lines) {
+  const rules = styleBlockRules(lines);
   const state = { comment: false, stack: [], pending: null,
     codeRun: 0, fence: null, fenceHidden: false };
   const isHidden = () => state.stack.some((entry) => entry.hidden);
@@ -519,7 +607,7 @@ function visibleLines(lines) {
       const attrs = tagAttributes(parsed[3]);
       state.stack.push({
         tag,
-        hidden: isHiddenTag(tag, attrs),
+        hidden: isHiddenTag(tag, attrs, rules),
         raw: ['script', 'style', 'xmp', 'title', 'textarea',
           'iframe'].includes(tag),
       });
@@ -985,6 +1073,10 @@ function exclusionScope(entry) {
       value: span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, ''),
       start: spanMatch.index,
       end: spanMatch.index + spanMatch[0].length,
+      // Round 38: Scope: !`src/a.js` negates the file;
+      // the symbol is not a token, so mark it on the mention.
+      symbolNegated: /(?:[!~\u2260\u00ac]\s*|=)$/
+        .test(text.slice(0, spanMatch.index)),
     });
   }
   // Unbackticked Scope: values, up to the next field or the
@@ -1031,11 +1123,14 @@ function exclusionScope(entry) {
       const raw = tokenMatch[0];
       if (raw.includes('`')) continue;
       for (const piece of raw.split('+')) {
+        const symbolNegated = /^[!~\u2260\u00ac=]/.test(piece);
         const token = piece
+          .replace(/^[!~\u2260\u00ac=]+/, '')
           .replace(/^["'([{<*_~#>|]+/, '')
           .replace(/["')\]}>*_~!?….:;]+$/, '');
         if (!token || !/[A-Za-z*]/.test(token)) continue;
         bareTokens.push({ token, lower: token.toLowerCase(),
+          symbolNegated,
           index: tokenMatch.index, rawLength: raw.length });
       }
     }
@@ -1061,6 +1156,7 @@ function exclusionScope(entry) {
             .replace(/^\.\//, ''),
         start: valueStart + entry.index,
         end: valueStart + entry.index + entry.rawLength,
+        symbolNegated: entry.symbolNegated,
       });
     });
   }
@@ -1069,14 +1165,22 @@ function exclusionScope(entry) {
   // xss], and the empty/placeholder forms category="",
   // category='', category: - — an empty category is a parsed
   // restriction (broad/unresolved below), never a dropped one
-  // that widens the exclusion to path-only.
+  // that widens the exclusion to path-only. Round 38:
+  // symbol negation (!authz, ~authz, not-equal authz --
+  // foldConfusables maps the not-equal sign to "=", hence
+  // the adjacent "=" in the symbol class, while the
+  // category=authz separator is consumed before the value)
+  // and sans/non_ forms are negated values, unresolved
+  // below, never dropped to path-only.
   const categoryPattern = new RegExp(
     'categor(?:y|ies)\\s*(?:[:=]\\s*|\\s+)(?:' +
     '([`"\\\'])([^`"\\\']*)\\1|\\[([^\\]]*)\\]|\\(([^)]*)\\)|' +
     '(\\*\\*?|-|\\u2014|\\u2013|' +
-    '(?:(?:not|excluding|except|never|no|non)[-\\s]+)?' +
+    '(?:(?:not|excluding|except|never|no|non|sans)[-_\\s]+' +
+    '|[!~\u2260\u00ac=]\\s*)?' +
     '[a-z][a-z0-9_-]*(?:\\s*,\\s*' +
-    '(?:(?:not|excluding|except|never|no|non)[-\\s]+)?' +
+    '(?:(?:not|excluding|except|never|no|non|sans)[-_\\s]+' +
+    '|[!~\u2260\u00ac=]\\s*)?' +
     '[a-z][a-z0-9_-]*)*))',
     'gi');
   let categoryMatch;
@@ -1102,6 +1206,7 @@ function exclusionScope(entry) {
   // FORWARD_NEGATIONS is the shared lib.js set (but + outside
   // included), the same one baseline scopeCovers uses.
   const mentionNegated = (mention, index) => {
+    if (mention.symbolNegated) return true;
     const prevEnd = index > 0 ? mentions[index - 1].end : 0;
     let before = text.slice(prevEnd, mention.start);
     // A sentence boundary resets the clause: negation in the
@@ -1212,10 +1317,14 @@ function exclusionScope(entry) {
     // authz; category: injection") is mention-level and the
     // later positive category still resolves.
     const negatedValue = (item) =>
-      /^(?:not|excluding|except|never|no|non)[-\s]+[a-z]/.test(item) ||
-      ['not', 'excluding', 'except', 'never', 'non'].includes(item);
+      /^[!~\u2260\u00ac=]\s*[a-z]/.test(item) ||
+      /^(?:not|excluding|except|never|no|non|sans)[-_\s]+[a-z]/
+        .test(item) ||
+      ['not', 'excluding', 'except', 'never', 'non', 'sans']
+        .includes(item);
     const stripNegation = (item) => item.replace(
-      /^(?:not|excluding|except|never|no|non)[-\s]+/, '');
+      /^(?:[!~\u2260\u00ac=]\s*|(?:not|excluding|except|never|no|non|sans)[-_\s]+)/,
+      '');
     const listNegated = mention.items.some((item) =>
       isNegToken(stripNegation(item)));
     if (!negated && (listNegated ||
@@ -1227,7 +1336,7 @@ function exclusionScope(entry) {
         negatedValue(item);
       const name = stripNegation(item);
       if (isNegToken(name) && name !== '*') continue;
-      if (['not', 'excluding', 'except', 'never', 'non']
+      if (['not', 'excluding', 'except', 'never', 'non', 'sans']
         .includes(item)) continue;
       (itemNegated ? negatedCategories : positiveCategories).add(name);
     }
@@ -1331,6 +1440,10 @@ function isConfirmedText(text, today) {
   // "confirmed*" is a footnoted/qualified confirmation, not a
   // plain one (markdown bold **confirmed** still confirms).
   if (/(?<!\*)\bconfirmed\*(?!\*)/i.test(folded)) return false;
+  // Round 38: "confirmed (example|prior|template)" is an
+  // illustrative/historical confirmation, not a live one.
+  if (/\bconfirmed\s*\(\s*(?:example|prior|template|sample|illustrative|hypothetical)\b/i
+      .test(folded)) return false;
   const cleaned = folded
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,
       'noissues')

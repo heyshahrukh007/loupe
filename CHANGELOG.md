@@ -231,6 +231,33 @@ below can change exit codes or invalidate previously accepted input:
   flag; design ADR non-acceptance prose does not name
   an owner. Models/configs/ledgers relying on the old
   reading lose that pass on upgrade.
+- **Placeholder, SARIF, and sanitize widening**:
+  `coming soon`/`insert …`/`FIXME` placeholder forms
+  are invalid in every field judged by the shared
+  placeholder rule, not only in coverage ledgers;
+  SARIF export redacts traversal-shaped URIs instead
+  of echoing them; sanitize/redaction covers more
+  credential forms (XML/zip/7z/rar/net-user/
+  npm-authToken shapes). Inputs or outputs relying
+  on the old pass-through/echo change on upgrade.
+- **Round-38 verdict tightenings**: security-model
+  exclusions hidden, under negated headings, or with
+  symbol-negated categories are not policy; scanner
+  broad-exclusion keys and config files in more
+  spellings are audited and trip the gate;
+  placeholder disposition text is invalid and
+  suppresses nothing; PoC artifacts under ephemeral
+  trees are refused in more forms; entry-points
+  `next()` forms after a fallthrough rejection are
+  review-required; boundaries DI aliasing is
+  cross-domain; sync download-exec forms refuse;
+  pr-status nested credential pairs are invalid/
+  redacted; coverage Bearer/session/jwt secret
+  shapes are invalid; hedged ADR acceptance does
+  not name or accept a finding; skill-audit env/MCP
+  strings lead; supply-chain invalid version ranges
+  flag. Models/configs/ledgers relying on the old
+  reading lose that pass on upgrade.
 
 ### Whole-stack hardening round 33 (review round 33)
 
@@ -346,7 +373,7 @@ below can change exit codes or invalidate previously accepted input:
   `docs/vendor-ponytail.md`. Tests:
   `tests/whole-stack-r35c.test.js`.
 - Known limitations add: entry-points heuristic growth
-  (8k lines) false-positive/maintainability risk.
+  (9,912 lines) false-positive/maintainability risk.
 
 ### Whole-stack hardening round 36 (review round 36)
 
@@ -402,6 +429,27 @@ below can change exit codes or invalidate previously accepted input:
 - Breaking/docs disclosure updated; Known limitations
   moved after all round sections. Tests:
   whole-stack-r37a/b/b2.
+
+### Whole-stack hardening round 38 (review round 38)
+
+- Security-model hidden/style-block forms and
+  dead/example headings are not policy; symbol-negated
+  category/scope suppress nothing; sanitize compound
+  XML and unzip/sqlcmd/rar/chpasswd forms; scanner
+  exclusion vocabulary and eslint/trivy/sonar/osv
+  files; placeholder disposition reasons/owners;
+  PoC ephemeral/third-party trees refused.
+- Entry unconditional next siblings; boundaries DI
+  aliasing; sync interpreter/wrapped download-exec;
+  pr-status nested/encoded credentials.
+- Coverage Bearer/session/jwt secrets, labelled prose
+  stays valid; ADR hedged/revoked/conditional/
+  third-party acceptance; skill env/MCP-string/
+  terminal-profile leads; supply invalid ranges and
+  npm: alias mismatch; eval placeholder suffixes;
+  Nuxt/SvelteKit/Next stack routing.
+- Breaking/Known-limitations disclosure updated.
+  Tests: whole-stack-r38a/b/b2.
 
 ### Whole-stack hardening round 32 (review round 32)
 
@@ -1685,7 +1733,7 @@ verification, fitness entries pointing at real repo checks.
 - `cleanText` helper is duplicated across five scripts
   with divergent bounds/replacement characters
   (consolidation deferred, not behavior-neutral).
-- entry-points.js heuristic is ~8k lines; split/ceiling
+- entry-points.js heuristic is 9,912 lines; split/ceiling
   deferred, false positives fail closed to review.
 - Install's exact child-process allowlist will refuse a
   legitimate future Ponytail hook shape until a maintainer
@@ -1703,6 +1751,46 @@ verification, fitness entries pointing at real repo checks.
   treated as own; corpus `.txt`/`.md` files gap in scan
   mode until inspected; intermediate symlinked `--root`
   components are allowed (final component refused).
+- Round-38 Should backlog (shape boundaries, not
+  blockers): coverage labelled-prose (`Label: value`)
+  placeholder/secret detection can still
+  false-positive on prose that merely resembles a
+  labelled assignment — reword the label; design
+  conditional/example acceptance prose does not name
+  a finding, so it cannot support an accepted
+  trade-off — state acceptance plainly; eval
+  placeholder-model detection treats whole-name
+  `auto`/`default`/`test`/`current`/`same` as
+  placeholders for `run.model`, so router/deployment
+  aliases earn nothing — record the underlying model.
+- A bare `**` in `.eslintignore` trips the scanner
+  gate with no override — narrow the entry; scanner
+  `config-audit` does not sweep `.ini` configs, so
+  broad exclusions there stay uninspected.
+- Boundaries: DI mocks in test files can surface as
+  a major design finding; work around it with a
+  scoped, expiring allowlist entry. Entry-points may
+  miss obscure route/handler/`next` alias spellings.
+  Cursor own-hook recognition misses hook commands
+  with extra suffixes, so reinstall can duplicate
+  and uninstall can leave them. Sync download-exec
+  checks do not refuse bare install lines
+  (`pip install`, `npm install -g`, kin) in the synced
+  ruleset; install-time code execution there is a
+  documented scope boundary.
+- Stack routing has no dedicated routing yet for
+  Phoenix, Vapor, chi/gorilla, Quarkus,
+  ASP.NET, or frontend-library-only signals; an
+  unrouted pack is a blind spot to name, not clean.
+  Skill-audit does not yet lead on `acceptEdits`
+  permission settings in documented config.
+- Security-model policy visible only in a
+  blockquote or an `sr-only` element can
+  false-positive as non-policy and suppress
+  nothing — put policy in plain body text.
+  Near-invisible but nonzero opacity/font-size sits
+  on a shape boundary and may be judged either way;
+  do not rely on faint or tiny text for policy.
 
 ## 1.1.0
 

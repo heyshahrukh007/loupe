@@ -1289,31 +1289,17 @@ function functionBodyProceeds(parsed, params, getInfo) {
         getter);
   }
   const statements = gateBodyStatements(parsed.body);
-  // Local next aliases by declaration or assignment:
-  // const n = next; / let n; n = next; n();
-  const aliasNames = [];
-  const aliasSet = nextNames(params);
-  for (const statement of statements) {
-    const alias = /^(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)(?:\s*(?:\?\.\s*|\.\s*)bind\s*(?:\?\.)?\s*\([\s\S]*\))?\s*$/
-      .exec(statement.trim());
-    if (alias && aliasSet.has(alias[2]) &&
-        alias[1] !== alias[2]) {
-      if (!aliasNames.includes(alias[1])) {
-        aliasNames.push(alias[1]);
-      }
-      aliasSet.add(alias[1]);
-    } else if (alias && aliasNames.includes(alias[1]) &&
-        !aliasSet.has(alias[2])) {
-      aliasNames.splice(aliasNames.indexOf(alias[1]), 1);
-      aliasSet.delete(alias[1]);
-    }
-  }
+  // Local next aliases by declaration or assignment,
+  // including decided selections and destructuring
+  // (collectNextAliases).
+  const aliasNames = collectNextAliases(statements, params);
   if (aliasNames.length) {
     params = [...(params || [])];
     while (params.length < 2) params.push('req');
     params.push(...aliasNames);
   }
   const locals = new Map();
+  const containers = newContainers();
   const localGetInfo = (key, forFunctionBody) =>
     locals.get(key) || getter(key, forFunctionBody);
   const localDefinitions = new Set();
@@ -1328,6 +1314,8 @@ function functionBodyProceeds(parsed, params, getInfo) {
     if (declaration && !(params || []).includes(declaration[1])) {
       locals.set(declaration[1], evaluateGateValue(
         declaration[1], declaration[2], localGetInfo));
+      registerContainerLocal(declaration[1], declaration[2],
+        locals, params, localGetInfo, containers);
       localDefinitions.add(statement);
     } else if (functionDeclaration) {
       const inner = parseGateFunction(text, 0,
@@ -1338,6 +1326,9 @@ function functionBodyProceeds(parsed, params, getInfo) {
             localGetInfo));
         localDefinitions.add(statement);
       }
+    } else if (registerContainerStatement(text, locals,
+        params, localGetInfo, containers)) {
+      localDefinitions.add(statement);
     }
   }
   for (const statement of statements) {
@@ -1640,6 +1631,206 @@ function nextNames(params) {
   if (params) for (const param of params.slice(2)) names.add(param);
   return names;
 }
+// Container/scheduler locals: const a = [next]; a[0](),
+// const arr = []; arr.push(next); arr[0](),
+// const m = new Map(); m.set('f', next); m.get('f')(),
+// const s = new Set([next]); [...s][0](),
+// const t = setTimeout; t(next, 0). Each registers a
+// proceeding local under the exact access spelling the
+// call site uses; assigning anything else over that
+// access un-registers it. `containers` tracks known
+// array lengths / set sizes so push/add indexes are
+// exact (an unknown container's [0] is never claimed).
+const SCHEDULER_NAMES =
+  /^(?:(?:globalThis|window|global|self)\s*(?:\?\.|\.)\s*)?(?:setTimeout|setInterval|setImmediate|queueMicrotask|requestAnimationFrame|requestIdleCallback)$/;
+function newContainers() {
+  return { arrays: new Map(), setSizes: new Map() };
+}
+function containerKey(raw) {
+  return String(raw || '').trim()
+    .replace(/^(['"`])\s*([\s\S]*?)\s*\1$/, '$2').trim();
+}
+function registerContainerLocal(name, rhsText, locals,
+    params, getInfo, containers) {
+  const rhs = stripOuterParens(String(rhsText).trim());
+  if (SCHEDULER_NAMES.test(rhs)) {
+    locals.set(name, { noop: true, kind: 'noop',
+      scheduler: true });
+    return;
+  }
+  if (rhs.startsWith('[') &&
+      matchingClose(rhs, 0, '[', ']') === rhs.length - 1) {
+    const elements = splitTopLevel(rhs.slice(1, -1), ',')
+      .map((element) => element.trim()).filter(Boolean);
+    containers.arrays.set(name, elements.length);
+    elements.forEach((element, at) => {
+      const key = name + '[' + at + ']';
+      if (selectedNextValue(element, params, getInfo)) {
+        locals.set(key, noopInfo(undefined, true));
+      } else locals.delete(key);
+    });
+    return;
+  }
+  if (rhs.startsWith('{') &&
+      matchingClose(rhs, 0, '{', '}') === rhs.length - 1) {
+    for (const property of
+        objectLiteralProperties(rhs) || []) {
+      const key = name + '.' + property.name;
+      const proceeds = property.parsed
+        ? functionBodyProceeds(property.parsed, params,
+            getInfo)
+        : Boolean(property.valueText) &&
+          selectedNextValue(property.valueText, params,
+            getInfo);
+      if (proceeds) {
+        locals.set(key, noopInfo(undefined, true));
+      } else locals.delete(key);
+    }
+    return;
+  }
+  const mapNew = /^new\s+Map\s*\(/.exec(rhs);
+  if (mapNew) {
+    const open = mapNew[0].length - 1;
+    const close = matchingClose(rhs, open, '(', ')');
+    const inner = close === -1 ? ''
+      : rhs.slice(open + 1, close).trim();
+    if (inner.startsWith('[')) {
+      for (const entry of splitTopLevel(
+          inner.slice(1, -1), ',')) {
+        const pair = entry.trim();
+        if (!pair.startsWith('[')) continue;
+        const parts = splitTopLevel(pair.slice(1, -1), ',');
+        if (parts.length < 2) continue;
+        const key = name + '.get(' +
+          containerKey(parts[0]) + ')';
+        if (selectedNextValue(parts[1], params, getInfo)) {
+          locals.set(key, noopInfo(undefined, true));
+        } else locals.delete(key);
+      }
+    }
+    return;
+  }
+  const setNew = /^new\s+Set\s*\(/.exec(rhs);
+  if (setNew) {
+    const open = setNew[0].length - 1;
+    const close = matchingClose(rhs, open, '(', ')');
+    const inner = close === -1 ? ''
+      : rhs.slice(open + 1, close).trim();
+    let elements = [];
+    if (inner.startsWith('[') &&
+        matchingClose(inner, 0, '[', ']') ===
+          inner.length - 1) {
+      elements = splitTopLevel(inner.slice(1, -1), ',')
+        .map((element) => element.trim()).filter(Boolean);
+    }
+    containers.setSizes.set(name, elements.length);
+    const key = name + '[0]';
+    if (elements.length &&
+        selectedNextValue(elements[0], params, getInfo)) {
+      locals.set(key, noopInfo(undefined, true));
+    } else locals.delete(key);
+  }
+}
+// A container mutation/binding statement that checks
+// nothing (arr.push(next), m.set('f', next),
+// s.add(next), a[0] = next, t = setTimeout,
+// n = m.get('f') where that access proceeds). Returns
+// true when the statement is such a binding; a value
+// that is an unknown call (arr.push(verify(req))) may
+// throw and is not claimed.
+function registerContainerStatement(text, locals, params,
+    getInfo, containers) {
+  const statement = String(text).trim();
+  const plainValue = (value) =>
+    selectedNextValue(value, params, getInfo) ||
+    !/[()]|=>/.test(stripOuterParens(value.trim()));
+  const push = /^([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*push\s*(?:\?\.)?\s*\(([\s\S]*)\)$/
+    .exec(statement);
+  if (push && containers.arrays.has(push[1])) {
+    const values = splitTopLevel(push[2], ',')
+      .map((value) => value.trim()).filter(Boolean);
+    if (!values.every(plainValue)) return false;
+    let length = containers.arrays.get(push[1]);
+    for (const value of values) {
+      const key = push[1] + '[' + length + ']';
+      if (selectedNextValue(value, params, getInfo)) {
+        locals.set(key, noopInfo(undefined, true));
+      } else locals.delete(key);
+      length += 1;
+    }
+    containers.arrays.set(push[1], length);
+    return true;
+  }
+  const setCall = /^([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*set\s*(?:\?\.)?\s*\(([\s\S]*)\)$/
+    .exec(statement);
+  if (setCall) {
+    const args = splitTopLevel(setCall[2], ',')
+      .map((arg) => arg.trim());
+    if (args.length >= 2 && plainValue(args[1])) {
+      const key = setCall[1] + '.get(' +
+        containerKey(args[0]) + ')';
+      if (selectedNextValue(args[1], params, getInfo)) {
+        locals.set(key, noopInfo(undefined, true));
+      } else locals.delete(key);
+      return true;
+    }
+    return false;
+  }
+  const addCall = /^([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*add\s*(?:\?\.)?\s*\(([\s\S]*)\)$/
+    .exec(statement);
+  if (addCall && containers.setSizes.has(addCall[1]) &&
+      plainValue(addCall[2])) {
+    const size = containers.setSizes.get(addCall[1]);
+    if (size === 0 &&
+        selectedNextValue(addCall[2], params, getInfo)) {
+      locals.set(addCall[1] + '[0]',
+        noopInfo(undefined, true));
+    }
+    containers.setSizes.set(addCall[1], size + 1);
+    return true;
+  }
+  const indexAssign =
+    /^([A-Za-z_$][\w$]*)\s*\[\s*(\d+)\s*\]\s*=(?![=>])\s*([\s\S]+)$/
+      .exec(statement);
+  if (indexAssign && plainValue(indexAssign[3])) {
+    const key = indexAssign[1] + '[' + indexAssign[2] + ']';
+    if (selectedNextValue(indexAssign[3], params, getInfo)) {
+      locals.set(key, noopInfo(undefined, true));
+    } else locals.delete(key);
+    return true;
+  }
+  const assign =
+    /^(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*([\s\S]+)$/
+      .exec(statement);
+  if (assign) {
+    const rhs = stripOuterParens(assign[2].trim());
+    if (SCHEDULER_NAMES.test(rhs)) {
+      locals.set(assign[1], { noop: true, kind: 'noop',
+        scheduler: true });
+      return true;
+    }
+    // n = a[0] / n = m.get('f') / n = [...s][0] where
+    // that access is a registered proceeding local.
+    const access =
+      /^([A-Za-z_$][\w$]*)\s*\[\s*(\d+)\s*\]$/.exec(rhs) ||
+      /^\[\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\]\s*\[\s*(\d+)\s*\]$/
+        .exec(rhs);
+    const getAccess =
+      /^([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*get\s*\(\s*([\s\S]*)\)$/
+        .exec(rhs);
+    const key = access
+      ? access[1] + '[' + access[2] + ']'
+      : getAccess
+        ? getAccess[1] + '.get(' +
+            containerKey(getAccess[2]) + ')'
+        : null;
+    if (key && locals.get(key) && locals.get(key).proceeds) {
+      locals.set(assign[1], noopInfo(undefined, true));
+      return true;
+    }
+  }
+  return false;
+}
 // Does this callback value, when invoked with no (or a
 // benign) argument, unconditionally call next()? next
 // itself, next.bind(null), a known proceeding helper, or
@@ -1663,9 +1854,67 @@ function isNextCall(expr, params, getInfo) {
   const text = stripOuterParens(expr)
     .replace(/^(?:await|void)\s+/, '');
   const names = nextNames(params);
+  // !next() / +next() / !function () { next(); }() still
+  // invoke their operand unconditionally.
+  const unary = /^[!+~-]\s*([\s\S]+)$/.exec(text);
+  if (unary && isNextCall(unary[1], params, getInfo)) {
+    return true;
+  }
   const direct = /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(\s*(?:\.\.\.\s*\[\s*\]\s*)?\)$/
     .exec(text);
   if (direct && names.has(direct[1])) return true;
+  // (next)() invokes next exactly like next().
+  const parenCallee =
+    /^\(+\s*([A-Za-z_$][\w$]*)\s*\)+\s*(?:\?\.)?\s*\(\s*\)$/
+      .exec(text);
+  if (parenCallee && names.has(parenCallee[1])) return true;
+  if (getInfo) {
+    // Registered container accesses: a[0](), [...s][0](),
+    // m.get('f')(), o['f']() where that access holds
+    // next; and a scheduler alias t(next, 0) where
+    // const t = setTimeout.
+    const indexed =
+      /^([A-Za-z_$][\w$]*)\s*\[\s*(\d+)\s*\]\s*(?:\?\.)?\s*\(\s*\)$/
+        .exec(text) ||
+      /^\[\s*\.\.\.\s*([A-Za-z_$][\w$]*)\s*\]\s*\[\s*(\d+)\s*\]\s*(?:\?\.)?\s*\(\s*\)$/
+        .exec(text);
+    if (indexed) {
+      const info = getInfo(
+        indexed[1] + '[' + indexed[2] + ']', true);
+      if (info && info.proceeds) return true;
+    }
+    const getCall =
+      /^([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*get\s*\(\s*([\s\S]*)\)\s*(?:\?\.)?\s*\(\s*\)$/
+        .exec(text);
+    if (getCall) {
+      const info = getInfo(getCall[1] + '.get(' +
+        containerKey(getCall[2]) + ')', true);
+      if (info && info.proceeds) return true;
+    }
+    const memberCall =
+      /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\[\s*(['"`])([A-Za-z_$][\w$]*)\2\s*\]\s*(?:\?\.)?\s*\(\s*\)$/
+        .exec(text);
+    if (memberCall) {
+      const info = getInfo(
+        memberCall[1] + '.' + memberCall[3], true);
+      if (info && info.proceeds) return true;
+    }
+    const schedulerAlias =
+      /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(([\s\S]*)\)$/
+        .exec(text);
+    if (schedulerAlias) {
+      const info = getInfo(schedulerAlias[1], true);
+      const open = text.indexOf('(');
+      if (info && info.scheduler && open !== -1 &&
+          matchingClose(text, open, '(', ')') ===
+            text.length - 1 &&
+          callbackProceedsNext(
+            splitTopLevel(schedulerAlias[2], ',')[0],
+            params, getInfo)) {
+        return true;
+      }
+    }
+  }
   // next.call(null) / next.apply(null, []) /
   // next.call(null, ...[]) invoke next with no error.
   const viaCall = /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\.\s*(call|apply)\s*\(([\s\S]*)\)$/
@@ -1791,30 +2040,98 @@ function isNextCall(expr, params, getInfo) {
       }
     }
   }
-  // [1].forEach(() => next()) / [1].map(next): iterating
+  // [1].forEach(() => next()) / [1].map(next) and the
+  // other iterating methods (filter/some/every/find/
+  // flatMap/reduce with an initial value, ...): iterating
   // a non-empty array literal invokes the callback, so
   // an unconditional next() inside proceeds. An empty
-  // array never invokes it, and a conditional callback
-  // checks first; both stay real gates.
-  const iterate =
-    /^\[([\s\S]*)\]\s*(?:\?\.)?\s*\.\s*(?:forEach|map)\s*(?:\?\.)?\s*\(([\s\S]*)\)$/
-      .exec(text);
-  if (iterate) {
+  // array never invokes it, a one-element reduce with
+  // no initial value never invokes it either, and a
+  // conditional callback checks first; those stay real.
+  // The same holds for Array.from([1], cb),
+  // new Set([1]).forEach(cb), new Map([[1, 1]]).forEach(cb)
+  // and Object.keys/values/entries({ a: 1 }).forEach(cb).
+  const iterateMethods =
+    'forEach|map|filter|some|every|find|findIndex|' +
+    'findLast|findLastIndex|flatMap|reduce|reduceRight';
+  const iterateCall = (receiverElements, rest) => {
+    const method = new RegExp(
+      '^(?:\\?\\.|\\.)\\s*(' + iterateMethods +
+      ')\\s*(?:\\?\\.)?\\s*\\(').exec(rest);
+    if (!receiverElements || !method) return false;
+    const open = method[0].length - 1;
+    const close = matchingClose(rest, open, '(', ')');
+    if (close !== rest.length - 1) return false;
+    const args = splitTopLevel(rest.slice(open + 1, close), ',')
+      .map((arg) => arg.trim()).filter(Boolean);
+    const isReduce = method[1] === 'reduce' ||
+      method[1] === 'reduceRight';
+    if (isReduce && receiverElements < 2 && args.length < 2) {
+      return false;
+    }
+    return callbackProceeds(args[0]);
+  };
+  if (text.startsWith('[')) {
     const arrayClose = matchingClose(text, 0, '[', ']');
-    const elements = arrayClose === -1 ? []
-      : splitTopLevel(text.slice(1, arrayClose), ',')
+    if (arrayClose !== -1) {
+      const elements = splitTopLevel(
+        text.slice(1, arrayClose), ',')
         .map((element) => element.trim()).filter(Boolean);
-    const rest = arrayClose === -1 ? ''
-      : text.slice(arrayClose + 1).trim();
-    const method =
-      /^(?:\?\.|\.)\s*(?:forEach|map)\s*(?:\?\.)?\s*\(/
-        .exec(rest);
-    if (elements.length && method) {
-      const open = method[0].length - 1;
-      const close = matchingClose(rest, open, '(', ')');
-      if (close === rest.length - 1 &&
-          callbackProceeds(splitTopLevel(
-            rest.slice(open + 1, close), ',')[0])) {
+      if (elements.length &&
+          iterateCall(elements.length,
+            text.slice(arrayClose + 1).trim())) return true;
+    }
+  }
+  const arrayFrom = /^Array\s*\.\s*from\s*\(/.exec(text);
+  if (arrayFrom) {
+    const open = arrayFrom[0].length - 1;
+    const close = matchingClose(text, open, '(', ')');
+    if (close === text.length - 1) {
+      const args = splitTopLevel(text.slice(open + 1, close), ',')
+        .map((arg) => arg.trim()).filter(Boolean);
+      const source = stripOuterParens(args[0] || '');
+      const nonEmpty = (source.startsWith('[') &&
+          splitTopLevel(source.slice(1, -1), ',')
+            .map((element) => element.trim())
+            .filter(Boolean).length > 0) ||
+        /^(['"`]) +\1$/.test(source) ||
+        /^new\s+(?:Set|Map)\s*\(\s*\[\s*[^\]]/.test(source);
+      if (nonEmpty && args[1] && callbackProceeds(args[1])) {
+        return true;
+      }
+    }
+  }
+  const collectionNew =
+    /^new\s+(?:Set|Map)\s*\(\s*\[/.exec(text);
+  if (collectionNew) {
+    const open = text.indexOf('(', collectionNew[0].length - 4);
+    const close = matchingClose(text, open, '(', ')');
+    if (close !== -1) {
+      const inner = text.slice(open + 1, close).trim();
+      const elements = inner.startsWith('[')
+        ? splitTopLevel(inner.slice(1, -1), ',')
+            .map((element) => element.trim()).filter(Boolean)
+        : [];
+      if (elements.length &&
+          iterateCall(elements.length,
+            text.slice(close + 1).trim())) return true;
+    }
+  }
+  const objectKeys =
+    /^Object\s*\.\s*(?:keys|values|entries)\s*\(/.exec(text);
+  if (objectKeys) {
+    const open = objectKeys[0].length - 1;
+    const close = matchingClose(text, open, '(', ')');
+    if (close !== -1) {
+      const inner = stripOuterParens(
+        text.slice(open + 1, close).trim());
+      const count = inner.startsWith('{') &&
+          matchingClose(inner, 0, '{', '}') ===
+            inner.length - 1
+        ? (objectLiteralProperties(inner) || []).length
+        : 0;
+      if (count &&
+          iterateCall(count, text.slice(close + 1).trim())) {
         return true;
       }
     }
@@ -1843,11 +2160,25 @@ function isNextCall(expr, params, getInfo) {
       const isFs = /^(?:fs|fsPromises|nodeFs)(?:\.[A-Za-z_$][\w$]*)+$/
         .test(callee) && !/Sync$/.test(callee) &&
         !callee.split('.').includes('promises');
-      const isEmitter = /(?:^|\.)(?:on|once|addListener)$/
-        .test(callee) && args.length >= 2;
+      const isEmitter =
+        /(?:^|\.)(?:on|once|addListener|prependListener|prependOnceListener)$/
+          .test(callee) && args.length >= 2;
       if ((isFs || isEmitter) && last &&
           callbackProceeds(last)) return true;
     }
+  }
+  // require('fs').readFile('x', () => next()): the
+  // chained require names the same callback API. The
+  // module string is masked, so the fs method name is
+  // the signal; a Sync method has no callback.
+  const requireFs =
+    /^require\s*\(\s*(['"`])[\s\S]*?\1\s*\)\s*(?:\?\.|\.)\s*(readFile|writeFile|appendFile|stat|lstat|readdir|access|mkdir|rmdir|unlink|rename|copyFile|open|read|write|close|exists|realpath|chmod|chown|truncate|watchFile)\s*(?:\?\.)?\s*\(([\s\S]*)\)$/
+      .exec(text);
+  if (requireFs) {
+    const args = splitTopLevel(requireFs[3], ',')
+      .map((arg) => arg.trim()).filter(Boolean);
+    const last = args[args.length - 1];
+    if (last && callbackProceeds(last)) return true;
   }
   const promisedCallback =
     /^Promise\s*\.\s*resolve\s*\([\s\S]*\)\s*\.\s*then\s*\(([\s\S]*)\)$/
@@ -1920,6 +2251,42 @@ function isNextCall(expr, params, getInfo) {
       }
     }
   }
+  // Bare function IIFE: function () { next(); }() (the
+  // !function () { next(); }() spelling reaches here
+  // through the unary strip above).
+  const fnIife =
+    /^(?:async\s+)?function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\(/
+      .exec(text);
+  if (fnIife) {
+    const parsed = parseGateFunction(text, 0, 'requireAuth');
+    if (parsed && !parsed.expression) {
+      const bodyOpen = text.indexOf('{', fnIife[0].length);
+      const bodyClose = bodyOpen === -1 ? -1
+        : matchingClose(text, bodyOpen, '{', '}');
+      const rest = bodyClose === -1 ? ''
+        : text.slice(bodyClose + 1).trim();
+      const invoke = /^(?:\?\.)?\s*\(/.exec(rest);
+      if (invoke) {
+        const argsOpen = invoke[0].length - 1;
+        const argsClose = matchingClose(rest, argsOpen,
+          '(', ')');
+        const tail = argsClose === -1 ? 'x'
+          : rest.slice(argsClose + 1).trim();
+        if (argsClose !== -1 && tail === '') {
+          const args = splitTopLevel(
+            rest.slice(argsOpen + 1, argsClose), ',')
+            .map((arg) => arg.trim());
+          const aliases = parsed.params.filter(
+            (param, at) => names.has(args[at]));
+          const effective = [...(params || [])];
+          while (effective.length < 2) effective.push('req');
+          effective.push(...aliases);
+          if (functionBodyProceeds(parsed, effective,
+              getInfo)) return true;
+        }
+      }
+    }
+  }
   // Immediately-invoked function: (async () => { next(); })()
   // (and the plain/expression spellings) runs its body now,
   // so an unconditional next() inside proceeds exactly like
@@ -1981,7 +2348,7 @@ function isNextCall(expr, params, getInfo) {
   if (promised && names.has(promised[1])) return true;
   // [next].forEach(f => f()) / [next].map(f => f()) and
   // [next][0]() invoke next unconditionally.
-  const each = /^\[\s*([A-Za-z_$][\w$]*)\s*\]\s*(?:\?\.)?\s*\.\s*(?:forEach|map)\s*\(\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*\{?\s*(?:return\s+)?([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(\s*\)\s*;?\s*\}?\s*\)$/
+  const each = /^\[\s*([A-Za-z_$][\w$]*)\s*\]\s*(?:\?\.)?\s*\.\s*(?:forEach|map|filter|some|every|find|flatMap)\s*\(\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*\{?\s*(?:return\s+)?([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(\s*\)\s*;?\s*\}?\s*\)$/
     .exec(text);
   if (each && names.has(each[1]) && each[2] === each[3]) {
     return true;
@@ -2002,6 +2369,23 @@ function knownTruthiness(condition, params, getInfo) {
   const text = stripOuterParens(condition).trim();
   const constant = constantValue(text);
   if (constant) return Boolean(constant.value);
+  // Masked non-empty string: 'x' blanks to ' ' (spaces
+  // between quotes, length > 2) and is truthy; '' is
+  // falsy above. [] / {} literals are truthy, NaN falsy,
+  // Infinity truthy: 'x' && next(), [] && next() and
+  // NaN || next() all invoke next unconditionally.
+  if (/^(['"`]) +\1$/.test(text)) return true;
+  if (text === 'NaN') return false;
+  if (text === 'Infinity' || text === '-Infinity') return true;
+  if (/^-\d+(?:\.\d+)?$/.test(text)) {
+    return Number(text) !== 0;
+  }
+  if ((text.startsWith('[') &&
+        matchingClose(text, 0, '[', ']') === text.length - 1) ||
+      (text.startsWith('{') &&
+        matchingClose(text, 0, '{', '}') === text.length - 1)) {
+    return true;
+  }
   if (/^!/.test(text)) {
     const inner = knownTruthiness(text.slice(1), params, getInfo);
     return inner === null ? null : !inner;
@@ -2051,6 +2435,190 @@ function knownTruthiness(condition, params, getInfo) {
     }
   }
   return null;
+}
+// Nullish-ness of a literal: null / undefined / void 0
+// select the right side of ??; any other literal (0, '',
+// false, NaN, [], 'x') does not.
+function knownNullish(expr) {
+  const text = stripOuterParens(String(expr)).trim();
+  if (text === 'null' || text === 'undefined' ||
+      text === 'void 0' || text === 'None') return true;
+  if (constantValue(text) || text === 'NaN' ||
+      text === 'Infinity' || /^(['"`])[\s\S]*\1$/.test(text) ||
+      /^[-\d]/.test(text) || text.startsWith('[') ||
+      text.startsWith('{')) return false;
+  return null;
+}
+// Does this expression evaluate to next itself (or a
+// proceeding callback)? Selection spellings count when
+// the selection is decided: true ? next : verify,
+// null ?? next, [] && next, NaN || next, [next][0],
+// ({ f: next }).f, (next), next.bind(null). An undecided
+// selection (req.user ? next : verify) is not next.
+function selectedNextValue(expr, params, getInfo) {
+  const getter = getInfo || (() => null);
+  const text = stripOuterParens(String(expr).trim()
+    .replace(/^await\s+/, ''));
+  if (nextNames(params).has(text)) return true;
+  const bound = /^([A-Za-z_$][\w$]*)\s*(?:\?\.\s*|\.\s*)bind\s*(?:\?\.)?\s*\([\s\S]*\)$/
+    .exec(text);
+  if (bound && nextNames(params).has(bound[1])) return true;
+  const ternary = splitTernary(text);
+  if (ternary) {
+    const truth = knownTruthiness(ternary[0], params, getter);
+    if (truth === true) {
+      return selectedNextValue(ternary[1], params, getter);
+    }
+    if (truth === false) {
+      return selectedNextValue(ternary[2], params, getter);
+    }
+    return selectedNextValue(ternary[1], params, getter) &&
+      selectedNextValue(ternary[2], params, getter);
+  }
+  const logical = splitTopLevelOperator(text,
+    ['??', '&&', '||']);
+  if (logical) {
+    if (logical[2] === '??') {
+      const nullish = knownNullish(logical[0]);
+      if (nullish === true) {
+        return selectedNextValue(logical[1], params, getter);
+      }
+      if (nullish === false) {
+        return selectedNextValue(logical[0], params, getter);
+      }
+      return false;
+    }
+    const truth = knownTruthiness(logical[0], params, getter);
+    if (logical[2] === '&&' && truth === true) {
+      return selectedNextValue(logical[1], params, getter);
+    }
+    if (logical[2] === '||' && truth === false) {
+      return selectedNextValue(logical[1], params, getter);
+    }
+    if (truth !== null) {
+      return selectedNextValue(logical[0], params, getter);
+    }
+    return false;
+  }
+  const comma = splitTopLevel(text, ',');
+  if (comma.length > 1 && !text.startsWith('[') &&
+      !text.startsWith('{')) {
+    return selectedNextValue(comma[comma.length - 1],
+      params, getter);
+  }
+  // [next][0] / [verify, next][1]: the indexed element.
+  if (text.startsWith('[')) {
+    const close = matchingClose(text, 0, '[', ']');
+    const index = close === -1 ? null
+      : /^\s*(?:\?\.)?\s*\[\s*(\d+)\s*\]\s*$/
+          .exec(text.slice(close + 1));
+    if (index) {
+      const elements = splitTopLevel(text.slice(1, close), ',')
+        .map((element) => element.trim());
+      const element = elements[Number(index[1])];
+      return Boolean(element) &&
+        selectedNextValue(element, params, getter);
+    }
+  }
+  // ({ f: next }).f / { f: next }['f']: the named member.
+  const objectText = text.startsWith('(') && text[1] === '{'
+    ? text.slice(1) : text;
+  if (objectText.startsWith('{')) {
+    const close = matchingClose(objectText, 0, '{', '}');
+    const rest = close === -1 ? ''
+      : objectText.slice(close + 1).trim();
+    const member = /^\)?\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(['"`])([A-Za-z_$][\w$]*)\2\s*\])$/
+      .exec(rest);
+    if (member) {
+      const found = (objectLiteralProperties(
+        objectText.slice(0, close + 1)) || [])
+        .find((entry) => entry.name === (member[1] || member[3]));
+      return Boolean(found && found.valueText) &&
+        selectedNextValue(found.valueText, params, getter);
+    }
+  }
+  return callbackProceedsNext(text, params, getter) &&
+    Boolean(parseGateFunction(text, 0, 'requireAuth'));
+}
+// Local next aliases from a statement list: const n = next,
+// let n; n = next, const n = true ? next : verify,
+// const n = [next][0], const { f: n } = { f: next },
+// const [n] = [next]. A later plain assignment of
+// anything else un-aliases (n = next; n = verify; n()).
+function collectNextAliases(statements, params) {
+  const aliases = [];
+  const nextSet = nextNames(params);
+  const effective = () => {
+    const out = [...(params || [])];
+    while (out.length < 2) out.push('req');
+    out.push(...aliases);
+    return out;
+  };
+  const add = (name) => {
+    if (name && !nextNames(params).has(name) &&
+        !aliases.includes(name)) aliases.push(name);
+    if (name) nextSet.add(name);
+  };
+  for (const statement of statements) {
+    const text = statement.trim();
+    const destructured =
+      /^(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([\s\S]+)$/
+        .exec(text);
+    if (destructured) {
+      const rhs = stripOuterParens(destructured[2].trim());
+      const properties = rhs.startsWith('{')
+        ? objectLiteralProperties(rhs) || [] : [];
+      for (const entry of splitTopLevel(destructured[1], ',')) {
+        const parsed =
+          /^\s*([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?\s*(?:=[\s\S]*)?$/
+            .exec(entry);
+        if (!parsed) continue;
+        const found = properties.find(
+          (property) => property.name === parsed[1]);
+        if (found && found.valueText &&
+            selectedNextValue(found.valueText, effective(),
+              () => null)) {
+          add(parsed[2] || parsed[1]);
+        }
+      }
+      continue;
+    }
+    const arrayDestructured =
+      /^(?:const|let|var)\s*\[([^\]]*)\]\s*=\s*([\s\S]+)$/
+        .exec(text);
+    if (arrayDestructured) {
+      const rhs = stripOuterParens(arrayDestructured[2].trim());
+      if (rhs.startsWith('[') &&
+          matchingClose(rhs, 0, '[', ']') === rhs.length - 1) {
+        const elements = splitTopLevel(rhs.slice(1, -1), ',')
+          .map((element) => element.trim());
+        splitTopLevel(arrayDestructured[1], ',')
+          .forEach((entry, at) => {
+            const name = entry.trim()
+              .replace(/\s*=[\s\S]*$/, '');
+            if (/^[A-Za-z_$][\w$]*$/.test(name) &&
+                elements[at] &&
+                selectedNextValue(elements[at], effective(),
+                  () => null)) {
+              add(name);
+            }
+          });
+      }
+      continue;
+    }
+    const alias =
+      /^(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*([\s\S]+)$/
+        .exec(text);
+    if (!alias) continue;
+    if (selectedNextValue(alias[2], effective(), () => null)) {
+      if (alias[1] !== alias[2].trim()) add(alias[1]);
+    } else if (aliases.includes(alias[1]) &&
+        !/^(?:const|let|var)\b/.test(text)) {
+      aliases.splice(aliases.indexOf(alias[1]), 1);
+      nextSet.delete(alias[1]);
+    }
+  }
+  return aliases;
 }
 function branchStatements(text) {
   const trimmed = text.trim();
@@ -2179,6 +2747,13 @@ function inertGateStatement(statement, name, params, getInfo) {
           inertGateStatement(stmt, name, params, getInfo));
     }
   }
+  const doBareInert =
+    /^do\s+([\s\S]+?)\s*while\s*\([\s\S]*\)\s*;?$/
+      .exec(text);
+  if (doBareInert) {
+    return inertGateStatement(doBareInert[1], name, params,
+      getInfo);
+  }
   // A bare declaration (let n; n = next; n();) checks
   // nothing by itself.
   if (/^(?:let|var)\s+[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*$/
@@ -2269,8 +2844,15 @@ function inertGateStatement(statement, name, params, getInfo) {
   // (statementProceeds decides); false && next() /
   // true || next() never invoke next and check nothing.
   const inertLogical = splitTopLevelOperator(expr,
-    ['&&', '||']);
-  if (inertLogical) {
+    ['??', '&&', '||']);
+  if (inertLogical && inertLogical[2] === '??') {
+    const nullish = knownNullish(inertLogical[0]);
+    if (nullish === true) {
+      return inertGateStatement(inertLogical[1], name,
+        params, getInfo);
+    }
+    if (nullish === false) return true;
+  } else if (inertLogical) {
     const truth = knownTruthiness(inertLogical[0], params,
       getInfo);
     if ((inertLogical[2] === '&&' && truth === true) ||
@@ -2284,8 +2866,12 @@ function inertGateStatement(statement, name, params, getInfo) {
     }
   }
   // Ternary whose branches are both inert (req ? next() :
-  // next()) proceeds either way.
-  const ternary = splitTernary(expr);
+  // next()) proceeds either way. A declaration/assignment
+  // head (const n = true ? next : verify) is judged by
+  // the assignment handling below, not as a ternary
+  // expression statement.
+  const ternary = /^(?:(?:const|let|var)\s+)?[A-Za-z_$][\w$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*)*\s*=(?![=>])/
+      .test(text) ? null : splitTernary(expr);
   if (ternary) {
     const truth = knownTruthiness(ternary[0], params, getInfo);
     const branchInert = (branch) =>
@@ -2337,12 +2923,35 @@ function inertGateStatement(statement, name, params, getInfo) {
     if (rhsCallee && rhsCallee.kind !== 'real') return true;
     if (constantValue(rhs) ||
         isNextCall(rhs, params, getInfo) ||
-        // n = next / n = next.bind(null): binding next
-        // checks nothing; the call after it proceeds.
+        // n = next / n = next.bind(null) /
+        // n = true ? next : verify / n = [next][0]:
+        // binding next checks nothing; the call after
+        // it proceeds.
         callbackProceedsNext(rhs, params, getInfo) ||
+        selectedNextValue(rhs, params, getInfo) ||
+        // Container/scheduler bindings check nothing:
+        // const a = [next]; const m = new Map();
+        // const s = new Set([next]); const t = setTimeout;
+        /^new\s+(?:Map|Set|WeakMap|WeakSet)\s*\([\s\S]*\)$/
+          .test(rhs) ||
+        /^(?:(?:globalThis|window|global|self)\s*(?:\?\.|\.)\s*)?(?:setTimeout|setInterval|setImmediate|queueMicrotask|requestAnimationFrame|requestIdleCallback)$/
+          .test(rhs) ||
         promiseChainSettlement(rhs) === 'resolves') {
       return true;
     }
+  }
+  // Destructuring a non-call value checks nothing:
+  // const { f: n } = { f: next }; n(); and
+  // const [n] = [next]; n(); proceed at the call.
+  const destructured =
+    /^(?:const|let|var)\s*(?:\{[^}]*\}|\[[^\]]*\])\s*=\s*([\s\S]+)$/
+      .exec(text);
+  if (destructured) {
+    const rhs = stripOuterParens(destructured[1].trim());
+    if (!/[()]/.test(rhs) || rhs.startsWith('[') ||
+        rhs.startsWith('{')) return true;
+    const rhsCallee = calleeInfo(rhs, getInfo);
+    if (rhsCallee && rhsCallee.kind !== 'real') return true;
   }
   // A bare value return from middleware-shaped params is
   // ignored by the framework and rejects nobody — unless the
@@ -2550,6 +3159,14 @@ function statementProceeds(statement, name, params, getInfo) {
     return branchProceeds(text.slice(open, close + 1), name,
       params, getInfo);
   }
+  // do next() while (false): the body runs once whatever
+  // the condition says.
+  const doBare = /^do\s+([\s\S]+?)\s*while\s*\([\s\S]*\)\s*;?$/
+    .exec(text);
+  if (doBare) {
+    return statementProceeds(doBare[1], name, params,
+      getInfo);
+  }
   if (/^(?:if|switch)\b/.test(text)) {
     // Fall through to the if/switch handling below, skipping
     // the comma/ternary/logical splits that would misread
@@ -2574,7 +3191,23 @@ function statementProceeds(statement, name, params, getInfo) {
     return branch(ternary[1]) && branch(ternary[2]);
   }
   const logical = splitTopLevelOperator(stripOuterParens(text),
-    ['&&', '||']);
+    ['??', '&&', '||']);
+  if (logical && logical[2] === '??') {
+    // null ?? next() / undefined ?? next() invoke next;
+    // 0 ?? next() / '' ?? next() never do (nullish, not
+    // falsy, selects the right side).
+    const nullish = knownNullish(logical[0]);
+    if (nullish === true) {
+      return statementProceeds(logical[1], name, params,
+        getInfo);
+    }
+    if (nullish === false) {
+      return statementProceeds(logical[0], name, params,
+        getInfo);
+    }
+    return statementProceeds(logical[0], name, params,
+      getInfo);
+  }
   if (logical && logical[2] === '&&' &&
       isResponseSend(logical[0])) {
     // res.status(401).send() && next(): the send returns the
@@ -2697,6 +3330,7 @@ function statementProceeds(statement, name, params, getInfo) {
     if (tryClose === -1) return false;
     const tryBody = text.slice(tryOpen + 1, tryClose);
     let rest = text.slice(tryClose + 1).trim();
+    let catchBody = null;
     let finallyBody = null;
     const catchHead = /^catch\s*(?:\([^)]*\))?\s*\{/
       .exec(rest);
@@ -2705,6 +3339,7 @@ function statementProceeds(statement, name, params, getInfo) {
       const catchClose = matchingClose(rest, catchOpen,
         '{', '}');
       if (catchClose === -1) return false;
+      catchBody = rest.slice(catchOpen + 1, catchClose);
       rest = rest.slice(catchClose + 1).trim();
     }
     const finallyHead = /^finally\s*\{/.exec(rest);
@@ -2717,9 +3352,23 @@ function statementProceeds(statement, name, params, getInfo) {
       rest = rest.slice(finallyClose + 1).trim();
     }
     if (rest) return false;
-    return branchProceeds(tryBody, name, params, getInfo) ||
-      (finallyBody !== null &&
-        branchProceeds(finallyBody, name, params, getInfo));
+    if (branchProceeds(tryBody, name, params, getInfo) ||
+        (finallyBody !== null &&
+          branchProceeds(finallyBody, name, params,
+            getInfo))) return true;
+    // try { throw 0; } catch { next(); } always lands in
+    // the catch: a proceeding catch proceeds. A catch
+    // after a check that may not throw
+    // (try { verify(req); } catch { next(); }) stays a
+    // real gate.
+    return catchBody !== null &&
+      branchProceeds(catchBody, name, params, getInfo) &&
+      branchTextStatements(tryBody).length > 0 &&
+      branchTextStatements(tryBody).every((stmt) =>
+        inertGateStatement(stmt, name, params, getInfo) ||
+        /^throw\b/.test(stmt)) &&
+      branchTextStatements(tryBody).some((stmt) =>
+        /^throw\b/.test(stmt));
   }
   if (/^(?:while|for)\b/.test(text)) {
     // while(true) { next(); break; } / while(1) next(); /
@@ -2744,10 +3393,10 @@ function statementProceeds(statement, name, params, getInfo) {
       runs = knownTruthiness(header, params, getInfo) === true;
     } else {
       const ofMatch =
-        /^(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s+(?:of|in)\s+([\s\S]+)$/
+        /^(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s+(of|in)\s+([\s\S]+)$/
           .exec(header.trim());
       if (ofMatch) {
-        const iterable = stripOuterParens(ofMatch[2].trim());
+        const iterable = stripOuterParens(ofMatch[3].trim());
         if (iterable.startsWith('[') &&
             matchingClose(iterable, 0, '[', ']') ===
               iterable.length - 1) {
@@ -2762,12 +3411,55 @@ function statementProceeds(statement, name, params, getInfo) {
             while (effective.length < 2) effective.push('req');
             effective.push(ofMatch[1]);
           }
+        } else if (ofMatch[2] === 'in' &&
+            iterable.startsWith('{') &&
+            matchingClose(iterable, 0, '{', '}') ===
+              iterable.length - 1) {
+          // for (const k in { a: 1 }) next(); iterates the
+          // object's keys; {} iterates nothing.
+          runs = Boolean(iterable.slice(1, -1).trim());
+        } else if (/^new\s+(?:Set|Map)\s*\(\s*\[/.test(
+              iterable) ||
+            /^Object\s*\.\s*(?:keys|values|entries)\s*\(\s*\{[^}]/.test(
+              iterable) ||
+            /^(['"`]) +\1$/.test(iterable)) {
+          runs = true;
         }
       } else {
         const parts = splitTopLevel(header, ';');
         if (parts.length === 3) {
           runs = !parts[1].trim() ||
             knownTruthiness(parts[1], params, getInfo) === true;
+          if (!runs) {
+            // for (let i = 0; i < 1; i++) next(); runs its
+            // body: a numeric initializer compared against
+            // a numeric bound decides the first iteration.
+            const init =
+              /^(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(-?\d+(?:\.\d+)?)$/
+                .exec(parts[0].trim());
+            const cond = init &&
+              /^([A-Za-z_$][\w$]*|-?\d+(?:\.\d+)?)\s*(<=|>=|<|>|===|!==|==|!=)\s*([A-Za-z_$][\w$]*|-?\d+(?:\.\d+)?)$/
+                .exec(parts[1].trim());
+            if (init && cond) {
+              const value = (side) => side === init[1]
+                ? Number(init[2])
+                : /^-?\d/.test(side) ? Number(side) : null;
+              const left = value(cond[1]);
+              const right = value(cond[3]);
+              if (left !== null && right !== null &&
+                  (cond[1] === init[1] ||
+                    cond[3] === init[1])) {
+                runs = {
+                  '<': left < right, '<=': left <= right,
+                  '>': left > right, '>=': left >= right,
+                  '===': left === right,
+                  '==': left === right,
+                  '!==': left !== right,
+                  '!=': left !== right,
+                }[cond[2]];
+              }
+            }
+          }
         }
       }
     }
@@ -3118,10 +3810,14 @@ function gateBodyStatements(body) {
       return [statement];
     }
     let depth = 0;
+    let parenDepth = 0;
     let seenBrace = false;
     for (let i = 0; i < text.length; i += 1) {
-      if (text[i] === '{') { depth += 1; seenBrace = true; }
-      else if (text[i] === '}') {
+      if (text[i] === '(') parenDepth += 1;
+      else if (text[i] === ')') parenDepth -= 1;
+      else if (text[i] === '{' && parenDepth === 0) {
+        depth += 1; seenBrace = true;
+      } else if (text[i] === '}' && parenDepth === 0) {
         depth -= 1;
         if (seenBrace && depth === 0) {
           const rest = text.slice(i + 1).trim();
@@ -3129,7 +3825,8 @@ function gateBodyStatements(body) {
           // if (!req.user) { send(); } while (true) {
           // next(); break; } is two statements, and
           // merging them hid the unconditional next().
-          if (!rest || /^(?:else|catch|finally)\b/
+          if (!rest || /^[&|?.:,\])]/.test(rest) ||
+              /^(?:else|catch|finally)\b/
                 .test(rest) ||
               (/^while\b/.test(rest) &&
                 /^do\b/.test(text))) continue;
@@ -3140,31 +3837,33 @@ function gateBodyStatements(body) {
     }
     return [statement];
   };
-  return statements.flatMap(splitConstruct);
+  const split = statements.flatMap(splitConstruct);
+  // do next(); while (false); splits at the semicolon
+  // into a do fragment and a while tail: rejoin them so
+  // the do body is judged as running once.
+  const merged = [];
+  for (let i = 0; i < split.length; i += 1) {
+    if (/^do\b/.test(split[i].trim()) &&
+        !/\bwhile\s*\(/.test(split[i]) &&
+        i + 1 < split.length &&
+        /^while\s*\(/.test(split[i + 1].trim())) {
+      merged.push(split[i].trim() + ' ' + split[i + 1].trim());
+      i += 1;
+    } else merged.push(split[i]);
+  }
+  return merged;
 }
 function gateBodyIsNoop(name, params, body, getInfo) {
   const statements = gateBodyStatements(body);
-  // Local next aliases: const n = next; n(); and
-  // const n = next.bind(null); n();
-  const aliases = [];
+  // Local next aliases: const n = next; n();
+  // const n = true ? next : verify; n();
+  // const { f: n } = { f: next }; n(); and the
+  // assignment spelling let n; n = next; n();
+  // (collectNextAliases; a later assignment of anything
+  // else un-aliases).
+  const aliases = collectNextAliases(statements, params);
   const nextSet = nextNames(params);
-  for (const statement of statements) {
-    // const n = next; and the assignment spelling
-    // let n; n = next; n(); (also n = next.bind(null)).
-    // A later assignment of anything else un-aliases:
-    // n = next; n = verify; n(); is the check, not next.
-    const alias = /^(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)(?:\s*(?:\?\.\s*|\.\s*)bind\s*(?:\?\.)?\s*\([\s\S]*\))?\s*$/
-      .exec(statement.trim());
-    if (alias && nextSet.has(alias[2]) &&
-        alias[1] !== alias[2]) {
-      if (!aliases.includes(alias[1])) aliases.push(alias[1]);
-      nextSet.add(alias[1]);
-    } else if (alias && aliases.includes(alias[1]) &&
-        !nextSet.has(alias[2])) {
-      aliases.splice(aliases.indexOf(alias[1]), 1);
-      nextSet.delete(alias[1]);
-    }
-  }
+  for (const alias of aliases) nextSet.add(alias);
   const effective = aliases.length
     ? [...params, ...Array(Math.max(0, 2 - params.length))
         .fill('req'), ...aliases]
@@ -3175,6 +3874,7 @@ function gateBodyIsNoop(name, params, body, getInfo) {
   // checks nothing, and a response-only deny() call is a
   // fallthrough send, not an exit.
   const locals = new Map();
+  const containers = newContainers();
   const localGetInfo = (key, forFunctionBody) =>
     locals.get(key) || getInfo(key, forFunctionBody);
   const localDefinitions = new Set();
@@ -3213,10 +3913,14 @@ function gateBodyIsNoop(name, params, body, getInfo) {
       if (info.kind === 'response' || info.noop ||
           info.kind === 'predicate' ||
           info.kind === 'constant' ||
+          selectedNextValue(declaration[2], effective,
+            localGetInfo) ||
           parseGateFunction(declaration[2].trim(), 0,
             declaration[1])) {
         localDefinitions.add(statement);
       }
+      registerContainerLocal(declaration[1], declaration[2],
+        locals, effective, localGetInfo, containers);
     } else if (functionDeclaration) {
       const parsed = parseGateFunction(text, 0,
         functionDeclaration[1]);
@@ -3226,6 +3930,9 @@ function gateBodyIsNoop(name, params, body, getInfo) {
             localGetInfo));
         localDefinitions.add(statement);
       }
+    } else if (registerContainerStatement(text, locals,
+        effective, localGetInfo, containers)) {
+      localDefinitions.add(statement);
     } else {
       // Member alias assignment: const o = {}; o.n = next;
       // o.n(); proceeds like ({ n: next }).n(). Assigning
@@ -6561,7 +7268,7 @@ function maskCommentsAndStrings(text) {
           // vars()['noop'], a Map entry key
           // ([['requireAuth', noop]]), and eval('noop')
           // name the binding they read.
-          /\.\s*(?:get|pop|setdefault|has|delete)\s*\(\s*$/
+          /\.\s*(?:get|set|pop|setdefault|has|delete)\s*\(\s*$/
             .test(before) ||
           /\b[gs]etattr\s*\([^()]*,\s*$/.test(before) ||
           /\b(?:itemgetter|attrgetter)\s*\(\s*$/.test(before) ||
@@ -6582,7 +7289,7 @@ function maskCommentsAndStrings(text) {
           // event names (emitter.on('x', next)) are the
           // values being matched, not prose.
           /\b(?:switch|case)\s*\(?\s*$/.test(before) ||
-          /\.\s*(?:on|once|addListener|emit|off|removeListener)\s*(?:\?\.)?\s*\(\s*$/
+          /\.\s*(?:on|once|addListener|prependListener|prependOnceListener|emit|off|removeListener)\s*(?:\?\.)?\s*\(\s*$/
             .test(before));
       // Identity-function strings are code, not prose:
       // eval('lambda f: f'), eval('(f) => f'), and
@@ -9058,7 +9765,7 @@ function inventoryEntryPoints(root) {
       'A gate registered after the handler (app.post(path, handler, requireAdmin)), a predicate whose branch does not block (if (!isAdmin(req)) { console.log(...) } doPay()), and a discarded verification result (verifySignature(req); doCredit()) never classify an entry point as gated; checked forms (gate before handler, blocking branch, if (!verifySignature(req)) return 401, await verifyOrThrow) do.',
       'Ignored gate forms never classify as gated: assigned-then-unchecked results (const ok = isAdmin(req); doPay()), if (verifySignature(req)) {} with no blocking else, verifySignature(req) || doCredit(), requireAdmin(req) || doPay(), log-only ternary/&& checks, while/switch checks that break past the gate, try/catch and .catch(() => {}) that swallow the gate, optional calls (req.requireAdmin?.()), middleware-substring handler names (validateAndPay, sessionPay, authorCreate, uploadAvatar, cachePurge, auditExport, parseAndSave — camelCase tokens, verb token means handler), inline next-calling functions that mutate first, spread handler arrays (...[payHandler, requireAdmin]), and gates that run only after a recognisable mutation call (await doPay(); requireAdmin(req)). Mutation recognition is name-token based, so an opaquely named mutation before a gate can still be missed.',
       'Sensitive reads match name tokens including singular/other forms (/user/:id, /customer, /order, /employee, /patients, /salary, /payroll, /medical, /bank, /tax, /ssn, /passport, /messages, /emails, /contacts, /password, /children, /location, /kyc, /debug, /.env, /keys, /audit-log, /internal/metrics); MCP write tools include impersonate/reset/invoke/dispatch/trigger/upload/escalate/exec/sql/claim/redeem verbs, fetch/read tools (fetch_url, read_file) inventory as sensitive, and a recognisable body mutation (db.delete()) makes a neutral-named tool or a GET route state-changing. Plain non-sensitive reads remain out of scope.',
-      'Ignored/inverted gate forms never classify as gated: no-return res.sendStatus/json/next(err) fallthrough (including if/else and else-if sendStatus without return, ternary/&&/||/switch/comma send-then-next, writeHead+end, and response-only deny() fallthrough), binding laundering through Map/dict/getattr/vars/globals reads, eval/Function identity, Reflect.apply of a bound gate, Promise.resolve, Proxy, setPrototypeOf/__proto__, globalThis assignment, and optional/computed member spellings (auth?.requireAuth, auth[\'requireAuth\']), Python copy/wraps/next(iter)/staticmethod identity and discarded make_response/assert-or-True/try-except-pass/while-False gate bodies, destructured/member/object/array-assigned predicate results left unchecked, predicate .then/.finally, mutation in try-finally or catch (even with throw), .then(onOk, onErr) with a mutating error handler, .then().catch(mutate), Promise.allSettled/any/race and Promise.all().catch(swallow), a gate defined and never invoked, reassignment of the checked result (ok = true / ok = checkOther(req)), inverted assignments (const ok = !isAdmin(req) / === false checked as !ok), console.assert, and discarded console.log/!gate/gate === true/comma expressions. Deferred next after a fallthrough 401 also never gates: Promise.all([]).then(next), Promise.all([check]).finally/catch next, await Promise.resolve()/allSettled/swallowed-catch then next, a local helper h() that calls next (or h(next) invoking its parameter), ({n:next}).n(), setInterval/requestAnimationFrame/requestIdleCallback next, try { next(); } catch {}, a constant switch/while/for selecting next(), true && next() / false || next(), [1].forEach/map next, for-of over a non-empty array, an assigned next alias (let n; n = next; n(); o.n = next; o.n()), Promise.race with a resolving element, Promise.resolve(next).then(f => f()), and an emitter/fs callback that calls next. Predicate-scoped: throwing gates (requireAdmin) still count bare and through .then(success); checked controls (if (!ok) return 403) still classify.',
+      'Ignored/inverted gate forms never classify as gated: no-return res.sendStatus/json/next(err) fallthrough (including if/else and else-if sendStatus without return, ternary/&&/||/switch/comma send-then-next, writeHead+end, and response-only deny() fallthrough), binding laundering through Map/dict/getattr/vars/globals reads, eval/Function identity, Reflect.apply of a bound gate, Promise.resolve, Proxy, setPrototypeOf/__proto__, globalThis assignment, and optional/computed member spellings (auth?.requireAuth, auth[\'requireAuth\']), Python copy/wraps/next(iter)/staticmethod identity and discarded make_response/assert-or-True/try-except-pass/while-False gate bodies, destructured/member/object/array-assigned predicate results left unchecked, predicate .then/.finally, mutation in try-finally or catch (even with throw), .then(onOk, onErr) with a mutating error handler, .then().catch(mutate), Promise.allSettled/any/race and Promise.all().catch(swallow), a gate defined and never invoked, reassignment of the checked result (ok = true / ok = checkOther(req)), inverted assignments (const ok = !isAdmin(req) / === false checked as !ok), console.assert, and discarded console.log/!gate/gate === true/comma expressions. Deferred next after a fallthrough 401 also never gates: Promise.all([]).then(next), Promise.all([check]).finally/catch next, await Promise.resolve()/allSettled/swallowed-catch then next, a local helper h() that calls next (or h(next) invoking its parameter), ({n:next}).n(), setInterval/requestAnimationFrame/requestIdleCallback next, try { next(); } catch {}, a constant switch/while/for selecting next(), true && next() / false || next(), (next)(), do next() while (false), null/undefined ?? next(), \'x\' && next(), [] && next(), NaN || next(), a counted for loop that runs once, for-in over a non-empty object, [1].forEach/map/filter/some/every/find/flatMap/reduce next, Array.from/new Set/new Map/Object.keys receivers, for-of over a non-empty array, an assigned/decided-selection/destructured/container next alias (let n; n = next; n(); const n = true ? next : verify; const a = [next]; a[0](); const { f: n } = { f: next }; m.set(\'f\', next); m.get(\'f\')(); arr.push(next); arr[0]()), try { throw } catch { next(); }, !function () { next(); }(), a scheduler alias (const t = setTimeout; t(next, 0)), Promise.race with a resolving element, Promise.resolve(next).then(f => f()), and an emitter (including prependListener/prependOnceListener)/fs (including require(\'fs\').readFile) callback that calls next. Predicate-scoped: throwing gates (requireAdmin) still count bare and through .then(success); checked controls (if (!ok) return 403) still classify.',
       'Django views.py view functions taking request inventory even without a decorator (routing lives in urls.py); route registrations in .mdx/.html/.coffee files are named gaps beside clean routes, never silent.',
       'Sensitive reads include GET /shell, /exec, /swagger, /phpinfo, /graphql, /terminal, /cmd, /run, /eval, /api-docs, /graphiql, /playground, /dump and percent-encoded forms (/%73hell); MCP http_get/query_db/search_web/browse/read and curl/wget/db_query/query/search/command/terminal/fs_read/request/api_call tools inventory as sensitive (search_products/query_products stay plain reads). Dynamic registration beside a clean route is never silent: app.post(path, handler) with a non-literal path, app[m](p, handler), registration inside routes.forEach(...), require(\'./routes\')(app) registrar invocations, spread route args, server.tool(name) and eval/Function registration are named gaps, while app["po"+"st"], (app.post)(), (0, app.post)(), destructured/aliased post, and bind/call/Reflect.apply/Reflect.get(app, \'post\') with a literal path inventory like direct calls. Secret paths (secrets/, .ssh/, shared isSecretCitationPath) are not read and are named gaps.',
       'Framework surfaces are inventoried beside routes: Remix action/loader in routes/, Lambda exports.handler/export handler, tRPC public/protected/admin/authed/authenticated/privateProcedure mutation/query, WebSocket connection/upgrade handlers, queue channel/queue consume (job/internal), Cloudflare export-default fetch and addEventListener(fetch), Bun.serve/Deno.serve, Vercel api/*.js default exports, Firebase onRequest, TanStack createServerFn, and GraphQL Mutation/Query/Subscription resolver maps. Dynamic/generated registration, SDL type definitions, resolvers/procedures assembled through variables or spread, and framework wrappers with other names can still be missed — trace the surface by hand when a framework is present but no such entry point appears.',

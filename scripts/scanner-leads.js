@@ -570,8 +570,21 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // Round 37 XML credential elements: <Password>, <Secret>,
     // <Token>, <apiKey> (and kin, namespaced, with attributes)
     // carry the value as element text, not an assignment.
-    .replace(/<((?:[A-Za-z0-9_-]+:)?(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|client[_-]?secret|credentials?|authToken|apiKey))(?:\s[^>]*)?>(?:[\s\S]*?<\/\1\s*>|[^<]+)/gi,
+    // Round 38 compound names likewise: <PasswordHash>,
+    // <pwd>, <pass>, <secretKey>, <accessKey>, <idToken>,
+    // <bearerToken>, <sessionToken>, <jwt>, <cookie>,
+    // <sessionId>, <encryptionKey>, <signingKey>, <sshKey>,
+    // <awsSecretAccessKey> -- any element whose name carries
+    // a credential keyword or a listed *Key compound.
+    .replace(/<((?:[A-Za-z0-9_-]+:)?(?:[A-Za-z0-9_-]*?(?:password|passwd|passphrase|secret|token|cookie|jwt|bearer|session|credentials?)[A-Za-z0-9_-]*|pwd|pass|key|(?:api|access|private|encryption|signing|ssh|master|auth|account|license|deploy|hmac)[_-]?key))(?:\s[^>]*)?>(?:[\s\S]*?<\/\1\s*>|[^<]+)/gi,
       '<$1>[redacted]</$1>')
+    // Round 38 chpasswd pipe/heredoc (echo alice:<v> |
+    // chpasswd): redact before the passwd keyword patterns
+    // below can mangle the command around the value.
+    .replace(/(\bchpasswd\b[^\n]*?<<<\s*["']?[A-Za-z_][\w.-]*:)(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
+    .replace(/(\b[A-Za-z_][\w.-]*:)(?:"[^"]*"|'[^']*'|[^\s|;]+)(\s*\|\s*(?:sudo\s+)?chpasswd\b)/gi,
+      '$1[redacted]$2')
     // Cookie header, name=value pairs or a bare value
     // ("set-cookie: <v>", "Cookie: <v>"): the whole value goes.
     .replace(/\b((?:set-)?cookie\s*:\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+|[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
@@ -707,11 +720,15 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // -p <v> (a bare -p- is rar's no-password form, kept),
     // net user <name> <v> [/add] (a bare * is the prompt
     // form, kept; a /flag third token is no password).
-    .replace(/(\bzip\b[^\n]*?\s-[A-Za-z]*P)(?:=|\s+|(?=\S))(?:"[^"]*"|'[^']*'|\S+)/gi,
+    .replace(/(\b(?:zip|unzip)\b[^\n]*?\s-[A-Za-z]*P)(?:=|\s+|(?=\S))(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1[redacted]')
-    .replace(/(\b(?:7z|7za|7zr|rar|unrar)\b[^\n]*?\s-p)(?:=|\s+|(?=\S))(?:"[^"]*"|'[^']*'|(?!-\s|-$)\S+)/gi,
+    .replace(/(\b(?:7z|7za|7zr|rar|unrar)\b[^\n]*?\s-(?:hp|p))(?:=|\s+|(?=\S))(?:"[^"]*"|'[^']*'|(?!-\s|-$)\S+)/gi,
       '$1[redacted]')
     .replace(/(\bnet(?:\.exe)?\s+user\s+\S+\s+)(?!\*\s|\*$|\/)(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
+    // Round 38: sqlcmd -P <v> / -P<v> carries the password
+    // as a bare argument, like zip/unzip -P and rar -hp.
+    .replace(/(\bsqlcmd\b[^\n]*?\s-P)(?:=|(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1[redacted]')
     .replace(/(\bcurl\b[^\n]*?\s(?:-u|--user)(?:\s+|=))[^\s:]+:\S+/gi,
       '$1[redacted]')
@@ -812,17 +829,24 @@ function cweFromRule(rule, ruleId) {
   // cwe/79-89) names no single CWE; minting the first id
   // would dedupe/tag the lead as a class it may not be.
   const isRange = (value) =>
-    /cwe[-_/]?\d+\s*(?:-|\.\.|\/|to)\s*(?:cwe[-_/]?)?\d+/i
+    /cwe[-_/]?\d+\s*(?:-?\s*to\s*-?|-|\.\.|\/)\s*(?:cwe[-_/]?)?\d+/i
       .test(String(value || ''));
+  // A negated tag (not-cwe-79) names a class the rule is
+  // NOT; minting it tags the lead as that class.
+  const isNegated = (value) =>
+    /(?:^|[^a-z0-9])(?:not|no|never|non)[-_ ]?cwe[-_/]?\d/i
+      .test(String(value || '')) ||
+    /^[!~\u2260\u00ac]/.test(String(value || '').trim());
   const candidates = [];
   const props = isPlainObject(rule && rule.properties) ? rule.properties : {};
-  if (typeof props.cwe === 'string' && !isRange(props.cwe)) {
+  if (typeof props.cwe === 'string' && !isRange(props.cwe) &&
+      !isNegated(props.cwe)) {
     candidates.push(props.cwe);
   }
   if (Array.isArray(props.tags)) {
     for (const tag of props.tags) {
       if (typeof tag !== 'string') continue;
-      if (isRange(tag)) continue;
+      if (isRange(tag) || isNegated(tag)) continue;
       const match = tag.match(/cwe[-/](\d{1,5})\b/i);
       if (match) candidates.push('CWE-' + match[1]);
     }
@@ -830,10 +854,11 @@ function cweFromRule(rule, ruleId) {
   if (Array.isArray(rule && rule.relationships)) {
     for (const rel of rule.relationships) {
       const id = rel && rel.target && rel.target.id;
-      if (typeof id === 'string' && !isRange(id)) candidates.push(id.toUpperCase());
+      if (typeof id === 'string' && !isRange(id) &&
+          !isNegated(id)) candidates.push(id.toUpperCase());
     }
   }
-  const fromId = isRange(ruleId) ? null
+  const fromId = isRange(ruleId) || isNegated(ruleId) ? null
     : String(ruleId || '').match(/cwe[-_]?(\d{1,5})\b/i);
   if (fromId) candidates.push('CWE-' + fromId[1]);
   for (const candidate of candidates) {
@@ -1231,6 +1256,11 @@ const CONFIG_FILES = [
   'sonar-project.properties', 'sonar.properties',
   '.bandit', 'bandit.yaml', 'bandit.yml', 'bandit.toml',
   '.eslintignore',
+  // Round 38: flat-config eslint ignores and the YAML
+  // trivyignore silence analysis the same way.
+  'eslint.config.js', 'eslint.config.mjs',
+  'eslint.config.cjs', '.trivyignore.yaml',
+  '.trivyignore.yml',
 ];
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
@@ -1250,7 +1280,15 @@ const CONFIG_PATTERNS = [
   // top-level block form. Bare disabled/skipped stay
   // disabled-rule keys (disabled: true), not exclusions;
   // only suffixed forms (disabled_rules) are exclusions.
-  { kind: 'exclusion', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(?:paths(?:[-_]?(?:ignore|exclude|excluded))?|(?:excludes?|excluded|exclusions?|ignores?|ignored|skip|suppress(?:ions?|ed)?|allowlist|allow[_-]?list|whitelist|bypass|exceptions|overrides|omit|omitted)(?:[-_]?(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?))?|(?:disabled|skipped)[-_]?(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?)|allow|skips)["']?\s*[:=]/i },
+  // Round 38 vocabulary: ignored_vulnerabilities/cves,
+  // allowed_cves, blocklist/denylist, waivers, exemptions,
+  // exempt_paths, muted, silenced_rules, not_analyzed,
+  // no_scan, unscanned, filesToIgnore, pathsToExclude,
+  // excludeFromScan, scan/source/rule_exclusions, and
+  // excluded/ignored/exclude sources/modules/packages are
+  // exclusion keys too; a dotted tail after the stem
+  // (sonar.issue.ignore.allfile) is the same key.
+  { kind: 'exclusion', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(?:paths(?:[-_]?(?:ignore|exclude|excluded|to[-_]?(?:ignore|exclude)))?|files(?:[-_]?(?:to[-_]?(?:ignore|exclude)|ignore|exclude|excluded))|(?:scan|source|rule)[-_]?(?:exclusions?|excluded|exclude|ignore|ignored)|(?:excludes?|excluded|exclusions?|ignores?|ignored|skip|suppress(?:ions?|ed)?|allowlist|allow[_-]?list|allowed|whitelist|blocklist|block[_-]?list|denylist|deny[_-]?list|bypass|exceptions|overrides|exemptions?|exempt|waivers?|muted|silenced|omit|omitted|unscanned|not[_-]?analy[sz]ed|no[_-]?scan|vulnerabilities)(?:[-_]?(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?|vulnerabilities|cves?|sources?|modules?|packages?|from[-_]?(?:scan|analysis)))?|(?:disabled|skipped)[-_]?(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?|vulnerabilities|cves?|sources?|modules?|packages?)|allow|skips)(?:\.[A-Za-z0-9_-]+)*["']?\s*[:=]/i },
   { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(disable|disabled|skipped)["']?\s*[:=]\s*["']?(true|yes|1|\[)/i },
   // enabled:false/0 / active:false / severity:off|none /
   // mode:off|disabled|none / level:off / status|state:disabled
@@ -1258,7 +1296,10 @@ const CONFIG_PATTERNS = [
   { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(enabled|active)["']?\s*[:=]\s*["']?(false|no|off|0|none|disabled)\b/i },
   { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(severity|mode|level)["']?\s*[:=]\s*["']?(off|none|disabled)\b/i },
   { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(status|state)["']?\s*[:=]\s*["']?(disabled|off|none|inactive)\b/i },
-  { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*=\s*"(?:GHSA|CVE|PYSEC|RUSTSEC)-/i },
+  // A wildcard vuln id (osv [[IgnoredVulns]] id = "*",
+  // trivyignore.yaml id: "*") ignores every vuln: broad,
+  // judged by the quoted "*" like any broad pattern.
+  { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*[:=]\s*["'](?:(?:GHSA|CVE|PYSEC|RUSTSEC)-|\*["'])/i },
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
 ];
@@ -2177,7 +2218,7 @@ function auditScannerConfigs(root) {
       if (!key) return false;
       if (EXCLUSION_KEYS.has(key)) return true;
       const flat = key.replace(/[-_]/g, '');
-      return /^(?:paths(?:ignore|exclude|excluded)?|(?:excludes?|excluded|exclusions?|ignores?|ignored|skip|suppress(?:ions?|ed)?|allowlist|whitelist|bypass|exceptions|overrides|omit|omitted)(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?)?|(?:disabled|skipped)(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?)|allow|skips)$/
+      return /^(?:paths(?:ignore|exclude|excluded|to(?:ignore|exclude))?|files(?:to(?:ignore|exclude)|ignore|exclude|excluded)|(?:scan|source|rule)(?:exclusions?|excluded|exclude|ignore|ignored)|(?:excludes?|excluded|exclusions?|ignores?|ignored|skip|suppress(?:ions?|ed)?|allowlist|allowed|whitelist|blocklist|denylist|bypass|exceptions|overrides|exemptions?|exempt|waivers?|muted|silenced|omit|omitted|unscanned|notanaly[sz]ed|noscan|vulnerabilities)(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?|vulnerabilities|cves?|sources?|modules?|packages?|from(?:scan|analysis))?|(?:disabled|skipped)(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?|vulnerabilities|cves?|sources?|modules?|packages?)|allow|skips)$/
         .test(flat);
     };
     // Simple YAML anchors/aliases: "x: &excl [\"**\"]" +

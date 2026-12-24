@@ -78,18 +78,54 @@ function isPlaceholder(value, options) {
 // and stays valid. Errors never echo the value.
 function secretShapedText(value) {
   if (typeof value !== 'string') return false;
-  return /\bsk-(?:live|test|proj|ant)-[A-Za-z0-9_-]{8,}/.test(value) ||
-    /\bsk-[A-Za-z0-9_-]{20,}/.test(value) ||
-    /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/.test(value) ||
-    /\bgithub_pat_[A-Za-z0-9_]{20,}/.test(value) ||
-    /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/.test(value) ||
-    /\bxox[baprs]-[A-Za-z0-9-]{10,}/.test(value) ||
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(value) ||
-    /\bBearer\s+[A-Za-z0-9._-]{16,}/.test(value) ||
-    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value) ||
-    /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|credential|auth[_-]?code|private[_-]?key|refresh)[A-Za-z0-9_-]*\s*[:=]\s*["']?[^\s"']{8,}/i
-      .test(value) ||
-    /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]{4,}@/i.test(value);
+  if (/\bsk-(?:live|test|proj|ant)-[A-Za-z0-9_-]{8,}/.test(value) ||
+      /\bsk-[A-Za-z0-9_-]{20,}/.test(value) ||
+      /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/.test(value) ||
+      /\bgithub_pat_[A-Za-z0-9_]{20,}/.test(value) ||
+      /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/.test(value) ||
+      /\bxox[baprs]-[A-Za-z0-9-]{10,}/.test(value) ||
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(value) ||
+      /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value) ||
+      /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]{4,}@/i.test(value)) {
+    return true;
+  }
+  // A value is secret-shaped when it carries a digit, an
+  // internal capital, or credential punctuation — or is
+  // simply long. A plain lowercase word, or hyphenated /
+  // underscored lowercase prose ("rotation-policy",
+  // "scanning-enabled", "reset-flow"), is a label's prose,
+  // not a credential: "token: rotation-policy reviewed"
+  // names a surface. An "=" assignment (or a quoted value)
+  // is a literal assignment, so any long-enough value
+  // counts there however word-like it looks.
+  const secretValue = (raw) => {
+    const text = raw.replace(/[.,;:)\]}>]+$/, '');
+    return /\d/.test(text) || /[a-z][A-Z]|[A-Z]{2}/.test(text) ||
+      /[.+~\/=]/.test(text.replace(/^[A-Za-z]+[-_]/, '')) ||
+      (/^[A-Za-z]+$/.test(text) && text.length >= 16);
+  };
+  // Bearer/Basic credentials: the b64token charset, judged
+  // by shape below the old 16-char floor so a short real
+  // token ("Bearer abc12345") still counts while "Bearer
+  // authentication flow" stays prose. Session/jwt/bearer/
+  // authorization/cookie assignments count like api_key.
+  for (const match of value.matchAll(
+      /\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+\/=-]{8,})/gi)) {
+    if (match[1].length >= 16 || secretValue(match[1])) {
+      return true;
+    }
+  }
+  for (const match of value.matchAll(
+      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|credential|auth[_-]?code|private[_-]?key|refresh|session|jwt|bearer|authorization|cookie)[A-Za-z0-9_-]*\s*([:=])\s*(["'])?([^\s"']{4,})/gi)) {
+    const [, separator, quote, raw] = match;
+    const text = raw.replace(/[.,;:)\]}>]+$/, '');
+    if (separator === '=' || quote) {
+      if (text.length >= 8 || secretValue(text)) return true;
+    } else if (text.length >= 8 && secretValue(text)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function checkString(errors, value, label, max = 10000) {
@@ -170,7 +206,7 @@ function validateUnit(unit, index) {
       const segments = file.split('/');
       return segments.some((segment) =>
         ['.loupe', '.git'].includes(segment.toLowerCase())) ||
-        isSecretCitationPath(file);
+        isSecretCitationPath(file) || secretShapedText(file);
     })) {
       errors.push(label + ': reviewed_paths must not name private or ' +
         'secret paths (.loupe/, .git/, .env, credentials/secrets, key ' +

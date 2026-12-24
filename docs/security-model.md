@@ -90,15 +90,29 @@ Rules the checker enforces or the review follows:
   multiline tags, nested blocks, and blocks whose apparent
   close sits inside a comment or code span. Non-rendered
   containers hide too (`<noscript>`, `<iframe>`, `<object>`,
-  `<xmp>`, `<head>`, `<title>`, `<textarea>`, `<noframes>`),
-  as do invisible styles/classes: `opacity:0`,
-  `font-size:0`, `color:transparent`, offscreen positioning
-  or `text-indent`, a CSS comment inside the declaration
-  (`display/*x*/:none`), spaced `aria-hidden = " true "`,
-  and the `d-none` / `sr-only` / `visually-hidden` classes.
-  An open `<details open>`, a plain `<div>`, a self-closing
-  `<details/>`, partial opacity, and small-but-nonzero text
-  hide nothing. A negated or not-yet-live
+  `<xmp>`, `<head>`, `<title>`, `<textarea>`, `<noframes>`,
+  a closed `<dialog>` without `open`, `<datalist>`,
+  `<canvas>`/`<video>` fallback, an SVG `<desc>`),
+  as do invisible styles/classes: `opacity:0` (including
+  `opacity:.0` and `filter:opacity(0)`), `font-size:0`
+  (including `.0px` and `font:0/0`), `color:transparent`
+  (including `rgba(0,0,0,0)`, `#0000`, `#00000000`),
+  offscreen positioning, `text-indent`, or
+  `margin-left:-9999px`, `transform: scale(0,0)` /
+  `scaleX(0)` / `translateX(-9999px)`, a zero
+  `height`/`max-height` with `overflow:hidden`,
+  `clip-path: inset(50% 50%)` / `inset(100% ...)`, a CSS
+  comment inside the declaration (`display/*x*/:none`),
+  spaced `aria-hidden = " true "`, the `d-none` /
+  `sr-only` / `visually-hidden` classes (including the
+  Tailwind important spellings `!hidden` / `hidden!`), and
+  a `<style>`-block rule hiding by class or id
+  (`.gone{display:none}` with `class="gone"`,
+  `#gone{display:none}` with `id="gone"`).
+  An open `<details open>` or `<dialog open>`, a plain
+  `<div>`, a self-closing `<details/>`, partial or
+  near-invisible nonzero opacity (`opacity:.01`), and
+  small-but-nonzero text hide nothing. A negated or not-yet-live
   heading ("Not exclusions", "Exclusions we rejected",
   "No accepted risks", "Proposed/draft/pending/inactive/
   disabled/suspended/unconfirmed/formerly/expired
@@ -111,18 +125,31 @@ Rules the checker enforces or the review follows:
   unreviewed, awaiting, and nonactive in prefix, trailing,
   or bare position, and the descriptive qualifiers
   historical/legacy/outdated/stale/future/upcoming/old/past
-  as the heading's qualifier ("Legacy exclusions",
-  "Exclusions (historical)", bare "### Historical").
+  and prior/defunct/discontinued/sunset, example/sample/
+  template/illustrative/hypothetical, forthcoming/
+  anticipated/coming/next, and out-of-date/earlier/voided/
+  invalidated/retiring/dated as the heading's qualifier
+  ("Legacy exclusions", "Prior exclusions", "Example
+  exclusions", "Exclusions (historical)", "Exclusions
+  (defunct)", "Exclusions — discontinued", "Exclusions:
+  prior", bare "### Historical" / "### Template"), as do
+  "Exclusions not in effect" and "Exclusions in abeyance".
   Trailing descriptive prose stays live: "Exclusions for
-  legacy API" and "Accepted risks from past incidents" are
-  scoped live policy, not dead headings. A bare scope name (`Scope: admin`,
+  legacy API", "Exclusions for prior incidents", and
+  "Accepted risks from past incidents" are scoped live
+  policy, not dead headings, and "Active exclusions" is
+  live. A parenthetical example/prior/template qualifier
+  voids a confirmation the same way: "Status: confirmed
+  (example)" confirms nothing. A bare scope name (`Scope: admin`,
   `Scope: Makefile`, `Scope: Dockerfile`) is a path
   restriction, never dropped to category-only, and category
   forms `category=authz`, ``category=`authz` ``,
   `category=""`, `category: -` parse as restrictions (an
   empty category is unresolved, not path-only). A negated
   category value (`category: not/excluding/except/non-
-  authz`, quoted, bracketed, or a negated list item such
+  authz`, symbol-negated `category: !authz` / `~authz` /
+  `≠authz`, `category: non_authz`, `category: sans authz`,
+  quoted, bracketed, or a negated list item such
   as `category: [authz, not xss]`) is likewise an
   unresolved/broad restriction: it never widens to
   path-only and suppresses nothing, while a plain
@@ -324,9 +351,9 @@ Rules the checker enforces or the review follows:
   starting 2027", "confirmed on 2027-01-01" when that date is
   still ahead) never read as confirmed. An owner containing any placeholder token
   anywhere is no owner; the full placeholder token set is
-  absent/account/acting/admin/administrator/anon/anonymous/any/anybody/anyone/appointed/assumed/automated/automation/awaited/awaiting/away/banned/blank/bot/candidate/changed/chosen/confidential/confirm/confirmed/deactivated/deceased/decided/default/defer/deferred/demo/departed/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/fake/fired/former/formerly/future/generic/gone/guest/handoff/handover/hiring/inactive/incoming/interim/invalid/later/leave/left/localhost/locked/maybe/missing/moved/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/notice/null/offline/ooo/open/orphaned/ownerless/pending/placeholder/postmaster/postponed/previous/probably/proposed/provisional/pto/quit/reassign/reassigned/redacted/resigned/retired/revoked/root/rotating/sabbatical/sample/script/selected/service/shared/skip/skipped/somebody/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/todo/transfer/transferred/unallocated/unapproved/unassessed/unassigned/unattested/unaudited/unauthorised/unauthorized/unavailable/unblessed/unchecked/unclaimed/uncleared/unconfirmed/unconsented/undecided/undefined/undisclosed/unendorsed/unevaluated/unexamined/unfilled/unidentified/uninspected/unknown/unnamed/unowned/unpermitted/unproven/unratified/unreachable/unresolved/unreviewed/unsanctioned/untested/unvalidated/unverified/unvetted/unwaived/unwarranted/user/users/vacant/vacation/webmaster/whoever/whomever/withheld/wip/xx/xxx/xxxx/yet, plus an assign*
+  absent/account/acting/admin/administrator/anon/anonymous/any/asdf/anybody/anyone/appointed/assumed/automated/automation/awaited/awaiting/away/banned/blank/blah/bot/candidate/changed/chosen/confidential/confirm/confirmed/deactivated/deceased/decided/default/defer/deferred/demo/departed/details/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/fake/fired/fixme/former/formerly/future/generic/gone/guest/handoff/handover/hiring/inactive/incoming/insert/interim/invalid/ipsum/later/leave/left/localhost/locked/lorem/maybe/missing/moved/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/notice/null/offline/ooo/open/orphaned/ownerless/pending/placeholder/postmaster/postponed/previous/probably/proposed/provisional/pto/quit/reassign/reassigned/redacted/replace/resigned/retired/revoked/root/rotating/sabbatical/sample/script/selected/service/shared/skip/skipped/somebody/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/todo/transfer/transferred/unallocated/unapproved/unassessed/unassigned/unattested/unaudited/unauthorised/unauthorized/unavailable/unblessed/unchecked/unclaimed/uncleared/unconfirmed/unconsented/undecided/undefined/undisclosed/unendorsed/unevaluated/unexamined/unfilled/unidentified/uninspected/unknown/unnamed/unowned/unpermitted/unproven/unratified/unreachable/unresolved/unreviewed/unsanctioned/untested/unvalidated/unverified/unvetted/unwaived/unwarranted/user/users/vacant/vacation/webmaster/whoever/whomever/withheld/wip/xx/xxx/xxxx/yet, plus an assign*
   form, a numeric-suffix stem
-  (assumed/awaited/confidential/deferred/dummy/example/former/nobody/none/pending/placeholder/postponed/provisional/redacted/skipped/tba/tbc/tbd/todo/unapproved/unassessed/unattested/unaudited/unauthorised/unauthorized/unblessed/unchecked/uncleared/unconfirmed/unconsented/undisclosed/unendorsed/unevaluated/unexamined/unidentified/uninspected/unknown/unnamed/unpermitted/unproven/unratified/unreviewed/unsanctioned/untested/unvalidated/unvetted/unwaived/unwarranted/withheld/wip/xx/xxx/xxxx followed by digits,
+  (assumed/awaited/confidential/deferred/dummy/example/fixme/former/nobody/none/pending/placeholder/postponed/provisional/redacted/skipped/tba/tbc/tbd/todo/unapproved/unassessed/unattested/unaudited/unauthorised/unauthorized/unblessed/unchecked/uncleared/unconfirmed/unconsented/undisclosed/unendorsed/unevaluated/unexamined/unidentified/uninspected/unknown/unnamed/unpermitted/unproven/unratified/unreviewed/unsanctioned/untested/unvalidated/unvetted/unwaived/unwarranted/withheld/wip/xx/xxx/xxxx followed by digits,
   e.g. `tbd123`), `t.b.d.`/`n/a`
   spellings, and "...". A bare role/team/org owner — an owner
   made only of role words (ab/abuse/acme/admins/agencies/agency/agile/ai/all/alliance/and/apac/app/approver/approvers/appsec/architect/architects/architecture/assembly/associates/association/at/audit/authority/backend/bhd/blue/blueteam/board/boards/bureau/capital/ceo/cert/chairman/chairperson/chairwoman/change/chapter/chief/circle/ciso/clan/cloud/co/coach/coalition/cohort/collective/com/commander/commanders/commission/committee/committees/community/company/compliance/consortium/consultant/consultants/consulting/contact/contractor/contractors/corp/corporation/council/councils/counsel/crew/csirt/cto/customer/data/delivery/department/departments/design/desk/desks/dev/devops/devsecops/director/directorate/directorates/directors/disclosure/division/divisions/dmcc/duty/emea/employee/employees/enablement/eng/engineer/engineering/engineers/enterprise/enterprises/escalation/eu/executive/executives/external/federation/finance/financial/force/forum/foundation/founder/founders/frontend/function/general/gk/global/gmbh/governance/group/groups/growth/guild/head/hello/help/helpdesk/holdings/hotline/hotlines/hostmaster/hr/inc/incident/industries/info/information/infosec/infrastructure/innovation/institute/intel/internal/international/it/junior/kft/kk/labs/lead/leads/league/legal/limited/list/llc/llp/ltd/maintainer/maintainers/management/manager/managers/managing/marketing/master/member/members/mobile/network/noc/nv/of/office/officer/officers/oncall/operating/operations/operator/operators/ops/org/owner/owners/oy/panel/partner/partners/payment/payments/people/personnel/platform/plc/pod/pods/president/presidents/principal/privacy/problem/product/program/project/protection/psirt/purple/qa/quality/red/redteam/release/research/responder/responders/revenue/reviewer/reviewers/risk/rotation/safety/sales/sas/scrum/sdn/sec/secops/security/securityteam/senior/shift/soc/society/software/solutions/squad/squads/sre/staff/stakeholder/stakeholders/strategy/success/support/syndicate/sysadmin/sysadmins/systems/task/taskforce/taskforces/team/teams/tech/technical/technologies/technology/the/threat/triage/tribe/trust/uk/union/unit/us/usa/vendor/vendors/ventures/vice/vp/vuln/web/working;

@@ -232,7 +232,11 @@ label, with ids backticked (``Findings: `D-1` ``), bracketed
 (`Findings: [D-1]`), or followed by a parenthetical note
 (`Findings: D-1 (dual-write)`), and prose acceptance in the record
 ("This accepts finding D-1"). A bare mention with no label or
-acceptance verb, a negated acceptance, or naming a different
+acceptance verb, a negated, hedged (perhaps/supposedly/in
+principle), revoked, conditional (once approved, unless costs
+rise, subject to approval), third-party (the vendor accepts),
+expected/hoped/considered, template, strikethrough, or
+few/rarely acceptance, or naming a different
 finding (`D-999`) names nothing. An `accepted-tradeoff` finding
 must link an ADR that exists and is `accepted` and names it —
 checked on baseline create/check — because an acceptance without
