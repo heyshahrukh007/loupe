@@ -484,6 +484,19 @@ function validatedCommentId(comment) {
   return id;
 }
 
+// BREAKING behavior change (round 32): duplicate-loader
+// cleanup after a successful PATCH is best-effort and no
+// longer throws. Previously a malformed duplicate id blocked
+// the PATCH itself, and a failed DELETE threw after the
+// status comment had already been updated — reporting the
+// round as failed when the loader was in fact current.
+// Callers must now inspect result.cleanup.failed (and the
+// CLI's cleanup field / stderr log): a failed entry means a
+// duplicate own loader may still be on the PR and needs a
+// later round or manual deletion. The PATCH/POST itself
+// still throws on failure, and only own-author signature
+// comments are ever deleted; foreign marker comments are
+// untouched.
 function upsertStatus(owner, repo, number, body) {
   validatedApiParts(owner, repo, number);
   const payload = JSON.stringify({ body });
@@ -492,9 +505,6 @@ function upsertStatus(owner, repo, number, body) {
   const existing = own[0];
   if (existing) {
     validatedCommentId(existing);
-    for (const duplicate of own.slice(1)) {
-      validatedCommentId(duplicate);
-    }
     const updated = JSON.parse(
       gh(
         [
@@ -508,16 +518,32 @@ function upsertStatus(owner, repo, number, body) {
         payload,
       ),
     );
-    // Cleanup: duplicate own loaders (created while the bot
-    // login did not resolve) are deleted, keeping the one
-    // just PATCHed. Only own-author signature comments are
-    // ever deleted; foreign marker comments are untouched.
+    const cleanup = { deleted: [], failed: [] };
     for (const duplicate of own.slice(1)) {
-      gh(['api', '-X', 'DELETE',
-        'repos/' + owner + '/' + repo + '/issues/comments/' +
-          duplicate.id]);
+      let duplicateId = null;
+      try {
+        duplicateId = validatedCommentId(duplicate);
+        gh(['api', '-X', 'DELETE',
+          'repos/' + owner + '/' + repo + '/issues/comments/' +
+            duplicateId]);
+        cleanup.deleted.push(duplicateId);
+      } catch (error) {
+        const failure = {
+          id: duplicateId,
+          error: String(error && error.message || error)
+            .slice(0, 200),
+        };
+        cleanup.failed.push(failure);
+        console.error('loupe pr-status: duplicate status ' +
+          'comment cleanup failed' +
+          (duplicateId === null
+            ? ' (malformed duplicate id; not deleted)'
+            : ' for comment ' + duplicateId) +
+          ': ' + failure.error);
+      }
     }
-    return { id: updated.id, url: updated.html_url, created: false };
+    return { id: updated.id, url: updated.html_url,
+      created: false, cleanup };
   }
   const created = JSON.parse(
     gh(
@@ -536,6 +562,7 @@ function upsertStatus(owner, repo, number, body) {
     id: created.id,
     url: created.html_url,
     created: true,
+    cleanup: { deleted: [], failed: [] },
   };
 }
 
@@ -668,6 +695,7 @@ function main() {
       pr: number,
       commentUrl: result.url,
       created: result.created,
+      cleanup: result.cleanup,
       state,
       stage,
     }),

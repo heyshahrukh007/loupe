@@ -278,11 +278,21 @@ Debt-register rules the validator enforces:
   Placeholder/deferral text (`x`, `TODO`, `someday`, `when needed`)
   records no debt.
 - The `trigger` is the primary due mechanism and `dueDate` its
-  backstop. With a substantive trigger the backstop may sit up to
-  **5 years** out (a platform migration three years away is a real
-  horizon); with placeholder/deferral trigger text the usual
-  **2-year** horizon applies, and a date beyond even the longer
-  backstop (`9999-12-31`) is forever wearing a date costume.
+  backstop. Unlocking the longer backstop needs more than a
+  substantive field: the trigger must name an event with real
+  substance — at least two distinct words totalling 8+ characters
+  with one word of 4+ letters (`platform migration`, `second
+  writer`), a single 12+-letter word, or 4+ CJK characters. Then
+  the backstop may sit up to **5 years** out (exactly 5 years
+  passes, 5 years + 1 day refuses; a platform migration three
+  years away is a real horizon). Short real names (`API`, `Q3`,
+  `5h`, a two-character trigger like `ef`) pass as fields but do
+  not unlock it, and placeholder/deferral trigger text does not
+  either: both keep the usual **2-year** horizon (exactly 2 years
+  passes, +1 day refuses), and the error names which branch
+  refused — too-thin trigger, placeholder trigger, or a date
+  beyond even the 5-year backstop (`9999-12-31` is forever
+  wearing a date costume either way).
 - Only an **open** debt past its `dueDate` is overdue (incomplete,
   exit 10). `paid`, `accepted`, and `dropped` are decisions that
   resolve the entry; a past `dueDate` on one of those is history,

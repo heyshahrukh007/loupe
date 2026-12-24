@@ -25,7 +25,19 @@ passed as a later argument is not ours). A foreign
 foreign `vendor/ponytail/` tree are left alone; a trailing
 `;` shell suffix after our own hook still recognises it, while
 relative (`../loupe/...`), case-variant, and `&&`-chained
-commands are foreign and survive — as are a `$(...)`
+commands are foreign and survive. The interpreter must be
+bare `node`/`node.exe` or a pathed node from a known install
+layout anchored where that layout lives (a version manager
+under a home directory, a system/Homebrew prefix such as
+`/opt/node/bin/node` or `/opt/homebrew/opt/node@22/bin/node`,
+`Program Files\nodejs`, nvm-windows under
+`AppData\Roaming`, or scoop's `apps\nodejs\current` — the
+Windows layouts case-insensitively, so `NODE.EXE` there is
+ours, while bare `NODE.EXE` survives): a known layout's tail
+under a foreign root (`/tmp/evil/.volta/bin/node`,
+`/tmp/evil/.nvm/.../bin/node`, quoted or not,
+`D:/evil/AppData/Roaming/nvm/.../node.exe`) is foreign and
+survives. As are a `$(...)`
 substitution in or after the script path, an extra argument,
 and a newline compound command. Template commands must be
 exactly `node "<TOKEN>/hooks/<name>.js"` — compound or

@@ -18,48 +18,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-// A symlinked --root is refused (64) however it is spelled:
-// lstat('link/'), lstat('link//') and lstat('link/.') all
-// follow the link and report a directory, so the final
-// component is judged after lexical normalization
-// (link/sub/.. normalizes to link). A '..' that traverses a
-// symlinked component (link/sub/../..) is refused too: the
-// directory it lands on is not the one the spelling names.
-// Remedy in both cases: pass the real directory.
-function symlinkedRoot(root) {
-  const text = String(root);
-  const segments = text.split(/[\\/]+/);
-  let prefix = path.isAbsolute(text) ? path.sep : '';
-  for (const segment of segments) {
-    if (!segment || segment === '.') continue;
-    if (segment === '..') {
-      let current = path.isAbsolute(text) ? path.sep : '';
-      for (const part of prefix.split(path.sep).filter(Boolean)) {
-        current = current === path.sep
-          ? path.sep + part : path.join(current || '.', part);
-        try {
-          if (fs.lstatSync(current).isSymbolicLink()) return true;
-        } catch (_) { /* missing: reported by the caller */ }
-      }
-      prefix = path.dirname(prefix || '.');
-      continue;
-    }
-    prefix = prefix ? path.join(prefix, segment) : segment;
-  }
-  const normalized = path.normalize(text)
-    .replace(/[/\\]+$/, '') || path.sep;
-  try {
-    return fs.lstatSync(normalized).isSymbolicLink();
-  } catch (_) {
-    return false;
-  }
-}
+// symlinkedRoot: shared helper from scripts/lib.js (round 32).
 
 const {
   validateCoverage, isPartial, summarizeCoverage, unitId, coverageOf,
   reviewedPathProblems,
 } = require('./coverage-ledger');
-const { cliGate } = require('./lib');
+const { cliGate, symlinkedRoot } = require('./lib');
 
 function selfTest() {
   const covered = {

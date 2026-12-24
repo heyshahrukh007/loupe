@@ -949,17 +949,37 @@ function ignoredSecretShaped(base, parts) {
       /(^|[._-])(tokens?|passwords?|passwd|auth|wallet|private[-_]?key)([._-]|$)/
         .test(base));
 }
-// Canonical build output converges: bundle/index/main/app
-// (plus vendor/runtime/polyfills/chunk and hashed names) in
-// dist/build/.next, any script/style/html/map in build/ and
-// .next/ (build/*.js, .next/server/*.js), sourcemaps of
-// canonical bundles, and extensionless canonical names in
-// bin/ (bin/app). Everything else source/secret/executable
-// shaped in an artifact tree is named: src/dist/evil.js and
-// bin/deploy.js stay gaps.
+// Canonical build output converges. The canonical set is a
+// name grammar, not a prefix: an exact canonical stem
+// (bundle/index/main/app/vendor/runtime/polyfills/chunk,
+// worker/service-worker/sw, the index/404/about pages,
+// favicon/logo/icon), a canonical stem with a hash suffix
+// (main.deadbeef.js, index-D8xK2pQa.js, chunk-abc123.js,
+// Astro's hoisted.abc123.js, webpack's runtime~main.js and
+// numeric 123.deadbeef.js chunks), manifest/package JSON,
+// and state.bin. A canonical prefix with an arbitrary word
+// suffix (index-evil.js, app-backdoor.js,
+// bundle-malicious.js, vendor-evil.js, chunk-evil.js,
+// evil.deadbeef.js) is not canonical output, and a stem
+// carrying an evil/backdoor/malicious/malware/trojan token
+// is named in every tree, including build/ (build/evil.js,
+// build/backdoor.html) where other script/html output
+// converges (build/anything.js). bin/ converges only for
+// the extensionless app binary: bin/index and bin/main are
+// entry-point source stems, not binaries. Canonical output
+// under src/ (src/dist/bundle.js) is source-tree content,
+// not build output, and is named. Non-canonical JSON/bin
+// data in a build tree (dist/anything.json,
+// dist/anything.bin) is named: only manifest/package JSON
+// and state.bin are generated metadata.
 const CANONICAL_STEMS = new Set([
   'bundle', 'index', 'main', 'app', 'vendor', 'runtime',
-  'polyfills', 'chunk',
+  'polyfills', 'chunk', 'worker', 'service-worker',
+  'serviceworker', 'sw', '404', 'about', 'favicon', 'logo',
+  'icon',
+]);
+const SUSPICIOUS_STEM_TOKENS = new Set([
+  'evil', 'backdoor', 'malicious', 'malware', 'trojan',
 ]);
 function canonicalBuildOutput(tree, base) {
   const noMap = base.endsWith('.map')
@@ -967,18 +987,36 @@ function canonicalBuildOutput(tree, base) {
   const ext = noMap.includes('.')
     ? noMap.slice(noMap.lastIndexOf('.') + 1) : '';
   const stem = ext ? noMap.slice(0, -(ext.length + 1)) : noMap;
-  const stemHead = stem.split('.')[0].split('-')[0];
+  if (stem.split(/[-._~]/).some((token) =>
+      SUSPICIOUS_STEM_TOKENS.has(token))) return false;
+  const hashSuffix = (value) =>
+    /^[a-f0-9]{6,}$/i.test(value) ||
+    (/^[A-Za-z0-9_-]{8,}$/.test(value) && /\d/.test(value));
+  const suffixed = /^(.+?)[-.~]([A-Za-z0-9_-]+)$/.exec(stem);
   const canonicalName = CANONICAL_STEMS.has(stem) ||
-    CANONICAL_STEMS.has(stemHead) ||
-    /^[a-z0-9_-]+\.[a-f0-9]{8,}$/.test(stem) ||
-    /^chunk[-.]/.test(stem);
+    (suffixed && CANONICAL_STEMS.has(suffixed[1]) &&
+      (hashSuffix(suffixed[2]) ||
+        CANONICAL_STEMS.has(suffixed[2]))) ||
+    /^hoisted\.[a-f0-9]{6,}$/i.test(stem) ||
+    /^\d+\.[a-f0-9]{6,}$/i.test(stem);
   if (tree === 'bin') {
-    return !base.includes('.') && canonicalName;
+    return !base.includes('.') && stem === 'app';
   }
   if (!['dist', 'build', '.next', 'out'].includes(tree)) {
     return false;
   }
-  if (!['js', 'mjs', 'cjs', 'css', 'html', 'htm', 'json', '']
+  if (ext === 'svg') {
+    return ['favicon', 'logo', 'icon'].includes(stem) ||
+      (suffixed && ['favicon', 'logo', 'icon']
+        .includes(suffixed[1]) && hashSuffix(suffixed[2]));
+  }
+  if (ext === 'json') {
+    return stem === 'manifest' || stem === 'package' ||
+      stem.endsWith('-manifest') ||
+      /^precache-manifest[-.][a-f0-9]{6,}$/i.test(stem);
+  }
+  if (ext === 'bin') return stem === 'state';
+  if (!['js', 'mjs', 'cjs', 'css', 'html', 'htm', '']
       .includes(ext)) return false;
   if (tree === 'build' || tree === '.next') return true;
   return canonicalName;
@@ -1053,11 +1091,22 @@ function ignoredFiles(root) {
     // Canonical build output (dist/bundle.js, index.html,
     // build/*.js, .next/server/*.js, bin/app) converges;
     // .loupe drive state converges only when it is not
-    // source-shaped (.loupe/evil.js is named).
-    if (canonicalBuildOutput(tree, base)) return false;
+    // source-shaped (.loupe/evil.js is named). Output
+    // nested under src/ (src/dist/bundle.js) is source-tree
+    // content and gets no canonical exception.
+    const underSrc = artifactAt > 0 &&
+      parts[artifactAt - 1] === 'src';
+    if (!underSrc && canonicalBuildOutput(tree, base)) {
+      return false;
+    }
     const ext = base.includes('.')
       ? base.slice(base.lastIndexOf('.') + 1) : '';
     if (IGNORED_SOURCE_EXTS.has(ext)) return true;
+    // Non-canonical data in a build tree is named, not
+    // converged as inert: dist/anything.json/.bin.
+    if (!underSrc &&
+        ['dist', 'build', '.next', 'out'].includes(tree) &&
+        ['json', 'bin'].includes(ext)) return true;
     if (tree === '.loupe') return false;
     // Extensionless executable in a build tree (bin/deploy):
     // shape by mode, since the name carries no extension.

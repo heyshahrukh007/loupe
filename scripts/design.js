@@ -409,9 +409,59 @@ function isPlaceholderOrDeferral(value) {
 function isSubstantiveText(value) {
   if (typeof value !== 'string') return false;
   const compact = value.replace(/[^\p{L}\p{N}]/gu, '');
-  return compact.length >= 2 &&
-    !/^(.)\1+$/u.test(compact) &&
-    !isPlaceholderOrDeferral(value);
+  if (compact.length < 2 || /^(.)\1+$/u.test(compact)) {
+    return false;
+  }
+  if (!isPlaceholderOrDeferral(value)) return true;
+  // The shared placeholder check tokenizes on [a-z0-9], so
+  // a CJK trigger names nothing to it and reads as
+  // placeholder. Two or more CJK characters outside CJK
+  // stub phrases (待定 to-be-determined, 占位符 placeholder,
+  // 待办 todo) are a real name, unless a Latin placeholder
+  // word rides along.
+  let rest = value;
+  for (const phrase of ['待办事项以后再写', '敬请期待',
+    '以后再写', '占位符', '待办事项', '待定', '占位',
+    '待办', '暂定', '未定']) {
+    rest = rest.split(phrase).join(' ');
+  }
+  const cjk = rest.match(
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu);
+  const latinPlaceholder = value.toLowerCase()
+    .split(/[^a-z]+/)
+    .some((token) => ['todo', 'tbd', 'lorem', 'placeholder',
+      'someday'].includes(token));
+  return Boolean(cjk && cjk.length >= 2 && !latinPlaceholder);
+}
+
+// Unlocking the 5-year dueDate backstop needs more than a
+// substantive field: the trigger must name an event with
+// real substance, not a two-character garnish ("ef", "xy")
+// or a short real name ("API", "Q3", "5h" pass as fields
+// but keep the 2-year horizon). The bar is shape, not
+// semantics: at least two distinct words totalling eight
+// or more alphanumeric characters with one word of four
+// or more letters ("platform migration", "second writer",
+// "api launch"), a single word of twelve or more letters
+// ("decommissioning"), or four or more CJK characters
+// (a two-word event in a script without spaces). A
+// repeated word ("banana banana") and a bare date
+// ("2029-01-01") name no event and do not unlock.
+function isLongHorizonTrigger(value) {
+  if (!isSubstantiveText(value)) return false;
+  const cjk = value.match(
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu);
+  if (cjk && cjk.length >= 4) return true;
+  const words = value.toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const letters = words.filter((word) => /\p{L}/u.test(word));
+  if (words.length === 1) {
+    return letters.length === 1 && words[0].length >= 12;
+  }
+  const total = words.reduce((sum, word) => sum + word.length, 0);
+  return new Set(words).size >= 2 && total >= 8 &&
+    letters.some((word) => word.replace(/[^\p{L}]/gu, '')
+      .length >= 4);
 }
 
 function parseAdr(fileName, text) {
@@ -814,19 +864,31 @@ function validateDebtRegister(register, options = {}) {
     } else if (debt.dueDate !== undefined &&
         !dueDateWithinHorizon(debt.dueDate.slice(0, 10),
           options.now || new Date(),
-          isSubstantiveText(debt.trigger) ? 5 : 2)) {
+          isLongHorizonTrigger(debt.trigger) ? 5 : 2)) {
       // The trigger is the primary due mechanism and the
-      // dueDate its backstop: with a substantive trigger the
-      // backstop may sit up to 5 years out (a platform
+      // dueDate its backstop: with a trigger that names an
+      // event with real substance (isLongHorizonTrigger)
+      // the backstop may sit up to 5 years out (a platform
       // migration three years away is a real horizon, not
-      // suppression). Without one — placeholder/deferral
-      // trigger text — the 2-year acceptance horizon applies,
-      // and a date beyond even the longer backstop (9999) is
-      // forever wearing a date costume either way.
-      errors.push(label + ': dueDate is more than ' +
-        (isSubstantiveText(debt.trigger) ? '5' : '2') +
-        ' years out; a debt due that far away is suppression ' +
-        'without a review date');
+      // suppression). A short or placeholder trigger keeps
+      // the 2-year acceptance horizon, and the error names
+      // which branch refused and why, so a thin trigger is
+      // not mistaken for a date that is simply too far.
+      const reason = isLongHorizonTrigger(debt.trigger)
+        ? 'dueDate is more than 5 years out; a debt due ' +
+          'that far away is suppression without a review date'
+        : isSubstantiveText(debt.trigger)
+          ? 'dueDate is more than 2 years out and the ' +
+            'trigger is too thin to unlock the 5-year ' +
+            'backstop (a long-horizon trigger names an ' +
+            'event in at least two distinct words totalling ' +
+            '8+ characters, e.g. "platform migration"; ' +
+            'short triggers like "Q3" pass as fields but ' +
+            'keep the 2-year horizon)'
+          : 'dueDate is more than 2 years out and the ' +
+            'trigger is placeholder or deferral text, so ' +
+            'the 5-year backstop does not apply';
+      errors.push(label + ': ' + reason);
     }
     if (debt.status === 'open' && debt.dueDate === undefined &&
         !debt.trigger) {

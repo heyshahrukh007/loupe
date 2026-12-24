@@ -238,6 +238,8 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   // Round 31: Jane unendorsed/unattested is no owner.
   'unendorsed', 'unattested', 'unratified', 'unauthorized',
   'unauthorised',
+  // Round 32: Jane unapproved/unpermitted/unconsented.
+  'unapproved', 'unpermitted', 'unconsented',
 ]);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
@@ -346,6 +348,20 @@ const ROLE_OWNER_TOKENS = new Set([
   'counsel', 'protection', 'scrum', 'master', 'agile',
   'coach', 'shift', 'secops', 'devsecops', 'csirt',
   'abuse', 'hostmaster',
+  // Round 32 collectives (Payments Alliance/Coalition/
+  // Consortium/Federation/Network/Community/Forum/Clan/
+  // Circle/Cohort), company suffixes (Foobar Kft/KK/GK),
+  // titles (Chief Strategy Officer, Head of Innovation/
+  // Delivery, Delivery/Change Manager), and role
+  // mailboxes (cert@/psirt@/disclosure@/vuln@/
+  // securityteam@/purple-team@). A separated named person
+  // stays valid; glued single-name forms (Alice Security,
+  // Bob Team) are laundering and reject, like Alice Team.
+  'alliance', 'coalition', 'consortium', 'federation',
+  'network', 'community', 'forum', 'clan', 'circle',
+  'cohort', 'kft', 'kk', 'gk', 'strategy', 'innovation',
+  'delivery', 'change', 'cert', 'psirt', 'disclosure',
+  'vuln', 'securityteam', 'purple',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -361,6 +377,10 @@ const PLACEHOLDER_NUMERIC_STEMS = [
   'uninspected', 'unexamined', 'unaudited', 'unassessed',
   'unevaluated', 'unproven', 'xxxx', 'unendorsed',
   'unattested', 'unratified',
+  // Round 32 numeric stems: unauthorised2/unauthorized2
+  // and the unapproved/unpermitted/unconsented kin.
+  'unauthorised', 'unauthorized', 'unapproved',
+  'unpermitted', 'unconsented',
 ];
 
 function ownerTokens(owner) {
@@ -414,6 +434,15 @@ function validOwner(owner) {
   // with a parenthesized company (Alice (Acme Inc)) keeps
   // the person as the core and stays valid.
   const coreForSuffix = ownerTokens(owner.split('(')[0]);
+  // Dotted company suffixes tokenize apart: Foobar
+  // d.o.o. / Foobar Sp. z o.o. are companies, not people.
+  const suffixTail = coreForSuffix.slice(-4).join(' ');
+  if (coreForSuffix.length >= 3 &&
+      (/(^| )d o o$/.test(suffixTail) ||
+       /(^| )sp z o o$/.test(suffixTail) ||
+       /(^| )z o o$/.test(suffixTail))) {
+    return false;
+  }
   if (coreForSuffix.length >= 2 &&
       ['corp', 'corporation', 'inc', 'llc', 'ltd',
        'limited', 'gmbh', 'company', 'plc', 'sa', 'ag',
@@ -421,7 +450,7 @@ function validOwner(owner) {
        'solutions', 'labs', 'holdings', 'group', 'partners',
        'associates', 'consulting', 'software', 'security',
        'llp', 'sas', 'nv', 'ab', 'oy', 'dmcc', 'bhd',
-       'acme'].includes(
+       'kft', 'kk', 'gk', 'acme'].includes(
         coreForSuffix[coreForSuffix.length - 1])) {
     return false;
   }
@@ -440,7 +469,9 @@ function validOwner(owner) {
     'chapter', 'tribe', 'unit', 'function', 'collective',
     'squad', 'squads', 'pod', 'pods', 'committee',
     'committees', 'department', 'departments', 'division',
-    'divisions'];
+    'divisions', 'alliance', 'coalition', 'consortium',
+    'federation', 'network', 'community', 'forum', 'clan',
+    'circle', 'cohort'];
   if (tokens.some((token) => COLLECTIVES.includes(token))) {
     if (!namedTokens(tokens).length) return false;
   }
@@ -460,7 +491,8 @@ function validOwner(owner) {
     'holdings', 'labs', 'systems', 'solutions',
     'technologies', 'group', 'partners', 'associates',
     'consulting', 'software', 'security', 'llp', 'sas',
-    'nv', 'ab', 'oy', 'sdn', 'bhd', 'dmcc', 'global',
+    'nv', 'ab', 'oy', 'sdn', 'bhd', 'dmcc', 'kft', 'kk',
+    'gk', 'global',
     'international', 'industries', 'enterprises',
     'ventures', 'capital'];
   if (!/^\S+@\S+$/.test(owner.trim())) {

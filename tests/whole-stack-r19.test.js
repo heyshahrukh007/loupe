@@ -38,8 +38,8 @@ test('r19 boundaries createRequire assigned and variants', () => {
 });
 
 test('r19 secret names: data secret, source code not', () => {
-  for (const name of ['tokens.json', 'private_keys.json', 'service_accounts.json', 'api-key.json', 'apikey.json', 'password.json', 'signing-key.json', 'token.json']) assert.ok(SECRET_NAME.test(name), name);
-  for (const name of ['auth-token.js', 'credential-store.js', 'secret-rotation.js', 'credentials.test.js', 'privateKey.tsx', 'clientSecret.js', 'token.py', 'foo.key.jsx']) assert.ok(!SECRET_NAME.test(name), name);
+  for (const name of ['private_keys.json', 'service_accounts.json', 'api-key.json', 'apikey.json', 'password.json', 'signing-key.json', 'token.json']) assert.ok(SECRET_NAME.test(name), name);
+  for (const name of ['tokens.json', 'auth-token.js', 'credential-store.js', 'secret-rotation.js', 'credentials.test.js', 'privateKey.tsx', 'clientSecret.js', 'token.py', 'foo.key.jsx']) assert.ok(!SECRET_NAME.test(name), name);
   assert.equal(expandBraces('{a}'.repeat(40)).length, 1);
 });
 

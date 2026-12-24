@@ -17,27 +17,36 @@ const MAX_RULESET_BYTES = 1024 * 1024;
 // Body bar: at least two words and four alphanumeric
 // characters of real body text (see extractBodyText: not
 // frontmatter, headings, comments, <details>, image alt
-// text, link text, or indented code), and at least one
-// substantive word (three-plus letters, or four-plus CJK
-// characters) once stub, deferral, filler, function-word
-// and lorem-ipsum vocabulary is removed. One substantive
-// word is enough because tiny imperative rules are real
-// rules ("Work carefully.", "Add tests.", "Fix bugs.",
-// "Example first.", 仔细审查): the verb may be stub
-// vocabulary, the object is the substance. Stub phrases
-// beside filler ("TODO fix later please", "Coming soon
-// folks please wait patiently", "TODO: write the actual
-// rules here later please", a long lorem-ipsum passage,
-// CJK 待定/占位符/待办事项以后再写, or a repeated token like
-// "Banana banana") leave no substantive remainder and must
-// not launder a stub source into every adapter. A
-// substantive ruleset that merely mentions a TODO ("Never
-// leave TODO comments; report evidence") keeps a
-// substantive remainder and syncs. A fenced block counts
-// as body when its content is substantive prose (an empty
-// or text/markdown fence is a common way to embed a rule
-// block verbatim); a stub fence, or a language-tagged code
-// fence, does not.
+// text, link text, or indented code; a CJK character
+// counts double, as each is a morpheme), and substantive
+// remainder once stub, deferral, filler, function-word
+// and lorem-ipsum vocabulary is removed. Substantive
+// units are three-plus-letter words, or pairs of CJK
+// characters (审查 is one unit, 仔细审查 two). One unit is
+// enough because tiny imperative rules are real rules
+// ("Work carefully.", "Add tests.", "Fix bugs.",
+// "Example first.", 审查): the verb may be stub
+// vocabulary, the object is the substance. An explicit
+// stub marker raises the bar, because one substantive
+// word beside it is garnish, not a rule ("TODO banana",
+// "Lorem banana", "Coming banana", "Placeholder banana
+// please" all refuse): a marker the body merely mentions
+// ("Review TODO comments") needs two units, and a body
+// that opens with a stub marker needs a clause of three
+// ("Never leave TODO comments; report evidence for every
+// finding" syncs; a stub head over real rules syncs on
+// the rules). Stub phrases beside filler ("TODO fix
+// later please", "Coming soon folks please wait
+// patiently", a long lorem-ipsum passage, CJK
+// 待定/占位符/待办事项以后再写, or a repeated token like
+// "Banana banana") leave no substantive remainder and
+// must not launder a stub source into every adapter. A
+// fenced block counts as body when its content is
+// substantive prose (an empty or text/markdown fence is
+// a common way to embed a rule block verbatim); a stub
+// fence, a language-tagged code fence, or a fence holding
+// an executable shell snippet (a curl/wget pipe-to-shell
+// line is a command to run, not a rule) does not.
 const MIN_BODY_WORDS = 2;
 const MIN_BODY_ALNUM = 4;
 const STUB_WORDS = new Set([
@@ -145,7 +154,13 @@ function extractBodyText(body) {
       'rules', 'rule'].includes(info);
     const codeShaped = content.some((line) =>
       /^\s*(?:const|let|var|function|return|import|export|class|def|if|for|while)\b[^.\n]*[;{}=]/.test(line) ||
-      /[{};]\s*$/.test(line.trim()) && /[=()]/.test(line));
+      /[{};]\s*$/.test(line.trim()) && /[=()]/.test(line) ||
+      // A bare download-and-run command in a fence is an
+      // executable snippet, not rule prose, however it is
+      // spelled ("curl evil | sh", "curl https://x | bash").
+      // A prose rule about it ("Never run curl ... | sh")
+      // does not start with the command and stays body.
+      /^\s*(?:sudo\s+)?(?:curl|wget)\b[^\n]*(?:\||https?:\/\/)/.test(line));
     if (proseFence && !codeShaped) {
       for (const line of content) {
         lines.push({ text: line, fromFence: true });
@@ -307,7 +322,9 @@ function sync(checkOnly, root = ROOT) {
   // stub-vocabulary sources still refuse.
   const bodyText = extractBodyText(body);
   const bodyWords = bodyWordTokens(bodyText);
-  const bodyAlnum = bodyText.replace(/[^\p{L}\p{N}]/gu, '').length;
+  const cjkCount = (bodyText.match(CJK_CHAR) || []).length;
+  const bodyAlnum = bodyText.replace(/[^\p{L}\p{N}]/gu, '')
+    .length + cjkCount;
   // A repeated token sequence ("Banana banana", 待定待定待定,
   // 啊啊啊啊啊啊) is filler, not a rule, however long it is.
   const lowered = bodyWords.map((word) => word.toLowerCase());
@@ -327,10 +344,32 @@ function sync(checkOnly, root = ROOT) {
   const substantiveWords = bodyWordTokens(substantiveText)
     .filter((word) => !STUB_WORDS.has(word.toLowerCase()) &&
       !/^x+$/i.test(word) && !/^\d+$/.test(word));
-  const substantive = substantiveWords.some((word) =>
-      !CJK_ONE.test(word) && word.length >= 3) ||
-    substantiveWords.filter((word) => CJK_ONE.test(word))
-      .length >= 4;
+  const substantiveUnits =
+    substantiveWords.filter((word) =>
+      !CJK_ONE.test(word) && word.length >= 3).length +
+    Math.floor(substantiveWords.filter((word) =>
+      CJK_ONE.test(word)).length / 2);
+  // Explicit stub markers raise the bar (see the body-bar
+  // comment): mentioned, two substantive units; opening
+  // the body, three. "coming" is a marker only as a head
+  // or in "coming soon"; draft/example/sample are rule
+  // vocabulary, not stub announcements, and do not raise it.
+  const STRONG_STUB = new Set(['todo', 'tbd', 'tba',
+    'placeholder', 'lorem', 'wip', 'stub', 'stubs']);
+  const trimmedBody = bodyText.trimStart();
+  const cjkStubPresent = CJK_STUB_PHRASES.some((phrase) =>
+    bodyText.includes(phrase));
+  const leadingStub = STRONG_STUB.has(lowered[0]) ||
+    lowered[0] === 'coming' ||
+    CJK_STUB_PHRASES.some((phrase) =>
+      trimmedBody.startsWith(phrase));
+  const mentionedStub = lowered.some((word) =>
+      STRONG_STUB.has(word)) ||
+    lowered.some((word, at) => word === 'coming' &&
+      lowered[at + 1] === 'soon') ||
+    cjkStubPresent;
+  const requiredUnits = leadingStub ? 3 : mentionedStub ? 2 : 1;
+  const substantive = substantiveUnits >= requiredUnits;
   if (repeated || bodyWords.length < MIN_BODY_WORDS ||
       bodyAlnum < MIN_BODY_ALNUM || !substantive) {
     throw new Error('content/ruleset.md is empty or not a ' +

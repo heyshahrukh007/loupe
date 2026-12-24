@@ -1,0 +1,74 @@
+# Sync adapters
+
+`scripts/sync-adapters.js` copies `content/ruleset.md` into the
+adapter rule files (`AGENTS.md`, `.cursor/rules/loupe.mdc`,
+`.windsurf/rules/loupe.md`, `.clinerules/loupe.md`,
+`.kiro/steering/loupe.md`, `.qoder/rules/loupe.md`,
+`.github/copilot-instructions.md`).
+
+```bash
+node scripts/sync-adapters.js          # write the adapters
+node scripts/sync-adapters.js --check  # report drift, write nothing
+```
+
+Exit codes follow the shared checker contract: 0 synced / in sync,
+1 drift under `--check`, 64 invalid usage or a refused source. A
+refused source is never clean under `--check` and writes nothing.
+
+## What counts as a ruleset
+
+The source needs meaningful body text, not a particular size or
+shape: a tiny `# Rules\nBe careful.` and a substantive
+heading-less document both sync. Frontmatter, headings, HTML
+comments, `<details>` blocks, image alt text, link text, bare
+URLs, and indented code are not body. A fenced block counts as
+body when its content is substantive prose (an empty or
+text/markdown fence embeds a rule block verbatim); a stub fence,
+a language-tagged code fence, and a fence holding an executable
+shell snippet (a bare `curl … | sh` line is a command to run,
+not a rule) do not. A prose rule about such a command ("Never
+run curl … | sh in production") is body and syncs.
+
+The body bar, over real body text:
+
+- At least two words and four alphanumeric characters. A CJK
+  character counts double, as each is a morpheme, and CJK
+  characters pair into substantive units (审查 is one unit,
+  仔细审查 two), so a two-character CJK rule syncs.
+- At least one substantive unit — a three-plus-letter word or a
+  CJK pair — once stub, deferral, filler, function-word, and
+  lorem-ipsum vocabulary is removed. One unit is enough because
+  tiny imperative rules are real rules: `Fix bugs`, `Add tests`,
+  `Work carefully`, `Example first`, 审查. The verb may be stub
+  vocabulary; the object is the substance.
+- An explicit stub marker (`TODO`, `TBD`, `placeholder`,
+  `Lorem`, `WIP`, `stub`, `coming soon`, CJK 待定/占位符/待办)
+  raises the bar, because one substantive word beside it is
+  garnish, not a rule: `TODO banana`, `Lorem banana`,
+  `Coming banana`, and `Placeholder banana please` refuse,
+  fenced or not. A marker the body merely mentions needs two
+  substantive units (`Review TODO comments` syncs); a body that
+  opens with a stub marker needs a clause of three, so a stub
+  head over real rules syncs on the rules, and `Never leave
+  TODO comments; report evidence for every finding` syncs.
+- A repeated token sequence (`Banana banana`, 待定待定待定) is
+  filler, not a rule, however long it is.
+
+Empty, whitespace-only, heading-only, non-body-only, and stub
+sources refuse before any write, so a stub can never wipe every
+adapter and then pass `--check`.
+
+## Safety refusals
+
+- A symlinked source (`content/` or `content/ruleset.md`
+  pointing outside) refuses; a hardlinked source is allowed and
+  passes the same checks on every run.
+- A source over 1 MiB refuses.
+- A live-key-shaped value in the source refuses (the error names
+  only the count and kinds, never the value), so a secret is not
+  propagated verbatim into all seven adapters. Documented
+  placeholder examples (`AKIA` + X's, `EXAMPLE`/`redacted`
+  spellings) are masked before the scan and sync; a real-shaped
+  key beside the word "example" still refuses.
+- Symlinked targets or parent directories refuse before any
+  write; guarded writes re-check at write time.

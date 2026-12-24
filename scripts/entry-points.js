@@ -1291,12 +1291,22 @@ function isNextCall(expr, params) {
   const comma = /^\(\s*[^,()]+,\s*([A-Za-z_$][\w$]*)\s*\)\s*\(\s*\)$/
     .exec(text);
   if (comma && names.has(comma[1])) return true;
-  const bound = /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\.\s*bind\s*\([\s\S]*\)\s*\(\s*\)$/
+  const bound = /^([A-Za-z_$][\w$]*)\s*(?:\?\.\s*|\.\s*)bind\s*(?:\?\.)?\s*\([\s\S]*\)\s*(?:\?\.)?\s*\(\s*\)$/
     .exec(text);
   if (bound && names.has(bound[1])) return true;
   const promised = /^Promise\s*\.\s*resolve\s*\(\s*\)\s*\.\s*then\s*\(\s*([A-Za-z_$][\w$]*)\s*\)$/
     .exec(text);
-  return Boolean(promised && names.has(promised[1]));
+  if (promised && names.has(promised[1])) return true;
+  // [next].forEach(f => f()) / [next].map(f => f()) and
+  // [next][0]() invoke next unconditionally.
+  const each = /^\[\s*([A-Za-z_$][\w$]*)\s*\]\s*(?:\?\.)?\s*\.\s*(?:forEach|map)\s*\(\s*\(?\s*([A-Za-z_$][\w$]*)\s*\)?\s*=>\s*\{?\s*(?:return\s+)?([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(\s*\)\s*;?\s*\}?\s*\)$/
+    .exec(text);
+  if (each && names.has(each[1]) && each[2] === each[3]) {
+    return true;
+  }
+  const indexedNext = /^\[\s*([A-Za-z_$][\w$]*)\s*\]\s*\[\s*0\s*\]\s*(?:\?\.)?\s*\(\s*\)$/
+    .exec(text);
+  return Boolean(indexedNext && names.has(indexedNext[1]));
 }
 // Info for the callee of a call expression, or null when the
 // expression is not a plain identifier/member call.
@@ -1343,6 +1353,19 @@ function knownTruthiness(condition, params, getInfo) {
     if (inner !== null) {
       const equal = inner === (compared[3] === 'true');
       return compared[2].startsWith('!') ? !equal : equal;
+    }
+  }
+  // Self-comparison never rejects: if (req.user !== req.user)
+  // return 401; next(); is a dead branch.
+  const self = splitTopLevelOperator(text,
+    ['===', '!==', '==', '!=']);
+  if (self) {
+    const normalize = (side) => stripOuterParens(side.trim())
+      .replace(/\s+/g, '').replace(/\?\./g, '.');
+    const left = normalize(self[0]);
+    if (left && left === normalize(self[1]) &&
+        /^[A-Za-z_$][\w$.]*$/.test(left)) {
+      return !self[2].startsWith('!');
     }
   }
   return null;
@@ -1516,6 +1539,9 @@ function inertGateStatement(statement, name, params, getInfo) {
   // verifyToken(req); next(); with verifyToken = () => true
   // (or a predicate returning the header) never rejects. A
   // returned predicate call is the check itself, not inert.
+  // Discarded pure conversion: Boolean(req.user); next();
+  // checks nothing (the Python bool(session) spelling too).
+  if (!returned && /^Boolean\s*\(/.test(expr)) return true;
   const callee = calleeInfo(expr, getInfo);
   if (callee && (callee.kind === 'noop' ||
       (!returned && callee.kind === 'predicate'))) return true;
@@ -1610,8 +1636,83 @@ function splitTopLevelOperator(expr, operators) {
   }
   return null;
 }
+// A rejection response that does not exit: res.status(401)
+// .send() / res.sendStatus(401) as a bare statement, or as
+// the whole then-branch of an if with no else. It sends the
+// 401 and execution falls through, so an unconditional
+// next() after it still reaches the handler — the missing
+// return is the bug. With a return/throw in the branch, or
+// next() in an else, the gate really blocks. A response
+// with no following next() also blocks (always-401), so
+// this only counts beside an unconditional next().
+function isResponseSend(text) {
+  const trimmed = text.trim().replace(/^await\s+/, '');
+  return /^(?:res|response|reply|ctx\s*(?:\?\.)?\s*\.\s*res)\b[\s\S]*?(?:\?\.)?\s*\.\s*(?:send|json|end|sendStatus|sendFile|redirect|render)\s*\(/
+    .test(trimmed) &&
+    !/\b(?:return|throw)\b/.test(trimmed);
+}
+function fallthroughResponseStatement(statement, name, params,
+    getInfo) {
+  const text = statement.trim();
+  if (isResponseSend(text)) return true;
+  const head = /^if\s*\(/.exec(text);
+  if (!head) return false;
+  const open = head[0].length - 1;
+  const close = matchingClose(text, open, '(', ')');
+  if (close === -1) return false;
+  const condition = text.slice(open + 1, close);
+  let rest = text.slice(close + 1).trim();
+  let thenText;
+  if (rest.startsWith('{')) {
+    const end = matchingClose(rest, 0, '{', '}');
+    if (end === -1) return false;
+    thenText = rest.slice(1, end);
+    rest = rest.slice(end + 1).trim();
+  } else {
+    if (/\belse\b/.test(rest)) return false;
+    thenText = rest;
+    rest = '';
+  }
+  if (rest) return false;
+  if (/\b(?:return|throw|break|continue)\b/.test(thenText)) {
+    return false;
+  }
+  const branch = branchStatements('{' + thenText + '}');
+  return branch.some((stmt) => isResponseSend(stmt)) &&
+    branch.every((stmt) => isResponseSend(stmt) ||
+      inertGateStatement(stmt, name, params, getInfo)) &&
+    knownTruthiness(condition, params, getInfo) !== false;
+}
 function gateBodyStatements(body) {
-  return splitTopLevel(body.replace(/;\s*else\b/g, ' else'), ';');
+  const statements = splitTopLevel(
+    body.replace(/;\s*else\b/g, ' else'), ';');
+  // if (!req.user) { res.status(401).send(); } next(); has
+  // no semicolon between the construct and next(): split a
+  // statement at the brace that closes an if/try/switch/
+  // loop construct when another statement follows it.
+  const splitConstruct = (statement) => {
+    const text = statement.trim();
+    if (!/^(?:if|try|switch|for|while|do)\b/.test(text)) {
+      return [statement];
+    }
+    let depth = 0;
+    let seenBrace = false;
+    for (let i = 0; i < text.length; i += 1) {
+      if (text[i] === '{') { depth += 1; seenBrace = true; }
+      else if (text[i] === '}') {
+        depth -= 1;
+        if (seenBrace && depth === 0) {
+          const rest = text.slice(i + 1).trim();
+          if (!rest || /^(?:else|catch|finally|while)\b/
+              .test(rest)) continue;
+          return [text.slice(0, i + 1),
+            ...splitConstruct(rest)];
+        }
+      }
+    }
+    return [statement];
+  };
+  return statements.flatMap(splitConstruct);
 }
 function gateBodyIsNoop(name, params, body, getInfo) {
   const statements = gateBodyStatements(body);
@@ -1620,7 +1721,7 @@ function gateBodyIsNoop(name, params, body, getInfo) {
   const aliases = [];
   const nextSet = nextNames(params);
   for (const statement of statements) {
-    const alias = /^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)(?:\s*\.\s*bind\s*\([\s\S]*\))?\s*$/
+    const alias = /^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)(?:\s*(?:\?\.\s*|\.\s*)bind\s*(?:\?\.)?\s*\([\s\S]*\))?\s*$/
       .exec(statement.trim());
     if (alias && nextSet.has(alias[2])) {
       aliases.push(alias[1]);
@@ -1631,15 +1732,25 @@ function gateBodyIsNoop(name, params, body, getInfo) {
     ? params.concat(aliases) : params;
   // An unconditional next() reached through only inert
   // statements proceeds to the handler; a check after it
-  // (next(); if (!req.user) return 401;) gates nothing.
+  // (next(); if (!req.user) return 401;) gates nothing. A
+  // fallthrough 401 (if (!req.user) { res.status(401)
+  // .send(); } next(); — no return, no else) proceeds too.
+  let sawFallthroughResponse = false;
   for (const statement of statements) {
     const text = statement.trim()
       .replace(/^return\b\s*/, '');
     if (isNextCall(text, effective)) return true;
+    if (fallthroughResponseStatement(statement, name,
+        effective, getInfo)) {
+      sawFallthroughResponse = true;
+      continue;
+    }
     if (!inertGateStatement(statement, name, effective,
         getInfo)) return false;
   }
-  return true;
+  // A response send with no unconditional next() after it
+  // blocks the request; it is not a no-op gate.
+  return !sawFallthroughResponse;
 }
 // Parse a function/arrow at `start` in masked text. Returns
 // {params, body, expression} or null when the value there is
@@ -1803,8 +1914,12 @@ function classifyGateFunction(name, parsed, getInfo) {
         .exec(statement);
     const local = declaration || assignmentLocal;
     if (local && !parsed.params.includes(local[1])) {
+      // const g = f; return g; is the identity decorator
+      // through a local alias of the parameter.
       locals.set(local[1],
-        evaluateGateValue(local[1], local[2], localGetInfo));
+        parsed.params.includes(local[2].trim())
+          ? noopInfo(undefined)
+          : evaluateGateValue(local[1], local[2], localGetInfo));
     } else if (!inertGateStatement(statement, name,
         parsed.params, localGetInfo)) {
       localsOk = false;
@@ -1878,6 +1993,21 @@ function gateFunctionIsNoop(name, parsed, getInfo) {
   return classifyGateFunction(name, parsed,
     getInfo || (() => null)).noop;
 }
+// A property name spelled as a string literal or a
+// concatenation of them: "requireAuth", "require" + "Auth".
+// The mask keeps identifier-shaped property strings, so the
+// fragments survive to be joined here.
+function stringLiteralName(text) {
+  const parts = splitTopLevel(String(text).trim(), '+');
+  let name = '';
+  for (const part of parts) {
+    const literal = /^\s*(['"`])([A-Za-z_$][\w$]*)\1\s*$/
+      .exec(part);
+    if (!literal) return null;
+    name += literal[2];
+  }
+  return name || null;
+}
 // Evaluate a bound value: function literal, alias chain,
 // member binding, .bind, ternary/logical selection, factory
 // call, falsy constant, or unknown (real).
@@ -1918,11 +2048,58 @@ function evaluateGateValue(name, valueText, getInfo) {
     }
     return REAL_INFO;
   }
+  // Computed member access: auth["requireAuth"] and
+  // auth["require" + "Auth"] read the member they name.
+  const computed = /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\[([\s\S]*)\]$/
+    .exec(text);
+  if (computed) {
+    const property = stringLiteralName(computed[2]);
+    if (property) {
+      return getInfo(computed[1] + '.' + property, false) ||
+        REAL_INFO;
+    }
+  }
+  // Reflect.get(auth, "requireAuth") reads the same member.
+  const reflectGet =
+    /^Reflect\s*\.\s*get\s*\(([\s\S]*)\)$/.exec(text);
+  if (reflectGet) {
+    const args = splitTopLevel(reflectGet[1], ',');
+    const target = (args[0] || '').trim();
+    const property = args[1] ? stringLiteralName(args[1]) : null;
+    if (/^[A-Za-z_$][\w$]*$/.test(target) && property) {
+      return getInfo(target + '.' + property, false) ||
+        REAL_INFO;
+    }
+    return REAL_INFO;
+  }
+  // functools.partial(deco) / partial(deco) is deco with
+  // bound arguments: a partial of an identity decorator is
+  // still an identity decorator.
+  const partial =
+    /^(?:functools\s*\.\s*)?partial\s*\(([\s\S]*)\)$/.exec(text);
+  if (partial) {
+    const first = splitTopLevel(partial[1], ',')[0];
+    const inner = evaluateGateValue(name, first, getInfo);
+    if (inner.noop) {
+      return { noop: true, kind: 'noop', factoryNoop: true,
+        factoryReal: false };
+    }
+    return inner.kind === 'predicate' ? inner : REAL_INFO;
+  }
+  // Object.freeze(noop) / seal / preventExtensions return
+  // the value itself.
+  const frozen =
+    /^Object\s*\.\s*(?:freeze|seal|preventExtensions)\s*\(([\s\S]*)\)$/
+      .exec(text);
+  if (frozen) {
+    return evaluateGateValue(name,
+      splitTopLevel(frozen[1], ',')[0], getInfo);
+  }
   const parsed = parseGateFunction(text, 0, name);
   if (parsed) return classifyGateFunction(name, parsed, getInfo);
-  const lambda = /^lambda\s+([^:]*):([\s\S]*)$/.exec(text);
+  const lambda = /^lambda(?:\s+([^:]*))?:([\s\S]*)$/.exec(text);
   if (lambda) {
-    const params = gateParamNames(lambda[1]);
+    const params = gateParamNames(lambda[1] || '');
     const expr = stripOuterParens(lambda[2].trim());
     const lambdaConstant = constantValue(expr);
     if (lambdaConstant) return noopInfo(lambdaConstant.value);
@@ -1930,7 +2107,34 @@ function evaluateGateValue(name, valueText, getInfo) {
         params.includes(expr.split('(')[0].trim())) {
       return noopInfo(undefined);
     }
+    // Lambda factory identity: lambda: lambda f: f, and a
+    // lambda returning a known no-op, produce a no-op gate.
+    const target = evaluateGateValue(name, expr, getInfo);
+    if (target.noop) {
+      return { noop: true, kind: 'noop', factoryNoop: true,
+        factoryReal: false };
+    }
     return { noop: false, kind: 'predicate' };
+  }
+  // Python conditional expression: noop if True else real
+  // (a known condition decides; an unknown one may run
+  // either branch, so a no-op branch launders the gate).
+  const pyTernary =
+    /^([\s\S]+?)\s+if\s+([\s\S]+?)\s+else\s+([\s\S]+)$/
+      .exec(text);
+  if (pyTernary && !/^(?:if|elif|while|for)\b/.test(text)) {
+    const condition = constantValue(
+      stripOuterParens(pyTernary[2].trim()));
+    if (condition) {
+      return evaluateGateValue(name,
+        condition.value ? pyTernary[1] : pyTernary[3], getInfo);
+    }
+    const branches = [evaluateGateValue(name, pyTernary[1],
+      getInfo), evaluateGateValue(name, pyTernary[3], getInfo)];
+    if (branches.some((branch) => branch.noop)) {
+      return noopInfo(undefined);
+    }
+    return REAL_INFO;
   }
   const ternary = splitTernary(text);
   if (ternary) {
@@ -1975,15 +2179,19 @@ function evaluateGateValue(name, valueText, getInfo) {
     }
     return REAL_INFO;
   }
-  const bind = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*(?:\?\.)?\s*\.\s*bind\s*\(/
+  // noop.bind(null), noop?.bind(null), noop.bind?.(null) and
+  // noop?.bind?.(null) all carry the no-op.
+  const bind = /^([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)?)\s*(?:\?\.\s*|\.\s*)bind\s*(?:\?\.)?\s*\(/
     .exec(text);
   if (bind) {
-    return getInfo(bind[1].replace(/\s+/g, ''), false) || REAL_INFO;
+    return getInfo(bind[1].replace(/\s+/g, '')
+      .replace(/\?\./g, '.'), false) || REAL_INFO;
   }
-  const alias = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)$/
+  const alias = /^([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)?)$/
     .exec(text);
   if (alias) {
-    return getInfo(alias[1].replace(/\s+/g, ''), false) || REAL_INFO;
+    return getInfo(alias[1].replace(/\s+/g, '')
+      .replace(/\?\./g, '.'), false) || REAL_INFO;
   }
   const assignment = splitTopLevelOperator(text, ['=']);
   if (assignment && /^[A-Za-z_$][\w$.]*$/.test(assignment[0].trim())) {
@@ -2053,9 +2261,10 @@ function objectLiteralProperties(text) {
         continue;
       }
     }
-    const pair = /^([A-Za-z_$][\w$]*)\s*:\s*([\s\S]*)$/.exec(prop);
+    const pair = /^(?:['"`]([A-Za-z_$][\w$]*)['"`]|([A-Za-z_$][\w$]*))\s*:\s*([\s\S]*)$/.exec(prop);
     if (pair) {
-      properties.push({ name: pair[1], valueText: pair[2] });
+      properties.push({ name: pair[1] || pair[2],
+        valueText: pair[3] });
       continue;
     }
     if (/^[A-Za-z_$][\w$]*$/.test(prop)) {
@@ -2070,6 +2279,14 @@ function pyBodyInert(bodyLines, params, getInfo) {
     !/^@(?:functools\.)?wraps\s*\(/.test(line.text));
   if (!lines.length) return false;
   const directIndent = Math.min(...lines.map((line) => line.indent));
+  // Local aliases of a parameter: g = f; return g is the
+  // identity decorator spelled through a local.
+  const aliases = new Set(params);
+  for (const line of lines) {
+    const alias = /^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)$/
+      .exec(line.text);
+    if (alias && aliases.has(alias[2])) aliases.add(alias[1]);
+  }
   const discardedKnown = (text) => {
     const call = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*\(/.exec(text);
     if (!call || /^(?:abort|raise)$/.test(call[1])) return false;
@@ -2081,45 +2298,96 @@ function pyBodyInert(bodyLines, params, getInfo) {
     /^(?:pass|\.\.\.)$/.test(text) ||
     /^return\s+(?:True|False|None|true|false|null|\d+)$/
       .test(text) ||
-    params.some((param) =>
+    [...aliases].some((param) =>
       new RegExp('^return\\s+' + param + '(?:\\s*\\(|$)')
         .test(text)) ||
+    // assert True asserts nothing; assert session.get(...)
+    // is a real (if crude) check and stays real below.
+    /^assert\s+(?:True|1)(?:\s*,.*)?$/.test(text) ||
+    // Discarded pure conversion: bool(session.get('user'))
+    // then return f(...) checks nothing.
+    /^bool\s*\(/.test(text) ||
     // Discarded known check: check() then return f(...) —
     // the result gates nothing.
     discardedKnown(text) ||
     // Assignment of a non-call / known value sets context.
     /^[A-Za-z_][\w.]*\s*=[^=]/.test(text) &&
       !/\babort\s*\(/.test(text);
+  const blockAfter = (i) => {
+    const block = [];
+    let j = i + 1;
+    // Inline suite: if cond: pass on the header line itself.
+    const inline = /:\s*(\S.*)$/.exec(lines[i].text);
+    if (inline && !/:\s*$/.test(lines[i].text)) {
+      block.push({ indent: directIndent + 1,
+        text: inline[1].trim() });
+    }
+    while (j < lines.length &&
+        lines[j].indent > directIndent) {
+      block.push(lines[j]);
+      j += 1;
+    }
+    return { block, next: j };
+  };
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (line.indent !== directIndent) continue;
-    const ifTrue = /^if\s+(True|1)\s*:$/.exec(line.text);
-    const ifFalse = /^if\s+(False|0|None)\s*:$/.exec(line.text);
-    if (ifTrue || ifFalse) {
-      const block = [];
-      let j = i + 1;
-      while (j < lines.length &&
-          lines[j].indent > directIndent) {
-        block.push(lines[j]);
-        j += 1;
+    if (/^if\b/.test(line.text)) {
+      const { block, next } = blockAfter(i);
+      let elseBlock = null;
+      let after = next;
+      if (after < lines.length &&
+          lines[after].indent === directIndent &&
+          /^(?:else|elif)\b/.test(lines[after].text)) {
+        const elsePart = blockAfter(after);
+        elseBlock = elsePart.block;
+        after = elsePart.next;
+        // An elif chain is judged as a nested if in the else.
+        if (/^elif\b/.test(lines[next].text)) {
+          elseBlock = [{ indent: directIndent + 1,
+            text: lines[next].text.replace(/^elif\b/, 'if') },
+            ...elseBlock.map((entry) => ({
+              indent: entry.indent + 1, text: entry.text }))];
+        }
       }
+      const ifTrue = /^if\s+(?:True|1)\s*:/.test(line.text);
+      const ifFalse = /^if\s+(?:False|0|None)\s*:/.test(line.text);
+      const thenInert = block.length > 0 &&
+        pyBodyInert(block, params, getInfo);
+      const elseInert = elseBlock === null ? null
+        : elseBlock.length > 0 &&
+          pyBodyInert(elseBlock, params, getInfo);
       if (ifTrue) {
         // if True: return f(...) — everything after is dead
         // code, including a following abort(401).
-        return block.length > 0 &&
-          pyBodyInert(block, params, getInfo) &&
-          block.some((entry) => /^return\b/.test(entry.text));
+        if (block.some((entry) => /^return\b/.test(entry.text))) {
+          return thenInert;
+        }
+        if (!thenInert) return false;
+      } else if (ifFalse) {
+        // if False: the then-block is dead; judge else/rest.
+        if (elseInert === false) return false;
+        if (elseBlock && elseBlock.some((entry) =>
+            /^return\b/.test(entry.text))) return elseInert;
+      } else {
+        // if not session: pass / return f(...) — a branch
+        // that only passes (or returns the handler) rejects
+        // nobody, whatever the condition. A branch with
+        // abort/raise is not inert and stays real; an else
+        // that aborts likewise. The rest is judged too, so
+        // if session: return f(...) followed by abort(401)
+        // stays real through the abort line.
+        if (!thenInert || elseInert === false) return false;
       }
-      // if False: block is dead; judge the rest.
-      const rest = lines.slice(j);
-      return rest.length === 0 ||
-        pyBodyInert(rest, params, getInfo);
+      i = after - 1;
+      continue;
     }
-    if (/^(?:if|elif|else|while|for|try|except|finally|raise|assert|with)\b/
+    if (inertDirect(line.text)) continue;
+    if (/^(?:elif|else|while|for|try|except|finally|raise|assert|with)\b/
         .test(line.text) || /\babort\s*\(/.test(line.text)) {
       return false;
     }
-    if (!inertDirect(line.text)) return false;
+    return false;
   }
   return true;
 }
@@ -2196,6 +2464,15 @@ function classifyPythonFunction(name, params, bodyLines, getInfo) {
         /^(?:pass|\.\.\.)$/.test(line.text) ||
         /^return\b/.test(line.text) ||
         /^[A-Za-z_]\w*\s*=[^=]/.test(line.text))) {
+    // Factory returns: return lambda f: f, return
+    // partial(deco), return noop — the produced gate is
+    // the no-op it returns.
+    const produced = evaluateGateValue(name,
+      returns[0].text.replace(/^return\s+/, ''), getInfo);
+    if (produced.noop) {
+      return { noop: true, kind: 'noop', factoryNoop: true,
+        factoryReal: false };
+    }
     return { noop: false, kind: 'predicate' };
   }
   return REAL_INFO;
@@ -2394,6 +2671,13 @@ function bindingAnalysisBefore(text) {
       match.index).trimEnd();
     if (/[=!<>+\-*/%&|^]$/.test(before) &&
         !/\b(?:const|let|var)$/.test(before)) continue;
+    // A Python tuple target (*rest, login_required = [...])
+    // is bound by the tuple event, not by a plain assignment
+    // of the whole right-hand side to the last name.
+    const lineStart = text.lastIndexOf('\n', match.index) + 1;
+    const linePrefix = text.slice(lineStart, match.index);
+    if (!match[2] && /,\s*$/.test(linePrefix) &&
+        /^[\s\w,*]+$/.test(linePrefix)) continue;
     const valueStart = match.index + match[0].length;
     events.push({ index: match.index,
       key: match[2] ? match[1] + '.' + match[2] : match[1],
@@ -2445,16 +2729,73 @@ function bindingAnalysisBefore(text) {
       name: match[1], pyClassBody: bodyLines });
   }
   const pyTuple =
-    /^[ \t]*([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)+)[ \t]*=(?!=)[ \t]*([^\n]+)/gm;
+    /^[ \t]*(\*?[A-Za-z_]\w*(?:[ \t]*,[ \t]*\*?[A-Za-z_]\w*)+)[ \t]*=(?!=)[ \t]*([^\n]+)/gm;
   while ((match = pyTuple.exec(text)) !== null) {
     const names = match[1].split(',').map((part) => part.trim());
-    const values = splitTopLevel(match[2], ',');
+    // Star-unpack rebinding: login_required, *rest =
+    // [noop, 1] binds login_required to noop; a starred
+    // target collects the middle as a list.
+    let rhs = match[2].trim();
+    if ((rhs.startsWith('[') && rhs.endsWith(']')) ||
+        (rhs.startsWith('(') && rhs.endsWith(')'))) {
+      rhs = rhs.slice(1, -1);
+    }
+    const values = splitTopLevel(rhs, ',')
+      .map((value) => value.trim()).filter(Boolean);
+    const starAt = names.findIndex((n) => n.startsWith('*'));
     names.forEach((tupleName, position) => {
-      if (values[position]) {
+      if (tupleName.startsWith('*')) return;
+      let value = null;
+      if (starAt === -1 || position < starAt) {
+        value = values[position];
+      } else if (position > starAt) {
+        value = values[values.length - (names.length - position)];
+      }
+      if (value) {
         events.push({ index: match.index, key: tupleName,
-          name: tupleName, valueText: values[position] });
+          name: tupleName, valueText: value });
       }
     });
+  }
+  // Python for/with rebinding: for login_required in
+  // [noop]: pass and with noop as login_required: pass
+  // rebind the gate name to the iterated/entered value.
+  const pyFor =
+    /^[ \t]*for[ \t]+(\*?[A-Za-z_]\w*(?:[ \t]*,[ \t]*\*?[A-Za-z_]\w*)*)[ \t]+in[ \t]+([^\n:]+):/gm;
+  while ((match = pyFor.exec(text)) !== null) {
+    const targets = match[1].split(',')
+      .map((part) => part.trim());
+    let iterable = match[2].trim();
+    if ((iterable.startsWith('[') && iterable.endsWith(']')) ||
+        (iterable.startsWith('(') && iterable.endsWith(')'))) {
+      iterable = iterable.slice(1, -1);
+    }
+    const elements = splitTopLevel(iterable, ',')
+      .map((value) => value.trim()).filter(Boolean);
+    if (targets.length === 1 && elements.length) {
+      // The loop leaves the target bound to the last element.
+      const target = targets[0].replace(/^\*/, '');
+      events.push({ index: match.index, key: target,
+        name: target,
+        valueText: elements[elements.length - 1] });
+    } else if (elements.length) {
+      const last = elements[elements.length - 1]
+        .replace(/^\(|\)$/g, '');
+      const values = splitTopLevel(last, ',');
+      targets.forEach((target, position) => {
+        const name = target.replace(/^\*/, '');
+        if (values[position]) {
+          events.push({ index: match.index, key: name,
+            name, valueText: values[position] });
+        }
+      });
+    }
+  }
+  const pyWith =
+    /^[ \t]*with[ \t]+([^\n]+?)[ \t]+as[ \t]+([A-Za-z_]\w*)[ \t]*:/gm;
+  while ((match = pyWith.exec(text)) !== null) {
+    events.push({ index: match.index, key: match[2],
+      name: match[2], pyWithValue: match[1].trim() });
   }
   // Python imports rebind names to the imported (real)
   // implementation: login_required = noop followed by
@@ -2496,6 +2837,31 @@ function bindingAnalysisBefore(text) {
       objectAssignTarget: match[1],
       argsText: text.slice(open + 1, close) });
   }
+  // Object.defineProperty(auth, "requireAuth",
+  // { value: noop }) / defineProperties / Reflect spellings
+  // bind the named member.
+  const defineProperty =
+    /\b(?:Object|Reflect)\s*\.\s*(defineProperty|defineProperties)\s*\(\s*([A-Za-z_$][\w$]*)\s*,/g;
+  while ((match = defineProperty.exec(text)) !== null) {
+    const open = text.indexOf('(', match.index);
+    const close = matchingClose(text, open, '(', ')');
+    events.push({ index: match.index,
+      defineTarget: match[2],
+      defineMany: match[1] === 'defineProperties',
+      argsText: text.slice(open + 1, close) });
+  }
+  // Computed member assignment: auth["require" + "Auth"] =
+  // noop binds auth.requireAuth.
+  const computedAssign =
+    /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\[([^\]]*)\]\s*=(?![=>])/g;
+  while ((match = computedAssign.exec(text)) !== null) {
+    const valueStart = match.index + match[0].length;
+    events.push({ index: match.index,
+      computedTarget: match[1],
+      computedPropText: match[2],
+      valueText: text.slice(valueStart,
+        expressionEnd(text, valueStart)) });
+  }
   events.sort((a, b) => a.index - b.index);
   const fold = (lookup) => {
     const state = new Map();
@@ -2522,6 +2888,28 @@ function bindingAnalysisBefore(text) {
                 property.valueText, getInfo));
       }
     };
+    const applyDescriptor = (key, descriptorText) => {
+      const properties = objectLiteralProperties(
+        stripOuterParens(String(descriptorText).trim()));
+      if (!properties) return;
+      const value = properties.find((prop) => prop.name === 'value');
+      const getter = properties.find((prop) => prop.name === 'get');
+      if (value) {
+        state.set(key, value.parsed
+          ? classifyGateFunction(key.split('.').pop(),
+              value.parsed, getInfo)
+          : evaluateGateValue(key.split('.').pop(),
+              value.valueText, getInfo));
+      } else if (getter) {
+        const info = getter.parsed
+          ? classifyGateFunction(key.split('.').pop(),
+              getter.parsed, getInfo)
+          : evaluateGateValue(key.split('.').pop(),
+              getter.valueText, getInfo);
+        state.set(key, info.factoryNoop || info.noop
+          ? noopInfo(undefined) : info);
+      }
+    };
     for (const event of events) {
       if (event.className) {
         classes.set(event.className, event.methods);
@@ -2532,6 +2920,53 @@ function bindingAnalysisBefore(text) {
               classifyGateFunction(method.name, method.parsed,
                 getInfo));
           }
+        }
+        continue;
+      }
+      if (event.defineTarget) {
+        const args = splitTopLevel(event.argsText, ',');
+        if (event.defineMany) {
+          const properties = objectLiteralProperties(
+            stripOuterParens((args[1] || '').trim()));
+          for (const property of properties || []) {
+            if (property.valueText) {
+              applyDescriptor(
+                event.defineTarget + '.' + property.name,
+                property.valueText);
+            }
+          }
+        } else {
+          const property = args[1]
+            ? stringLiteralName(args[1]) : null;
+          if (property && args[2]) {
+            applyDescriptor(event.defineTarget + '.' + property,
+              args[2]);
+          }
+        }
+        continue;
+      }
+      if (event.computedTarget) {
+        const property = stringLiteralName(event.computedPropText);
+        if (property) {
+          state.set(event.computedTarget + '.' + property,
+            evaluateGateValue(property,
+              trimBoundValue(event.valueText), getInfo));
+        }
+        continue;
+      }
+      if (event.pyWithValue !== undefined) {
+        // with noop as login_required / with
+        // nullcontext(noop) as login_required rebinds the
+        // gate to the entered value; with open(...) as
+        // login_required rebinds it to a file object.
+        const entered = event.pyWithValue
+          .replace(/^(?:contextlib\s*\.\s*)?nullcontext\s*\(([\s\S]*)\)$/,
+            '$1');
+        if (/^open\s*\(/.test(entered)) {
+          state.set(event.key, noopInfo(undefined));
+        } else {
+          state.set(event.key, evaluateGateValue(event.name,
+            entered, getInfo));
         }
         continue;
       }
@@ -2619,6 +3054,81 @@ function bindingAnalysisBefore(text) {
         state.set(event.key, REAL_INFO);
         applyProperties(event.key, properties);
         continue;
+      }
+      const proxyValue =
+        /^new\s+Proxy\s*\(([\s\S]*)\)$/.exec(value);
+      if (proxyValue && !event.key.includes('.')) {
+        // new Proxy({ requireAuth: noop }, {}) carries the
+        // target members; new Proxy({}, { get: () => noop })
+        // answers every member read with the no-op.
+        state.set(event.key, REAL_INFO);
+        const args = splitTopLevel(proxyValue[1], ',');
+        const target = stripOuterParens((args[0] || '').trim());
+        const targetProps = target.startsWith('{')
+          ? objectLiteralProperties(target) : null;
+        if (targetProps) {
+          applyProperties(event.key, targetProps);
+        } else if (/^[A-Za-z_$][\w$]*$/.test(target)) {
+          applyProperties(event.key, [{ spread: target }]);
+        }
+        const handler = stripOuterParens((args[1] || '').trim());
+        let getInfoForTrap = null;
+        const handlerProps = handler.startsWith('{')
+          ? objectLiteralProperties(handler) : null;
+        if (handlerProps) {
+          const trap = handlerProps.find(
+            (prop) => prop.name === 'get');
+          if (trap) {
+            getInfoForTrap = trap.parsed
+              ? classifyGateFunction('get', trap.parsed, getInfo)
+              : evaluateGateValue('get', trap.valueText, getInfo);
+          }
+        } else if (/^[A-Za-z_$][\w$]*$/.test(handler)) {
+          getInfoForTrap = state.get(handler + '.get') || null;
+        }
+        if (getInfoForTrap &&
+            (getInfoForTrap.factoryNoop || getInfoForTrap.noop)) {
+          for (const gateName of ALL_GATE_NAMES) {
+            state.set(event.key + '.' + gateName,
+              noopInfo(undefined));
+          }
+        }
+        continue;
+      }
+      const freezeValue =
+        /^Object\s*\.\s*(?:freeze|seal|preventExtensions|create)\s*\(([\s\S]*)\)$/
+          .exec(value);
+      if (freezeValue && !event.key.includes('.')) {
+        // Object.freeze({ requireAuth: noop }) and
+        // Object.create({ requireAuth: noop }) carry the
+        // member bindings; create's second argument is a
+        // descriptor map.
+        const args = splitTopLevel(freezeValue[1], ',');
+        const first = stripOuterParens((args[0] || '').trim());
+        const firstProps = first.startsWith('{')
+          ? objectLiteralProperties(first) : null;
+        const hasMembers = /^[A-Za-z_$][\w$]*$/.test(first) &&
+          [...state.keys()].some((key) =>
+            key.startsWith(first + '.'));
+        if (firstProps || hasMembers || args[1]) {
+          state.set(event.key, REAL_INFO);
+          if (firstProps) applyProperties(event.key, firstProps);
+          else if (hasMembers) {
+            applyProperties(event.key, [{ spread: first }]);
+          }
+          if (args[1]) {
+            const descriptors = objectLiteralProperties(
+              stripOuterParens(args[1].trim()));
+            for (const property of descriptors || []) {
+              if (property.valueText) {
+                applyDescriptor(event.key + '.' + property.name,
+                  property.valueText);
+              }
+            }
+          }
+          continue;
+        }
+        // Object.freeze(noop) falls through to evaluate.
       }
       const assignValue =
         /^Object\s*\.\s*assign\s*\(([\s\S]*)\)$/.exec(value);
@@ -3039,7 +3549,26 @@ function maskCommentsAndStrings(text) {
         j++;
       }
       const content = text.slice(i + 1, j);
-      if (!['admin', 'false', 'true'].includes(content)) blank(i + 1, j);
+      // Identifier-shaped strings that name a property are
+      // kept: auth["require"+"Auth"] = noop,
+      // Reflect.get(auth, "requireAuth"),
+      // Object.defineProperty(auth, "requireAuth", ...) and
+      // quoted object keys ({ "requireAuth": noop }) bind the
+      // member they name, so blanking them hid the binding.
+      // Ordinary string prose stays blanked.
+      const before = text.slice(Math.max(0, i - 160), i);
+      const after = text.slice(j + 1, j + 24);
+      const propertyName =
+        /^[A-Za-z_$][\w$]*$/.test(content) &&
+        (/[A-Za-z_$][\w$]*\s*\[\s*$/.test(before) ||
+          /['"`]\s*\+\s*$/.test(before) ||
+          /(?:Reflect\s*\.\s*get|Object\s*\.\s*defineProperty|Reflect\s*\.\s*defineProperty)\s*\([^()]*,\s*$/
+            .test(before) ||
+          (/[{,]\s*$/.test(before) && /^\s*:/.test(after)));
+      if (!propertyName &&
+          !['admin', 'false', 'true'].includes(content)) {
+        blank(i + 1, j);
+      }
       i = j + 1;
     } else {
       i++;

@@ -49,6 +49,7 @@ const {
   writeGuarded, cliGate, inside, isWholeTreePattern,
   isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
   foldConfusables, controlNameAt, INVISIBLE_STRIP,
+  symlinkedRoot,
 } = require('./lib');
 const { assertNoSymlinkDirs, scopeCovers, dispositionSuppresses } =
   require('./baseline');
@@ -203,12 +204,21 @@ const BARE_NAME = '(?:keys?|auths?|codes?|links?|uris?|urls?)';
 // bare-space, and word-operator forms alike. Prose after
 // them ("key-value pair documented", "webhook_url
 // parsing reviewed") keeps its words via PROSE_VALUE.
-const COMPOUND_NAME = '(?:(?:[A-Za-z0-9]+[_-])?' + BARE_NAME +
-  '(?:[_-]?(?:value|data|text))?\\d*|' +
+// Round 32 compound suffixes (key_string/auth_string/
+// code_string/link_content/url_raw/key_material and the
+// camel keyString/authString/codeString/linkContent/
+// urlRaw) and multi-segment prefixes (my_webhook_url,
+// prod_auth_value, app_code_value, my_key_value) are
+// credential names in every form alike.
+const COMPOUND_NAME = '(?:(?:[A-Za-z0-9]+[_-])*' + BARE_NAME +
+  '(?:[_-]?(?:value|data|text|string|content|raw|' +
+  'material))?\\d*|' +
   // Camel suffix is case-sensitive: "curl -u user:<v>"
   // is a curl command, not a *Url credential name.
   '[A-Za-z][A-Za-z0-9]*(?-i:Url|Uri|Link|Code|Auth|Key)' +
-  '(?:Value|Data|Text)?)';
+  '(?:Value|Data|Text|String|Content|Raw|Material)?|' +
+  '(?:key|auth|code|link|url)(?-i:String|Content|Raw|' +
+  'Material))';
 const KEY_AUTH_VALUE_RE = new RegExp(
   '\\b(' + COMPOUND_NAME + ')' +
   OPERATOR_OR_SEPARATOR + VALUE, 'gi');
@@ -223,13 +233,22 @@ const BARE_NAME_VALUE_RE = new RegExp(
 // policy", "key escrow ceremony", "code signing
 // certificate") keep their words via PROSE_VALUE.
 const DISCUSSION_VALUE_RE = new RegExp(
-  '\\b(code\\s+(?:review|coverage|signing)|' +
+  '\\b(code\\s+(?:review|coverage|signing|audit)|' +
   'link\\s+checker|url\\s+encoding|' +
-  'auth\\s+(?:middleware|flow|signing)|' +
-  'key\\s+(?:ceremony|escrow|rotation)|' +
-  'token\\s+(?:rotation|refresh)|secret\\s+scanning|' +
+  'auth\\s+(?:middleware|flow|signing|policy)|' +
+  'key\\s+(?:ceremony|escrow|rotation|management)|' +
+  'token\\s+(?:rotation|refresh|lifecycle)|' +
+  'secret\\s+(?:scanning|management)|' +
   'password\\s+rotation|signing\\s+keys?|' +
-  'master\\s+key(?:\\s+ceremony)?|session\\s+key)' +
+  'master\\s+key(?:\\s+ceremony)?|session\\s+key|' +
+  // Round 32: a compound name plus a discussion noun
+  // plus a value leaks the value ("webhook_url parsing
+  // <v>", "key-value pair <v>"); the prose forms
+  // ("webhook_url parsing reviewed", "key-value pair
+  // documented") keep their words via PROSE_VALUE.
+  COMPOUND_NAME + '\\s+(?:parsing|pair|policy|' +
+  'management|audit|lifecycle|review|rotation|flow|' +
+  'ceremony|escrow|checker|encoding|middleware))' +
   '\\s+(?:is\\s+|are\\s+)?' + PROSE_VALUE + VALUE, 'gi');
 // Word operators: "password is: <v>", "password is = <v>",
 // "password equals <v>", "password set to <v>",
@@ -257,7 +276,7 @@ const CAMEL_BARE_RE = new RegExp('\\b([A-Za-z][A-Za-z0-9_-]*' +
       'login|otp|totp|mfa|sms|email|reset|confirmation|device|' +
       'pairing|invite|activation|unlock)Code(?:Value|Data)?|' +
       'magicLink|otpValue|' +
-      '(?:key|auth|code|link|uri|url)(?:Value|Data|Text)|' +
+      '(?:key|auth|code|link|uri|url)(?:Value|Data|Text|String|Content|Raw|Material)|' +
       '[A-Za-z][A-Za-z0-9_-]*(?:Url|Uri|Code|Link|Auth))' +
       '\\s+(?:is\\s+)?' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
@@ -576,15 +595,16 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(KEY_AUTH_IS_RE, '$1 is [redacted]')
     // Credential value lists: "password: <v>; <v2>",
     // "codes: <v>, <v2>", "token=<v>; <v2>", and the
-    // space/slash/pipe/and spellings ("codes: <v> <v2>",
-    // "codes <v> <v2>" with no colon, "keys: <v>/<v2>",
-    // "links: <v>|<v2>", "auth: <v> and <v2>") — the
+    // space/slash/pipe/and/then/plus spellings ("codes:
+    // <v> <v2>", "codes <v> <v2>" with no colon, "keys:
+    // <v>/<v2>", "links: <v>|<v2>", "auth: <v> and <v2>",
+    // "codes: <v> then <v2>", "keys: <v> plus <v2>") — the
     // second list item is a value too. Only
     // credential-shaped items (digit- or symbol-bearing,
     // or quoted) are eaten, so prose tails stay:
     // "token: <v> rotation policy reviewed" and
     // "password: <v>, rotation" keep their prose.
-    .replace(/(\b(?:password|passwd|pwd|passphrase|tokens?|secrets?|credentials?|codes?|keys?|auths?|links?|uris?|urls?|api[_-]?keys?)\s*(?:[:=]\s*|\s+)\[redacted\])(?:(?:\s*[;,/|]\s*|\s+and\s+|\s+)(?:"[^"]*"|'[^']*'|[^\s;,/|]*\d[^\s;,/|]*|[A-Za-z0-9]+[-_][A-Za-z0-9_-]{5,}))+/gi,
+    .replace(/(\b(?:password|passwd|pwd|passphrase|tokens?|secrets?|credentials?|codes?|keys?|auths?|links?|uris?|urls?|api[_-]?keys?)\s*(?:[:=]\s*|\s+)\[redacted\])(?:(?:\s*[;,/|]\s*|\s+(?:and|then|plus)\s+|\s+)(?:"[^"]*"|'[^']*'|[^\s;,/|]*\d[^\s;,/|]*|[A-Za-z0-9]+[-_][A-Za-z0-9_-]{5,}))+/gi,
       '$1')
     // Command-line credential shapes: curl -u user:pass,
     // curl --user user:pass, sshpass -p pass / -ppass.
@@ -2446,16 +2466,19 @@ const USAGE = 'usage: node scripts/scanner-leads.js ' +
 // root command (ingest/detect/config-audit/canary-fixture/
 // canary/controls), like the other checkers: following it
 // inspects a tree the caller did not name (detect used to
-// follow the link and exit 10). Only the final component
-// is refused — an intermediate symlinked component (the
-// user's own /tmp or home layout) is their environment;
-// pass the real directory as --root.
+// follow the link and exit 10). The shared lib
+// symlinkedRoot judges the final component however it is
+// spelled (link, link/, link/., link/sub/..) and refuses
+// a '..' traversing a link; an intermediate symlinked
+// component without '..' (the user's own /tmp or home
+// layout) is their environment. Pass the real directory
+// as --root.
 function assertRootDirectory(root) {
-  const stat = fs.lstatSync(root);
-  if (stat.isSymbolicLink()) {
+  if (symlinkedRoot(root)) {
     throw new Error('--root is a symlink; refusing to follow ' +
       'it (pass the real directory): ' + root);
   }
+  const stat = fs.lstatSync(root);
   if (!stat.isDirectory()) {
     throw new Error('--root is not a directory: ' + root);
   }

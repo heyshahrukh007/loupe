@@ -13,12 +13,23 @@ const LOUPE_TEMPLATE = path.join(ROOT, 'hooks', 'cursor-hooks.json');
 const PONYTAIL_ROOT = path.join(ROOT, 'vendor', 'ponytail');
 const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json');
 // Only the script actually executed counts. The interpreter
-// may be bare node/node.exe (exact lowercase: NODE.EXE is a
-// different spelling and survives), or a pathed node from a
-// known install layout (nvm/volta/fnm/asdf/mise/n, system
-// bin dirs, Program Files\\nodejs) — /tmp/evil/node and
-// C:/nodejs/node.exe are not install layouts and survive.
-// The script path may be double- or single-quoted or bare,
+// may be bare node/node.exe (exact lowercase: bare NODE.EXE
+// is a different spelling and survives), or a pathed node
+// from a known install layout anchored where that layout
+// actually lives: version managers under a home directory
+// (/home/<user>, /Users/<user>, /root, C:/Users/<user>),
+// system/brew prefixes (/usr/local/bin, /opt/homebrew/bin,
+// /opt/node/bin, /usr/local/opt/node@22/bin,
+// /opt/homebrew/opt/node@22/bin), Program Files\nodejs,
+// nvm-windows under AppData\Roaming, and scoop's
+// apps\nodejs\current (Windows layouts are case-insensitive,
+// so NODE.EXE there is the same interpreter). The anchor is
+// the point: /tmp/evil/.volta/bin/node,
+// /tmp/evil/.nvm/versions/node/.../bin/node (quoted or not)
+// and D:/evil/AppData/Roaming/nvm/.../node.exe wear a known
+// layout's tail under a foreign root and survive, as do
+// /tmp/evil/node and C:/nodejs/node.exe. The script path
+// may be double- or single-quoted or bare,
 // Windows-backslashed, and spelled with /./, //, or a
 // trailing slash; it is normalized before the ownership
 // suffix check. A loupe/ponytail path appearing as a later
@@ -30,16 +41,25 @@ const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json')
 // "/anywhere/loupe[-rNN]/hooks/loupe-activate.js") is
 // indistinguishable from a foreign tree with that name; that
 // is the documented caveat of suffix ownership.
+const HOME_NODE =
+  '(?:/(?:home|Users|var/home)/[^/]+|/root)';
 const PATHED_NODE = [
-  /^\/(?:usr\/local\/bin|usr\/bin|opt\/homebrew\/bin|opt\/local\/bin)\/node$/,
-  /(^|\/)\.nvm\/versions\/node\/[^/]+\/bin\/node$/,
-  /(^|\/)\.volta\/bin\/node$/,
-  /(^|\/)\.asdf\/installs\/nodejs\/[^/]+\/bin\/node$/,
-  /(^|\/)fnm\/node-versions\/[^/]+\/installation\/bin\/node$/,
-  /(^|\/)mise\/installs\/node\/[^/]+\/bin\/node$/,
+  /^\/(?:usr\/local\/bin|usr\/bin|opt\/homebrew\/bin|opt\/local\/bin|opt\/node\/bin|home\/linuxbrew\/\.linuxbrew\/bin)\/node$/,
+  /^\/(?:usr\/local|opt\/homebrew)\/opt\/node(?:@\d+)?\/bin\/node$/,
+  new RegExp('^' + HOME_NODE +
+    '/\\.nvm/versions/node/[^/]+/bin/node$'),
+  new RegExp('^' + HOME_NODE + '/\\.volta/bin/node$'),
+  new RegExp('^' + HOME_NODE +
+    '/\\.asdf/installs/nodejs/[^/]+/bin/node$'),
+  new RegExp('^' + HOME_NODE +
+    '/(?:\\.local/share/)?fnm/node-versions/[^/]+/installation/bin/node$'),
+  new RegExp('^' + HOME_NODE +
+    '/(?:\\.local/share/)?mise/installs/node/[^/]+/bin/node$'),
   /^\/usr\/local\/n\/versions\/node\/[^/]+\/bin\/node$/,
   /^[A-Za-z]:\/Program Files(?: \(x86\))?\/nodejs\/node\.exe$/i,
-  /(^|\/)AppData\/Roaming\/nvm\/[^/]+\/node\.exe$/i,
+  /^[A-Za-z]:\/Users\/[^/]+\/AppData\/Roaming\/nvm\/[^/]+\/node\.exe$/i,
+  /^[A-Za-z]:\/Users\/[^/]+\/scoop\/apps\/nodejs(?:-lts)?\/current\/node\.exe$/i,
+  /^[A-Za-z]:\/scoop\/apps\/nodejs(?:-lts)?\/current\/node\.exe$/i,
 ];
 function hookScriptPath(entry) {
   if (!entry || typeof entry.command !== 'string') return null;

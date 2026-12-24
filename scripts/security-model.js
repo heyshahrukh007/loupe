@@ -904,6 +904,12 @@ function isConfirmedText(text, today) {
       STRONG_REVOCATION.has(word));
     const hasClaim = words.some((word) => CLAIM_WORDS.has(word));
     // Revocation phrases bound to the claim (or bare).
+    // "read only" is deliberately absent: it is a rationale
+    // state ("category: authz \u2014 read-only. Owner: ...
+    // Status: confirmed" confirms), binding only when
+    // attached to the claim itself ("confirmed, read-only"
+    // voids via the qualifier-phrase window, "covered,
+    // read-only" voids the scope).
     if (/\bdo not (rely|use|trust)\b/.test(joined) &&
         (hasClaim || words.includes('this') ||
          words.includes('it') || words.length <= 4)) {
@@ -924,6 +930,10 @@ function isConfirmedText(text, today) {
         joined.includes(' closing down ') ||
         joined.includes(' closed down ') ||
         joined.includes(' maintenance mode ') ||
+        joined.includes(' in maintenance ') ||
+        joined.includes(' under maintenance ') ||
+        joined.includes(' maintenance window ') ||
+        joined.includes(' caretaker mode ') ||
         joined.includes(' on ice ') ||
         joined.includes(' back burner ') ||
         /\bno longer (valid|applies|in effect)\b/.test(joined)) {

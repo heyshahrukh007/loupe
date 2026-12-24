@@ -79,6 +79,67 @@ below can change exit codes or invalidate previously accepted input:
   longer match, some reintroduced-range ones now do).
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
+- **pr-status duplicate cleanup**: when several own
+  status comments exist, all but the PATCHed one are
+  deleted (best-effort; failures are reported in
+  `cleanup.failed` and on stderr, never silently).
+- **Cursor hooks**: foreign pathed-node hook commands
+  mimicking the Loupe layout are stripped on install;
+  only anchored home/system/brew/scoop node layouts are
+  recognized as own.
+- **Sync adapters** refuse stub/non-body rulesets
+  (TODO/lorem/placeholder heads, fenced stubs, bare
+  pipe-to-shell) with 64 instead of syncing them.
+- **Design debt horizon**: a 5-year due-date backstop
+  requires a substantive trigger (see
+  docs/design-findings.md); thin triggers cap at 2 years.
+- **pr-ledger canonical exception** is a closed grammar:
+  suspicious-token or non-canonical files inside artifact
+  trees are named gaps even under `dist/`/`build/`.
+
+### Whole-stack hardening round 32 (review round 32)
+
+- Group A: fake-subject placeholder rescues reject,
+  sanction/blessing/go-ahead/approve deferrals are
+  placeholders; collective/company/title/mailbox owners
+  reject (Alice Security/Bob Team reject, separated
+  named persons pass); warrant/exemption/approbation/
+  blessing disposal and maintenance/dormant/inactive/
+  caretaker scope states revoke, read-only binds to the
+  claim predicate; redaction covers snake/camel suffix,
+  double-prefix, discussion-compound and then/plus list
+  forms, prose verbatim; totp/mfa/passcode/private/salt
+  doc stems secret, fullwidth percent judged decoded,
+  design-token json/yaml/toml citable with exact tails
+  only, more auth pages citable; control wrapper-arg
+  aliases and dead bitwise/ternary constants reject, Go
+  func/pointer-slice/chan-chan returns accept; shared
+  `symlinkedRoot` in lib.js adopted by scanner-leads,
+  coverage and stack-classify. Regression tests:
+  `tests/whole-stack-r32a.test.js`.
+- Group B: contract inert enum/const/patternProperties/
+  prefixItems beside unevaluated* are identity both
+  directions, closed applicators canonicalize to closed
+  unevaluated*, widened/narrowed direction precise for
+  type-pinned schemas; design 5-year backstop needs a
+  substantive trigger, exact 5y/2y boundaries pinned,
+  CJK triggers not placeholder; sync stub bar is
+  principled (stub marker raises the substance bar,
+  fenced pipe-to-shell refuses, 2-char CJK syncs), rules
+  documented in `docs/sync-adapters.md`. Regression
+  tests: `tests/whole-stack-r32b.test.js`.
+- Group C: entry 401-send-without-return fallthrough,
+  optional-bind/Proxy/Reflect/defineProperty/computed/
+  freeze-create/forEach/self-inequality binding
+  laundering, Python lambda-factory/partial/pass-assert/
+  discarded-bool/rebinding forms are review-required;
+  pr-ledger canonical grammar principled both directions
+  (worker/sw/404/favicon converge, evil/backdoor and
+  src/dist named gaps); cursor pathed-node anchored to
+  real layouts, foreign mimics stripped; pr-status
+  duplicate cleanup best-effort with `cleanup.failed`
+  reporting. Regression tests:
+  `tests/whole-stack-r32c.test.js`.
 
 ### Whole-stack hardening round 31 (review round 31)
 
