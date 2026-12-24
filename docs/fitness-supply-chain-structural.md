@@ -1,0 +1,326 @@
+# Fitness functions, supply-chain subset, structural diff, ASVS/CVSS
+
+The final adoption slice: decisions get executable checks, the
+dependency tree gets measured instead of narrated, structural
+growth triggers incremental audit, and findings can carry ASVS
+chapter tags and an evidence-justified CVSS vector without turning
+either into a conformance claim. Everything is zero-dependency and
+offline; Loupe never queries a registry or advisory service.
+
+## Fitness functions + MADR confirmation (P3-1)
+
+An accepted ADR states how the decision is confirmed; a fitness
+registry is where that confirmation actually runs or is referenced,
+so drift is caught by a run instead of rediscovered by a reviewer.
+The registry is a committed policy file, `.loupe/fitness.md`:
+
+```markdown
+# Fitness functions
+
+## FF-1 Zero runtime dependencies
+- Protects: invariant: scripts use Node builtins only
+- Check: command: node scripts/supply-chain.js --self-test
+- Mode: blocking
+
+## FF-2 One authoritative store
+- Protects: ADR-0007
+- Check: script: scripts/reconcile.js
+- Mode: blocking
+
+## FF-3 Auth invariants hold
+- Protects: INV-3
+- Check: reference: .github/workflows/ci.yml
+- Mode: tracked
+```
+
+- `Protects:` names an `ADR-####`, an `INV-n` from
+  `SECURITY_MODEL.md`, or a free-text `invariant: ...`.
+- `Check:` is `command: ...`, `script: <path>`, or
+  `reference: <path>`. Validation never executes anything; it
+  proves the target exists (script/reference file, `node <path>`
+  script, `npm run <name>` / `npm test` defined in package.json).
+- `Mode: blocking` gates; `Mode: tracked` reports drift as
+  incomplete (exit 10) and never gates. Tracked is for checks a
+  team is still earning trust in — it is not a silent skip, because
+  tracked drift is never reported clean.
+- `--run-fitness` executes only `command: node <repo-relative .js>
+  [safe args]` checks (no shell, bounded time/output). Every other
+  command is referenced and reported `not-executed`, never silently
+  passed: arbitrary shell from a registry file is not something a
+  validator runs.
+
+```bash
+node scripts/design-notes.js validate --root . --require fitness
+node scripts/design-notes.js validate --root . --require fitness --run-fitness
+```
+
+Drift — a missing check target, a failed run, an ADR that is
+missing or no longer accepted, an `INV-n` absent from the security
+model, and **an accepted ADR no fitness entry protects** — is
+emitted as a fingerprinted `kind:"design"` finding (axis
+`evolvability`) for the design baseline, so known drift is counted
+and new drift gates. Blocking drift exits 1, tracked drift 10,
+malformed registry 64.
+
+The MADR side tightens too: `scripts/design.js decisions validate`
+now stale-checks confirmation references — a backticked repo path,
+a `scripts/...` path, a `node <path>` command, or an
+`npm run <script>` named in an accepted ADR's `## Confirmation`
+must still exist, or the confirmation is stale and the decision is
+effectively unchecked. Prose-only confirmation stays valid there;
+the fitness registry is where it must gain a runnable or referenced
+check. Loupe ships its own `.loupe/fitness.md` (zero-dependency,
+boundaries, design-notes, ruleset sync) and passes it with checks
+executed.
+
+Incremental runs: when a diff touches a component an ADR or
+invariant protects, run the registry (`--run-fitness`) for the
+affected entries and treat new drift findings like any new design
+finding — fix, or supersede the decision in the same change.
+Weakening the registry inside the change under review (deleting an
+entry, flipping blocking to tracked) is a policy change and does
+not suppress that change's drift without owner confirmation
+outside it, same as boundary rules and security-model exclusions.
+
+## Supply-chain subset (P3-2)
+
+```bash
+node scripts/supply-chain.js scan --root . [--lockfile <path>] \
+  [--osv <osv.json>] [--boundaries-report <report.json>] [--json]
+```
+
+Loupe parses the lockfile itself — `package-lock.json` v1/v2/v3
+and a documented subset of `pnpm-lock.yaml` (`packages:` /
+`snapshots:` keys with `resolution.integrity`, `dev`,
+`requiresBuild`, plus importer dependency names). It is not a YAML
+parser and says so in the report limits. Yarn/bun lockfiles are not
+measured; absence of a supported lockfile is `not_inspected`,
+never clean.
+
+Measured, not narrated. The report separates `measured` counts
+(packages, unique names, direct declared/imported, duplicate
+versions, install-script packages, installed metadata read) from
+flags and guidance, and the verdict is one of:
+
+- `clean` (0) — packages measured > 0, an OSV file supplied, no
+  flags, no gaps, and no guidance awaiting a human trace.
+- `flagged` (1) — at least one measured flag.
+- `unassessable` (10) — zero measured, no lockfile, advisories not
+  inspected, or another named gap. **Zero measured refuses clean**,
+  including a genuinely zero-dependency repo: record that as
+  `not_applicable` in coverage with the manifest as evidence; the
+  scanner will not call an empty measurement a pass.
+
+Flags: install/build scripts (`hasInstallScript` /
+`requiresBuild` in the lockfile, or preinstall/install/postinstall
+in offline `node_modules` metadata), registry tarballs without an
+integrity hash, non-registry resolved sources (git/file/alternate
+registry bypass registry integrity and provenance), publisher
+concentration (one publisher ≥ 50% of ≥ 10 packages measured from
+offline metadata — without metadata it is `not_inspected`, not
+zero), and advisories matching a direct package.
+
+Advisories arrive only as a user-supplied OSV JSON file
+(`{vulns: [...]}`, a bare array, or querybatch
+`{results: [{vulns: [...]}]}`, produced by the user's own tooling).
+Loupe never queries a network advisory service by default, and no
+OSV file means advisory status is a named gap. Matching is by
+affected package name, narrowed by an explicit versions list or
+simple introduced/fixed semver events; a version/range shape the
+subset cannot decide is reported undecidable, never assumed safe.
+
+Reachability is import evidence, in three levels:
+`direct-imported` (named by a source import/require, or by a
+boundaries report's `externalDependencies`), `direct-declared`
+(in package.json, not imported), and `transitive-only`. An
+advisory on a direct package is flagged for the reachable-path
+trace — a CVE is still not a confirmed vulnerability without that
+trace. An advisory on a transitive-only package is guidance to
+trace the parent chain, not a finding; it is also never dismissed,
+because dynamic loading and framework wiring are invisible to this
+subset and "unused" is not provable from specifiers. Whether a
+flag is acceptable risk is narrative judgement recorded with
+evidence; it is not derived from the counts.
+
+## Structural baseline diff + coupling trend (P3-4)
+
+```bash
+node scripts/structural-diff.js snapshot --root . \
+  --out .loupe/structural-baseline.json
+node scripts/structural-diff.js diff --old <before.json> \
+  --new <after.json> [--json]
+node scripts/boundaries.js --root . --trend <old-boundary-report.json>
+```
+
+A snapshot composes the entry-point inventory and the boundary
+report: entry points (label/kind/classification/file), confirmed
+boundary/cycle findings by rule/component/invariant identity, and
+per-module Ca/Ce/Instability. Snapshots list attack surface; keep
+them private like other `.loupe/` baselines and never commit them.
+
+The diff's **incremental triggers** (exit 1) are new entry points,
+weakened auth classification (admin → authenticated →
+unauthenticated; `review-required` ranks with unauthenticated —
+unknown auth is not stronger than none), and new boundary
+crossings. Each trigger names its action: classify auth and add a
+coverage unit before the new surface is baselined; prove a weaker
+gate is intended; treat the crossing as a confirmed design finding
+until fixed or accepted via ADR. Removed entry points, resolved
+crossings, and strengthened classifications are reported without
+gating. Gaps or zero inspected in either snapshot make the diff
+incomplete (10), never "no structural change". Entry-point identity
+is kind+label from a heuristic inventory, so a renamed route reads
+as removed+new — erring toward re-audit, never toward silence.
+
+Coupling trend (`boundaries.js --trend`, and inside the structural
+diff) reports per-module Ca/Ce/Instability deltas plus new/removed
+modules. A trend is evidence for a human judgement — is this module
+accreting dependents faster than it is being stabilized? — and
+never a gate by itself; no threshold here blocks anything, and
+Abstractness/Distance remain deliberately uncomputed.
+
+### Bounded context packets for subagents
+
+Delegated review fails when the packet is either a whole repo
+(unbounded, unfocused) or a bare file list (no invariants to judge
+against). A bounded context packet names, and only names:
+
+- **Scope**: the entry points / components / files in bounds, from
+  the inventory and structural snapshot, with an explicit
+  out-of-scope list.
+- **Invariants**: the `INV-n` and fitness entries (`FF-n`) the
+  scope must uphold, quoted, not paraphrased.
+- **Boundaries**: the declared boundary rules touching the scope
+  and the current coupling numbers for its modules.
+- **Evidence bar**: what counts as confirmed here (trace, PoC tier,
+  variant sweep) and the finding format to return.
+- **Return schema**: fixed fields — findings with fingerprints,
+  coverage units touched, gaps/`not_inspected`, and what was
+  deliberately not looked at. Prose summaries are not a return.
+- **Budget**: file/line bounds (one sweep ≤ 40 files) and the stop
+  rule — hitting a bound is a named gap, not a silent truncation.
+
+The packet is assembled from committed artifacts (security model,
+fitness registry, boundaries config, structural snapshot), so two
+reviewers given the same packet judge against the same invariants,
+and a packet that cannot be assembled is itself a finding about
+missing architecture record.
+
+## ASVS chapter tags, CVSS, OpenCRE (P3-5)
+
+Findings' `standards` block gains three optional, strict fields.
+All three are classification only: none is evidence, coverage, a
+conformance claim, or a crosswalk claim, and the validator rejects
+fields that would smuggle one in.
+
+```json
+"standards": {
+  "cwe": "CWE-862",
+  "owaspTop10": "A01:2025",
+  "asvs": [{ "version": "5.0", "chapter": "V8", "requirement": null }],
+  "cvss": {
+    "version": "4.0",
+    "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N",
+    "baseScore": 9.3,
+    "justification": "unauthenticated remote path traced end to end"
+  },
+  "opencre": ["123-456"]
+}
+```
+
+- `asvs`: 1–5 `{version, chapter, requirement}` tags. Version is
+  edition-pinned (`4.0.3` chapters V1–V14, `5.0` chapters V1–V17);
+  `requirement` is `null` unless the reviewer is confident of the
+  exact requirement id, whose chapter component must match the
+  tagged chapter. No level, no requirement text, no "ASVS
+  compliant" language anywhere: a chapter tag says where a finding
+  sits, not that anything conforms. SARIF exports
+  `owasp-asvs/<version>-<chapter>` tags plus the full block in
+  result properties.
+- `cvss`: optional, and only when evidence justifies it — the
+  `justification` naming that evidence is required, because a score
+  without evidence is decoration. The validator checks the v4.0
+  base vector shape (each base metric exactly once, allowed
+  values; threat/environmental metrics are not recorded), that
+  `baseScore` is 0.0–10.0 with one decimal, and that it sits in
+  the Loupe severity band (CRITICAL 9.0–10.0, HIGH 7.0–8.9,
+  MEDIUM 4.0–6.9, LOW 0.1–3.9, INFO 0.0). It deliberately does
+  **not** recompute the v4.0 score: the macro-vector lookup is not
+  a simple formula, so a score the vector does not support is a
+  review error the justification must make checkable, not a
+  validator proof. A score outside its severity band means one of
+  the two is wrong — fix the severity or drop the vector.
+- `opencre`: 1–5 CRE ids (`123-456`), identifiers only. Loupe
+  checks the shape and makes no crosswalk claim in either
+  direction; mapping correctness is the reviewer's, stated in the
+  finding text if it matters.
+
+SARIF propagation is decided and tested: ASVS tags and the full
+`standards` block (including CVSS) export, while the rule
+`security-severity` stays the fixed Loupe severity band map
+(CRITICAL 9.5, HIGH 8.0, MEDIUM 5.5, LOW 3.0, INFO 1.0) — GitHub
+ordering follows Loupe severity, not a self-assessed score. Adding
+or changing any of these tags changes the standards signature, so
+a baselined finding whose classification changes un-knows, exactly
+like CWE/OWASP retagging.
+
+### Severity calibration anchors
+
+CVSS and Loupe severity calibrate against the same anchors; when
+they disagree, the trace decides, not the arithmetic:
+
+- **CRITICAL / 9.0+**: unauthenticated or mass-impact compromise —
+  RCE, full tenant bypass, mass credential exposure.
+- **HIGH / 7.0–8.9**: authenticated privilege escalation, serious
+  data exposure, cross-tenant access, exploitable SSRF.
+- **MEDIUM / 4.0–6.9**: limited unauthorized access, stored XSS
+  with reach, workflow abuse, moderate DoS.
+- **LOW / 0.1–3.9**: minor disclosure, defense-in-depth gap with a
+  working control in front of it.
+- **INFO / 0.0**: hardening or architecture note; a CVSS block on
+  an INFO finding is almost always decoration — drop it.
+
+## Adoption program completeness
+
+Cross-reference for merge review: every P1/P2/P3 item in the
+adoption report shipped across the stacked slices. Slices are the
+stacked PRs in order; each is independently reviewable and the
+merge order is the stack order.
+
+| Slice | Shipped |
+|---|---|
+| S1 | Baseline + incremental audit, independent second check, findings.json + SARIF; SECURITY_MODEL.md policy layer, rationalizations, evidence levels, checker exit-code contract |
+| S2 | Audit-context dossier + entry-point inventory |
+| S3 | Standards tagging (CWE/OWASP edition-pinned) + coverage ledger honesty |
+| S4 | Design-findings envelope, design baseline, ADR-lite + decision-debt register |
+| S5 | Boundary/cycle checker, `.loupe/boundaries.json`, Ca/Ce/Instability metrics |
+| S6 | Variant sweep + PR-drive ledger, fix pins, oscillation detectors |
+| S7 | Insecure-defaults corpus + domain checklists |
+| S8 | Scanner-lead ingestion, FP feedback loop, Semgrep tripwire, controls registry |
+| S9 | Tiered PoC, fix-verification closure, pre-check, guidance, effort tiers, patch-file mode |
+| S10 | MCP/agent audit, agentic CI, skill self-audit, lifecycle parity, spec-to-code |
+| S11 | Eval harness, SPEC contracts, stack routing, dual-OR hunters, property-based testing shape |
+| S12 | Reliability pack, C4/quality scenarios, contract snapshot diff |
+| S13 (this slice) | Fitness/MADR confirmation, supply-chain subset, structural diff + coupling trend, ASVS/CVSS/OpenCRE tagging |
+
+Deliberately not adopted, across the whole program: numeric
+scorecard gates (RPN multiplication, pillar/maturity scores,
+Abstractness/Distance thresholds), bundled scanners or DAST,
+network advisory/registry queries by default, compliance or
+conformance claims from tags, stale standard editions, and
+auto-merge/auto-approval machinery. Each slice's docs name its own
+not-adopted list; this table is the index, not a substitute.
+
+## Limits
+
+- Fitness execution is node-script checks only; other ecosystems'
+  checks are referenced and must be run by their own CI, with the
+  reference proving the wiring exists.
+- The supply-chain subset measures lockfiles and offline metadata;
+  it does not verify provenance attestations, registry account
+  security, or tarball contents.
+- Structural identity is heuristic (kind+label); the diff errs
+  toward re-audit on renames.
+- ASVS/CVSS/OpenCRE tags are classification; conformance, score
+  recomputation, and crosswalk correctness are explicitly out of
+  scope for the validator.

@@ -3,6 +3,10 @@
 // Standards tagging for findings: CWE (primary + optional secondary),
 // OWASP Top 10:2025, OWASP API Security Top 10:2023, and — only when an
 // LLM/agent surface exists — OWASP Top 10 for LLM Applications 2025.
+// Optional ASVS chapter tags, an evidence-justified CVSS v4.0 vector,
+// and OpenCRE ids may ride along as classification only: none of them
+// is a conformance, crosswalk, or coverage claim (see
+// docs/fitness-supply-chain-structural.md).
 // Edition is pinned in every tag: a bare "A03" is ambiguous across
 // editions (2021 A03 is Injection, 2025 A03 is supply chain), so the
 // validator rejects unpinned tags. Explicit "not_applicable" is a
@@ -109,7 +113,36 @@ const OWASP_LLM_TOP10_2025 = {
 
 const CWE_ID = /^CWE-[1-9]\d{0,4}$/;
 const STANDARDS_FIELDS = new Set(
-  ['cwe', 'cweSecondary', 'owaspTop10', 'apiTop10', 'llmTop10']);
+  ['cwe', 'cweSecondary', 'owaspTop10', 'apiTop10', 'llmTop10',
+    'asvs', 'cvss', 'opencre']);
+
+// ASVS editions Loupe tags against, with each edition's chapter count.
+// Only the edition, chapter, and (when the reviewer is confident) the
+// requirement id are recorded — never requirement text, a level, or a
+// conformance claim. ASVS material is CC-BY-SA; see NOTICE fencing.
+const ASVS_EDITIONS = { '4.0.3': 14, '5.0': 17 };
+const CRE_ID = /^\d{3}-\d{3}$/;
+
+// CVSS v4.0 base metrics and their allowed values (FIRST CVSS v4.0
+// specification; see NOTICE). Loupe validates the vector shape and
+// that baseScore sits in the Loupe severity band — it does not
+// recompute the v4.0 score (the macro-vector lookup is not a simple
+// formula), so a score the vector does not support is a review error
+// the justification must make checkable, not a validator proof.
+const CVSS_BASE = {
+  AV: ['N', 'A', 'L', 'P'], AC: ['L', 'H'], AT: ['N', 'P'],
+  PR: ['N', 'L', 'H'], UI: ['N', 'P', 'A'],
+  VC: ['H', 'L', 'N'], VI: ['H', 'L', 'N'], VA: ['H', 'L', 'N'],
+  SC: ['H', 'L', 'N'], SI: ['H', 'L', 'N'], SA: ['H', 'L', 'N'],
+};
+// Loupe severity -> CVSS base-score band. A cvss block outside its
+// finding's band means one of the two is wrong; fix the severity or
+// drop the vector. SARIF security-severity stays the fixed Loupe
+// band map regardless (see findings-to-sarif.js).
+const CVSS_BANDS = {
+  CRITICAL: [9.0, 10.0], HIGH: [7.0, 8.9], MEDIUM: [4.0, 6.9],
+  LOW: [0.1, 3.9], INFO: [0.0, 0.0],
+};
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -139,7 +172,7 @@ function cweName(id) {
 // API surfaces and llmTop10 only when an LLM/agent surface exists, so
 // both are optional but edition-pinned when present. Unknown fields
 // are rejected — a typo'd field would silently drop the tag.
-function validateStandards(standards, label) {
+function validateStandards(standards, label, severity) {
   if (standards === undefined) return [];
   if (!isPlainObject(standards)) {
     return [label + ': standards must be an object'];
@@ -148,7 +181,7 @@ function validateStandards(standards, label) {
   for (const field of Object.keys(standards)) {
     if (!STANDARDS_FIELDS.has(field)) {
       errors.push(label + ': standards.' + field + ' is not a known field ' +
-        '(cwe, cweSecondary, owaspTop10, apiTop10, llmTop10)');
+        '(cwe, cweSecondary, owaspTop10, apiTop10, llmTop10, asvs, cvss, opencre)');
     }
   }
   if (standards.cwe === undefined) {
@@ -185,6 +218,104 @@ function validateStandards(standards, label) {
         'are ambiguous and rejected)');
     }
   }
+  if (standards.asvs !== undefined) {
+    const asvs = standards.asvs;
+    if (!Array.isArray(asvs) || asvs.length === 0 || asvs.length > 5) {
+      errors.push(label + ': standards.asvs must be an array of 1-5 ' +
+        '{version, chapter, requirement} chapter tags');
+    } else {
+      const seen = new Set();
+      for (const tag of asvs) {
+        if (!isPlainObject(tag) ||
+            Object.keys(tag).some((k) =>
+              !['version', 'chapter', 'requirement'].includes(k)) ||
+            !Object.hasOwn(ASVS_EDITIONS, tag.version || '') ||
+            typeof tag.chapter !== 'string' ||
+            !/^V([1-9]|1\d)$/.test(tag.chapter) ||
+            Number(tag.chapter.slice(1)) > ASVS_EDITIONS[tag.version] ||
+            !(tag.requirement === null ||
+              (typeof tag.requirement === 'string' &&
+               new RegExp('^' + tag.chapter.slice(1) +
+                 '\\.\\d{1,2}\\.\\d{1,2}$').test(tag.requirement)))) {
+          errors.push(label + ': standards.asvs entries must be ' +
+            '{version: "4.0.3"|"5.0", chapter: "V<n>" within that ' +
+            'edition, requirement: null or "<chapter>.<section>.' +
+            '<requirement>" matching the chapter} — chapter tagging ' +
+            'only, no level or conformance fields');
+          break;
+        }
+        const key = tag.version + '|' + tag.chapter + '|' + tag.requirement;
+        if (seen.has(key)) {
+          errors.push(label + ': standards.asvs entries must be unique');
+          break;
+        }
+        seen.add(key);
+      }
+    }
+  }
+  if (standards.cvss !== undefined) {
+    const cvss = standards.cvss;
+    const bad = (why) => errors.push(label + ': standards.cvss ' + why);
+    if (!isPlainObject(cvss) ||
+        Object.keys(cvss).some((k) =>
+          !['version', 'vector', 'baseScore', 'justification'].includes(k))) {
+      bad('must be {version, vector, baseScore, justification}');
+    } else {
+      if (cvss.version !== '4.0') bad('version must be "4.0"');
+      if (typeof cvss.justification !== 'string' ||
+          cvss.justification.trim().length < 12) {
+        bad('needs a justification naming the evidence behind the ' +
+          'vector (a score without evidence is decoration)');
+      }
+      if (typeof cvss.baseScore !== 'number' ||
+          !Number.isFinite(cvss.baseScore) ||
+          cvss.baseScore < 0 || cvss.baseScore > 10 ||
+          Math.round(cvss.baseScore * 10) !== cvss.baseScore * 10) {
+        bad('baseScore must be 0.0-10.0 with one decimal');
+      } else if (severity && CVSS_BANDS[severity] &&
+          (cvss.baseScore < CVSS_BANDS[severity][0] ||
+           cvss.baseScore > CVSS_BANDS[severity][1])) {
+        bad('baseScore ' + cvss.baseScore + ' is outside the ' +
+          severity + ' band ' + CVSS_BANDS[severity].join('-') +
+          '; fix the severity or drop the vector');
+      }
+      const parts = typeof cvss.vector === 'string'
+        ? cvss.vector.split('/') : [];
+      const metrics = {};
+      let vectorOk = parts[0] === 'CVSS:4.0' &&
+        parts.length === 1 + Object.keys(CVSS_BASE).length;
+      if (vectorOk) {
+        for (const part of parts.slice(1)) {
+          const match = /^([A-Z]{2}):([A-Z])$/.exec(part);
+          if (!match || !CVSS_BASE[match[1]] ||
+              !CVSS_BASE[match[1]].includes(match[2]) ||
+              metrics[match[1]] !== undefined) {
+            vectorOk = false;
+            break;
+          }
+          metrics[match[1]] = match[2];
+        }
+        vectorOk = vectorOk &&
+          Object.keys(metrics).length === Object.keys(CVSS_BASE).length;
+      }
+      if (!vectorOk) {
+        bad('vector must be a CVSS:4.0 base vector with each of ' +
+          Object.keys(CVSS_BASE).join('/') + ' exactly once and ' +
+          'allowed values (threat/environmental metrics are not ' +
+          'recorded; see docs)');
+      }
+    }
+  }
+  if (standards.opencre !== undefined) {
+    const cre = standards.opencre;
+    if (!Array.isArray(cre) || cre.length === 0 || cre.length > 5 ||
+        cre.some((id) => typeof id !== 'string' || !CRE_ID.test(id)) ||
+        new Set(cre).size !== cre.length) {
+      errors.push(label + ': standards.opencre must be an array of ' +
+        '1-5 unique CRE ids like "123-456" (identifiers only; no ' +
+        'crosswalk claim is made or checked)');
+    }
+  }
   return errors;
 }
 
@@ -206,8 +337,18 @@ function cweIdsOf(finding) {
 // classification, so they are not part of the signature.
 function standardsSignature(standards) {
   if (!isPlainObject(standards)) return null;
+  const asvs = Array.isArray(standards.asvs)
+    ? standards.asvs.map((t) => t && [t.version, t.chapter,
+      t.requirement].join(':')).sort().join(',')
+    : '';
+  const cvss = isPlainObject(standards.cvss)
+    ? [standards.cvss.version, standards.cvss.vector,
+      standards.cvss.baseScore].join(':')
+    : '';
+  const opencre = Array.isArray(standards.opencre)
+    ? [...standards.opencre].sort().join(',') : '';
   return [standards.cwe, standards.owaspTop10, standards.apiTop10 || '',
-    standards.llmTop10 || ''].join('|');
+    standards.llmTop10 || '', asvs, cvss, opencre].join('|');
 }
 
 module.exports = {
@@ -216,6 +357,8 @@ module.exports = {
   OWASP_TOP10_2025,
   OWASP_API_TOP10_2023,
   OWASP_LLM_TOP10_2025,
+  ASVS_EDITIONS,
+  CVSS_BANDS,
   isAttackClass,
   cweName,
   validateStandards,

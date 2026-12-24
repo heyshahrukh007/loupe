@@ -76,3 +76,7 @@ measurable quality scenarios, validated by
 changes diff with `node scripts/contract-diff.js --old <before>
 --new <after>`; breaking needs a versioning/deprecation/shim
 decision. Details: `docs/reliability-c4-contracts.md`.
+
+## Fitness, supply chain, structural diff, ASVS/CVSS
+
+`.loupe/fitness.md` registers executable/referenced checks protecting ADRs and invariants (`design-notes.js validate --require fitness [--run-fitness]`; blocking drift 1, tracked 10). `node scripts/supply-chain.js scan --root . [--osv <osv.json>]` measures the lockfile offline (install scripts, integrity, publisher concentration, OSV reachability; zero measured refuses clean). `node scripts/structural-diff.js snapshot|diff` triggers incremental audit on new entry points, weakened classification, and new boundary crossings. Findings may carry ASVS chapter tags and an evidence-justified CVSS v4.0 vector (classification only, no conformance claim). Details: `docs/fitness-supply-chain-structural.md`.

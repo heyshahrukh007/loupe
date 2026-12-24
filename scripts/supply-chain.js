@@ -1,0 +1,793 @@
+#!/usr/bin/env node
+'use strict';
+
+// Supply-chain subset check: what the lockfile actually measured,
+// separated from narrative risk judgement.
+//
+//   node scripts/supply-chain.js scan --root <repo>
+//        [--lockfile <path>] [--osv <osv.json>]
+//        [--boundaries-report <report.json>] [--json]
+//   node scripts/supply-chain.js --self-test
+//
+// Parses package-lock.json (v1/v2/v3) and a documented subset of
+// pnpm-lock.yaml itself, zero-dependency, offline. Loupe never
+// queries a registry or advisory service: advisories arrive as a
+// user-supplied OSV JSON file (produced by the user's own tooling),
+// and their absence is a not_inspected gap, never a clean result.
+// Install-script signals come from lockfile metadata
+// (hasInstallScript / requiresBuild) and, where node_modules is
+// present offline, from installed package.json scripts + publisher
+// fields (bounded reads, symlinks refused). Publisher concentration
+// is measured only from that metadata; without it, it is
+// not_inspected, not zero.
+//
+// Reachability: a package is direct-imported (named by a source
+// import/require or a boundaries report's externalDependencies),
+// direct-declared (in package.json, not imported), or
+// transitive-only. An advisory on a transitive-only package is
+// guidance to trace the parent chain, not a finding; an advisory
+// on a direct package is flagged for the reachable-path trace.
+// "Unused" is never proven by this subset — dynamic loading and
+// framework wiring are invisible to it — so nothing is dismissed.
+//
+// Verdicts: clean | flagged | unassessable. Clean requires measured
+// packages > 0, an OSV file supplied, and no flags; zero measured
+// refuses clean. Exit codes: 0 clean, 1 flagged, 10 unassessable /
+// incomplete (no lockfile, zero measured, advisories not inspected),
+// 64 invalid usage/input.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const MAX_LOCK_BYTES = 32 * 1024 * 1024;
+const MAX_OSV_BYTES = 16 * 1024 * 1024;
+const MAX_PACKAGES = 50000;
+const MAX_META = 5000;
+const MAX_SOURCE_FILES = 20000;
+const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.loupe', 'dist',
+  'build', '.next', 'coverage', 'vendor', 'fixtures', '__mocks__']);
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall'];
+
+class Invalid extends Error {}
+
+function cleanText(value) {
+  return String(value).replace(new RegExp(CONTROL_OR_BIDI.source, 'gu'), '?')
+    .slice(0, 300);
+}
+
+function readBounded(file, maxBytes, label) {
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch (_) {
+    throw new Invalid(label + ' does not exist: ' + file);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Invalid(label + ' must be a regular file, not a symlink');
+  }
+  if (stat.size > maxBytes) {
+    throw new Invalid(label + ' exceeds ' + maxBytes + ' bytes');
+  }
+  const text = fs.readFileSync(file, 'utf8');
+  if (CONTROL_OR_BIDI.test(text.replace(/[\n\r\t]/g, ''))) {
+    throw new Invalid(label + ' contains control or bidi characters');
+  }
+  return text;
+}
+
+// --- package-lock.json ---
+// v2/v3: "packages" map keyed by node_modules path ("" is the root).
+// v1: nested "dependencies" tree. Both normalize to
+// {name, version, resolved, integrity, dev, hasInstallScript}.
+function parsePackageLock(text) {
+  let doc;
+  try { doc = JSON.parse(text); } catch (_) {
+    throw new Invalid('package-lock.json is not valid JSON');
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+    throw new Invalid('package-lock.json must be a JSON object');
+  }
+  const packages = [];
+  const push = (name, entry) => {
+    if (!name || !entry || typeof entry !== 'object') return;
+    packages.push({
+      name: cleanText(name),
+      version: typeof entry.version === 'string'
+        ? cleanText(entry.version) : null,
+      resolved: typeof entry.resolved === 'string'
+        ? cleanText(entry.resolved) : null,
+      integrity: typeof entry.integrity === 'string'
+        ? entry.integrity : null,
+      dev: Boolean(entry.dev),
+      hasInstallScript: Boolean(entry.hasInstallScript),
+      source: 'package-lock',
+    });
+  };
+  if (doc.packages && typeof doc.packages === 'object') {
+    for (const [key, entry] of Object.entries(doc.packages)) {
+      if (!key) continue; // root project
+      const marker = 'node_modules/';
+      const idx = key.lastIndexOf(marker);
+      const name = entry && typeof entry.name === 'string'
+        ? entry.name
+        : idx === -1 ? key : key.slice(idx + marker.length);
+      push(name, entry);
+    }
+  } else if (doc.dependencies && typeof doc.dependencies === 'object') {
+    const walk = (deps, depth) => {
+      if (depth > 50) throw new Invalid('package-lock nesting too deep');
+      for (const [name, entry] of Object.entries(deps)) {
+        push(name, entry);
+        if (entry && entry.dependencies) walk(entry.dependencies, depth + 1);
+      }
+    };
+    walk(doc.dependencies, 0);
+  } else {
+    throw new Invalid('package-lock.json has neither "packages" nor ' +
+      '"dependencies"; nothing measured');
+  }
+  return packages;
+}
+
+// --- pnpm-lock.yaml (subset) ---
+// Line-based subset: top-level `packages:` / `snapshots:` sections
+// whose two-space keys are `name@version:` or `/name@version:`
+// (scoped: `@scope/name@version:`), with indented `resolution:
+// {integrity: ...}`, `dev: true|false`, and `requiresBuild: true`
+// fields, plus importer dependency names under `importers:`.
+// Anything outside that shape is ignored and named in limits; this
+// is not a YAML parser and does not pretend to be one.
+function parsePnpmLock(text) {
+  const packages = [];
+  const direct = new Set();
+  let section = null;
+  let current = null;
+  let inDeps = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (!rawLine.trim() || rawLine.trim().startsWith('#')) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    const line = rawLine.trim();
+    if (indent === 0) {
+      section = /^(packages|snapshots|importers):$/.test(line)
+        ? line.slice(0, -1) : null;
+      current = null;
+      inDeps = false;
+      continue;
+    }
+    if (section === 'importers') {
+      if (/^(dependencies|devDependencies|optionalDependencies):$/
+        .test(line)) { inDeps = true; continue; }
+      if (inDeps && indent === 6) {
+        const name = line.replace(/:$/, '').replace(/^['"]|['"]$/g, '');
+        if (/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name)) direct.add(name);
+      } else if (indent <= 4 && !/^(specifier|version):/.test(line)) {
+        inDeps = /^(dependencies|devDependencies|optionalDependencies):$/
+          .test(line);
+      }
+      continue;
+    }
+    if (section !== 'packages' && section !== 'snapshots') continue;
+    if (indent === 2) {
+      const key = line.replace(/:$/, '').replace(/^['"]|['"]$/g, '');
+      const match = /^\/?((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@([^(@\s]+)(?:\(.*\))?$/i
+        .exec(key);
+      current = match ? {
+        name: cleanText(match[1]),
+        version: cleanText(match[2]),
+        resolved: null,
+        integrity: null,
+        dev: false,
+        hasInstallScript: false,
+        source: 'pnpm-lock',
+      } : null;
+      if (current && section === 'packages') packages.push(current);
+      else if (current && section === 'snapshots') {
+        // snapshots duplicate packages in newer lockfiles; only use
+        // them when no packages section was measured.
+        current.snapshotOnly = true;
+        packages.push(current);
+      }
+      continue;
+    }
+    if (!current) continue;
+    const integrity = /integrity:\s*['"]?([^'"},\s]+)/.exec(line);
+    if (integrity) current.integrity = integrity[1];
+    if (/^dev:\s*true$/.test(line)) current.dev = true;
+    if (/^requiresBuild:\s*true$/.test(line)) {
+      current.hasInstallScript = true;
+    }
+  }
+  const measured = packages.some((pkg) => !pkg.snapshotOnly)
+    ? packages.filter((pkg) => !pkg.snapshotOnly)
+    : packages;
+  for (const pkg of measured) delete pkg.snapshotOnly;
+  // Dedupe identical name@version (packages + snapshots overlap).
+  const seen = new Set();
+  const deduped = measured.filter((pkg) => {
+    const key = pkg.name + '@' + pkg.version;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return { packages: deduped, direct: [...direct] };
+}
+
+// --- OSV advisory ingestion (user-supplied JSON, never network) ---
+// Accepts {vulns: [...]}, a bare array, or querybatch
+// {results: [{vulns: [...]}]}. A vuln matches a package by affected
+// package name, narrowed by an explicit versions list or by simple
+// introduced/fixed semver events when present.
+function parseOsv(text) {
+  let doc;
+  try { doc = JSON.parse(text); } catch (_) {
+    throw new Invalid('OSV file is not valid JSON');
+  }
+  let vulns = [];
+  if (Array.isArray(doc)) vulns = doc;
+  else if (doc && Array.isArray(doc.vulns)) vulns = doc.vulns;
+  else if (doc && Array.isArray(doc.results)) {
+    for (const result of doc.results) {
+      if (result && Array.isArray(result.vulns)) vulns.push(...result.vulns);
+    }
+  } else {
+    throw new Invalid('OSV file must be {vulns: [...]}, an array, or ' +
+      '{results: [{vulns: [...]}]}');
+  }
+  if (vulns.length > 20000) throw new Invalid('OSV file has too many vulns');
+  return vulns.filter((vuln) => vuln && typeof vuln === 'object')
+    .map((vuln) => ({
+      id: cleanText(vuln.id || 'unknown'),
+      aliases: Array.isArray(vuln.aliases)
+        ? vuln.aliases.slice(0, 10).map(cleanText) : [],
+      affected: (Array.isArray(vuln.affected) ? vuln.affected : [])
+        .slice(0, 100).map((entry) => ({
+          name: entry && entry.package && typeof entry.package.name ===
+            'string' ? entry.package.name : null,
+          versions: entry && Array.isArray(entry.versions)
+            ? entry.versions.slice(0, 1000).map(String) : null,
+          ranges: entry && Array.isArray(entry.ranges)
+            ? entry.ranges.slice(0, 20).map((range) => ({
+              events: range && Array.isArray(range.events)
+                ? range.events.slice(0, 50) : [],
+            })) : [],
+        })).filter((entry) => entry.name),
+    }));
+}
+
+function semverParts(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version || ''));
+  return match ? match.slice(1).map(Number) : null;
+}
+function semverCompare(a, b) {
+  const pa = semverParts(a);
+  const pb = semverParts(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+// true = version is affected, false = provably not, null = the
+// subset cannot decide (non-semver, exotic range) — undecidable is
+// reported, never treated as safe.
+function osvMatches(vuln, pkg) {
+  for (const affected of vuln.affected) {
+    if (affected.name !== pkg.name) continue;
+    if (affected.versions) {
+      if (pkg.version && affected.versions.includes(pkg.version)) {
+        return true;
+      }
+      continue;
+    }
+    if (!affected.ranges.length) return null;
+    for (const range of affected.ranges) {
+      let introduced = null;
+      let fixed = null;
+      for (const event of range.events) {
+        if (event && typeof event.introduced === 'string') {
+          introduced = event.introduced;
+        }
+        if (event && typeof event.fixed === 'string') fixed = event.fixed;
+      }
+      if (!pkg.version) return null;
+      const afterIntro = introduced === null || introduced === '0'
+        ? true : semverCompare(pkg.version, introduced);
+      const beforeFix = fixed === null
+        ? true : semverCompare(pkg.version, fixed);
+      if (afterIntro === null || beforeFix === null) return null;
+      const inRange = (afterIntro === true || afterIntro >= 0) &&
+        (beforeFix === true || beforeFix < 0);
+      if (inRange) return true;
+    }
+  }
+  return false;
+}
+
+// --- Offline installed metadata (node_modules package.json) ---
+function installedMetadata(root, packages) {
+  const meta = new Map();
+  const base = path.join(root, 'node_modules');
+  try {
+    if (fs.lstatSync(base).isSymbolicLink()) return meta;
+  } catch (_) {
+    return meta;
+  }
+  const names = [...new Set(packages.map((pkg) => pkg.name))]
+    .slice(0, MAX_META);
+  for (const name of names) {
+    if (!/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name)) continue;
+    const file = path.join(base, ...name.split('/'), 'package.json');
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isSymbolicLink() || !stat.isFile() ||
+          stat.size > 1024 * 1024) continue;
+      const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const scripts = doc && doc.scripts && typeof doc.scripts === 'object'
+        ? INSTALL_SCRIPTS.filter((key) => typeof doc.scripts[key] ===
+          'string') : [];
+      let publisher = null;
+      const person = (value) => {
+        if (typeof value === 'string') return value.split('<')[0].trim();
+        if (value && typeof value.name === 'string') return value.name;
+        return null;
+      };
+      if (Array.isArray(doc.maintainers) && doc.maintainers.length) {
+        publisher = person(doc.maintainers[0]);
+      }
+      if (!publisher) publisher = person(doc.author);
+      meta.set(name, {
+        installScripts: scripts,
+        publisher: publisher ? cleanText(publisher) : null,
+        version: typeof doc.version === 'string' ? doc.version : null,
+      });
+    } catch (_) { /* unreadable metadata is absent, not zero */ }
+  }
+  return meta;
+}
+
+// --- Import reachability (source specifiers + boundaries report) ---
+function importedPackages(root) {
+  const imported = new Set();
+  let files = 0;
+  const walk = (dir) => {
+    if (files >= MAX_SOURCE_FILES) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch (_) { return; }
+    for (const entry of entries) {
+      if (files >= MAX_SOURCE_FILES) return;
+      if (entry.isSymbolicLink()) continue;
+      const absolute = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
+      } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
+          !/\.(test|spec)\.[^.]+$/i.test(entry.name)) {
+        files += 1;
+        let text;
+        try {
+          if (fs.statSync(absolute).size > 1024 * 1024) continue;
+          text = fs.readFileSync(absolute, 'utf8');
+        } catch (_) { continue; }
+        const specifiers = text.matchAll(
+          /(?:from\s+|import\s*\(|require\s*\()\s*['"]([^'"]+)['"]/g);
+        for (const match of specifiers) {
+          const spec = match[1];
+          if (spec.startsWith('.') || spec.startsWith('/') ||
+              spec.startsWith('node:')) continue;
+          const parts = spec.split('/');
+          imported.add(spec.startsWith('@')
+            ? parts.slice(0, 2).join('/') : parts[0]);
+        }
+      }
+    }
+  };
+  walk(root);
+  return { imported, filesInspected: files };
+}
+
+function scanSupplyChain(root, options = {}) {
+  const gaps = [];
+  const flags = [];
+  const guidance = [];
+  let lockfile = options.lockfile || null;
+  if (!lockfile) {
+    for (const candidate of ['package-lock.json', 'pnpm-lock.yaml']) {
+      if (fs.existsSync(path.join(root, candidate))) {
+        lockfile = candidate;
+        break;
+      }
+    }
+  }
+  let packages = [];
+  let pnpmDirect = [];
+  if (!lockfile) {
+    gaps.push({ scope: 'lockfile', reason: 'no package-lock.json or ' +
+      'pnpm-lock.yaml found; dependencies not measured ' +
+      '(not_inspected, never clean)' });
+  } else {
+    const lockPath = path.isAbsolute(lockfile)
+      ? lockfile : path.join(root, lockfile);
+    const text = readBounded(lockPath, MAX_LOCK_BYTES, 'lockfile');
+    if (/pnpm-lock\.ya?ml$/.test(lockfile)) {
+      const parsed = parsePnpmLock(text);
+      packages = parsed.packages;
+      pnpmDirect = parsed.direct;
+    } else {
+      packages = parsePackageLock(text);
+    }
+    if (packages.length > MAX_PACKAGES) {
+      throw new Invalid('lockfile measures more than ' + MAX_PACKAGES +
+        ' packages; refusing unbounded scan');
+    }
+  }
+
+  // Declared direct dependencies + pinning, from package.json.
+  const declared = new Map();
+  try {
+    const pkg = JSON.parse(readBounded(
+      path.join(root, 'package.json'), 1024 * 1024, 'package.json'));
+    for (const field of ['dependencies', 'devDependencies',
+      'optionalDependencies']) {
+      const deps = pkg && pkg[field];
+      if (deps && typeof deps === 'object') {
+        for (const [name, range] of Object.entries(deps)) {
+          declared.set(name, String(range));
+        }
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof Invalid) ||
+        !/does not exist/.test(error.message)) throw error;
+    gaps.push({ scope: 'package.json', reason: 'no package.json; ' +
+      'declared direct dependencies not inspected' });
+  }
+  for (const name of pnpmDirect) {
+    if (!declared.has(name)) declared.set(name, '(pnpm importer)');
+  }
+
+  const { imported, filesInspected } = importedPackages(root);
+  if (options.boundariesReport) {
+    const report = JSON.parse(readBounded(
+      path.isAbsolute(options.boundariesReport)
+        ? options.boundariesReport
+        : path.join(root, options.boundariesReport),
+      MAX_OSV_BYTES, 'boundaries report'));
+    if (report && Array.isArray(report.externalDependencies)) {
+      for (const name of report.externalDependencies) {
+        if (typeof name === 'string') imported.add(name);
+      }
+    }
+  }
+  const reachabilityOf = (name) => imported.has(name)
+    ? 'direct-imported'
+    : declared.has(name) ? 'direct-declared' : 'transitive-only';
+
+  const meta = installedMetadata(root, packages);
+  const byName = new Map();
+  for (const pkg of packages) {
+    if (!byName.has(pkg.name)) byName.set(pkg.name, []);
+    byName.get(pkg.name).push(pkg);
+  }
+
+  // Measured flags.
+  for (const pkg of packages) {
+    const installed = meta.get(pkg.name);
+    const installScripts = installed ? installed.installScripts : [];
+    if (pkg.hasInstallScript || installScripts.length) {
+      flags.push({ kind: 'install-script', package: pkg.name,
+        version: pkg.version, reachability: reachabilityOf(pkg.name),
+        detail: installScripts.length
+          ? 'installed metadata declares ' + installScripts.join('/')
+          : 'lockfile marks an install/build script',
+        action: 'install scripts run arbitrary code at install ' +
+          'time; confirm the publisher and pin, or replace' });
+    }
+    if (!pkg.integrity && pkg.source === 'package-lock' &&
+        pkg.resolved && /^https?:/.test(pkg.resolved)) {
+      flags.push({ kind: 'missing-integrity', package: pkg.name,
+        version: pkg.version, reachability: reachabilityOf(pkg.name),
+        detail: 'registry tarball without an integrity hash',
+        action: 'regenerate the lockfile so integrity is recorded' });
+    }
+    if (pkg.resolved && !/^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
+      .test(pkg.resolved)) {
+      flags.push({ kind: 'non-registry-source', package: pkg.name,
+        version: pkg.version, reachability: reachabilityOf(pkg.name),
+        detail: 'resolved outside the public registry: ' +
+          cleanText(pkg.resolved),
+        action: 'confirm this source is intended (git/file/alt ' +
+          'registry bypasses registry integrity and provenance)' });
+    }
+  }
+  const duplicates = [...byName.entries()]
+    .filter(([, list]) => new Set(list.map((p) => p.version)).size > 1)
+    .map(([name, list]) => ({ name,
+      versions: [...new Set(list.map((p) => p.version))].sort() }));
+
+  // Publisher concentration from offline metadata only.
+  const publishers = new Map();
+  for (const entry of meta.values()) {
+    if (entry.publisher) {
+      publishers.set(entry.publisher,
+        (publishers.get(entry.publisher) || 0) + 1);
+    }
+  }
+  const publisherMeasured = [...publishers.values()]
+    .reduce((sum, n) => sum + n, 0);
+  let concentration = null;
+  if (publisherMeasured > 0) {
+    const [top, count] = [...publishers.entries()]
+      .sort((a, b) => b[1] - a[1])[0];
+    concentration = { topPublisher: top, packages: count,
+      measured: publisherMeasured,
+      share: Math.round((count / publisherMeasured) * 10000) / 10000 };
+    if (publisherMeasured >= 10 && concentration.share >= 0.5) {
+      flags.push({ kind: 'publisher-concentration', package: null,
+        version: null, reachability: null,
+        detail: top + ' publishes ' + count + ' of ' +
+          publisherMeasured + ' measured packages',
+        action: 'one compromised publisher account reaches half ' +
+          'the tree; confirm that concentration is intended' });
+    }
+  } else if (packages.length) {
+    gaps.push({ scope: 'publisher', reason: 'no installed ' +
+      'node_modules metadata offline; publisher concentration ' +
+      'not_inspected' });
+  }
+
+  // Advisories: user-supplied OSV only.
+  let advisories = null;
+  if (options.osv) {
+    const vulns = parseOsv(readBounded(
+      path.isAbsolute(options.osv) ? options.osv
+        : path.join(root, options.osv), MAX_OSV_BYTES, 'OSV file'));
+    advisories = { supplied: vulns.length, matched: 0, undecidable: 0 };
+    for (const vuln of vulns) {
+      for (const pkg of packages) {
+        const match = osvMatches(vuln, pkg);
+        if (match === null &&
+            vuln.affected.some((a) => a.name === pkg.name)) {
+          advisories.undecidable += 1;
+          guidance.push({ kind: 'advisory-undecidable', id: vuln.id,
+            package: pkg.name, version: pkg.version,
+            reachability: reachabilityOf(pkg.name),
+            detail: 'version/range shape the subset cannot decide; ' +
+              'check with a full SCA tool, do not assume safe' });
+        } else if (match === true) {
+          advisories.matched += 1;
+          const reachability = reachabilityOf(pkg.name);
+          if (reachability === 'transitive-only') {
+            guidance.push({ kind: 'advisory-transitive-only',
+              id: vuln.id, aliases: vuln.aliases, package: pkg.name,
+              version: pkg.version, reachability,
+              detail: 'advisory in a transitive-only package is not ' +
+                'a finding until the parent chain and runtime path ' +
+                'are traced; it is also not dismissed' });
+          } else {
+            flags.push({ kind: 'advisory-reachable', id: vuln.id,
+              aliases: vuln.aliases, package: pkg.name,
+              version: pkg.version, reachability,
+              detail: 'advisory matches a ' + reachability +
+                ' package; trace the reachable path before calling ' +
+                'it a confirmed vulnerability',
+              action: 'upgrade, replace, or record a traced ' +
+                'not-reachable outcome with evidence' });
+          }
+        }
+      }
+    }
+  } else {
+    gaps.push({ scope: 'advisories', reason: 'no user-supplied OSV ' +
+      'JSON (--osv); advisory status not_inspected — Loupe never ' +
+      'queries a network advisory service by default' });
+  }
+
+  const measured = {
+    lockfile: lockfile || null,
+    packages: packages.length,
+    uniqueNames: byName.size,
+    directDeclared: declared.size,
+    directImported: [...imported]
+      .filter((name) => byName.has(name)).length,
+    sourceFilesInspected: filesInspected,
+    installedMetadata: meta.size,
+    duplicateVersionNames: duplicates.length,
+    installScriptPackages: new Set(flags
+      .filter((f) => f.kind === 'install-script')
+      .map((f) => f.package)).size,
+  };
+  let verdict;
+  if (packages.length === 0) verdict = 'unassessable';
+  else if (flags.length) verdict = 'flagged';
+  // Guidance (transitive-only / undecidable advisory) still needs a
+  // human trace, so it is not clean either.
+  else if (gaps.length || guidance.length) verdict = 'unassessable';
+  else verdict = 'clean';
+  const exitCode = verdict === 'clean' ? 0
+    : verdict === 'flagged' ? 1 : 10;
+  return {
+    version: 1,
+    kind: 'supply-chain-report',
+    verdict,
+    exitCode,
+    measured,
+    duplicates: duplicates.slice(0, 100),
+    publisherConcentration: concentration,
+    advisories,
+    flags,
+    guidance,
+    gaps,
+    limits: [
+      'Subset parsers: package-lock v1/v2/v3 and the documented ' +
+        'pnpm-lock packages/snapshots/importers shape; other ' +
+        'lockfiles (yarn, bun) are not measured.',
+      'Reachability is import-specifier evidence, not proof of ' +
+        'runtime use or disuse; transitive-only advisories are ' +
+        'guidance, never dismissed and never auto-confirmed.',
+      'Counts above are measured; whether a flag is acceptable ' +
+        'risk is narrative judgement for the reviewer, recorded ' +
+        'with evidence, not derived from the counts.',
+      'No network access: registry, provenance, and advisory ' +
+        'freshness are only as current as the supplied files.',
+    ],
+  };
+}
+
+function selfTest() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-supply-'));
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-supply-empty-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+      name: 'fixture', version: '1.0.0',
+      dependencies: { express: '^4.18.0', leftpad: '1.0.0' },
+    }));
+    fs.writeFileSync(path.join(root, 'src', 'app.js'),
+      "const express = require('express');\n");
+    fs.writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({
+      name: 'fixture', lockfileVersion: 3,
+      packages: {
+        '': { name: 'fixture', version: '1.0.0' },
+        'node_modules/express': { version: '4.18.2',
+          resolved: 'https://registry.npmjs.org/express/-/express-4.18.2.tgz',
+          integrity: 'sha512-fixture' },
+        'node_modules/leftpad': { version: '1.0.0',
+          resolved: 'https://registry.npmjs.org/leftpad/-/leftpad-1.0.0.tgz',
+          integrity: 'sha512-fixture', hasInstallScript: true },
+        'node_modules/transitive-dep': { version: '2.0.0',
+          resolved: 'https://registry.npmjs.org/transitive-dep/-/transitive-dep-2.0.0.tgz',
+          integrity: 'sha512-fixture' },
+      },
+    }));
+    fs.writeFileSync(path.join(root, 'osv.json'), JSON.stringify({
+      vulns: [
+        { id: 'GHSA-fixture-1', aliases: ['CVE-0000-0001'],
+          affected: [{ package: { name: 'express' },
+            ranges: [{ type: 'SEMVER', events: [
+              { introduced: '0' }, { fixed: '4.19.0' }] }] }] },
+        { id: 'GHSA-fixture-2',
+          affected: [{ package: { name: 'transitive-dep' },
+            versions: ['2.0.0'] }] },
+      ],
+    }));
+    const report = scanSupplyChain(root, { osv: 'osv.json' });
+    const noOsv = scanSupplyChain(root, {});
+    const emptyReport = scanSupplyChain(empty, {});
+    const pnpm = parsePnpmLock([
+      'lockfileVersion: \'9.0\'', '',
+      'importers:', '  .:', '    dependencies:', '      express:',
+      '        specifier: ^4.18.0', '        version: 4.18.2', '',
+      'packages:', '',
+      '  express@4.18.2:',
+      '    resolution: {integrity: sha512-fixture}',
+      '    dev: false', '',
+      '  native-thing@1.0.0:',
+      '    resolution: {integrity: sha512-fixture}',
+      '    requiresBuild: true', '',
+    ].join('\n'));
+    const checks = [
+      ['lockfile packages measured', report.measured.packages === 3],
+      ['install script flagged',
+        report.flags.some((f) => f.kind === 'install-script' &&
+          f.package === 'leftpad')],
+      ['reachable advisory flagged',
+        report.flags.some((f) => f.kind === 'advisory-reachable' &&
+          f.package === 'express' &&
+          f.reachability === 'direct-imported')],
+      ['transitive advisory is guidance, not a flag',
+        report.guidance.some((g) =>
+          g.kind === 'advisory-transitive-only') &&
+        !report.flags.some((f) => f.package === 'transitive-dep')],
+      ['flagged verdict exits 1',
+        report.verdict === 'flagged' && report.exitCode === 1],
+      ['missing OSV is not_inspected, never clean',
+        noOsv.gaps.some((g) => g.scope === 'advisories')],
+      ['zero measured refuses clean',
+        emptyReport.verdict === 'unassessable' &&
+        emptyReport.exitCode === 10],
+      ['pnpm subset parses packages + requiresBuild + direct',
+        pnpm.packages.length === 2 &&
+        pnpm.packages.some((p) => p.hasInstallScript) &&
+        pnpm.direct.includes('express')],
+    ];
+    const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+    if (failed.length) {
+      console.error('supply-chain self-test FAILED: ' + failed.join('; '));
+      return 1;
+    }
+    console.log('supply-chain self-test: ok (' + checks.length + ' checks)');
+    return 0;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+}
+
+function main(argv) {
+  const args = [...argv];
+  if (args[0] === 'scan') args.shift();
+  const options = { root: '.' };
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--self-test') return selfTest();
+    if (arg === '--json') { options.json = true; continue; }
+    const key = { '--root': 'root', '--lockfile': 'lockfile',
+      '--osv': 'osv', '--boundaries-report': 'boundariesReport' }[arg];
+    if (!key || i + 1 >= args.length) {
+      console.error('usage: supply-chain.js scan --root <repo> ' +
+        '[--lockfile <path>] [--osv <osv.json>] ' +
+        '[--boundaries-report <report.json>] [--json] | --self-test');
+      return 64;
+    }
+    options[key] = args[i + 1];
+    i += 1;
+  }
+  const root = path.resolve(options.root);
+  try {
+    if (!fs.statSync(root).isDirectory()) {
+      throw new Invalid('root is not a directory: ' + root);
+    }
+    const report = scanSupplyChain(root, options);
+    if (options.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log('supply-chain: ' + report.verdict + ' — ' +
+        report.measured.packages + ' package(s) measured from ' +
+        (report.measured.lockfile || 'no lockfile') + ', ' +
+        report.flags.length + ' flag(s), ' + report.guidance.length +
+        ' guidance, ' + report.gaps.length + ' gap(s)');
+      for (const flag of report.flags) {
+        console.log('flag [' + flag.kind + '] ' +
+          (flag.package || '-') + (flag.version ? '@' + flag.version : '') +
+          ': ' + flag.detail);
+      }
+      for (const item of report.guidance) {
+        console.log('guidance [' + item.kind + '] ' + item.package +
+          ': ' + item.detail);
+      }
+      for (const gap of report.gaps) {
+        console.log('gap [' + gap.scope + ']: ' + gap.reason);
+      }
+    }
+    return report.exitCode;
+  } catch (error) {
+    if (error instanceof Invalid) {
+      console.error('supply-chain: invalid: ' + error.message);
+      return 64;
+    }
+    throw error;
+  }
+}
+
+if (require.main === module) {
+  process.exitCode = main(process.argv.slice(2));
+}
+
+module.exports = {
+  scanSupplyChain, parsePackageLock, parsePnpmLock, parseOsv,
+  osvMatches, selfTest, Invalid,
+};

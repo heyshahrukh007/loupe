@@ -203,3 +203,32 @@ only; numeric risk-priority scoring is deliberately not adopted.
 oasdiff is named only as an external tool users may run themselves
 for OpenAPI diffs; it is not bundled, vendored, installed, or
 required, and no endorsement is implied.
+
+Fitness-function, supply-chain, structural-diff, and ASVS/CVSS
+mechanisms (fitness registry protecting ADRs/invariants with
+blocking/tracked checks, stale-confirmation detection, lockfile
+measurement with install-script/integrity/publisher signals,
+advisory reachability levels, structural snapshot diffs with
+incremental-audit triggers, coupling trend reporting, bounded
+context packets, chapter-level standard tagging) were implemented
+in Loupe's own words from widely used architecture and
+supply-chain review practices. The fitness/ADR confirmation shape
+continues the MADR-minimal structure above (dual MIT OR CC0-1.0).
+OWASP Application Security Verification Standard (ASVS) tagging
+records only edition, chapter, and requirement identifiers under
+the OWASP CC BY-SA 4.0 fencing above — no ASVS requirement text,
+levels, or conformance material is reproduced, and no conformance
+is claimed. CVSS vector validation follows the Common
+Vulnerability Scoring System version 4.0 specification published
+by FIRST (Forum of Incident Response and Security Teams,
+https://www.first.org/cvss/); Loupe validates vector shape and
+severity-band consistency in its own code, does not recompute
+scores, and reproduces no FIRST text. OpenCRE identifiers refer
+to the Open Common Requirement Enumeration
+(https://www.opencre.org/); only the id shape is checked and no
+crosswalk content is reproduced or claimed. OSV advisory files
+are user-supplied data in the Open Source Vulnerabilities schema
+shape (https://ossf.github.io/osv-schema/); Loupe ingests them
+offline and bundles no advisory data. No code, checklist text, or
+corpora were copied from any of these sources; no endorsement is
+implied.

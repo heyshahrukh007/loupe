@@ -98,6 +98,20 @@ function ruleTags(finding) {
       tags.push(prefix + value.toLowerCase().replace(':', '-'));
     }
   }
+  // ASVS chapter tags ride as tags + the full standards block in
+  // result properties. Chapter only: exporting a tag is not an ASVS
+  // conformance claim. CVSS likewise stays in properties; the rule
+  // security-severity remains the fixed Loupe severity band map, so
+  // GitHub ordering follows Loupe severity, not a self-assessed score.
+  if (Array.isArray(standards.asvs)) {
+    for (const tag of standards.asvs) {
+      if (tag && typeof tag.version === 'string' &&
+          /^V\d{1,2}$/.test(tag.chapter || '')) {
+        tags.push('owasp-asvs/' + tag.version.replace(/\./g, '-') +
+          '-' + tag.chapter.toLowerCase());
+      }
+    }
+  }
   return tags;
 }
 

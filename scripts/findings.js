@@ -618,7 +618,8 @@ function validateFinding(finding, index) {
   // Standards tagging (CWE + edition-pinned OWASP ids, or explicit
   // not_applicable): optional for documents written before tagging
   // existed, strict when present. See docs/standards-coverage.md.
-  errors.push(...validateStandards(finding.standards, label));
+  errors.push(...validateStandards(finding.standards, label,
+    finding.severity));
   errors.push(...validateSpecVerdict(finding.specVerdict, label, verdict));
   errors.push(...validateOutcomeFields(finding, label, verdict));
   errors.push(...validatePocFields(finding, label, verdict));

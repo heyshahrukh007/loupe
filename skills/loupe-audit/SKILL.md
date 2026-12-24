@@ -107,7 +107,12 @@ After the domain walk, before finalizing (details:
    LLM/agent surface. No sensible category = explicit
    `"not_applicable"`, never a blank or a forced tag. Tagging is
    classification, not evidence: it never upgrades severity/confidence.
-   Details: `docs/standards-coverage.md`.
+   Optional `asvs` chapter tags (`{version, chapter, requirement: null}`,
+   edition-pinned, no conformance claim), an evidence-justified `cvss`
+   v4.0 vector (justification required, severity-band consistent, score
+   not recomputed), and `opencre` ids may ride along; SARIF
+   security-severity stays the Loupe band map. Details:
+   `docs/standards-coverage.md`, `docs/fitness-supply-chain-structural.md`.
 3. **Coverage ledger + critic:** record what was and was not looked at
    in the findings document's top-level `coverage` block: units of
    entry surface × trust boundary × attack class (edition-pinned OWASP

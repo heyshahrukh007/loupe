@@ -16,7 +16,7 @@
 //        [--config .loupe/boundaries.json] [--out <report.json>]
 //        [--findings-out <findings.json>] [--sarif-out <file.sarif>]
 //        [--dependency-cruiser-out <.dependency-cruiser.js>] [--force]
-//        [--now <ISO date>]
+//        [--now <ISO date>] [--trend <old-boundary-report.json>]
 //   node scripts/boundaries.js --self-test
 //
 // Config (.loupe/boundaries.json) is policy, like SECURITY_MODEL.md:
@@ -1279,6 +1279,49 @@ function checkBoundaries(root, options = {}) {
   return report;
 }
 
+// Coupling trend vs a previous boundary report: per-module Ca/Ce/
+// Instability deltas, new/removed modules. A trend is evidence for
+// a human judgement (is this module accreting dependents?), never a
+// gate by itself — no threshold here blocks anything.
+function couplingTrend(oldModules, newModules) {
+  const clean = (list) => (Array.isArray(list) ? list : [])
+    .filter((mod) => mod && typeof mod.module === 'string' &&
+      Number.isFinite(mod.ca) && Number.isFinite(mod.ce) &&
+      Number.isFinite(mod.instability));
+  const before = new Map(clean(oldModules).map((m) => [m.module, m]));
+  const after = new Map(clean(newModules).map((m) => [m.module, m]));
+  const modules = [...new Set([...before.keys(), ...after.keys()])]
+    .sort().map((name) => {
+      const oldMod = before.get(name) || null;
+      const newMod = after.get(name) || null;
+      return {
+        module: name,
+        status: !oldMod ? 'new' : !newMod ? 'removed' : 'present',
+        ca: { before: oldMod ? oldMod.ca : null,
+          after: newMod ? newMod.ca : null,
+          delta: oldMod && newMod ? newMod.ca - oldMod.ca : null },
+        ce: { before: oldMod ? oldMod.ce : null,
+          after: newMod ? newMod.ce : null,
+          delta: oldMod && newMod ? newMod.ce - oldMod.ce : null },
+        instability: {
+          before: oldMod ? oldMod.instability : null,
+          after: newMod ? newMod.instability : null,
+          delta: oldMod && newMod
+            ? Math.round((newMod.instability - oldMod.instability) *
+              10000) / 10000 : null },
+      };
+    });
+  return {
+    modules,
+    summary: {
+      newModules: modules.filter((m) => m.status === 'new').length,
+      removedModules: modules.filter((m) => m.status === 'removed').length,
+      caIncreased: modules.filter((m) => m.ca.delta > 0).length,
+      ceIncreased: modules.filter((m) => m.ce.delta > 0).length,
+    },
+  };
+}
+
 // Optional generator for repos that want the full external tool.
 // dependency-cruiser is MIT and is NOT bundled or required by Loupe.
 function anchoredGlob(pattern) {
@@ -1403,6 +1446,15 @@ function selfTest() {
         report.metrics.modules.every((mod) =>
           Number.isInteger(mod.ca) && Number.isInteger(mod.ce) &&
           typeof mod.instability === 'number')],
+      ['coupling trend reports deltas and new modules',
+        (() => {
+          const trend = couplingTrend(
+            [{ module: 'src', ca: 1, ce: 1, instability: 0.5 }],
+            report.metrics.modules);
+          return trend.modules.some((m) => m.module === 'src' &&
+            typeof m.ca.delta === 'number') &&
+            trend.summary.newModules >= 1;
+        })()],
       ['findings validate against the envelope',
         validateFindings({ version: 1, findings: report.findings }).length === 0],
     ];
@@ -1421,7 +1473,7 @@ function selfTest() {
 function main(argv) {
   if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
   const valueFlags = new Set(['root', 'config', 'out', 'findings-out',
-    'sarif-out', 'dependency-cruiser-out', 'now']);
+    'sarif-out', 'dependency-cruiser-out', 'now', 'trend']);
   const args = {};
   for (let i = 2; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1433,7 +1485,7 @@ function main(argv) {
         '[--config .loupe/boundaries.json] [--out <report.json>] ' +
         '[--findings-out <findings.json>] [--sarif-out <file.sarif>] ' +
         '[--dependency-cruiser-out <.dependency-cruiser.js>] [--force] ' +
-        '[--now <ISO date>]');
+        '[--now <ISO date>] [--trend <old-report.json>]');
       return 64;
     }
     if (key === 'force') {
@@ -1473,6 +1525,27 @@ function main(argv) {
   } catch (error) {
     console.error(error.message);
     return 64;
+  }
+  if (args.trend) {
+    try {
+      const trendFile = path.resolve(args.trend);
+      const trendStat = fs.lstatSync(trendFile);
+      if (trendStat.isSymbolicLink() || !trendStat.isFile() ||
+          trendStat.size > 16 * 1024 * 1024) {
+        throw new Error('--trend must be a regular file under 16 MB');
+      }
+      const oldReport = JSON.parse(fs.readFileSync(trendFile, 'utf8'));
+      const oldModules = oldReport && oldReport.metrics &&
+        oldReport.metrics.modules;
+      if (!Array.isArray(oldModules)) {
+        throw new Error('--trend file has no metrics.modules ' +
+          '(not a boundary report)');
+      }
+      report.trend = couplingTrend(oldModules, report.metrics.modules);
+    } catch (error) {
+      console.error(error.message);
+      return 64;
+    }
   }
   const writeOut = (file, text) => {
     const absolute = path.resolve(file);
@@ -1535,5 +1608,5 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   checkBoundaries, validateConfig, parseSpecifiers, matchPattern,
-  generateDependencyCruiser, main,
+  generateDependencyCruiser, couplingTrend, main,
 };

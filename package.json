@@ -63,6 +63,8 @@
     "eval-check": "node scripts/eval-check.js",
     "stack-classify": "node scripts/stack-classify.js",
     "design-notes": "node scripts/design-notes.js",
-    "contract-diff": "node scripts/contract-diff.js"
+    "contract-diff": "node scripts/contract-diff.js",
+    "supply-chain": "node scripts/supply-chain.js",
+    "structural-diff": "node scripts/structural-diff.js"
   }
 }

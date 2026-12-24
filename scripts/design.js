@@ -345,14 +345,72 @@ function parseAdr(fileName, text) {
   }
   return {
     errors,
-    adr: { id, number, file: fileName, status, refs, findingIds },
+    adr: { id, number, file: fileName, status, refs, findingIds,
+      confirmation: sections.confirmation
+        ? sections.confirmation.join('\n') : '' },
   };
+}
+
+// Stale-confirmation check: an accepted ADR's Confirmation section
+// names how the decision is checked. When it references a concrete
+// artifact — a backticked repo path, a scripts/... path, a
+// `node <path>` command, or an `npm run <script>` — that artifact
+// must still exist, or the confirmation is stale and the decision
+// is effectively unchecked. Prose-only confirmation stays valid
+// here; the fitness registry (scripts/design-notes.js) is where an
+// accepted ADR must gain a runnable/referenced check.
+function staleConfirmationErrors(adr, root) {
+  if (adr.status !== 'accepted' || !adr.confirmation) return [];
+  const errors = [];
+  const refs = new Set();
+  for (const match of adr.confirmation.matchAll(/`([^`\n]+)`/g)) {
+    const token = match[1].trim();
+    const nodeCmd = /^node\s+(\S+\.(?:js|mjs|cjs))\b/.exec(token);
+    if (nodeCmd) refs.add(nodeCmd[1]);
+    else if (/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+$/.test(token) &&
+        /\.[A-Za-z0-9]+$/.test(token)) refs.add(token);
+  }
+  for (const match of adr.confirmation
+    .matchAll(/\b(scripts\/[A-Za-z0-9._/-]+\.(?:js|mjs|cjs))\b/g)) {
+    refs.add(match[1]);
+  }
+  let scripts = null;
+  for (const match of adr.confirmation
+    .matchAll(/\bnpm\s+(?:run\s+([A-Za-z0-9:_-]+)|test)\b/g)) {
+    if (scripts === null) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(
+          path.join(root, 'package.json'), 'utf8'));
+        scripts = pkg && pkg.scripts && typeof pkg.scripts === 'object'
+          ? pkg.scripts : {};
+      } catch (_) { scripts = {}; }
+    }
+    const name = match[1] || 'test';
+    if (typeof scripts[name] !== 'string') {
+      errors.push(adr.file + ': stale confirmation: references npm ' +
+        'script "' + name + '" which package.json no longer defines');
+    }
+  }
+  for (const ref of [...refs].sort()) {
+    if (ref.split('/').includes('..')) {
+      errors.push(adr.file + ': stale confirmation: references ' +
+        ref + ' which escapes the repository and cannot be checked');
+      continue;
+    }
+    let stat = null;
+    try { stat = fs.lstatSync(path.join(root, ref)); } catch (_) {}
+    if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+      errors.push(adr.file + ': stale confirmation: references ' +
+        ref + ' which does not exist as a regular file');
+    }
+  }
+  return errors;
 }
 
 // Reads .loupe/decisions/*.md. Symlinked files/directories are refused:
 // decision records suppress findings, so they are policy, and policy
 // must not be redirectable by a committed symlink.
-function loadDecisions(dir) {
+function loadDecisions(dir, options = {}) {
   const errors = [];
   const adrs = [];
   let entries;
@@ -404,6 +462,12 @@ function loadDecisions(dir) {
           ' does not declare Superseded-by: ' + adr.id);
       }
     }
+  }
+  const root = options.root || (path.basename(dir) === 'decisions' &&
+    path.basename(path.dirname(dir)) === '.loupe'
+    ? path.dirname(path.dirname(dir)) : path.dirname(dir));
+  for (const adr of adrs) {
+    errors.push(...staleConfirmationErrors(adr, root));
   }
   return { errors, adrs };
 }
@@ -479,7 +543,7 @@ function decisionLinkErrors(root, doc, decisionsDir) {
     .filter((finding) => finding.decisionRef !== undefined);
   if (!accepted.length) return [];
   const dir = decisionsDir || path.join(root, '.loupe', 'decisions');
-  const { errors, adrs, missing } = loadDecisions(dir);
+  const { errors, adrs, missing } = loadDecisions(dir, { root });
   if (missing) {
     return ['design finding(s) link ADRs but ' + dir +
       ' does not exist; an acceptance without a decision record is ' +
@@ -657,7 +721,7 @@ function baselineCommand(action, args) {
 function decisionsCommand(args) {
   const root = path.resolve(args.root || '.');
   const dir = path.resolve(root, args.dir || path.join('.loupe', 'decisions'));
-  const { errors, adrs, missing } = loadDecisions(dir);
+  const { errors, adrs, missing } = loadDecisions(dir, { root });
   const debtFile = args.debt
     ? path.resolve(root, args.debt)
     : path.join(dir, 'debt.json');
@@ -804,6 +868,7 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   createDesignBaseline, validateDesignBaseline, compareDesignBaseline,
-  parseAdr, loadDecisions, validateDebtRegister, decisionLinkErrors,
+  parseAdr, loadDecisions, staleConfirmationErrors,
+  validateDebtRegister, decisionLinkErrors,
   designFindingsOf, main,
 };

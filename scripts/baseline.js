@@ -391,7 +391,8 @@ function validateBaseline(baseline) {
         errors.push(label + ': variantOf/family must name the original, ' +
           'not the finding itself');
       }
-      errors.push(...validateStandards(finding.standards, label));
+      errors.push(...validateStandards(finding.standards, label,
+        finding.severity));
       errors.push(...validateSpecVerdict(finding.specVerdict, label,
         finding.verdict));
       // Tiered proof rides in the baseline too: a crafted record must
@@ -489,7 +490,8 @@ function validateBaseline(baseline) {
             errors.push(label + ': control must cite file:line with a ' +
               'sha256 hash of those lines');
           }
-          errors.push(...validateStandards(finding.standards, label));
+          errors.push(...validateStandards(finding.standards, label,
+        finding.severity));
           if (finding.id !== fingerprint(finding)) {
             errors.push(label + ': id does not match its fingerprint');
           }

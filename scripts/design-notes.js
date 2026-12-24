@@ -8,9 +8,10 @@
 //   .loupe/quality-scenarios.md  3-5 measurable quality scenarios
 //   .loupe/reliability.md      reliability-pack header + sections
 //   .loupe/architecture-notes.md  optional arc42-style drawer
+//   .loupe/fitness.md          fitness-function registry (see below)
 //   node scripts/design-notes.js validate --root . [--json]
-//     [--require context,container,scenarios,reliability]
-//     [--allow-partial]
+//     [--require context,container,scenarios,reliability,fitness]
+//     [--allow-partial] [--run-fitness]
 //   node scripts/design-notes.js --self-test
 //
 // The validator checks shape and honesty markers, not truth: every
@@ -23,13 +24,17 @@
 // unsupported architecture must be marked uncertain or asked about,
 // never drawn as fact.
 //
-// Exit codes: 0 valid, 1 unused (reserved for gates), 10 incomplete
-// (required note missing, zero notes inspected), 64 invalid
-// usage/input. Zero dependencies, symlinks never followed.
+// Exit codes: 0 valid, 1 blocking fitness drift (missing/failed
+// check, stale ADR/invariant, accepted ADR with no confirmation
+// check), 10 incomplete (required note missing, zero notes
+// inspected, tracked fitness drift), 64 invalid usage/input. Zero
+// dependencies, symlinks never followed.
 
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { designFingerprint } = require('./design-findings');
 
 const MAX_BYTES = 256 * 1024;
 const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
@@ -42,6 +47,7 @@ const NOTES = {
   scenarios: '.loupe/quality-scenarios.md',
   reliability: '.loupe/reliability.md',
   arc42: '.loupe/architecture-notes.md',
+  fitness: '.loupe/fitness.md',
 };
 const DEFAULT_REQUIRED = ['context', 'container', 'scenarios', 'reliability'];
 
@@ -362,6 +368,314 @@ function validateArc42(label, text, errors) {
   });
 }
 
+
+// --- Fitness functions: .loupe/fitness.md registry ---
+// A fitness function is an executable (or explicitly referenced)
+// check that protects a named ADR or invariant, so architectural
+// drift is caught by a run, not rediscovered by a reviewer. Format:
+//
+//   # Fitness functions
+//   ## FF-1 Zero runtime dependencies
+//   - Protects: invariant: scripts use Node builtins only
+//     (or ADR-0007, or INV-3 from SECURITY_MODEL.md)
+//   - Check: command: node scripts/check-deps.js --self-test
+//     (or script: scripts/check-deps.js, or reference: .github/workflows/ci.yml)
+//   - Mode: blocking        (or tracked: reported, never gates)
+//   - Owner: platform       (optional)
+//
+// Validation never executes anything. With --run-fitness, only
+// `command: node <repo-relative .js> [safe args]` checks execute
+// (no shell, bounded); every other check is referenced — its target
+// must exist — and reported not-executed, never silently passed.
+// Drift (missing script/reference/npm script, ADR missing or no
+// longer accepted, INV-n not in SECURITY_MODEL.md, a failed run, an
+// accepted ADR no fitness entry protects) is emitted as a
+// fingerprinted kind:"design" finding for the design baseline.
+// Blocking drift exits 1; tracked drift exits 10 (reported, partial,
+// never clean, never gating).
+
+function fitnessFinding(ruleId, mode, component, invariant, title,
+  consequence, smallestFix) {
+  const finding = {
+    kind: 'design',
+    axis: 'evolvability',
+    severity: mode === 'blocking' ? 'major' : 'minor',
+    confidence: 'CONFIRMED',
+    evidenceKind: { state: 'implemented', source: 'document',
+      strength: 'observed' },
+    title,
+    flow: 'fitness registry',
+    component,
+    invariant,
+    consequence,
+    smallestFix,
+    reversibility: 'reversible',
+    blastRadius: 'component',
+    status: 'open',
+    verdict: 'confirmed',
+    ruleId,
+    fitnessMode: mode,
+  };
+  finding.id = designFingerprint(finding);
+  finding.fingerprint = finding.id;
+  return finding;
+}
+
+function repoPathState(root, rel) {
+  if (!rel || rel.startsWith('/') || rel.split('/').includes('..') ||
+      /[\0-\x1f\x7f]/.test(rel)) return 'invalid';
+  // Every component is checked: a symlinked parent directory must
+  // not redirect a registry check outside the repo.
+  let current = root;
+  const parts = rel.split('/');
+  for (let i = 0; i < parts.length; i += 1) {
+    current = path.join(current, parts[i]);
+    let stat;
+    try { stat = fs.lstatSync(current); } catch (_) { return 'missing'; }
+    if (stat.isSymbolicLink()) return 'symlink';
+    if (i < parts.length - 1 && !stat.isDirectory()) return 'missing';
+    if (i === parts.length - 1) return stat.isFile() ? 'file' : 'other';
+  }
+  return 'missing';
+}
+
+function acceptedAdrs(root, errors) {
+  const dir = path.join(root, '.loupe', 'decisions');
+  let entries;
+  try {
+    if (fs.lstatSync(dir).isSymbolicLink()) {
+      errors.push('.loupe/decisions must not be a symlink');
+      return null;
+    }
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (_) {
+    return null; // no decisions directory: nothing to cover
+  }
+  const adrs = new Map();
+  for (const entry of entries) {
+    const match = /^(\d{4})-[a-z0-9][a-z0-9-]*\.md$/.exec(entry.name);
+    if (!match) continue;
+    if (entry.isSymbolicLink() || !entry.isFile()) {
+      errors.push('.loupe/decisions/' + entry.name +
+        ': symlinks refused in decision records');
+      continue;
+    }
+    if (fs.statSync(path.join(dir, entry.name)).size > MAX_BYTES) {
+      errors.push('.loupe/decisions/' + entry.name + ' exceeds size cap');
+      continue;
+    }
+    const text = fs.readFileSync(path.join(dir, entry.name), 'utf8');
+    const status = /^Status:\s*(\S+)\s*$/im.exec(text);
+    adrs.set('ADR-' + match[1],
+      status ? status[1].toLowerCase() : 'unknown');
+  }
+  return adrs;
+}
+
+function packageScripts(root) {
+  try {
+    const file = path.join(root, 'package.json');
+    if (fs.lstatSync(file).isSymbolicLink() ||
+        fs.statSync(file).size > MAX_BYTES) return null;
+    const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return pkg && typeof pkg === 'object' && pkg.scripts &&
+      typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
+      ? pkg.scripts : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function parseFitness(root, text, options = {}) {
+  const label = NOTES.fitness;
+  const errors = [];
+  const findings = [];
+  const entries = [];
+  const list = sections(text);
+  const title = list.find((s) => s.level === 1);
+  if (!title || !/fitness/i.test(title.heading)) {
+    errors.push(label + ': must start with a "# Fitness functions" heading');
+  }
+  const adrs = acceptedAdrs(root, errors);
+  const protectedAdrs = new Set();
+  const ids = new Set();
+  for (const section of list.filter((s) => s.level === 2)) {
+    const idMatch = /^(FF-\d+)\s+(.+)$/.exec(section.heading);
+    if (!idMatch) {
+      errors.push(label + ': entry heading must look like ' +
+        '"## FF-1 <name>": ' + section.heading.slice(0, 80));
+      continue;
+    }
+    const [, id, name] = idMatch;
+    if (ids.has(id)) errors.push(label + ': duplicate fitness id ' + id);
+    ids.add(id);
+    const fields = {};
+    for (const line of bullets(section.body)) {
+      const field = /^([A-Za-z]+):\s*(.+)$/.exec(line);
+      if (field) fields[field[1].toLowerCase()] = field[2].trim();
+    }
+    const mode = (fields.mode || '').toLowerCase();
+    if (!['blocking', 'tracked'].includes(mode)) {
+      errors.push(label + ': ' + id + ' needs "- Mode: blocking" or ' +
+        '"- Mode: tracked" (blocking gates, tracked only reports)');
+      continue;
+    }
+    const entry = { id, name: name.trim(), mode,
+      protects: fields.protects || null, check: fields.check || null,
+      status: 'referenced' };
+    entries.push(entry);
+    const drift = (ruleId, invariant, titleText, fix) => {
+      entry.status = 'drift';
+      findings.push(fitnessFinding(ruleId, mode, id + ' ' + entry.name,
+        invariant, titleText,
+        'The registry claims this decision is checked; it is not, so ' +
+        'drift against it is invisible until a reviewer rediscovers it.',
+        fix));
+    };
+    // Protects: ADR-#### | INV-n | invariant: <text>
+    const protects = fields.protects || '';
+    const adrMatch = /^(ADR-\d{4})$/.exec(protects);
+    const invMatch = /^(INV-\d+)$/.exec(protects);
+    if (adrMatch) {
+      protectedAdrs.add(adrMatch[1]);
+      if (!adrs || !adrs.has(adrMatch[1])) {
+        drift('fitness-stale-adr',
+          id + ' protects ' + adrMatch[1] + ', which exists and is accepted',
+          'Fitness ' + id + ' protects missing ' + adrMatch[1],
+          'Restore the ADR, repoint ' + id + ' at the decision that ' +
+          'replaced it, or retire the entry with the decision.');
+      } else if (adrs.get(adrMatch[1]) !== 'accepted') {
+        drift('fitness-stale-adr',
+          id + ' protects ' + adrMatch[1] + ', which is accepted',
+          'Fitness ' + id + ' protects ' + adrMatch[1] + ' (' +
+            adrs.get(adrMatch[1]) + ', not accepted)',
+          'A check guarding a dead decision is noise: retire it or ' +
+          'repoint it at the superseding ADR.');
+      }
+    } else if (invMatch) {
+      const model = readNote(root, 'SECURITY_MODEL.md');
+      if (!model || !new RegExp('\\b' + invMatch[1] + '\\b').test(model)) {
+        drift('fitness-stale-invariant',
+          id + ' protects ' + invMatch[1] + ' from SECURITY_MODEL.md',
+          'Fitness ' + id + ' protects ' + invMatch[1] +
+            ', absent from SECURITY_MODEL.md',
+          'Restore the invariant, repoint the entry, or retire it.');
+      }
+    } else if (!/^invariant:\s*.{8,}$/i.test(protects)) {
+      errors.push(label + ': ' + id + ' needs "- Protects: ADR-0007", ' +
+        '"- Protects: INV-3", or "- Protects: invariant: <text>"');
+    }
+    // Check: command: ... | script: <path> | reference: <path>
+    const check = fields.check || '';
+    const checkMatch = /^(command|script|reference):\s*(.+)$/.exec(check);
+    if (!checkMatch) {
+      errors.push(label + ': ' + id + ' needs "- Check: command: ...", ' +
+        '"- Check: script: <path>", or "- Check: reference: <path>"');
+      continue;
+    }
+    const [, kind, target] = checkMatch;
+    if (kind === 'script' || kind === 'reference') {
+      const state = repoPathState(root, target.trim());
+      if (state === 'invalid' || state === 'symlink') {
+        errors.push(label + ': ' + id + ' check path must be a ' +
+          'repo-relative regular file: ' + target.slice(0, 80));
+      } else if (state !== 'file') {
+        drift('fitness-missing-check',
+          id + ' check target ' + target.trim() + ' exists',
+          'Fitness ' + id + ' check target is missing: ' + target.trim(),
+          'Restore the check, repoint the entry, or retire it with ' +
+          'the decision it protected.');
+      }
+      continue;
+    }
+    // command checks
+    const command = target.trim();
+    const npmMatch = /^npm\s+(?:run\s+([A-Za-z0-9:_-]+)|test)$/.exec(command);
+    const nodeMatch = /^node\s+(\S+\.(?:js|mjs|cjs))((?:\s+\S+)*)$/
+      .exec(command);
+    if (npmMatch) {
+      const scripts = packageScripts(root);
+      const scriptName = npmMatch[1] || 'test';
+      if (!scripts || typeof scripts[scriptName] !== 'string') {
+        drift('fitness-missing-check',
+          id + ' check "npm ' + (npmMatch[1] ? 'run ' + scriptName : 'test') +
+            '" exists in package.json scripts',
+          'Fitness ' + id + ' check names a missing npm script: ' +
+            scriptName,
+          'Restore the script, repoint the entry, or retire it.');
+      }
+      entry.status = entry.status === 'drift' ? 'drift' : 'referenced';
+    } else if (nodeMatch) {
+      const state = repoPathState(root, nodeMatch[1]);
+      if (state === 'invalid' || state === 'symlink') {
+        errors.push(label + ': ' + id + ' command script must be a ' +
+          'repo-relative regular file: ' + nodeMatch[1]);
+      } else if (state !== 'file') {
+        drift('fitness-missing-check',
+          id + ' check script ' + nodeMatch[1] + ' exists',
+          'Fitness ' + id + ' check script is missing: ' + nodeMatch[1],
+          'Restore the check, repoint the entry, or retire it with ' +
+          'the decision it protected.');
+      } else if (options.runFitness) {
+        const args = nodeMatch[2].trim()
+          ? nodeMatch[2].trim().split(/\s+/) : [];
+        if (args.some((arg) => !/^[A-Za-z0-9._\-/:=]+$/.test(arg))) {
+          entry.status = 'not-executed';
+          errors.push(label + ': ' + id + ' command args are not in ' +
+            'the safe set; refusing to execute');
+        } else {
+          try {
+            execFileSync(process.execPath,
+              [path.join(root, nodeMatch[1]), ...args],
+              { cwd: root, timeout: 120000, maxBuffer: 4 * 1024 * 1024,
+                stdio: ['ignore', 'pipe', 'pipe'] });
+            if (entry.status !== 'drift') entry.status = 'passed';
+          } catch (error) {
+            entry.status = 'failed';
+            findings.push(fitnessFinding('fitness-check-failed', mode,
+              id + ' ' + entry.name,
+              id + ' check passes: ' + command,
+              'Fitness ' + id + ' check failed: ' + command +
+                ' (exit ' + (error.status === null || error.status ===
+                  undefined ? 'timeout/signal' : error.status) + ')',
+              'The protected decision or invariant no longer holds, ' +
+              'or the check itself is broken; either way the drift ' +
+              'is real until distinguished.',
+              'Fix the drift, or supersede the decision and update ' +
+              'the registry in the same change.'));
+          }
+        }
+      }
+    } else if (options.runFitness) {
+      // Referenced, never executed: arbitrary shell from a registry
+      // file is not something a validator runs.
+      entry.status = 'not-executed';
+    }
+  }
+  if (entries.length === 0 && errors.length === 0) {
+    errors.push(label + ': registry has zero fitness entries; an ' +
+      'empty registry protects nothing');
+  }
+  // An accepted ADR with no fitness entry protecting it has a
+  // confirmation section nobody runs: that is a finding, not a pass.
+  if (adrs) {
+    for (const [adrId, status] of [...adrs.entries()].sort()) {
+      if (status === 'accepted' && !protectedAdrs.has(adrId)) {
+        findings.push(fitnessFinding('fitness-adr-unconfirmed',
+          'blocking', adrId,
+          adrId + ' (accepted) is protected by a fitness entry',
+          'Accepted ' + adrId + ' has no fitness confirmation check',
+          'The ADR states how the decision is confirmed, but no ' +
+          'registry entry runs or references that check, so the ' +
+          'decision can rot silently.',
+          'Add a fitness entry protecting ' + adrId + ' whose check ' +
+          'is the ADR confirmation, or supersede the ADR.'));
+      }
+    }
+  }
+  return { entries, errors, findings };
+}
+
 const VALIDATORS = {
   context: (label, text, errors) =>
     validateC4(label, text, /c4 context/i, errors),
@@ -398,7 +712,8 @@ function validateNotes(root, options = {}) {
     if (error instanceof Invalid) throw error;
     // Missing .loupe: every required note is a gap below.
   }
-  const wanted = [...new Set([...required, 'arc42'])];
+  const wanted = [...new Set([...required, 'arc42', 'fitness'])];
+  let fitness = null;
   for (const name of wanted) {
     const rel = NOTES[name];
     const text = readNote(root, rel);
@@ -410,17 +725,29 @@ function validateNotes(root, options = {}) {
     }
     inspected.push(rel);
     checkNoNumericScoring(errors, rel, text);
-    VALIDATORS[name](rel, text, errors);
+    if (name === 'fitness') {
+      fitness = parseFitness(root, text,
+        { runFitness: Boolean(options.runFitness) });
+      errors.push(...fitness.errors);
+    } else {
+      VALIDATORS[name](rel, text, errors);
+    }
   }
   if (inspected.length === 0) {
     gaps.push('zero design notes inspected');
   }
+  const findings = fitness ? fitness.findings : [];
+  const blocking = findings.some((f) => f.fitnessMode === 'blocking');
   return {
-    ok: errors.length === 0 && gaps.length === 0,
+    ok: errors.length === 0 && gaps.length === 0 && findings.length === 0,
     complete: gaps.length === 0,
     inspected,
     gaps,
     errors,
+    findings,
+    ...(fitness ? { fitness: { entries: fitness.entries } } : {}),
+    exitCode: errors.length ? 64 : blocking ? 1
+      : (gaps.length || findings.length) ? 10 : 0,
   };
 }
 
@@ -505,6 +832,18 @@ const GOOD_RELIABILITY = [
   '',
 ].join('\n');
 
+const GOOD_FITNESS = [
+  '# Fitness functions', '',
+  '## FF-1 Zero runtime dependencies',
+  '- Protects: invariant: scripts use Node builtins only',
+  '- Check: command: node scripts/fitness-check.js',
+  '- Mode: blocking', '',
+  '## FF-2 Docs stay linked',
+  '- Protects: invariant: every doc is linked from the README',
+  '- Check: reference: README.md',
+  '- Mode: tracked', '',
+].join('\n');
+
 function writeGoodSet(root) {
   fs.mkdirSync(path.join(root, '.loupe'), { recursive: true });
   fs.writeFileSync(path.join(root, NOTES.context), GOOD_CONTEXT);
@@ -555,6 +894,46 @@ function selfTest() {
       !partial.complete && partial.errors.length === 0);
     check('--require scopes the gate',
       validateNotes(root, { required: ['context'] }).ok);
+
+    // Fitness registry: referenced clean, run passes, drift gates.
+    fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'scripts', 'fitness-check.js'),
+      'process.exit(0);\n');
+    fs.writeFileSync(path.join(root, 'README.md'), '# fixture\n');
+    fs.writeFileSync(path.join(root, NOTES.fitness), GOOD_FITNESS);
+    const fitOpts = { required: ['fitness'] };
+    check('fitness registry validates referenced',
+      validateNotes(root, fitOpts).ok);
+    const ran = validateNotes(root, { ...fitOpts, runFitness: true });
+    check('--run-fitness executes node checks',
+      ran.ok && ran.fitness.entries[0].status === 'passed');
+    fs.writeFileSync(path.join(root, 'scripts', 'fitness-check.js'),
+      'process.exit(3);\n');
+    const failedRun = validateNotes(root,
+      { ...fitOpts, runFitness: true });
+    check('failed blocking fitness check exits 1 with fingerprint',
+      failedRun.exitCode === 1 && failedRun.findings.some((f) =>
+        f.ruleId === 'fitness-check-failed' &&
+        /^loupe-design-[0-9a-f]{16}$/.test(f.id)));
+    fs.rmSync(path.join(root, 'scripts', 'fitness-check.js'));
+    check('missing check script is blocking drift',
+      validateNotes(root, fitOpts).exitCode === 1);
+    fs.writeFileSync(path.join(root, 'scripts', 'fitness-check.js'),
+      'process.exit(0);\n');
+    fs.mkdirSync(path.join(root, '.loupe', 'decisions'),
+      { recursive: true });
+    fs.writeFileSync(path.join(root, '.loupe', 'decisions',
+      '0007-one-store.md'),
+      '# ADR-0007: One store\nStatus: accepted\n' +
+      '## Confirmation\nReconciliation reports zero divergence.\n');
+    check('accepted ADR with no fitness entry is a finding',
+      validateNotes(root, fitOpts).findings.some((f) =>
+        f.ruleId === 'fitness-adr-unconfirmed'));
+    fs.writeFileSync(path.join(root, NOTES.fitness),
+      GOOD_FITNESS.replace(
+        'invariant: scripts use Node builtins only', 'ADR-0007'));
+    check('protecting the ADR clears the finding',
+      validateNotes(root, fitOpts).ok);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(empty, { recursive: true, force: true });
@@ -567,6 +946,7 @@ function main(argv) {
   let root = '.';
   let json = false;
   let allowPartial = false;
+  let runFitness = false;
   let required = DEFAULT_REQUIRED;
   const args = [...argv];
   if (args[0] === 'validate') args.shift();
@@ -578,6 +958,7 @@ function main(argv) {
       return result.ok ? 0 : 1;
     } else if (arg === '--json') json = true;
     else if (arg === '--allow-partial') allowPartial = true;
+    else if (arg === '--run-fitness') runFitness = true;
     else if (arg === '--root' || arg === '--require') {
       if (i + 1 >= args.length) {
         console.error('design-notes: ' + arg + ' needs a value');
@@ -589,12 +970,12 @@ function main(argv) {
     } else {
       console.error('usage: design-notes.js validate --root <dir> ' +
         '[--json] [--require context,container,scenarios,reliability] ' +
-        '[--allow-partial] | --self-test');
+        '[--allow-partial] [--run-fitness] | --self-test');
       return 64;
     }
   }
   try {
-    const report = validateNotes(root, { required });
+    const report = validateNotes(root, { required, runFitness });
     if (json) {
       console.log(JSON.stringify(report, null, 2));
     } else {
@@ -602,8 +983,14 @@ function main(argv) {
         ' note(s)' + (report.complete ? '' : ' (INCOMPLETE)'));
       for (const gap of report.gaps) console.log('gap: ' + gap);
       for (const error of report.errors) console.log('invalid: ' + error);
+      for (const finding of report.findings) {
+        console.log('drift [' + finding.fitnessMode + '] ' +
+          finding.id + ' ' + finding.title);
+      }
     }
     if (report.errors.length > 0) return 64;
+    if (report.findings.some((f) => f.fitnessMode === 'blocking')) return 1;
+    if (report.findings.length > 0) return 10;
     if (!report.complete) return allowPartial ? 0 : 10;
     return 0;
   } catch (error) {
@@ -620,5 +1007,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  validateNotes, selfTest, NOTES, DEFAULT_REQUIRED, ARC42_SECTIONS, Invalid,
+  validateNotes, parseFitness, selfTest, NOTES, DEFAULT_REQUIRED,
+  ARC42_SECTIONS, Invalid,
 };
