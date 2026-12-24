@@ -52,6 +52,7 @@
     "entry-points": "node scripts/entry-points.js",
     "coverage": "node scripts/coverage.js",
     "design": "node scripts/design.js",
-    "boundaries": "node scripts/boundaries.js"
+    "boundaries": "node scripts/boundaries.js",
+    "pr-ledger": "node scripts/pr-ledger.js"
   }
 }

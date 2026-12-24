@@ -175,6 +175,24 @@ Before posting (details: `docs/findings-baseline-sarif.md`):
   Baselined findings are **known**: count them in the summary, do not
   re-report them, and do not let them block the merge. The baseline is
   private (unfixed defects) — never quote it in PR comments.
+- **Variant sweep + ledger:** for each confirmed finding, sweep for
+  variants before finalizing — root cause first, match only the known
+  bug (`git grep -n -e '<pattern>' -- .` must find the original
+  site), then generalize **one axis at a time**
+  (`identifier|route|method|caller|entry-point|auth-state|tenant|
+  data-shape|sink`), triage every hit, loop until nothing new; one
+  sweep stays narrow (**≤40 files**, split wider hunts). Record
+  `variant_query: {patterns, axes, filesScanned, outcome}` on the
+  finding and link each variant with `variantOf`/`family`
+  fingerprints in findings.json. If the repo has a PR-drive ledger
+  (`.loupe/pr-ledger.json`, private — verify untracked like the
+  baseline, never quote it in comments), read it before hunting:
+  entries `rejected` there are not re-filed without **new evidence**
+  recorded on the transition, and variants of fixed entries link to
+  their family instead of re-opening the original. When fixes are
+  asked for, each fix needs a **fix pin** (regression test failing on
+  the pre-fix code) and the sweep runs again after the fix.
+  Details: `docs/variant-sweep-pr-drive.md`.
 - **Coverage check:** with `.loupe/findings.json` written, run
   `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
   before posting; a partial result (exit 10) is named in the chat
@@ -226,3 +244,8 @@ Defer or skip the status loader when a PR exists (never analyze first); skip `po
   money, tenant boundaries, removed checks), not its line count.
 - "We accepted that risk" — show the unexpired, owner-confirmed entry;
   an exclusion added in this same PR does not count on its own.
+- "That instance is the only one" — sweep variants one axis at a
+  time and record the `variant_query`; `none_found` with a query is
+  evidence, "we looked" is not.
+- "It was flagged before and rejected, but I disagree" — re-opening
+  needs new evidence on the ledger transition, not a second opinion.

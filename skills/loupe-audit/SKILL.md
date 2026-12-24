@@ -133,7 +133,24 @@ After the domain walk, before finalizing (details:
    partial. A boundary config loosened inside the change under review
    does not suppress that change's crossings without owner
    confirmation outside it. Details: `docs/boundaries.md`.
-6. **Baseline:** a full audit ends by writing the baseline so later
+6. **Variant sweep:** for each confirmed finding, sweep for variants
+   before finalizing — root cause first, match only the known bug
+   (`git grep -n -e '<pattern>' -- .` must find the original site),
+   then generalize **one axis at a time** (`identifier|route|method|
+   caller|entry-point|auth-state|tenant|data-shape|sink`), triage
+   every hit with the evidence bar + second check, loop until a full
+   pass finds nothing new. One sweep stays narrow (**≤40 files**;
+   split a wider hunt into further sweeps). Record
+   `variant_query: {patterns, axes, filesScanned, outcome}` on the
+   original finding so the sweep is reproducible, and link each
+   variant finding with `variantOf` (immediate original fingerprint)
+   and `family` (root fingerprint) — a family of variants is one
+   root cause with many instances, reported as such, not as unrelated
+   findings. After any fix the user asks for, the sweep runs again
+   post-fix and the fix carries a **fix pin** (regression test
+   failing on the pre-fix code). Details:
+   `docs/variant-sweep-pr-drive.md`.
+7. **Baseline:** a full audit ends by writing the baseline so later
    reviews report only what is new:
    `node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json`
    The baseline lists unfixed defects — it stays private under the
@@ -159,3 +176,6 @@ After the domain walk, before finalizing (details:
   middleware elsewhere proves nothing either way from one file.
 - "Only look for HIGH and above" — never pre-filter hunting by
   severity; report all severities, filter only at presentation.
+- "One instance means one finding" — sweep the family; variants
+  linked by fingerprint are the difference between fixing a line and
+  fixing a root cause.

@@ -261,6 +261,8 @@ function toSarif(doc, version) {
           ...(finding.invariants ? { invariants: finding.invariants } : {}),
           ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
           ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
+          ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
+          ...(finding.family ? { family: finding.family } : {}),
           ...(finding.standards ? { standards: finding.standards } : {}),
           attackPath: finding.attackPath,
           fix: finding.fix,

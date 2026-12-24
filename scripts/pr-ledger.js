@@ -1,0 +1,673 @@
+#!/usr/bin/env node
+'use strict';
+
+// PR-drive ledger: cross-round memory for the loupe-pr drive loop.
+//
+//   node scripts/pr-ledger.js validate <ledger.json>
+//   node scripts/pr-ledger.js check <ledger.json> --root <repo> --base <ref>
+//   node scripts/pr-ledger.js --self-test
+//
+// A drive loop that re-derives its state from chat every round will
+// re-file rejected findings, oscillate, and quietly widen its scope.
+// The ledger (.loupe/pr-ledger.json in the reviewed repo — private,
+// gitignored, never committed or quoted in PR comments) is the single
+// cross-round record: stable entry ids, status open / fixed /
+// rejected (with reason) / deferred (with reason + revisit trigger),
+// append-only per-round history, the declared scope globs, and the
+// blocking count of every round. A rejected entry may only be
+// re-opened with new evidence recorded on the transition.
+//
+// check is the mechanical gate before a round is reported:
+//   - oscillation detectors: blocking count non-decreasing across the
+//     last 3 rounds, the same entry open for 3 rounds, an entry fixed
+//     twice — each means stop and escalate to the human, not round N+1;
+//   - scope guard: git diff against --base (plus untracked files)
+//     must stay inside the declared scope globs;
+//   - convergence: converged only when the latest round reports zero
+//     blocking, no entry is open, no detector fired, and scope is
+//     clean. Hitting maxRounds without that is capped, NOT converged,
+//     and is reported as such — never as clean.
+//
+// Exit codes (shared Loupe checker contract): 0 converged/clean,
+// 1 gate (oscillation, scope violation, open blocking, capped),
+// 10 incomplete (no rounds recorded, scope not checked, deferrals or
+// fix-pin waivers outstanding, open non-blocking entries),
+// 64 invalid usage/input. Zero rounds inspected is incomplete, never
+// clean. See docs/variant-sweep-pr-drive.md.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const {
+  CONTROL_OR_BIDI, FINGERPRINT_ID, isRepoRelativePath,
+  validateVariantFields,
+} = require('./findings');
+
+const STATUSES = new Set(['open', 'fixed', 'rejected', 'deferred']);
+const SEVERITIES = new Set([
+  'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO',
+  'blocker', 'major', 'minor', 'note', 'Must', 'Should', 'Nice',
+]);
+const ENTRY_ID = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
+const MAX_ENTRIES = 10000;
+const MAX_ROUNDS = 1000;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+// Allowed status transitions. Rejected may only return via open with
+// new evidence; fixed may only return via open (a regression), never
+// silently become rejected. Same-status repeats record "still so in
+// round N".
+const TRANSITIONS = {
+  open: new Set(['open', 'fixed', 'rejected', 'deferred']),
+  fixed: new Set(['fixed', 'open']),
+  rejected: new Set(['rejected', 'open']),
+  deferred: new Set(['deferred', 'open', 'fixed', 'rejected']),
+};
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function checkString(errors, value, label, max = 10000) {
+  if (typeof value !== 'string' || !value.trim()) {
+    errors.push(label + ' must be a non-empty string');
+  } else if (value.length > max) {
+    errors.push(label + ' exceeds ' + max + ' characters');
+  } else if (CONTROL_OR_BIDI.test(value)) {
+    errors.push(label + ' must not contain control or bidi characters');
+  }
+}
+
+function isScopeGlob(value) {
+  if (typeof value !== 'string' || !value || value.length > 1024) return false;
+  if (/[\0-\x20\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\\]/.test(value)) {
+    return false;
+  }
+  if (value.startsWith('/') || value.endsWith('/')) return false;
+  // ** must be a whole segment: "src/**b" would silently match across
+  // directories in a way the author did not declare.
+  return value.split('/').every((part) => part && part !== '.' &&
+    part !== '..' && (!part.includes('**') || part === '**'));
+}
+
+// Zero-dependency glob: ** crosses directories, * and ? stay inside one
+// path segment. A pattern without "/" matches a root-level path only;
+// write **/*.md to mean Markdown anywhere. Exactness beats convenience
+// here — this is a scope guard, not a search box.
+function globToRegExp(glob) {
+  let source = '^';
+  for (let i = 0; i < glob.length; i += 1) {
+    const char = glob[i];
+    if (char === '*') {
+      if (glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') {
+          source += '(?:.*/)?';
+          i += 2;
+        } else {
+          source += '.*';
+          i += 1;
+        }
+      } else {
+        source += '[^/]*';
+      }
+    } else if (char === '?') {
+      source += '[^/]';
+    } else {
+      source += char.replace(/[.+^${}()|[\]]/g, '\\$&');
+    }
+  }
+  return new RegExp(source + '$');
+}
+
+function matchGlob(glob, file) {
+  return globToRegExp(glob).test(file);
+}
+
+function validateEntry(entry, index, maxRound) {
+  const label = 'entries[' + index + ']';
+  if (!isPlainObject(entry)) return [label + ' must be an object'];
+  const errors = [];
+  if (typeof entry.id !== 'string' || !ENTRY_ID.test(entry.id) ||
+      entry.id.split('/').some((part) => !part || part === '.' || part === '..')) {
+    errors.push(label + ': id must be a stable slug (lowercase letters, ' +
+      'digits, ".", "_", "-", "/"; derive it once, never renumber)');
+  }
+  checkString(errors, entry.title, label + ': title', 1000);
+  if (typeof entry.blocking !== 'boolean') {
+    errors.push(label + ': blocking must be true or false');
+  }
+  if (entry.severity !== undefined && !SEVERITIES.has(entry.severity)) {
+    errors.push(label + ': severity must be one of ' + [...SEVERITIES].join(', '));
+  }
+  if (!STATUSES.has(entry.status)) {
+    errors.push(label + ': status must be one of ' + [...STATUSES].join(', '));
+  }
+  if (entry.fingerprint !== undefined &&
+      (typeof entry.fingerprint !== 'string' ||
+       !FINGERPRINT_ID.test(entry.fingerprint))) {
+    errors.push(label + ': fingerprint must be a loupe-<16 hex> fingerprint');
+  }
+  if (entry.file !== undefined && !isRepoRelativePath(entry.file)) {
+    errors.push(label + ': file must be a canonical repository-relative path');
+  }
+  if (['rejected', 'deferred'].includes(entry.status)) {
+    checkString(errors, entry.reason, label + ': reason (required when ' +
+      entry.status + ')');
+  } else if (entry.reason !== undefined) {
+    checkString(errors, entry.reason, label + ': reason');
+  }
+  if (entry.status === 'deferred') {
+    checkString(errors, entry.revisitWhen,
+      label + ': revisitWhen (a deferral without a trigger is a burial)');
+  } else if (entry.revisitWhen !== undefined) {
+    checkString(errors, entry.revisitWhen, label + ': revisitWhen');
+  }
+  for (const field of ['firstSeenRound', 'lastSeenRound']) {
+    if (!Number.isInteger(entry[field]) || entry[field] < 1 ||
+        entry[field] > maxRound) {
+      errors.push(label + ': ' + field + ' must be a recorded round ' +
+        '(1-' + maxRound + ')');
+    }
+  }
+  if (Number.isInteger(entry.firstSeenRound) &&
+      Number.isInteger(entry.lastSeenRound) &&
+      entry.lastSeenRound < entry.firstSeenRound) {
+    errors.push(label + ': lastSeenRound must be >= firstSeenRound');
+  }
+  // History is the audit trail the detectors read: append-only,
+  // round-ordered, and consistent with the entry's current status.
+  if (!Array.isArray(entry.history) || !entry.history.length ||
+      entry.history.length > MAX_ROUNDS) {
+    errors.push(label + ': history must be a non-empty array of ' +
+      '{round, status} transitions');
+  } else {
+    let previous = null;
+    entry.history.forEach((step, stepIndex) => {
+      const stepLabel = label + '.history[' + stepIndex + ']';
+      if (!isPlainObject(step)) {
+        errors.push(stepLabel + ' must be an object');
+        return;
+      }
+      if (!Number.isInteger(step.round) || step.round < 1 ||
+          step.round > maxRound) {
+        errors.push(stepLabel + ': round must be a recorded round (1-' +
+          maxRound + ')');
+      }
+      if (!STATUSES.has(step.status)) {
+        errors.push(stepLabel + ': status must be one of ' +
+          [...STATUSES].join(', '));
+      }
+      if (step.note !== undefined) checkString(errors, step.note, stepLabel + ': note');
+      if (step.newEvidence !== undefined) {
+        checkString(errors, step.newEvidence, stepLabel + ': newEvidence');
+      }
+      if (previous) {
+        if (Number.isInteger(step.round) && Number.isInteger(previous.round) &&
+            step.round < previous.round) {
+          errors.push(stepLabel + ': history rounds must not go backwards');
+        }
+        if (STATUSES.has(previous.status) && STATUSES.has(step.status) &&
+            !TRANSITIONS[previous.status].has(step.status)) {
+          errors.push(stepLabel + ': transition ' + previous.status +
+            ' -> ' + step.status + ' is not allowed (re-open first)');
+        }
+        if (previous.status === 'rejected' && step.status === 'open' &&
+            (typeof step.newEvidence !== 'string' || !step.newEvidence.trim())) {
+          errors.push(stepLabel + ': a rejected entry may not be ' +
+            're-filed without newEvidence naming what changed');
+        }
+        if (previous.status === 'fixed' && step.status === 'open' &&
+            (typeof step.note !== 'string' || !step.note.trim())) {
+          errors.push(stepLabel + ': re-opening a fixed entry (a ' +
+            'regression) requires a note saying what came back');
+        }
+      }
+      previous = step;
+    });
+    const first = entry.history[0];
+    const last = entry.history[entry.history.length - 1];
+    if (isPlainObject(first) && first.round !== entry.firstSeenRound) {
+      errors.push(label + ': firstSeenRound must equal the first history round');
+    }
+    if (isPlainObject(last)) {
+      if (last.status !== entry.status) {
+        errors.push(label + ': status must equal the last history status');
+      }
+      if (Number.isInteger(last.round) &&
+          Number.isInteger(entry.lastSeenRound) &&
+          entry.lastSeenRound < last.round) {
+        errors.push(label + ': lastSeenRound must be >= the last history round');
+      }
+    }
+  }
+  // Fix pin: a fix is only proven when a test fails on the pre-fix
+  // code and passes after. A waiver is possible (docs/config-only
+  // fixes) but explicit, and check reports it as incomplete.
+  const everFixed = Array.isArray(entry.history) &&
+    entry.history.some((step) => isPlainObject(step) && step.status === 'fixed');
+  if (entry.fixPin !== undefined && entry.fixPinWaiver !== undefined) {
+    errors.push(label + ': fixPin and fixPinWaiver are mutually exclusive');
+  }
+  if (entry.fixPin !== undefined) {
+    if (!isPlainObject(entry.fixPin)) {
+      errors.push(label + ': fixPin must be an object {test, failsOnPreFix}');
+    } else {
+      checkString(errors, entry.fixPin.test, label + ': fixPin.test', 1000);
+      if (entry.fixPin.failsOnPreFix !== true) {
+        errors.push(label + ': fixPin.failsOnPreFix must be true — run ' +
+          'the test against the pre-fix code and record that it failed ' +
+          'for the right reason before claiming the fix');
+      }
+      if (entry.fixPin.command !== undefined) {
+        checkString(errors, entry.fixPin.command, label + ': fixPin.command', 1000);
+      }
+    }
+  }
+  if (entry.fixPinWaiver !== undefined) {
+    checkString(errors, entry.fixPinWaiver, label + ': fixPinWaiver');
+  }
+  if (everFixed && entry.fixPin === undefined &&
+      entry.fixPinWaiver === undefined) {
+    errors.push(label + ': a fixed entry requires a fixPin (test that ' +
+      'fails on pre-fix code) or an explicit fixPinWaiver');
+  }
+  errors.push(...validateVariantFields(entry, label, entry.fingerprint || null));
+  return errors;
+}
+
+function validateLedger(doc) {
+  if (!isPlainObject(doc)) return ['ledger document must be a JSON object'];
+  const errors = [];
+  if (doc.version !== 1) errors.push('version must be 1');
+  if (doc.maxRounds !== undefined &&
+      (!Number.isInteger(doc.maxRounds) || doc.maxRounds < 1 ||
+       doc.maxRounds > 50)) {
+    errors.push('maxRounds must be an integer 1-50');
+  }
+  if (doc.pr !== undefined) {
+    if (!isPlainObject(doc.pr)) {
+      errors.push('pr must be an object');
+    } else {
+      if (doc.pr.number !== undefined &&
+          (!Number.isInteger(doc.pr.number) || doc.pr.number < 1)) {
+        errors.push('pr.number must be a positive integer');
+      }
+      for (const field of ['url', 'baseRef', 'headRef']) {
+        if (doc.pr[field] !== undefined) {
+          checkString(errors, doc.pr[field], 'pr.' + field, 1000);
+        }
+      }
+    }
+  }
+  if (doc.scope !== undefined) {
+    if (!isPlainObject(doc.scope) || !Array.isArray(doc.scope.globs) ||
+        !doc.scope.globs.length || doc.scope.globs.length > 200 ||
+        doc.scope.globs.some((glob) => !isScopeGlob(glob)) ||
+        new Set(doc.scope.globs).size !== doc.scope.globs.length) {
+      errors.push('scope.globs must be 1-200 unique repository-relative ' +
+        'globs (** crosses directories, * stays in one segment)');
+    }
+    if (isPlainObject(doc.scope) && doc.scope.note !== undefined) {
+      checkString(errors, doc.scope.note, 'scope.note');
+    }
+  }
+  if (!Array.isArray(doc.rounds) || doc.rounds.length > MAX_ROUNDS) {
+    errors.push('rounds must be an array of {round, blocking} records');
+    return errors;
+  }
+  doc.rounds.forEach((round, index) => {
+    const label = 'rounds[' + index + ']';
+    if (!isPlainObject(round)) {
+      errors.push(label + ' must be an object');
+      return;
+    }
+    if (round.round !== index + 1) {
+      errors.push(label + ': round must be ' + (index + 1) +
+        ' (rounds are sequential from 1, never renumbered)');
+    }
+    if (!Number.isInteger(round.blocking) || round.blocking < 0 ||
+        round.blocking > MAX_ENTRIES) {
+      errors.push(label + ': blocking must be a non-negative integer ' +
+        '(blocking findings open at the end of the round)');
+    }
+    if (round.headSha !== undefined &&
+        (typeof round.headSha !== 'string' ||
+         !/^[0-9a-f]{7,64}$/.test(round.headSha))) {
+      errors.push(label + ': headSha must be a hex commit id');
+    }
+  });
+  if (!Array.isArray(doc.entries) || doc.entries.length > MAX_ENTRIES) {
+    errors.push('entries must be an array of at most ' + MAX_ENTRIES);
+    return errors;
+  }
+  const seenIds = new Set();
+  const seenFingerprints = new Set();
+  doc.entries.forEach((entry, index) => {
+    errors.push(...validateEntry(entry, index, doc.rounds.length));
+    if (!isPlainObject(entry)) return;
+    if (typeof entry.id === 'string') {
+      if (seenIds.has(entry.id)) errors.push('entries[' + index + ']: duplicate id');
+      seenIds.add(entry.id);
+    }
+    if (typeof entry.fingerprint === 'string') {
+      if (seenFingerprints.has(entry.fingerprint)) {
+        errors.push('entries[' + index + ']: duplicate fingerprint');
+      }
+      seenFingerprints.add(entry.fingerprint);
+    }
+  });
+  return errors;
+}
+
+function fixedTransitions(entry) {
+  let count = 0;
+  let previous = null;
+  for (const step of entry.history) {
+    if (step.status === 'fixed' && previous !== 'fixed') count += 1;
+    previous = step.status;
+  }
+  return count;
+}
+
+// Pure analysis; the CLI supplies changedFiles from git (null when the
+// scope guard was not run, which is itself incomplete).
+function analyzeLedger(doc, options = {}) {
+  const changedFiles = options.changedFiles === undefined
+    ? null : options.changedFiles;
+  const maxRounds = doc.maxRounds === undefined ? 10 : doc.maxRounds;
+  const rounds = doc.rounds;
+  const currentRound = rounds.length;
+  const latestBlocking = currentRound ? rounds[currentRound - 1].blocking : null;
+  const escalations = [];
+  if (currentRound >= 3) {
+    const [a, b, c] = rounds.slice(-3).map((round) => round.blocking);
+    if (c > 0 && a <= b && b <= c) {
+      escalations.push({
+        detector: 'blocking-non-decreasing-3-rounds',
+        detail: 'blocking count ' + a + ' -> ' + b + ' -> ' + c +
+          ' across rounds ' + (currentRound - 2) + '-' + currentRound +
+          '; the loop is not converging — escalate to the human',
+      });
+    }
+  }
+  for (const entry of doc.entries) {
+    if (entry.status === 'open' &&
+        currentRound - entry.firstSeenRound + 1 >= 3) {
+      escalations.push({
+        detector: 'open-3-rounds',
+        entry: entry.id,
+        detail: entry.id + ' has been open since round ' +
+          entry.firstSeenRound + ' (now round ' + currentRound +
+          '); fix it, reject it with a reason, defer it with a ' +
+          'trigger, or escalate — do not carry it silently',
+      });
+    }
+    if (fixedTransitions(entry) >= 2) {
+      escalations.push({
+        detector: 'fixed-twice',
+        entry: entry.id,
+        detail: entry.id + ' was fixed, came back, and was fixed ' +
+          'again; the root cause or the fix pin is wrong — escalate ' +
+          'and sweep variants before another round',
+      });
+    }
+  }
+  const scopeGlobs = doc.scope ? doc.scope.globs : null;
+  const scopeViolations = changedFiles && scopeGlobs
+    ? changedFiles.filter((file) =>
+        !scopeGlobs.some((glob) => matchGlob(glob, file))).sort()
+    : [];
+  const openBlocking = doc.entries
+    .filter((entry) => entry.status === 'open' && entry.blocking)
+    .map((entry) => entry.id);
+  const openNonBlocking = doc.entries
+    .filter((entry) => entry.status === 'open' && !entry.blocking)
+    .map((entry) => entry.id);
+  const deferred = doc.entries
+    .filter((entry) => entry.status === 'deferred').map((entry) => entry.id);
+  const waivers = doc.entries
+    .filter((entry) => entry.fixPinWaiver !== undefined &&
+      entry.history.some((step) => step.status === 'fixed'))
+    .map((entry) => entry.id);
+  const gaps = [];
+  if (!currentRound) gaps.push('no rounds recorded — nothing inspected');
+  if (changedFiles === null) {
+    gaps.push('scope guard not run (pass --root and --base)');
+  } else if (!scopeGlobs) {
+    gaps.push('no declared scope globs — scope guard cannot pass');
+  }
+  if (options.ledgerTracked) {
+    escalations.push({
+      detector: 'ledger-tracked',
+      detail: 'the ledger is tracked by git; it lists unfixed defects ' +
+        'and rejected findings — keep it private under .loupe/',
+    });
+  }
+  const converged = currentRound > 0 && latestBlocking === 0 &&
+    !openBlocking.length && !openNonBlocking.length &&
+    !escalations.length && !scopeViolations.length &&
+    changedFiles !== null && Boolean(scopeGlobs);
+  const capped = !converged && currentRound >= maxRounds;
+  const partial = Boolean(deferred.length || waivers.length || gaps.length ||
+    openNonBlocking.length);
+  let exitCode = 0;
+  if (escalations.length || scopeViolations.length ||
+      openBlocking.length || capped ||
+      (latestBlocking !== null && latestBlocking > 0)) {
+    exitCode = 1;
+  } else if (!converged || partial) {
+    exitCode = 10;
+  }
+  return {
+    converged,
+    capped,
+    header: converged
+      ? (partial
+          ? 'converged with deferrals/waivers — partial, name them; ' +
+            'never report as fully clean'
+          : 'converged — latest round zero blocking, no open entries, ' +
+            'scope clean')
+      : capped
+        ? 'capped at ' + maxRounds + ' rounds, NOT converged — list ' +
+          'what remains and ask the human; never report as clean'
+        : 'NOT converged',
+    rounds: currentRound,
+    maxRounds,
+    latestBlocking,
+    escalations,
+    scopeViolations,
+    changedFiles: changedFiles ? changedFiles.length : null,
+    openBlocking,
+    openNonBlocking,
+    deferred,
+    fixPinWaivers: waivers,
+    gaps,
+    exitCode,
+  };
+}
+
+function loadLedger(file) {
+  let raw;
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile()) return { doc: null, errors: ['not a regular file'] };
+    if (stat.size > MAX_FILE_BYTES) {
+      return { doc: null, errors: ['file exceeds ' + MAX_FILE_BYTES + ' bytes'] };
+    }
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    return { doc: null, errors: [error.message] };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(raw);
+  } catch (error) {
+    return { doc: null, errors: [error.message] };
+  }
+  return { doc, errors: validateLedger(doc) };
+}
+
+function gitFiles(root, args) {
+  const out = execFileSync('git', ['-C', root, ...args],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return out.split('\0').filter(Boolean);
+}
+
+// Changed = committed on the branch, staged, unstaged, and untracked
+// (residue included — a stray scratch file is a scope violation until
+// it is declared or deleted). The gitignored ledger never appears.
+function changedFilesSince(root, base) {
+  const diff = gitFiles(root, ['diff', '--name-only', '-z', base, '--']);
+  const untracked = gitFiles(root,
+    ['ls-files', '--others', '--exclude-standard', '-z']);
+  return [...new Set([...diff, ...untracked])].sort();
+}
+
+function ledgerIsTracked(root, file) {
+  const relative = path.relative(path.resolve(root), path.resolve(file));
+  if (!relative || relative.startsWith('..' + path.sep) ||
+      relative === '..' || path.isAbsolute(relative)) return false;
+  const tracked = gitFiles(root,
+    ['ls-files', '-z', '--', relative.split(path.sep).join('/')]);
+  return tracked.length > 0;
+}
+
+const BASE_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*([~^][0-9]*)?$/;
+
+function selfTest() {
+  const entry = (overrides = {}) => ({
+    id: 'authz-invoice-owner', title: 'Invoice read lacks owner check',
+    blocking: true, status: 'fixed', firstSeenRound: 1, lastSeenRound: 1,
+    history: [{ round: 1, status: 'open' }, { round: 1, status: 'fixed' }],
+    fixPin: { test: 'tests/invoice.test.js', failsOnPreFix: true },
+    ...overrides,
+  });
+  const ledger = (overrides = {}) => ({
+    version: 1, scope: { globs: ['src/**', 'tests/**'] },
+    rounds: [{ round: 1, blocking: 0 }], entries: [entry()],
+    ...overrides,
+  });
+  const rejected = entry({
+    status: 'rejected', reason: 'control exists at src/guard.js:12',
+    history: [{ round: 1, status: 'open' }, { round: 1, status: 'rejected' }],
+    fixPin: undefined,
+  });
+  const checks = [
+    ['accepts a converged ledger',
+      validateLedger(ledger()).length === 0 &&
+      analyzeLedger(ledger(), { changedFiles: ['src/a.js'] }).exitCode === 0],
+    ['rejected re-file without new evidence is invalid',
+      validateLedger(ledger({ entries: [{ ...rejected, status: 'open',
+        history: [...rejected.history, { round: 1, status: 'open' }] }] }))
+        .length > 0],
+    ['fixed without a fix pin is invalid',
+      validateLedger(ledger({ entries: [entry({ fixPin: undefined })] }))
+        .length > 0],
+    ['blocking non-decreasing 3 rounds escalates',
+      analyzeLedger(ledger({ rounds: [
+        { round: 1, blocking: 2 }, { round: 2, blocking: 2 },
+        { round: 3, blocking: 3 }],
+        entries: [entry({ status: 'open', lastSeenRound: 3, fixPin: undefined,
+          history: [{ round: 1, status: 'open' }] })] }),
+        { changedFiles: [] }).escalations
+        .some((item) => item.detector === 'blocking-non-decreasing-3-rounds')],
+    ['scope guard catches out-of-scope files',
+      analyzeLedger(ledger(), { changedFiles: ['src/a.js', 'infra/x.tf'] })
+        .scopeViolations.join() === 'infra/x.tf'],
+    ['glob ** crosses, * does not',
+      matchGlob('src/**', 'src/a/b.js') && !matchGlob('src/*.js', 'src/a/b.js') &&
+      matchGlob('**/*.md', 'docs/x.md') && !matchGlob('*.md', 'docs/x.md')],
+    ['capped is NOT converged',
+      analyzeLedger(ledger({ maxRounds: 1,
+        rounds: [{ round: 1, blocking: 1 }],
+        entries: [entry({ status: 'open', fixPin: undefined,
+          history: [{ round: 1, status: 'open' }] })] }),
+        { changedFiles: [] }).header.includes('NOT converged')],
+    ['zero rounds is incomplete, not clean',
+      analyzeLedger(ledger({ rounds: [], entries: [] }),
+        { changedFiles: [] }).exitCode === 10],
+  ];
+  const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+  if (failed.length) {
+    console.error('pr-ledger self-test FAILED: ' + failed.join('; '));
+    return 1;
+  }
+  console.log('pr-ledger self-test: ok (' + checks.length + ' checks)');
+  return 0;
+}
+
+function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const command = argv[2];
+  let file = null;
+  let root = null;
+  let base = null;
+  for (let i = 3; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--root' && !root) root = argv[++i];
+    else if (arg === '--base' && !base) base = argv[++i];
+    else if (!arg.startsWith('--') && !file) file = arg;
+    else {
+      console.error('usage: node scripts/pr-ledger.js validate|check ' +
+        '<ledger.json> [--root <repo> --base <ref>]');
+      return 64;
+    }
+  }
+  if (!['validate', 'check'].includes(command) || !file ||
+      (command === 'validate' && (root || base)) ||
+      Boolean(root) !== Boolean(base)) {
+    console.error('usage: node scripts/pr-ledger.js validate|check ' +
+      '<ledger.json> [--root <repo> --base <ref>]');
+    return 64;
+  }
+  const { doc, errors } = loadLedger(file);
+  if (errors.length) {
+    for (const error of errors.slice(0, 50)) console.error(file + ': ' + error);
+    return 64;
+  }
+  if (command === 'validate') {
+    console.log(file + ': ledger valid (' + doc.entries.length +
+      ' entries, ' + doc.rounds.length + ' rounds)');
+    return 0;
+  }
+  let changedFiles = null;
+  let ledgerTracked = false;
+  if (root && base) {
+    if (!BASE_REF.test(base) || base.includes('..') || base.includes('//') ||
+        base.endsWith('/') || base.endsWith('.lock')) {
+      console.error('invalid --base ref: ' + base);
+      return 64;
+    }
+    try {
+      const stat = fs.statSync(root);
+      if (!stat.isDirectory()) throw new Error('--root is not a directory');
+      changedFiles = changedFilesSince(root, base);
+      // The ledger itself is private drive state, not a scope change
+      // (it is gitignored in a set-up repo, but the guard must not
+      // flag its own record when it is not). A *tracked* ledger still
+      // escalates below. Other .loupe/ files are not exempt: if they
+      // are not gitignored they are residue to name.
+      const ledgerRelative = path.relative(
+        path.resolve(root), path.resolve(file)).split(path.sep).join('/');
+      changedFiles = changedFiles.filter((changed) => changed !== ledgerRelative);
+      ledgerTracked = ledgerIsTracked(root, file);
+    } catch (error) {
+      console.error('scope guard failed: ' + error.message);
+      return 64;
+    }
+  }
+  const result = analyzeLedger(doc, { changedFiles, ledgerTracked });
+  console.log(JSON.stringify(result, null, 2));
+  return result.exitCode;
+}
+
+module.exports = {
+  STATUSES,
+  validateLedger,
+  analyzeLedger,
+  matchGlob,
+  isScopeGlob,
+  loadLedger,
+  main,
+};
+
+if (require.main === module) process.exitCode = main(process.argv);
