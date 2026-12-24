@@ -110,7 +110,9 @@ relationship, scenario count/fields/measurable measure,
 reliability header gate and labelled sections, justified N/As,
 arc42 headings with omitted sections marked. Numeric RPN and
 pillar/maturity scoring are rejected. Symlinked notes are
-refused, reads are bounded. Exit 0 valid · 10 incomplete
+refused, reads are bounded. An explicitly empty `--require`
+(`--require=,`) is invalid usage (64): it gates on nothing and
+must not validate clean. Exit 0 valid · 10 incomplete
 (required note missing, zero notes inspected; `--allow-partial`
 reports gaps without failing) · 64 invalid shape/usage. The
 validator checks shape, not truth: a cited path still has to
@@ -156,7 +158,15 @@ direction and `{type: string}` → `true` is an ordinary widening
 distinct. Malformed shapes (`type: 123`, `enum: "a"`, a non-schema property
 value, `{tools: "broken"}`, malformed `errors`/`scopes`/`auth`)
 and duplicate JSON keys are invalid (64), never compatible
-widenings or last-wins; every declared alias surface is diffed
+widenings or last-wins; a document carrying both `tools` and
+`result.tools` is invalid (64), since one surface would be
+silently dropped; unknown top-level surfaces beside the
+measured one (`prompts`, `resources`, `result.prompts`,
+`components.responses`, ...) are breaking until classified when
+they appear, disappear, empty, or change — the JSON-RPC envelope
+(`jsonrpc`, `id`) and MCP list pagination (`result.nextCursor`)
+are not contract surfaces, so a captured `tools/list` response
+diffs as just its tools; every declared alias surface is diffed
 (`inputSchema` and `parameters` together, `errors` and
 `x-errors` together, `scopes`/`requiredScopes`/`x-auth-scopes`/
 `auth` together — a priority pick must not hide a change in the

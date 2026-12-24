@@ -39,7 +39,8 @@ const {
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__tests__', '__mocks__', 'fixtures');
-const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|py)$/i;
+const SOURCE_EXT =
+  /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|py|astro|svelte|vue)$/i;
 // Server languages this scanner does not parse. Their handlers
 // (Go http.HandleFunc, Ruby/Rails routes, PHP, Java, Rust, ...)
 // beside clean JS used to exit 0 with no gap: each such file is
@@ -65,7 +66,7 @@ const OWNER_SIGNAL = /\b(requireOwner|ownerOnly|assertOwner|checkOwnership|ensur
 const INTERNAL_SIGNAL = /\b(internalOnly|requireInternal|serviceToken|requireServiceAuth|machineOnly|localhostOnly|cronSecret|verifyCronSecret|internalAuth)\b|x-internal-(token|secret)/i;
 const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth|requireUserSession|login_required|requires_auth|jwt_required|token_required|auth_required)\b/;
 const PUBLIC_SIGNAL = /\b(publicRoute|noAuth|allowAnonymous|anonymousOnly|skipAuth|isPublic)\b|@Public\s*\(/;
-const SIGNATURE_SIGNAL = /\b(constructEvent|verifySignature|verifyWebhook|validateSignature|timingSafeEqual)\b|createHmac\s*\([^)]*\)\s*\.update/;
+const SIGNATURE_SIGNAL = /\b(constructEvent|verifySignature|verifyWebhook|validateSignature|timingSafeEqual|verifySignatureOrThrow|verifyWebhookOrThrow|verifyOrThrow|assertValidSignature|requireValidSignature)\b|createHmac\s*\([^)]*\)\s*\.update/;
 // A gate name assigned a falsy value is not a gate:
 // { requireAdmin: false }, { requireLogin: null },
 // { withAuth: 'false' }, isAdmin = false disable the very signal
@@ -191,6 +192,310 @@ function stripConditionalBodies(chunk) {
   return out;
 }
 
+// A predicate in a condition is a gate only when the branch
+// actually blocks: if (!isAdmin(req)) { console.log('no'); }
+// doPay() logs and then pays. The negated branch must return,
+// throw, send a response, or next(err); a positive branch
+// counts only when its else branch blocks. Anything else
+// blanks the predicate names in the condition (the body is
+// blanked later by stripConditionalBodies either way).
+const PREDICATE_SIGNAL_NAMES = [...ALL_GATE_NAMES, 'hasRole',
+  'requireRole', 'ownerId', 'role'];
+function blankSignalNames(text) {
+  return text.replace(new RegExp(
+    '\\b(?:' + PREDICATE_SIGNAL_NAMES.join('|') + ')\\b', 'g'),
+    (name) => ' '.repeat(name.length));
+}
+function conditionHasSignal(condition) {
+  return ADMIN_SIGNAL.test(condition) ||
+    OWNER_SIGNAL.test(condition) ||
+    INTERNAL_SIGNAL.test(condition) ||
+    AUTH_SIGNAL.test(condition) ||
+    new RegExp('\\b(?:' + ALL_GATE_NAMES.join('|') + ')\\b')
+      .test(condition);
+}
+function bodyBlocks(body, isBlock) {
+  // Nested conditional branches may never run: blank them so
+  // only unconditional top-level statements can block.
+  let top = stripConditionalBodies(body);
+  if (isBlock) {
+    const chars = [...top];
+    let depth = 0;
+    for (let i = 0; i < top.length; i += 1) {
+      if (top[i] === '{') { depth += 1; chars[i] = ' '; } else if (top[i] === '}') {
+        depth = Math.max(0, depth - 1);
+        chars[i] = ' ';
+      } else if (depth > 0 && top[i] !== '\n') chars[i] = ' ';
+    }
+    top = chars.join('');
+  }
+  return /\b(?:return|throw)\b/.test(top) ||
+    /\bnext\s*\(\s*[^)\s]/.test(top) ||
+    /\b(?:res|response|reply)\b[^;{}]*\.\s*(?:send|json|end|sendStatus|redirect)\s*\(/
+      .test(top) ||
+    /\bctx\s*(?:\?\.)?\s*\.\s*throw\s*\(/.test(top) ||
+    /\babort\s*\(/.test(top) ||
+    /\bprocess\s*\.\s*exit\s*\(/.test(top);
+}
+function jsBranchBody(chunk, start) {
+  let k = start;
+  while (k < chunk.length && /\s/.test(chunk[k])) k += 1;
+  if (chunk[k] === '{') {
+    const end = matchingClose(chunk, k, '{', '}');
+    return { body: chunk.slice(k + 1, end), isBlock: true,
+      after: end + 1 };
+  }
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let j = k;
+  for (; j < chunk.length; j += 1) {
+    const char = chunk[j];
+    if (char === '(') paren += 1;
+    else if (char === ')') { if (!paren) break; paren -= 1; } else if (char === '[') bracket += 1;
+    else if (char === ']') bracket -= 1;
+    else if (char === '{') brace += 1;
+    else if (char === '}') { if (!brace) break; brace -= 1; } else if (char === ';' && !paren && !bracket && !brace) {
+      j += 1;
+      break;
+    } else if (char === '\n' && !paren && !bracket && !brace &&
+        /^\s*(?:else\b|\)|}|$)/.test(chunk.slice(j + 1))) break;
+  }
+  return { body: chunk.slice(k, j), isBlock: false, after: j };
+}
+function stripIgnoredPredicates(chunk, isPython) {
+  if (isPython) {
+    const lines = chunk.split('\n');
+    const indentOf = (line) =>
+      /^[ \t]*/.exec(line)[0].replace(/\t/g, '    ').length;
+    const branchBody = (from, indent) => {
+      const body = [];
+      for (let i = from; i < lines.length; i += 1) {
+        if (!lines[i].trim()) continue;
+        if (indentOf(lines[i]) <= indent) break;
+        body.push(lines[i]);
+      }
+      return body;
+    };
+    const pyBlocks = (body) => {
+      if (!body.length) return false;
+      const topIndent = Math.min(...body.map(indentOf));
+      return body.filter((line) => indentOf(line) === topIndent)
+        .some((line) => /^\s*(?:return|raise)\b/.test(line) ||
+          /\babort\s*\(/.test(line));
+    };
+    lines.forEach((line, index) => {
+      const match = /^([ \t]*)(?:if|elif)\s+(.+):\s*$/.exec(line);
+      if (!match || !conditionHasSignal(match[2])) return;
+      const indent = indentOf(line);
+      const condition = match[2].trim();
+      const negated = /^not\b/.test(condition) ||
+        /!=/.test(condition) || /\bis\s+False\b/.test(condition) ||
+        /==\s*False\b/.test(condition);
+      let elseBody = null;
+      for (let i = index + 1; i < lines.length; i += 1) {
+        if (!lines[i].trim()) continue;
+        if (indentOf(lines[i]) === indent &&
+            /^\s*else\s*:\s*$/.test(lines[i])) {
+          elseBody = branchBody(i + 1, indent);
+        }
+        if (indentOf(lines[i]) <= indent) break;
+      }
+      const keeps = negated
+        ? pyBlocks(branchBody(index + 1, indent))
+        : elseBody !== null && pyBlocks(elseBody);
+      if (!keeps) lines[index] = blankSignalNames(line);
+    });
+    return lines.join('\n');
+  }
+  const chars = [...chunk];
+  const pattern = /\b(?:if|else\s+if)\s*\(/g;
+  let match;
+  while ((match = pattern.exec(chunk)) !== null) {
+    const condOpen = match.index + match[0].length - 1;
+    const condClose = matchingClose(chunk, condOpen, '(', ')');
+    const condition = chunk.slice(condOpen + 1, condClose);
+    if (!conditionHasSignal(condition)) continue;
+    const branch = jsBranchBody(chunk, condClose + 1);
+    let elseBody = null;
+    const rest = chunk.slice(branch.after);
+    const elseMatch = /^\s*else\b(?!\s+if\b)/.exec(rest);
+    if (elseMatch) {
+      elseBody = jsBranchBody(chunk,
+        branch.after + elseMatch[0].length);
+    }
+    const trimmed = condition.trim();
+    const negated = trimmed.startsWith('!') ||
+      /!==?/.test(condition) ||
+      /===?\s*(?:false|null|undefined)\b/.test(condition);
+    const keeps = negated
+      ? bodyBlocks(branch.body, branch.isBlock)
+      : elseBody !== null &&
+        bodyBlocks(elseBody.body, elseBody.isBlock);
+    if (!keeps) {
+      const blanked = blankSignalNames(condition);
+      for (let i = 0; i < blanked.length; i += 1) {
+        chars[condOpen + 1 + i] = blanked[i];
+      }
+    }
+  }
+  return chars.join('');
+}
+
+// Argument order matters: app.post('/transfer', handler,
+// requireAdmin) runs the handler first; a gate registered
+// after a terminating handler never gates it. Known middleware
+// (cors, validate*, upload.*, ...) before a gate is fine; an
+// unknown function argument before a gate is treated as the
+// handler (conservative: review-required, never assumed safe).
+const MIDDLEWAREISH =
+  /(middleware|guard|validate|validator|sanitize|parse|upload|limit|logger|logging|cors|helmet|session|cookie|passport|csrf|cache|compress|morgan|trace|metrics|audit|auth)/i;
+const KNOWN_MIDDLEWARE_NAMES = new Set(['cors', 'helmet', 'morgan',
+  'compression', 'cookieParser', 'session', 'json', 'urlencoded',
+  'static', 'single', 'array', 'fields', 'any', 'none', 'multer',
+  'rateLimit', 'limiter', 'bodyParser', 'express', 'next']);
+function splitTopLevelArgs(text, start, end) {
+  const args = [];
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let argStart = start;
+  for (let i = start; i < end; i += 1) {
+    const char = text[i];
+    if (char === '(') paren += 1;
+    else if (char === ')') paren -= 1;
+    else if (char === '[') bracket += 1;
+    else if (char === ']') bracket -= 1;
+    else if (char === '{') brace += 1;
+    else if (char === '}') brace -= 1;
+    else if (char === ',' && !paren && !bracket && !brace) {
+      args.push({ start: argStart, end: i });
+      argStart = i + 1;
+    }
+  }
+  args.push({ start: argStart, end });
+  return args.filter((arg) => text.slice(arg.start, arg.end).trim());
+}
+function flattenArgs(text, args) {
+  const flat = [];
+  for (const arg of args) {
+    const trimmed = text.slice(arg.start, arg.end).trim();
+    const lead = text.slice(arg.start, arg.end).indexOf(trimmed);
+    if (trimmed.startsWith('[') &&
+        matchingClose(text, arg.start + lead, '[', ']') ===
+          arg.start + lead + trimmed.length - 1) {
+      flat.push(...flattenArgs(text, splitTopLevelArgs(text,
+        arg.start + lead + 1, arg.start + lead + trimmed.length - 1)));
+    } else {
+      flat.push(arg);
+    }
+  }
+  return flat;
+}
+function argHasGateSignal(argText) {
+  return ADMIN_SIGNAL.test(argText) || OWNER_SIGNAL.test(argText) ||
+    INTERNAL_SIGNAL.test(argText) || AUTH_SIGNAL.test(argText) ||
+    SIGNATURE_SIGNAL.test(argText) ||
+    new RegExp('\\b(?:' + ALL_GATE_NAMES.join('|') + ')\\b')
+      .test(argText);
+}
+function blankGateSignal(text) {
+  return blankSignalNames(text).replace(
+    new RegExp('\\b(?:constructEvent|verifySignature|verifyWebhook|' +
+      'validateSignature|timingSafeEqual|verifySignatureOrThrow|' +
+      'verifyWebhookOrThrow|verifyOrThrow|assertValidSignature|' +
+      'requireValidSignature|createHmac)\\b', 'g'),
+    (name) => ' '.repeat(name.length));
+}
+function stripLateGatesInArgs(text, argsStart, argsEnd) {
+  const chars = [...text];
+  const args = flattenArgs(text,
+    splitTopLevelArgs(text, argsStart, argsEnd));
+  let seenHandler = false;
+  const blankArg = (arg) => {
+    const argText = text.slice(arg.start, arg.end);
+    if (!argHasGateSignal(argText)) return;
+    const blanked = blankGateSignal(argText);
+    for (let i = 0; i < blanked.length; i += 1) {
+      chars[arg.start + i] = blanked[i];
+    }
+  };
+  for (const arg of args) {
+    const argText = text.slice(arg.start, arg.end);
+    const trimmed = argText.trim();
+    if (/^(['"`])/.test(trimmed) ||
+        /^(?:\d|true\b|false\b|null\b|undefined\b)/.test(trimmed)) {
+      continue;
+    }
+    if (trimmed.startsWith('{')) {
+      if (seenHandler) blankArg(arg);
+      continue;
+    }
+    const inlineFn = /^(?:async\s+)?function\b/.test(trimmed) ||
+      /^(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/
+        .test(trimmed);
+    if (inlineFn) {
+      const params = /^(?:async\s+)?function\s*(?:[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)/
+        .exec(trimmed) ||
+        /^(?:async\s*)?\(([^)]*)\)\s*=>/.exec(trimmed);
+      const names = params
+        ? params[1].split(',').map((name) => name.trim()
+          .split(/[\s=:]/)[0]).filter(Boolean) : [];
+      const nextName = names[2];
+      const callsNext = nextName && new RegExp(
+        '(?<![\\w$.])' + nextName + '\\s*\\(').test(trimmed);
+      if (seenHandler) blankArg(arg);
+      if (!callsNext) seenHandler = true;
+      continue;
+    }
+    if (argHasGateSignal(argText) || PUBLIC_SIGNAL.test(argText)) {
+      if (seenHandler) blankArg(arg);
+      continue;
+    }
+    const callee = /^(?:\.\.\.)?([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)/
+      .exec(trimmed);
+    // A parenthesized/operator argument is not a handler: an
+    // optional-auth factory whose name was blanked upstream
+    // leaves "({ required: false })" behind, and treating it
+    // as the handler would strip a real gate after it.
+    if (!callee) continue;
+    const segments = callee[1].replace(/\s+/g, '')
+      .replace(/\?\./g, '.').split('.');
+    const last = segments[segments.length - 1] || '';
+    if (KNOWN_MIDDLEWARE_NAMES.has(last) ||
+        segments.some((segment) => MIDDLEWAREISH.test(segment) &&
+          !/handler|controller/i.test(segment))) {
+      continue;
+    }
+    seenHandler = true;
+  }
+  return chars.join('');
+}
+function stripGatesAfterHandler(chunk, isPython) {
+  if (isPython) return chunk;
+  const callPattern = new RegExp(
+    '(?:\\.|@)\\s*(?:get|post|put|patch|delete|all|head|' +
+    'options|use|tool|registerTool|addTool|route)\\s*\\(', 'i');
+  const first = callPattern.exec(chunk);
+  if (!first) return chunk;
+  const firstBrace = chunk.indexOf('{');
+  if (firstBrace !== -1 && first.index > firstBrace) return chunk;
+  let out = chunk;
+  let searchFrom = first.index;
+  for (;;) {
+    const match = callPattern.exec(out.slice(searchFrom));
+    if (!match) break;
+    const open = searchFrom + match.index + match[0].length - 1;
+    const close = matchingClose(out, open, '(', ')');
+    out = stripLateGatesInArgs(out, open + 1, close);
+    const chain = /^\s*\.\s*(?:get|post|put|patch|delete|all|head|options|use)\s*\(/i
+      .exec(out.slice(close + 1));
+    if (!chain) break;
+    searchFrom = close + 1;
+  }
+  return out;
+}
+
 // Gate names assigned a falsy value earlier in the file
 // (const requireAuth = false; app.use(requireAuth)) are not
 // gates wherever they are later referenced, until reassigned a
@@ -218,12 +523,18 @@ function stripGateNames(chunk, names) {
   return chunk.replace(
     new RegExp('\\b(?:' + [...names].join('|') + ')\\b', 'g'), ' ');
 }
-const SENSITIVE = /(balance|export|admin|invoice|ledger|account|download|statement|transaction|profile|settings|token|secret|credential|billing|payment|wallet|user-data|personal|report)/i;
+const SENSITIVE = /(balance|export|admin|invoice|ledger|account|download|statement|transaction|profile|settings|token|secret|credential|billing|payment|wallet|user-data|personal|report|users|customers|orders|employees|sessions?)/i;
 const WRITE_WORDS = new Set([
   'create', 'update', 'delete', 'remove', 'add', 'set', 'write', 'purge',
   'transfer', 'pay', 'charge', 'refund', 'upsert', 'insert', 'modify',
   'edit', 'send', 'post', 'submit', 'approve', 'reject', 'cancel',
   'revoke', 'grant', 'save', 'destroy', 'withdraw',
+  // Execution / lifecycle verbs: an MCP tool that runs, deploys,
+  // imports, syncs, or mints changes state even though its name
+  // carries no CRUD verb. Token match only, so runbook_get and
+  // address_lookup stay reads.
+  'execute', 'run', 'deploy', 'eval', 'publish', 'import', 'sync',
+  'migrate', 'archive', 'restore', 'void', 'mint',
 ]);
 // Token match, not substring: settings_get and address_lookup are reads.
 function isWriteName(name) {
@@ -542,7 +853,10 @@ function globalAuthBefore(lines, reg) {
       if (receiver !== reg.receiver &&
           !(appLike(gateLast) && routerLike(routeLast))) continue;
       const argsStart = match.index + match[0].length;
-      const argsMasked = masked.slice(argsStart);
+      const argsClose = matchingClose(masked, argsStart - 1, '(', ')');
+      const argsMasked = stripLateGatesInArgs(
+        masked.slice(argsStart, argsClose), 0,
+        argsClose - argsStart);
       const argsRaw = rawLine.slice(argsStart);
       const negated = negatedGateNamesBefore(maskCommentsAndStrings(
         lines.slice(0, i).join('\n') + '\n' +
@@ -595,7 +909,50 @@ function stripConditionalGateOccurrences(chunk) {
 // Predicate names (isAdmin, isAuthenticated, isOwner) may be
 // booleans, so a bare predicate inside a handler still counts.
 const SIGNATURE_NAMES = ['constructEvent', 'verifySignature',
-  'verifyWebhook', 'validateSignature', 'timingSafeEqual'];
+  'verifyWebhook', 'validateSignature', 'timingSafeEqual',
+  'verifySignatureOrThrow', 'verifyWebhookOrThrow', 'verifyOrThrow',
+  'assertValidSignature', 'requireValidSignature', 'createHmac'];
+// Boolean-returning checks whose discarded result gates nothing:
+// verifySignature(req); doCredit() credits unverified. Throwing
+// forms (constructEvent, *OrThrow, assert*/require*) and
+// imperative gates (requireAdmin(req)) still count bare.
+const DISCARDED_RESULT_NAMES = new Set(['verifySignature',
+  'verifyWebhook', 'validateSignature', 'timingSafeEqual',
+  'createHmac', 'isAdmin', 'isSuperAdmin', 'isOwner',
+  'isAuthenticated', 'hasRole', 'requireRole']);
+function isDiscardedCall(chunk, offset, call) {
+  if (!call) return false;
+  const beforeAll = chunk.slice(0, offset);
+  const stmtStart = Math.max(beforeAll.lastIndexOf(';'),
+    beforeAll.lastIndexOf('{'), beforeAll.lastIndexOf('}'),
+    beforeAll.lastIndexOf('\n'));
+  const before = beforeAll.slice(stmtStart + 1);
+  if (!/^\s*(?:else\s+)?\(?\s*(?:await\s+|void\s+)?(?:[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)*$/
+      .test(before)) return false;
+  let end = call.closeIndex;
+  for (;;) {
+    const chain = /^\s*(?:\?\.)?\s*\.\s*([A-Za-z_$][\w$]*)\s*\(/
+      .exec(chunk.slice(end + 1));
+    if (!chain) break;
+    if (['catch', 'then', 'finally'].includes(chain[1])) return false;
+    const open = end + 1 + chain[0].length - 1;
+    end = matchingClose(chunk, open, '(', ')');
+  }
+  const after = chunk.slice(end + 1);
+  return /^\s*(?:[;,}]|$)/.test(after) ||
+    /^\s*\)\s*(?:[;}]|$)/.test(after) ||
+    /^\s*\n/.test(after);
+}
+function hasDiscardedGateCall(chunk) {
+  const pattern = new RegExp('\\b(?:' +
+    [...DISCARDED_RESULT_NAMES].join('|') + ')\\b', 'g');
+  let match;
+  while ((match = pattern.exec(chunk)) !== null) {
+    const call = gateCallAt(chunk, match.index + match[0].length);
+    if (isDiscardedCall(chunk, match.index, call)) return true;
+  }
+  return false;
+}
 const PREDICATE_NAMES = new Set(['isAdmin', 'isAuthenticated',
   'isOwner', 'isSuperAdmin']);
 const OPTIONAL_GATE_ARGS =
@@ -883,7 +1240,8 @@ function pythonGateContext(chunk, index) {
 }
 
 function stripNonExecutingGates(chunk, isPython) {
-  const names = [...ALL_GATE_NAMES, ...SIGNATURE_NAMES];
+  const names = [...ALL_GATE_NAMES, ...SIGNATURE_NAMES,
+    'hasRole', 'requireRole'];
   const ranges = isPython ? [] : jsFunctionRanges(chunk);
   return chunk.replace(
     new RegExp('\\b(?:' + names.join('|') + ')\\b', 'g'),
@@ -902,6 +1260,10 @@ function stripNonExecutingGates(chunk, isPython) {
         return ' '.repeat(name.length);
       }
       if (call && OPTIONAL_GATE_ARGS.test(call.args)) {
+        return ' '.repeat(name.length);
+      }
+      if (DISCARDED_RESULT_NAMES.has(name) &&
+          isDiscardedCall(chunk, offset, call)) {
         return ' '.repeat(name.length);
       }
       const containing = ranges.filter((range) =>
@@ -936,11 +1298,16 @@ function stripNonExecutingGates(chunk, isPython) {
 }
 
 function prepareGateChunk(chunk, negatedNames, isPython) {
-  return stripNonExecutingGates(
-    stripConditionalGateOccurrences(
-      blankAfterReturns(
-        stripGateNames(stripConditionalBodies(chunk), negatedNames),
-        isPython)),
+  return stripGatesAfterHandler(
+    stripNonExecutingGates(
+      stripConditionalGateOccurrences(
+        blankAfterReturns(
+          stripGateNames(
+            stripConditionalBodies(
+              stripIgnoredPredicates(chunk, isPython)),
+            negatedNames),
+          isPython)),
+      isPython),
     isPython);
 }
 
@@ -951,6 +1318,20 @@ function classify(chunk, context) {
   if (hasOptionalGate(chunk)) {
     evidence.push('optional-auth gate visible (required:false / ' +
       'optional:true); it does not require authentication');
+  }
+  if (stripGatesAfterHandler(chunk, Boolean(context.isPython)) !==
+      chunk) {
+    evidence.push('gate registered after the handler ignored ' +
+      '(argument order: the handler runs first)');
+  }
+  if (stripIgnoredPredicates(chunk, Boolean(context.isPython)) !==
+      chunk) {
+    evidence.push('predicate check whose branch does not block ' +
+      '(log-only/empty) ignored');
+  }
+  if (hasDiscardedGateCall(chunk)) {
+    evidence.push('discarded verification/predicate result ' +
+      'ignored (checked forms still count)');
   }
   const admin = namedSignal(prepared, ADMIN_SIGNAL, ADMIN_NAMES);
   const owner = namedSignal(prepared, OWNER_SIGNAL, OWNER_NAMES);
@@ -1037,7 +1418,7 @@ const ROUTE_CHAIN_START = new RegExp(
   '\\s*(?:\\?\\.)?\\s*\\.\\s*route\\s*\\(\\s*([\'"`])(\\/[^\\\'"`]*)\\2\\s*\\)',
   'gi');
 const NEST_ROUTE = /@(Get|Post|Put|Patch|Delete|All)\s*\(\s*(?:(['"`])([^'"`]*)\2)?\s*\)/g;
-const NEXT_HANDLER = /\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bexport\s+const\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*=/g;
+const NEXT_HANDLER = /\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bexport\s+const\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*(?::[^=;]+)?=/g;
 // Flask/FastAPI decorators in Python sources:
 // @app.route('/admin', methods=['POST']), @bp.get('/x'),
 // @router.post('/x'). No methods= means GET (Flask default).
@@ -1216,10 +1597,55 @@ function maskPythonText(text, blankStrings) {
   return chars.join('');
 }
 
+
+// Astro endpoints live in frontmatter (--- ... ---) between the
+// fences; the template and client <script> below are not server
+// entry points. Svelte/Vue components carry code in <script>
+// blocks (SSR + client); template/style text is blanked so
+// markup cannot register phantom routes. Length- and
+// line-preserving, like the other masks. An unclosed fence or
+// script block is kept to EOF: inspected, never silently
+// dropped.
+function componentServerText(relative, text) {
+  const chars = [...text];
+  for (let i = 0; i < chars.length; i += 1) {
+    if (chars[i] !== '\n') chars[i] = ' ';
+  }
+  const keep = (from, to) => {
+    for (let i = from; i < to && i < text.length; i += 1) {
+      chars[i] = text[i];
+    }
+  };
+  if (/\.astro$/i.test(relative)) {
+    const open = /^---[^\S\n]*\r?\n/.exec(text);
+    if (open) {
+      const rest = text.slice(open[0].length);
+      const close = /^---[^\S\n]*\r?$/m.exec(rest);
+      keep(open[0].length,
+        close ? open[0].length + close.index : text.length);
+    }
+    return chars.join('');
+  }
+  const openPattern = /<script\b[^>]*>/gi;
+  let match;
+  while ((match = openPattern.exec(text)) !== null) {
+    const contentStart = match.index + match[0].length;
+    const close = /<\/script\s*>/i.exec(text.slice(contentStart));
+    const contentEnd = close ? contentStart + close.index
+      : text.length;
+    keep(contentStart, contentEnd);
+    if (!close) break;
+    openPattern.lastIndex = contentEnd + close[0].length;
+  }
+  return chars.join('');
+}
+
 function scanFile(relative, text) {
   const isPython = /\.py$/i.test(relative);
+  const isComponent = /\.(astro|svelte|vue)$/i.test(relative);
   const lines = (isPython ? maskPythonText(text, false)
-    : maskPhantomText(text)).split('\n');
+    : maskPhantomText(isComponent
+      ? componentServerText(relative, text) : text)).split('\n');
   const registrations = [];
   // Nest @Controller prefixes every route decorator below it in
   // the file (last prefix seen wins). Array prefixes inventory
@@ -1417,14 +1843,46 @@ function scanFile(relative, text) {
             name: full ? '/' + full : '/', receiver: null });
         }
       }
+      // Exported method handlers: Next route.ts / app/api,
+      // SvelteKit +server.ts, Astro endpoints under pages/ or
+      // in .astro frontmatter (export async function POST,
+      // export const POST: APIRoute = ...).
       if (/(^|\/)route\.[^.]+$/.test(relative) ||
-          /(^|\/)app\/api\//.test(relative)) {
+          /(^|\/)app\/api\//.test(relative) ||
+          /(^|\/)\+server\.[^.]+$/.test(relative) ||
+          /(^|\/)pages\//.test(relative) ||
+          /\.astro$/i.test(relative)) {
         NEXT_HANDLER.lastIndex = 0;
         while ((match = NEXT_HANDLER.exec(line)) !== null) {
           push({ index, column: match.index, kind: 'http-route',
             method: (match[1] || match[2]).toUpperCase(),
             name: relative, receiver: null });
         }
+      }
+      // SvelteKit server load/actions (+page.server.ts,
+      // +layout.server.ts): actions mutate (POST), load is a
+      // read inventoried only when sensitive like other GETs.
+      if (/(^|\/)\+(?:page|layout)\.server\.[^.]+$/
+          .test(relative)) {
+        const actions = /\bexport\s+const\s+actions\b/.exec(line);
+        if (actions) {
+          push({ index, column: actions.index, kind: 'http-route',
+            method: 'POST', name: relative, receiver: null });
+        }
+        const load = /\bexport\s+(?:async\s+)?function\s+load\b|\bexport\s+const\s+load\s*(?::[^=;]+)?=/
+          .exec(line);
+        if (load) {
+          push({ index, column: load.index, kind: 'http-route',
+            method: 'GET', name: relative, receiver: null });
+        }
+      }
+      // Next.js pages/api default-export handler: every method.
+      if (/(^|\/)pages\/api\//.test(relative) &&
+          /\bexport\s+default\b/.test(line) &&
+          !registrations.some((r) => r.index === index)) {
+        push({ index, column: line.search(/\bexport\b/),
+          kind: 'http-route', method: 'ALL', name: relative,
+          receiver: null });
       }
       // Nuxt/Nitro handlers: defineEventHandler (and cached/
       // lazy variants) anywhere, plus default-export handlers
@@ -1648,8 +2106,9 @@ function inventoryEntryPoints(root) {
       'Nest @Controller() literal and array prefixes are resolved from the last prefix seen in the file (each array prefix inventoried); dynamic prefixes are named <dynamic>, and multiple controllers per file and controller-level guards in another file are not resolved.',
       'A file-level gate counts only on the same receiver as the route (or the app-like receiver conventionally mounting its router), unconditionally, with a literal scope covering the route; a gate on a differently-named router does not classify the route, and mounting itself is not traced.',
       'Negated ({requireLogin: false}), dead (if (false) {...}), and conditional (if (env) app.use(...)) gates never classify a route as gated; gate enforcement inside handler helpers in another file is not visible.',
+      'A gate registered after the handler (app.post(path, handler, requireAdmin)), a predicate whose branch does not block (if (!isAdmin(req)) { console.log(...) } doPay()), and a discarded verification result (verifySignature(req); doCredit()) never classify an entry point as gated; checked forms (gate before handler, blocking branch, if (!verifySignature(req)) return 401, await verifyOrThrow) do.',
       'Gate presence is not execution: optional-auth factories (authMiddleware({required:false}), requireAuth({optional:true})), key-only mentions ({requireAuth: true}), bare references inside a handler, or/and expressions (requireAuth || handler), gates in uncalled nested functions, and gates after an unconditional return never classify a route as gated.',
-      'Only JS/TS and Python sources are scanned (Flask/FastAPI decorators in Python; Nuxt/Nitro defineEventHandler and server/api|routes default exports in JS/TS). Server-language files in other languages (Go, Ruby, PHP, Java, Rust, ...) are named gaps, not inventoried; Django/Rails/Spring-style routing in scanned languages can still be missed.',
+      'JS/TS, Python, Astro frontmatter, and Svelte/Vue <script> blocks are scanned (Flask/FastAPI decorators in Python; Nuxt/Nitro defineEventHandler and server/api|routes default exports, Next route/app-api and pages/api handlers, SvelteKit +server exports and +page.server load/actions, and Astro endpoint exports in JS/TS). Server-language files in other languages (Go, Ruby, PHP, Java, Rust, ...) are named gaps, not inventoried; Django/Rails/Spring-style routing in scanned languages can still be missed.',
     ],
     filesInspected,
     entryPoints,

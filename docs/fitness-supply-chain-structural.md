@@ -175,7 +175,16 @@ and a documented subset of `pnpm-lock.yaml` (`packages:` /
 `requiresBuild`, plus importer dependency names). It is not a YAML
 parser and says so in the report limits. Yarn/bun lockfiles are not
 measured; absence of a supported lockfile is `not_inspected`,
-never clean.
+never clean. Malformed input is never dropped into a clean
+measurement: a non-object package-lock entry (or non-object
+`packages`/`dependencies`) is invalid (64); a non-object
+`dependencies` field or non-string range in `package.json`, an
+unparseable pnpm `packages:`/`snapshots:` key, and a pnpm
+snapshots entry with no `packages:` counterpart are named gaps
+(10). Import-reachability bounds are named gaps when hit too —
+the 20,000 source-file cap, directories deeper than 100 levels,
+source files over 1 MiB, and unreadable files/directories — so a
+capped walk never reads as "nothing imports it".
 
 Measured, not narrated. The report separates `measured` counts
 (packages, unique names, direct declared/imported, duplicate

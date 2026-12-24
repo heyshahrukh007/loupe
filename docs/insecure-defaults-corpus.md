@@ -115,8 +115,10 @@ satisfy the requirement either: a derived pattern that matches
 nothing (`(?!)`-style empty language), matches the
 empty string (`.*`), or carries fewer than four literal
 characters (`x`) is rejected as invalid input (exit 64) — it
-must match a witness synthesized from the pattern itself, or
-carry an `example` line it matches. The scan probes line by
+must match a witness synthesized from the pattern itself. An
+`example` line is checked too (it must match), but it never
+waives the trivial/literal/witness checks: regex `a` with
+example `aaaa` is still trivial. The scan probes line by
 line, so a derived pattern that names a newline (a regex
 joining two lines, or a multiline `example`) can never fire:
 it is rejected as invalid input (exit 64) with guidance to
@@ -129,10 +131,16 @@ from memory. The scan covers JS/TS plus Python, Ruby, Go, Java,
 PHP, shell, ini/cfg/conf, XML, Terraform, SQL, properties, and
 named files such as `Dockerfile`, `Makefile`, and `Jenkinsfile`
 (with the usual file/byte caps); code-like files outside that
-set are named gaps, never silently unscanned. Zero inspected
-files, symlinks, unreadable files, and scan caps are gaps, as
-with the other Loupe checkers. Secret-named files (`.env*`, key
-material) are never read.
+set (including `.html`, `.jsonc`, `.mdx`) are named gaps, never
+silently unscanned. Skipped `vendor/`, `dist/`, and `build/`
+trees — which can carry shipped first-party defaults — are named
+gaps too, as are declaration files (`.d.ts`); `.git/`,
+`node_modules/`, `.loupe/`, and cache trees are excluded by
+design. Zero inspected files, symlinks, unreadable files, and
+scan caps are gaps, as with the other Loupe checkers.
+Secret-named files (`.env*`, key material) are never read, and
+the skip is named as a gap. Corpus and `--derived` reads are
+bounded (1 MiB) and refuse symlinks.
 
 ## The refuting verifier
 

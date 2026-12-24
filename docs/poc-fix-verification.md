@@ -169,7 +169,13 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   with the trailing `\r` stripped so mode lines cannot hide.
   Patch mode (`patch-check`) names the same sensitive modes,
   deduplicated (a gitlink names 160000 once, not once per
-  mode/Subproject line).
+  mode/Subproject line). A working-tree or `--staged` diff also
+  names **untracked files** in `skipped` (git diff cannot see
+  them; gitignored files are not named), and a diff that scans
+  zero files is incomplete (exit 10), never clean — a live key
+  in an untracked file must not read as a clean zero-file scan.
+  `--base` ranges and `--diff-file` captures are explicit inputs,
+  judged as given (zero scanned is still incomplete).
 
 Run it at the start of a review/audit/PR round and in CI as a gate:
 it is cheaper than a model call and catches the one class of mistake

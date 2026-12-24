@@ -400,7 +400,14 @@ function parseAdr(fileName, text) {
     if (fields[key] !== undefined) {
       if (!/^ADR-\d{1,6}$/.test(fields[key])) {
         errors.push(label + ': ' + key + ' must look like ADR-0007');
-      } else refs[key] = fields[key];
+      } else {
+        // Normalize like the title check and decisionLinkErrors:
+        // ADR-2 and ADR-0002 are the same record, so the
+        // reciprocal Supersedes/Superseded-by pair must resolve
+        // instead of reporting a phantom missing declaration.
+        refs[key] = 'ADR-' +
+          String(Number(fields[key].slice(4))).padStart(4, '0');
+      }
     }
   }
   if (status === 'superseded' && !refs['superseded-by']) {
@@ -715,11 +722,25 @@ function readJsonFile(file, label) {
   return parseJsonStrict(fs.readFileSync(file, 'utf8'));
 }
 
-function baselineCommand(action, args) {
-  const root = path.resolve(args.root || '.');
-  if (!fs.statSync(root).isDirectory()) {
+// A nonexistent --root is invalid usage (64) with a clean
+// message in every subcommand — never a raw ENOENT from the
+// baseline path, and never exit 10 (incomplete) from decisions
+// validate treating the missing root as zero records inspected.
+function assertRootDirectory(root) {
+  let stat;
+  try {
+    stat = fs.statSync(root);
+  } catch (_) {
+    throw new Error('--root does not exist: ' + root);
+  }
+  if (!stat.isDirectory()) {
     throw new Error('--root is not a directory: ' + root);
   }
+}
+
+function baselineCommand(action, args) {
+  const root = path.resolve(args.root || '.');
+  assertRootDirectory(root);
   if (!args.findings) throw new Error('baseline ' + action + ' needs --findings');
   const loaded = loadFindings(args.findings);
   if (loaded.errors.length) {
@@ -837,6 +858,7 @@ function baselineCommand(action, args) {
 
 function decisionsCommand(args) {
   const root = path.resolve(args.root || '.');
+  assertRootDirectory(root);
   const now = args.now ? new Date(args.now) : new Date();
   if (args.now && (!isIsoDate(args.now) || Number.isNaN(now.getTime()))) {
     console.error('--now must be an ISO date or date-time');

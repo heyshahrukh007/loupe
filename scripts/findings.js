@@ -208,6 +208,14 @@ const SCOPE_NEGATIONS = new Set([
   'unaudited', 'unverified', "hasn't", 'hasnt', "haven't",
   'havent', "hadn't", 'hadnt', "wasn't", 'wasnt', "weren't",
   'werent', 'falls', 'fall', 'but', 'untracked',
+  // A coverage decision that expired / is disputed / was
+  // retracted or invalidated covers nothing now, however it
+  // read when written ("src/a.js coverage expired", "src/a.js
+  // is disputed").
+  'expired', 'disputed', 'dispute', 'retracted', 'invalid',
+  'contested', 'withdrawn', 'superseded', 'void', 'cancelled',
+  'canceled', 'uncertain', 'unclear', 'ambiguous', 'questioned',
+  'challenged', 'doubtful', 'revoked',
 ]);
 
 // Placeholder owners, structurally (see docs/security-model.md):
@@ -238,6 +246,13 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'shared', 'user', 'users', 'account', 'service', 'automated',
   'automation', 'script', 'root', 'superuser', 'webmaster',
   'postmaster', 'noreply', 'invalid', 'localhost',
+  // A proposed/candidate owner, one still to confirm, or a
+  // person no longer able to act (fired/deceased/suspended/
+  // disabled/unreachable/revoked/locked/banned) is no owner:
+  // "Alice (proposed)", "Alice candidate", "Alice to confirm".
+  'proposed', 'candidate', 'nominee', 'suggested', 'confirm',
+  'fired', 'deceased', 'suspended', 'disabled', 'unreachable',
+  'revoked', 'locked', 'banned',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -853,10 +868,12 @@ function validateFindings(doc, options = {}) {
         Array.isArray(unit.checks) && unit.checks.some((check) =>
           isPlainObject(check) && check.result === 'finding_raised')) &&
       !(Array.isArray(doc.findings) && doc.findings.some((finding) =>
-        isPlainObject(finding) && finding.kind !== 'design'))) {
+        isPlainObject(finding) && finding.kind !== 'design' &&
+        verdictOf(finding) !== 'refuted'))) {
     errors.push('coverage check result "finding_raised" but the ' +
-      'document records no security findings; the raised finding ' +
-      'is missing or the check result is wrong');
+      'document records no non-refuted security findings; a ' +
+      'refuted finding does not satisfy a raised check — the ' +
+      'raised finding is missing or the check result is wrong');
   }
   // Closure evidence for baselined findings: one fixVerification per
   // fingerprint. The finding itself may be absent from this document

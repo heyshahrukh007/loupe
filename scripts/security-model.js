@@ -494,7 +494,11 @@ function exclusionScope(entry) {
   // A mention negated anywhere removes that path/category
   // (ambiguous = not scoped), and a scope that only negates
   // (no positive path or category left) resolves nothing.
-  const text = String(entry.text || '');
+  // Zero-width/control characters must not defeat negation
+  // ("ex\u200bcluded"): strip them before tokenizing. The
+  // model checker separately flags hidden characters.
+  const text = String(entry.text || '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '');
   const isNegToken = (token) => token.split('-')
     .some((part) => SCOPE_NEGATIONS.has(part));
   const clauseTokens = (chunk) => chunk.toLowerCase()
@@ -542,13 +546,28 @@ function exclusionScope(entry) {
     // A sentence boundary resets the clause: negation in the
     // previous sentence does not bind this mention.
     before = before.split(/[.;\n]/).pop();
-    // Wide window: "not in any way shape or form covering …"
-    // puts the negation eight tokens out.
-    if (clauseTokens(before).slice(-12).some(isNegToken)) return true;
+    // Wide window: "not in any way shape or form at all
+    // whatsoever under any circumstances covering …" puts the
+    // negation fourteen tokens out; a 12-token window let the
+    // long phrase escape. Bounded to the clause's last 2000
+    // chars so a huge entry stays linear.
+    if (clauseTokens(before.slice(-2000)).slice(-32)
+      .some(isNegToken)) return true;
     const nextStart = index + 1 < mentions.length
       ? mentions[index + 1].start : text.length;
-    let after = text.slice(mention.end, nextStart);
-    after = after.split(/[.;\n]/)[0];
+    const afterRaw = text.slice(mention.end, nextStart);
+    // A BARE negation immediately after a dash / "--" /
+    // semicolon / conjunction negates the mention ("`src/a.js`
+    // — excluded", "-- excluded", "— not covered", "and
+    // excluded", "; excluded", "category: authz — excluded"):
+    // the separator must not strip it. Rationale prose after
+    // the separator ("— reports hold no member data") does not
+    // start with a bare negation and stays positive.
+    if (/^\s*(?:(?:is|are|was|were)\s+)?(?:covered|included)\s+(?:and|but)\s+(?:also\s+|now\s+)?(?:excluded|uncovered|omitted|waived|exempt(?:ed)?|disputed|expired|not\s+(?:covered|included))\b/i
+        .test(afterRaw) ||
+        /^\s*(?:[—–-]{1,2}|;|,)?\s*(?:(?:and|but)\s+)?(?:also\s+|now\s+|currently\s+)?(?:excluded|uncovered|omitted|waived|exempt(?:ed)?|disputed|expired|retracted|invalid|not\s+(?:covered|included)|outside(?:\s+(?:coverage|scope))?)\b/i
+          .test(afterRaw)) return true;
+    let after = afterRaw.split(/[.;\n]/)[0];
     // A dash starts the rationale ("category: authz — reports
     // hold no member data"); negation there describes the
     // rationale, not the scope mention before it.
@@ -557,7 +576,7 @@ function exclusionScope(entry) {
     // is prose after the mention, not a negation of it (the
     // negation phrases that bind — "is in no way covered",
     // "by no means covered" — sit before any "and").
-    const afterTokens = clauseTokens(after).slice(0, 8);
+    const afterTokens = clauseTokens(after).slice(0, 16);
     const andAt = afterTokens.indexOf('and');
     if (andAt !== -1) afterTokens.length = andAt;
     // A trailing forward-binding negation governs the NEXT
@@ -694,6 +713,15 @@ const CONFIRMATION_QUALIFIERS = new Set([
   // "confirmed until revoked" are qualified confirmations.
   'partial', 'temp', 'basically', 'technically', 'reportedly',
   'until', 'revoked', 'being', 'revocable', 'interim',
+  // A confirmation that expired / is disputed / was retracted
+  // or made falsely is not a confirmation; "following" was
+  // documented but missing here ("confirmed following review"
+  // read as confirmed). "un" covers un-confirmed / un confirmed.
+  'expired', 'disputed', 'contested', 'retracted', 'withdrawn',
+  'superseded', 'invalid', 'void', 'cancelled', 'canceled',
+  'uncertain', 'unclear', 'ambiguous', 'questioned',
+  'challenged', 'doubtful', 'falsely', 'mistakenly', 'following',
+  'un', 'moment',
 ]);
 const CONFIRMATION_QUALIFIER_PHRASES = [
   ['in', 'progress'], ['under', 'review'], ['to', 'follow'],
@@ -712,6 +740,11 @@ const CONFIRMATION_QUALIFIER_PHRASES = [
   ['awaiting', 'signoff'], ['awaiting', 'review'],
   ['for', 'the', 'time', 'being'], ['in', 'name'],
   ['until', 'revoked'], ['time', 'being'],
+  ['in', 'error'], ['in', 'dispute'], ['under', 'dispute'],
+  ['for', 'the', 'moment'],
+  // A question without its "?" is still a question.
+  ['is', 'it', 'confirmed'], ['is', 'this', 'confirmed'],
+  ['was', 'it', 'confirmed'],
 ];
 // A period after one of these (or a single-letter initial, or
 // between digits in a date/decimal) is not a sentence boundary.
@@ -872,12 +905,24 @@ function exclusionSuppresses(entry, finding, today) {
 
 function isSuspectedInvariantBreak(entry) {
   const breakWords =
-    /suspected|break|broken|breach|violat|bypass|not enforced|unenforced|not holding|does not hold/i;
+    /suspected|break|broken|breach|violat|bypass|compromis|defeated|circumvent|not enforced|unenforced|not holding|does not hold|failure observed|observed failure/i;
   if ((/\bINV-[1-9]\d*\b/.test(entry.text) ||
        /\binvariant\b/i.test(entry.text)) && breakWords.test(entry.text)) {
     return true;
   }
-  return /\b(might|may|could|suspected|possibly|already)\b[^.;]*\b(broken|violated|breached|bypassed)\b/i
+  // The same break stated without the word "invariant":
+  // "tenant isolation is broken", "authz compromised on the
+  // admin route", a guard "ignored/skipped on admin route",
+  // or a "failure observed" against a named control surface.
+  if (/\b(tenant isolation|isolation|authz|authorization|authentication|access control|owner check|permission check|tenant boundary|trust boundary)\b[^.;]*\b(broken|compromised|defeated|circumvented|bypassed|violated|breached|not enforced|unenforced|ignored|skipped|failure observed)\b/i
+      .test(entry.text)) return true;
+  if (/\b(ignored|skipped)\b[^.;]*\b(admin|route|path|endpoint)\b/i
+        .test(entry.text) ||
+      /\b(admin|route|path|endpoint)\b[^.;]*\b(ignored|skipped)\b/i
+        .test(entry.text)) return true;
+  if (/\bfailure observed\b|\bobserved failure\b/i
+      .test(entry.text)) return true;
+  return /\b(might|may|could|suspected|possibly|already)\b[^.;]*\b(broken|violated|breached|bypassed|compromised|defeated|circumvented)\b/i
     .test(entry.text);
 }
 
@@ -1296,6 +1341,7 @@ module.exports = {
   applicableModels,
   exclusionSuppresses,
   exclusionState,
+  isSuspectedInvariantBreak,
   exclusionScope,
   parseEntryFields,
   validOwner,

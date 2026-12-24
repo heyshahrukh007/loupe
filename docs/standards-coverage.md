@@ -166,18 +166,23 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   least
   one check naming `invariant`, `method`, and `result`
   (`no_issue_found` | `finding_raised` | `inconclusive`). An
-  inconclusive check cannot support `covered`. The validator enforces
+  inconclusive check cannot support `covered`, and a
+  placeholder invariant/method (`TODO`, `tbd`, …) is invalid
+  evidence, not a check. The validator enforces
   all of this — "looked at it, seemed fine" is not coverage.
   `coverage.js validate|summary --root <repo>` additionally
   verifies every covered unit's `reviewed_paths` exist as
   regular files in that tree (exit 64 otherwise): covered over
   a nonexistent path is fabricated coverage. A check result
-  of `finding_raised` in a document with no security findings
-  is invalid (and partial in summaries) — the raised finding
-  is missing or the result is wrong. Duplicate-triple
+  of `finding_raised` in a document with no **non-refuted**
+  security findings is invalid (and partial in summaries) —
+  a refuted finding does not satisfy a raised check; the
+  raised finding is missing or the result is wrong. Duplicate-triple
   detection normalizes case and whitespace.
 - **Decisions carry reasons.** `blocked`, `deferred`, `out_of_scope`,
-  and `not_applicable` require a `reason`.
+  and `not_applicable` require a real `reason`; a placeholder
+  (`tbd`, `TODO`, …) is invalid and reads as partial in
+  summaries, never as a decision.
 - **`not_inspected` is for coverage that did not happen** outside the
   unit grid: a missing/failed scanner, an unreadable surface, evidence
   that could not be obtained. A missing scanner is not a clean result.

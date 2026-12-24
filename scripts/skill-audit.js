@@ -765,7 +765,8 @@ function auditSkillTree(root) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) {
+        // Case-insensitive: Node_Modules is the same skipped tree.
+        if (SKIP_DIRS.has(entry.name.toLowerCase())) {
           gaps.push({ scope: relative,
             reason: 'skipped directory (not inspected)' });
         } else if (depth >= MAX_DEPTH) {

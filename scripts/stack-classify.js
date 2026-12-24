@@ -272,7 +272,9 @@ function walk(root) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) {
+        // Case-insensitive: Node_Modules/VENDOR on a case-insensitive
+        // filesystem is the same vendored tree, not first-party code.
+        if (SKIP_DIRS.has(entry.name.toLowerCase())) {
           // A skipped tree (dist/, node_modules/, vendor/) can hide
           // auth/payment surface: named gap, complete:false.
           gaps.push('skipped directory not inspected: ' +

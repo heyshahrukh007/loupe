@@ -18,7 +18,11 @@
 // "excluded from the model" must not mean "excluded from checking".
 // Bounded reads everywhere; anything skipped for size/binary/symlink
 // reasons is named in `skipped` and makes the run incomplete, never
-// silently clean. No hooks, no SDK, no network, zero dependencies.
+// silently clean. A working-tree/staged diff also names untracked
+// files in `skipped` (git diff cannot see them, so a live key in an
+// untracked file must not read as a clean zero-file scan), and a
+// diff that scans zero files is incomplete (10), never clean.
+// No hooks, no SDK, no network, zero dependencies.
 //
 // Exit codes (shared Loupe checker contract): 0 clean, 1 findings (or
 // a patch that does not apply / is unsafe), 10 incomplete (skipped
@@ -1093,6 +1097,24 @@ function selfTest() {
   }
 }
 
+// Untracked files are invisible to git diff: name them in
+// skipped so the run is incomplete until they are added (and
+// scanned as added lines) or removed. Gitignored files are not
+// named (--exclude-standard): they are not part of the change.
+// Bounded: at most MAX_FILES named, the excess is truncated.
+function untrackedFiles(root) {
+  const out = execFileSync('git',
+    ['-c', 'core.fsmonitor=', '-c', 'core.hooksPath=', '-c',
+      'core.pager=cat', '-c', 'protocol.ext.allow=never',
+      '-C', root, 'ls-files', '--others', '--exclude-standard', '-z'],
+    { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
+  const names = out.split('\0').filter(Boolean);
+  return {
+    names: names.slice(0, MAX_FILES),
+    truncated: names.length > MAX_FILES,
+  };
+}
+
 const USAGE = 'usage: node scripts/pre-check.js ' +
   'diff|files|guidance|patch-check [--root <repo>] [--staged] ' +
   '[--base <ref>] [--diff-file <file>] [--for <path>] | --self-test';
@@ -1175,6 +1197,23 @@ function main(argv) {
           { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
       }
       const result = scanDiff(diffText);
+      if (!args['diff-file'] && !args.base) {
+        // Working-tree/staged diff: untracked files are not in
+        // the diff at all. --base ranges and --diff-file inputs
+        // are explicit captures, judged as given.
+        const untracked = untrackedFiles(root);
+        for (const file of untracked.names) {
+          result.skipped.push({ file,
+            reason: 'untracked file not in the diff; not scanned ' +
+              '(add it so its lines are scanned, or remove it)' });
+        }
+        if (untracked.truncated) result.truncated = true;
+      }
+      if (result.filesScanned === 0) {
+        result.skipped.push({ file: '.',
+          reason: 'zero files scanned in diff mode; an empty or ' +
+            'deletion-only diff is incomplete, not clean' });
+      }
       console.log(JSON.stringify(result, null, 2));
       if (result.invalid) {
         console.error('invalid diff: ' + result.invalid);
@@ -1227,6 +1266,6 @@ if (require.main === module) process.exitCode = main(process.argv);
 module.exports = {
   classifyPath, scanLines, scanDiff, scanFiles, parseAddedLines,
   diffSectionSkips, diffStructureProblem, isSecretName,
-  resolveGuidance, checkPatch, parsePatchSections, main,
-  GUIDANCE_FILE_BUDGET, GUIDANCE_TOTAL_BUDGET,
+  resolveGuidance, checkPatch, parsePatchSections, untrackedFiles,
+  main, GUIDANCE_FILE_BUDGET, GUIDANCE_TOTAL_BUDGET,
 };

@@ -12,7 +12,16 @@
 // behaviour without opting in: removed/renamed tool or field, newly
 // required input, narrowed input enum/type/constraints, widened
 // output enum/type, changed default, changed error contract, changed
-// auth scope. Unknown tool fields (security, permissions, _meta,
+// auth scope. A document carrying both tools and result.tools is
+// invalid (64): one surface would be silently dropped. Unknown
+// top-level surfaces beside the measured one (prompts, resources,
+// result.prompts, components.responses, ...) are breaking until
+// classified when they appear, disappear, empty, or change —
+// like unknown tool fields. The JSON-RPC envelope (jsonrpc, id)
+// and MCP list pagination (result.nextCursor) are not contract
+// surfaces and are ignored, so a captured tools/list response
+// diffs as the tools it carries. Unknown tool fields (security,
+// permissions, _meta,
 // rateLimit, custom annotation hints, ...) are breaking until
 // classified, like unknown schema keywords, and snapshot values
 // that may be secrets (enum/const/pattern/$ref/scope/default) are
@@ -80,6 +89,10 @@ function short(value) {
 function normalize(doc, label) {
   const tools = new Map();
   const schemas = new Map();
+  // Unclassified top-level surfaces, kept for diffing (never
+  // dropped): key -> raw value, compared canonically, values
+  // never echoed.
+  const surfaces = {};
   let kind = null;
   const addTool = (tool, index) => {
     if (!isPlainObject(tool) || typeof tool.name !== 'string' ||
@@ -132,12 +145,41 @@ function normalize(doc, label) {
           !isPlainObject(doc.components.schemas)))) {
       throw new Invalid(label + ': components.schemas must be an object');
     }
+    if (Array.isArray(doc.tools) && isPlainObject(doc.result) &&
+        Array.isArray(doc.result.tools)) {
+      throw new Invalid(label + ': both tools and result.tools ' +
+        'are present; one surface would be silently dropped — ' +
+        'snapshot one surface per document');
+    }
     const manifest = Array.isArray(doc.tools) ? doc
       : (isPlainObject(doc.result) && Array.isArray(doc.result.tools)
         ? doc.result : null);
     if (manifest) {
       kind = 'mcp-tools';
       manifest.tools.forEach(addTool);
+    }
+    // Collect every surface this differ does not classify, so a
+    // prompts/resources surface beside tools (or emptied between
+    // snapshots) diffs as breaking-until-classified instead of
+    // vanishing. Envelope/pagination keys are not surfaces.
+    const handledTop = new Set(['tools', 'schemas', 'definitions',
+      '$defs', 'components', 'result', 'jsonrpc', 'id']);
+    for (const key of Object.keys(doc)) {
+      if (!handledTop.has(key)) surfaces[key] = doc[key];
+    }
+    if (isPlainObject(doc.result)) {
+      for (const key of Object.keys(doc.result)) {
+        if (key === 'nextCursor') continue;
+        if (manifest === doc.result && key === 'tools') continue;
+        surfaces['result.' + key] = doc.result[key];
+      }
+    }
+    if (isPlainObject(doc.components)) {
+      for (const key of Object.keys(doc.components)) {
+        if (key !== 'schemas') {
+          surfaces['components.' + key] = doc.components[key];
+        }
+      }
     }
     for (const key of ['schemas', 'definitions', '$defs']) {
       if (isPlainObject(doc[key])) {
@@ -156,6 +198,14 @@ function normalize(doc, label) {
       if (schemaKeys.some((k) => k in doc)) {
         kind = 'json-schema';
         schemas.set('(root)', doc);
+        // A bare schema's top-level keys are schema keywords,
+        // already diffed (handled or unhandled) by diffSchema;
+        // do not double-report them as unknown surfaces. Any
+        // result/components surface beside it stays collected.
+        for (const key of Object.keys(surfaces)) {
+          if (!key.startsWith('result.') &&
+              !key.startsWith('components.')) delete surfaces[key];
+        }
       }
     }
   }
@@ -164,7 +214,7 @@ function normalize(doc, label) {
       'an MCP tool manifest ({tools:[...]}), a schema map ' +
       '({schemas:{...}}), or a bare JSON Schema');
   }
-  return { tools, schemas, kind };
+  return { tools, schemas, kind, surfaces };
 }
 
 function loadSnapshot(file) {
@@ -1181,6 +1231,24 @@ function diffContracts(oldDoc, newDoc, options = {}) {
     if (newSnap.schemas.has(name)) {
       diffSchema(oldSchema, newSnap.schemas.get(name),
         'schema:' + name, 'schema', changes, 0);
+    }
+  }
+
+  const oldSurfaces = oldSnap.surfaces || {};
+  const newSurfaces = newSnap.surfaces || {};
+  for (const key of [...new Set([...Object.keys(oldSurfaces),
+      ...Object.keys(newSurfaces)])].sort()) {
+    if (canonical(oldSurfaces[key]) !== canonical(newSurfaces[key])) {
+      const count = (value) => Array.isArray(value)
+        ? value.length + ' item(s)'
+        : value === undefined ? 'absent' : 'present';
+      push(changes, 'breaking', 'unhandled-surface-change',
+        'surface:' + key,
+        'top-level surface "' + key + '" changed (' +
+        count(oldSurfaces[key]) + ' to ' + count(newSurfaces[key]) +
+        ', values redacted) and this differ cannot prove it ' +
+        'compatible; classify the surface or snapshot it ' +
+        'separately');
     }
   }
 

@@ -880,7 +880,16 @@ const VALIDATORS = {
 };
 
 function validateNotes(root, options = {}) {
-  const required = options.required || DEFAULT_REQUIRED;
+  const required = options.required === undefined
+    ? DEFAULT_REQUIRED : options.required;
+  // An explicitly empty required set (--require=, / --require '')
+  // gates on nothing: invalid usage (64), never a clean validate
+  // that inspected only optional notes or nothing at all.
+  if (!Array.isArray(required) || required.length === 0) {
+    throw new Invalid('--require must name at least one note (' +
+      Object.keys(NOTES).join(', ') + '); an empty required set ' +
+      'inspects nothing and cannot validate clean');
+  }
   for (const name of required) {
     if (!NOTES[name]) throw new Invalid('unknown note: ' + name);
   }

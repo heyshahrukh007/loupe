@@ -219,8 +219,12 @@ node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json
   outcome — `false-positive`/`used-in-tests`/`mitigated` —
   whose cited control exists and hashes in this tree at check
   time, unexpired, scope-covering, not severity-downgraded).
-  A bare refutation, or a fresh false-positive citing a
-  nonexistent control, lands in `closurePending` +
+  Material changes pend closure the same way: a refuted
+  re-filing at lower confidence, with a changed CWE/OWASP
+  classification, a rewritten attackPath/impact/fix, or a
+  dropped/swapped PoC judges a different claim than the one
+  baselined. A bare refutation, or a fresh false-positive
+  citing a nonexistent control, lands in `closurePending` +
   `refutedKnown`, exits 10, and gates (exit 1) under
   `--fail-on-new` — it never buries a known HIGH at exit 0.
   Likewise a `fixVerification` regression test must exist in
@@ -291,7 +295,23 @@ accepted-risk / mitigated / used-in-tests) export with a SARIF
 file; an expired outcome, or a negated/other-file scope, exports
 **unsuppressed** — the decision is due for review, not silently
 renewed or widened; an `accepted-risk` without a valid
-`outcomeOwner` also exports unsuppressed. Exported finding text
+`outcomeOwner` also exports unsuppressed. Only a **refuted**
+`mitigated` finding suppresses: `mitigated` + `conditional`
+is a partial mitigation leaving a live claim, so it gates
+and exports **unsuppressed** (no owner needed to keep it
+visible) until it is refuted outright or an owner accepts
+the residual risk as `accepted-risk`. Scope negation is
+judged wide: "src/a.js and excluded", "src/a.js is covered
+and excluded", "src/a.js kind of covered", "src/a.js
+coverage expired/disputed/retracted/invalid", "src/a.js is
+disputed", "src/a.js next sprint", and any scope carrying
+zero-width/control characters cover nothing. `toSarif` on
+an unvalidated document refuses malformed shapes (null,
+missing `findings`, bogus severity) with a controlled
+error, and identifier-shaped fields (invariants, variantOf/
+family, evidenceLevel, secondary CWEs, OpenCRE ids, ASVS
+version/chapter/requirement, design axis) export only when
+they match their grammar/allowlist. Exported finding text
 (title, impact, attackPath, fix, outcome/control/trace fields,
 suppression justification) is secret-redacted before export, so a
 quoted `password …` or Authorization header never rides verbatim

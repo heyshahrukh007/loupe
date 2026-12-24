@@ -3,7 +3,8 @@
 `scripts/boundaries.js` is the deterministic half of system-design
 review: it parses import / export-from / `require` / dynamic-import
 specifiers in JS/TS sources (`.js .mjs .cjs .jsx .ts .tsx .mts .cts`),
-builds the module graph, detects import cycles, checks declared
+Vue/Svelte SFC `<script>` blocks, and Astro frontmatter/`<script>`
+blocks, builds the module graph, detects import cycles, checks declared
 boundary rules, and reports coupling metrics. A boundary crossing or
 cycle is observed in the graph, not inferred, so findings are
 `kind:"design"` with verdict `confirmed` (see
@@ -163,8 +164,15 @@ including the TypeScript ESM convention (`./foo.js` naming
 entry. Bare specifiers resolve through root `tsconfig.json` /
 `jsconfig.json` `paths` + `baseUrl` (simple `extends` chains
 followed); anything else bare is an external dependency, counted and
-listed, never a gap. Asset specifiers (`.json`, `.css`, images, …)
-are leaves.
+listed, never a gap. `#subpath` specifiers resolve through the
+nearest `package.json` `imports` map (exact keys, `/*` patterns,
+condition objects, and fallback arrays; targets relative to that
+`package.json`) — a `#` specifier with no matching entry is an
+unresolved gap, never an external dependency. Backslash separators
+(`require('..\\infrastructure\\db.js')`) normalize to slashes before
+resolution, and query/hash suffixes strip without eating a leading
+`#` (`#infra/db.js?query`, `./db.js#hash`). Asset specifiers
+(`.json`, `.css`, images, …) are leaves.
 
 This is a specifier scanner, not a compiler. Named limits, also
 carried in every report:
@@ -177,10 +185,12 @@ carried in every report:
   checker does not chase re-exports to their origin, so a boundary
   rule sees the barrel crossing, which is usually the crossing that
   matters.
-- Bundler aliases beyond tsconfig paths/baseUrl and package
-  `exports` maps are not resolved; monorepo aliases may read as
-  external dependencies. Per-package tsconfigs in a monorepo are not
-  read (root config only).
+- Bundler aliases beyond tsconfig paths/baseUrl and package.json
+  `imports` (`#subpath`) maps, and package `exports` maps, are not
+  resolved; monorepo aliases may read as external dependencies.
+  Per-package tsconfigs in a monorepo are not read (root config
+  only); `#imports` uses the nearest `package.json`, as Node does,
+  and one condition target (node/import/require/default order).
 - Type-only imports (`import type`, `export type … from`,
   `typeof import(...)`) count as boundary edges but are excluded
   from cycle detection — they are erased at runtime.
@@ -193,9 +203,11 @@ carried in every report:
   dependency arrays (`define(['./a'], …)`), worker targets
   (`new Worker(new URL('./w.js', import.meta.url))`), worker
   `importScripts('../infra/x.js')` literal arguments (every
-  argument is an edge), and Vue SFC `<script>` block imports
+  argument is an edge), Vue/Svelte SFC `<script>` block imports
   (including `<script src="…">`; template/style blocks are not
-  scanned) are edges; non-literal forms are named gaps.
+  scanned), and Astro frontmatter/`<script>` imports are edges;
+  non-literal forms and unclosed script/frontmatter blocks are
+  named gaps.
 - An edge to a target that exists but was not inspected (a skip
   directory such as `fixtures/`, include/exclude narrowing, a
   secret/decl name) is a named gap (exit 10), never a silent

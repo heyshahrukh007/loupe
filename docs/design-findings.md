@@ -263,8 +263,13 @@ node <loupe>/scripts/design.js decisions validate --root .
 ```
 
 Exit 0 valid · 10 zero decision records inspected (incomplete, not
-clean) · 64 invalid. Symlinked decision files/directories are
-refused: decision records suppress findings, so they are policy.
+clean) · 64 invalid (including a nonexistent `--root`, in every
+subcommand — never a raw `ENOENT`, never incomplete).
+`Supersedes:`/`Superseded-by:` references normalize like titles
+and `decisionRef` links (`ADR-2` is `ADR-0002`), so the
+reciprocal pair resolves. Symlinked decision files/directories
+are refused: decision records suppress findings, so they are
+policy.
 
 ## SARIF: separate "Loupe Design" run
 

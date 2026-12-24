@@ -67,6 +67,9 @@
     "design-notes": "node scripts/design-notes.js",
     "contract-diff": "node scripts/contract-diff.js",
     "supply-chain": "node scripts/supply-chain.js",
-    "structural-diff": "node scripts/structural-diff.js"
+    "structural-diff": "node scripts/structural-diff.js",
+    "check-deps": "node scripts/check-deps.js",
+    "pr-status": "node scripts/pr-status.js",
+    "pr-review": "node scripts/pr-review.js"
   }
 }

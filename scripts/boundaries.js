@@ -3,8 +3,9 @@
 
 // Boundary / cycle checker: the deterministic half of system-design
 // review. Parses import / export-from / require / dynamic-import /
-// Worker / importScripts specifiers in JS/TS sources and Vue SFC
-// <script> blocks, builds the module graph, detects import
+// Worker / importScripts specifiers in JS/TS sources, Vue/Svelte
+// SFC <script> blocks, and Astro frontmatter/<script> blocks,
+// builds the module graph, detects import
 // cycles (strongly connected components), checks declared boundary
 // rules from .loupe/boundaries.json, and reports coupling metrics
 // (Ca / Ce / Instability per top-level module). Violations and cycles
@@ -63,8 +64,9 @@
 //
 // Honest limits: this is a specifier scanner, not a compiler. It does
 // not evaluate re-export barrels beyond the edges they declare,
-// bundler aliases beyond tsconfig/jsconfig paths + baseUrl, package
-// "exports" maps, or non-literal dynamic specifiers (those are named
+// bundler aliases beyond tsconfig/jsconfig paths + baseUrl and
+// package.json "imports" (#subpath) maps, package "exports" maps,
+// or non-literal dynamic specifiers (those are named
 // gaps, never silently dropped). Type-only imports are boundary
 // edges but are excluded from cycle detection (they are erased).
 // Abstractness/Distance are deliberately not computed: in TS,
@@ -96,9 +98,9 @@ const {
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
-const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|vue)$/i;
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|vue|svelte|astro)$/i;
 const ASSET_EXT = /\.(json|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf|eot|md|txt|wasm|node)$/i;
-const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue'];
+const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte', '.astro'];
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -662,11 +664,14 @@ function makeLineAt(masked) {
   };
 }
 
-// Vue SFCs: only <script> blocks carry imports. Blank everything
-// else (template/style) length- and line-preserving so specifier
-// lines stay true, and surface <script src="..."> as an edge.
-// An unclosed <script> block is a named dynamic gap, not clean.
-function vueScriptText(text) {
+// Vue/Svelte SFCs: only <script> blocks carry imports. Blank
+// everything else (template/style) length- and line-preserving
+// so specifier lines stay true, and surface <script src="...">
+// as an edge. An unclosed <script> block is a named dynamic
+// gap, not clean. Astro files carry imports in frontmatter
+// (--- ... ---) and in client <script> blocks; both are edges,
+// the template between them is blanked.
+function sfcScriptText(text, label) {
   const chars = [...text];
   const blank = (from, to) => {
     for (let i = from; i < to && i < chars.length; i += 1) {
@@ -689,7 +694,7 @@ function vueScriptText(text) {
     const src = /\bsrc\s*=\s*(['"])([^'"]+)\1/i.exec(match[1]);
     if (src) {
       srcSpecifiers.push({
-        specifier: src[2], kind: 'vue-script-src',
+        specifier: src[2], kind: label + '-script-src',
         line: text.slice(0, match.index).split('\n').length,
         typeOnly: false,
       });
@@ -701,17 +706,62 @@ function vueScriptText(text) {
   return { text: chars.join(''), srcSpecifiers, unclosed };
 }
 
+
+function astroText(text) {
+  const chars = [...text];
+  const blank = (from, to) => {
+    for (let i = from; i < to && i < chars.length; i += 1) {
+      if (chars[i] !== '\n') chars[i] = ' ';
+    }
+  };
+  const keep = (from, to) => {
+    for (let i = from; i < to && i < text.length; i += 1) {
+      chars[i] = text[i];
+    }
+  };
+  blank(0, text.length);
+  const unclosed = [];
+  const open = /^---[^\S\n]*\r?\n/.exec(text);
+  if (open) {
+    const rest = text.slice(open[0].length);
+    const close = /^---[^\S\n]*\r?$/m.exec(rest);
+    if (close) {
+      keep(open[0].length, open[0].length + close.index);
+    } else {
+      keep(open[0].length, text.length);
+      unclosed.push('astro-frontmatter');
+    }
+  }
+  const script = sfcScriptText(text, 'astro');
+  const scriptChars = [...script.text];
+  for (let i = 0; i < chars.length; i += 1) {
+    if (scriptChars[i] !== ' ' && scriptChars[i] !== '\n') {
+      chars[i] = scriptChars[i];
+    }
+  }
+  if (script.unclosed) unclosed.push('astro-script');
+  return { text: chars.join(''), srcSpecifiers: script.srcSpecifiers,
+    unclosed };
+}
+
 // Returns { specifiers: [{specifier, kind, line, typeOnly}],
 //           dynamic: [{kind, line}] } — non-literal dynamic specifiers
 // are reported, never silently dropped.
 function parseSpecifiers(text, relative = '') {
-  let vueSrc = [];
-  let vueUnclosed = false;
-  if (/\.vue$/i.test(relative)) {
-    const extracted = vueScriptText(text);
+  let extraSrc = [];
+  let unclosedKinds = [];
+  const sfc = /\.(vue|svelte)$/i.exec(relative);
+  if (sfc) {
+    const label = sfc[1].toLowerCase();
+    const extracted = sfcScriptText(text, label);
     text = extracted.text;
-    vueSrc = extracted.srcSpecifiers;
-    vueUnclosed = extracted.unclosed;
+    extraSrc = extracted.srcSpecifiers;
+    if (extracted.unclosed) unclosedKinds = [label + '-script'];
+  } else if (/\.astro$/i.test(relative)) {
+    const extracted = astroText(text);
+    text = extracted.text;
+    extraSrc = extracted.srcSpecifiers;
+    unclosedKinds = extracted.unclosed;
   }
   const { masked, strings } = maskSource(text);
   const lineAt = makeLineAt(masked);
@@ -951,13 +1001,13 @@ function parseSpecifiers(text, relative = '') {
         lineAt(match.index));
     }
   }
-  for (const entry of vueSrc) {
+  for (const entry of extraSrc) {
     if (!specifiers.some((spec) => spec.specifier === entry.specifier &&
         spec.line === entry.line)) {
       specifiers.push(entry);
     }
   }
-  if (vueUnclosed) pushDynamic('vue-script', 1);
+  for (const kind of unclosedKinds) pushDynamic(kind, 1);
   specifiers.sort((a, b) => a.line - b.line);
   return { specifiers, dynamic };
 }
@@ -1194,9 +1244,166 @@ function makeResolver(root, fileSet, tsConfig) {
     }
     return { kind: 'unresolved', reason: 'no matching file' };
   };
+  // package.json "imports" (#subpath) maps: Node resolves a
+  // #-specifier through the nearest package.json's imports
+  // field, never as an external package. Exact keys win, then
+  // the pattern key with the longest prefix before its single
+  // '*'; targets are strings, condition objects, or fallback
+  // arrays, resolved relative to that package.json. A missing
+  // map, key, or target is an unresolved gap, never external.
+  const packageCache = new Map();
+  const packageImportsFor = (fromFile) => {
+    let dir = path.posix.dirname(fromFile);
+    if (dir === '.') dir = '';
+    for (;;) {
+      if (!packageCache.has(dir)) {
+        const manifest = dir ? dir + '/package.json' : 'package.json';
+        let result = null;
+        try {
+          const stat = fs.lstatSync(path.join(root, manifest));
+          if (stat.isSymbolicLink() || !stat.isFile()) {
+            result = { dir, imports: null,
+              error: 'nearest package.json is symlinked or ' +
+                'non-regular; # imports unresolved' };
+          } else if (stat.size > MAX_CONFIG_BYTES) {
+            result = { dir, imports: null,
+              error: 'nearest package.json exceeds ' +
+                MAX_CONFIG_BYTES + ' bytes; # imports unresolved' };
+          } else {
+            const parsed = parseJsonStrict(
+              fs.readFileSync(path.join(root, manifest), 'utf8'));
+            result = { dir,
+              imports: isPlainObject(parsed.imports)
+                ? parsed.imports : null,
+              error: null };
+          }
+        } catch (error) {
+          if (error.code !== 'ENOENT') {
+            result = { dir, imports: null,
+              error: 'unparseable nearest package.json (' +
+                error.message + '); # imports unresolved' };
+          }
+        }
+        packageCache.set(dir, result);
+      }
+      const hit = packageCache.get(dir);
+      if (hit) return hit;
+      if (!dir) return null;
+      dir = path.posix.dirname(dir);
+      if (dir === '.') dir = '';
+    }
+  };
+  const resolveImportsTarget = (target, pkgDir, captured) => {
+    if (Array.isArray(target)) {
+      let last = { kind: 'unresolved',
+        reason: 'package.json imports target array is empty' };
+      for (const entry of target) {
+        const resolved = resolveImportsTarget(entry, pkgDir, captured);
+        if (resolved.kind !== 'unresolved') return resolved;
+        last = resolved;
+      }
+      return last;
+    }
+    if (isPlainObject(target)) {
+      const order = ['node', 'import', 'require', 'default',
+        ...Object.keys(target).filter((key) =>
+          !['node', 'import', 'require', 'default'].includes(key))];
+      let last = { kind: 'unresolved',
+        reason: 'package.json imports condition object is empty' };
+      for (const key of order) {
+        if (!(key in target)) continue;
+        const resolved = resolveImportsTarget(
+          target[key], pkgDir, captured);
+        if (resolved.kind !== 'unresolved') return resolved;
+        last = resolved;
+      }
+      return last;
+    }
+    if (typeof target !== 'string') {
+      return { kind: 'unresolved',
+        reason: 'package.json imports target is not a string, ' +
+          'condition object, or array' };
+    }
+    const substituted = target.replace(/\\/g, '/')
+      .replace('*', captured);
+    if (!substituted.startsWith('./') &&
+        !substituted.startsWith('../')) {
+      return { kind: 'unresolved',
+        reason: 'package.json imports target "' +
+          substituted.slice(0, 120) +
+          '" does not start with ./ or ../' };
+    }
+    const base = path.posix.normalize(
+      path.posix.join(pkgDir || '.', substituted));
+    if (ASSET_EXT.test(base)) {
+      if (base.startsWith('../') || base === '..') {
+        return { kind: 'unresolved',
+          reason: 'package.json imports asset target resolves ' +
+            'outside the repository root' };
+      }
+      if (!existsOnDisk(base)) {
+        return { kind: 'unresolved',
+          reason: 'package.json imports asset target not found' };
+      }
+      return { kind: 'asset', target: base };
+    }
+    return probe(base);
+  };
+  const resolveHashImport = (specifier, fromFile) => {
+    const pkg = packageImportsFor(fromFile);
+    if (!pkg) {
+      return { kind: 'unresolved',
+        reason: 'no package.json found for # specifier; ' +
+          'imports map unresolved' };
+    }
+    if (pkg.error) return { kind: 'unresolved', reason: pkg.error };
+    if (!pkg.imports) {
+      return { kind: 'unresolved',
+        reason: 'nearest package.json has no imports map; ' +
+          '# specifier unresolved' };
+    }
+    if (Object.prototype.hasOwnProperty.call(pkg.imports, specifier)) {
+      return resolveImportsTarget(pkg.imports[specifier], pkg.dir, '');
+    }
+    let best = null;
+    for (const [key, target] of Object.entries(pkg.imports)) {
+      const star = key.indexOf('*');
+      if (star === -1) continue;
+      if (!specifier.startsWith(key.slice(0, star)) ||
+          !specifier.endsWith(key.slice(star + 1))) continue;
+      const captured = specifier.slice(star,
+        specifier.length - (key.length - star - 1));
+      if (!best || star > best.star ||
+          (star === best.star && key.length > best.key.length)) {
+        best = { key, target, captured, star };
+      }
+    }
+    if (!best) {
+      return { kind: 'unresolved',
+        reason: '# specifier not in package.json imports map' };
+    }
+    return resolveImportsTarget(best.target, pkg.dir, best.captured);
+  };
   return function resolve(rawSpecifier, fromFile) {
-    const specifier = rawSpecifier.split(/[?#]/)[0];
+    // Backslash separators (require('..\\infrastructure\\db.js')
+    // on Windows) normalize to slashes so a relative-looking
+    // specifier resolves or gaps, never reads as external.
+    // Query/hash suffixes strip without eating a leading '#':
+    // '#infra/db.js?query' is a subpath import, './db.js#hash'
+    // is a relative file with a fragment.
+    let specifier = rawSpecifier.replace(/\\/g, '/');
+    const queryAt = specifier.indexOf('?');
+    if (queryAt !== -1) specifier = specifier.slice(0, queryAt);
+    const hashAt = specifier.indexOf('#', 1);
+    if (hashAt !== -1) specifier = specifier.slice(0, hashAt);
     if (!specifier) return { kind: 'leaf' };
+    if (specifier.startsWith('#')) {
+      return resolveHashImport(specifier, fromFile);
+    }
+    if (specifier.startsWith('/') || /^[A-Za-z]:\//.test(specifier)) {
+      return { kind: 'unresolved',
+        reason: 'absolute specifier not resolved' };
+    }
     if (ASSET_EXT.test(specifier)) {
       // Asset leaves are boundary edges too: importing
       // ../infrastructure/config.json or a native .node addon
@@ -1220,9 +1427,6 @@ function makeResolver(root, fileSet, tsConfig) {
     if (specifier.startsWith('./') || specifier.startsWith('../') ||
         specifier === '.' || specifier === '..') {
       return probe(path.posix.join(path.posix.dirname(fromFile), specifier));
-    }
-    if (specifier.startsWith('/')) {
-      return { kind: 'unresolved', reason: 'absolute specifier not resolved' };
     }
     if (tsConfig) {
       let best = null;
@@ -1884,8 +2088,10 @@ function checkBoundaries(root, options = {}) {
     limits: [
       'Specifier scanner, not a compiler: re-export barrels contribute ' +
         'only the edges they declare; bundler aliases beyond ' +
-        'tsconfig/jsconfig paths + baseUrl and package "exports" maps ' +
-        'are not resolved (monorepo aliases may read as external).',
+        'tsconfig/jsconfig paths + baseUrl and package.json "imports" ' +
+        '(#subpath) maps, and package "exports" maps, are not resolved ' +
+        '(monorepo aliases may read as external; a # specifier with no ' +
+        'matching imports entry is an unresolved gap, never external).',
       'Non-literal dynamic specifiers and unresolved specifiers are ' +
         'named gaps; their edges are not checked.',
       'Type-only imports (including typeof import(...)) count as ' +
@@ -1896,11 +2102,13 @@ function checkBoundaries(root, options = {}) {
         'concatenated specifiers are non-literal gaps. ' +
         'Include/exclude narrowing that removes source files is ' +
         'itself a gap: cycles in removed files are not checked.',
-      'Vue SFC <script> blocks (including <script src>) and ' +
-        'Worker importScripts literal arguments are edges like ' +
-        'imports; template/style blocks and non-literal ' +
-        'importScripts arguments are not checked (the latter are ' +
-        'named gaps).',
+      'Vue/Svelte SFC <script> blocks (including <script src>), ' +
+        'Astro frontmatter and <script> imports, and Worker ' +
+        'importScripts literal arguments are edges like imports; ' +
+        'template/style blocks and non-literal importScripts ' +
+        'arguments are not checked (the latter are named gaps, as ' +
+        'are unclosed script/frontmatter blocks). Backslash ' +
+        'specifiers normalize to slashes before resolution.',
       'Relative asset imports (json/css/native .node/wasm and ' +
         'similar leaves) are boundary edges checked against ' +
         'rules, but are leaves for cycle/coupling purposes; ' +

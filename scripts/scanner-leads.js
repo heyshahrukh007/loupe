@@ -81,13 +81,28 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   const bounded = value.slice(0, Math.max(max, 0) + 2048);
   let text = bounded.replace(CONTROL_OR_BIDI_GLOBAL, ' ')
     .replace(/\s+/g, ' ').trim();
-  const KEYWORD = '(?:password|passwd|pwd|passphrase|' +
+  // Compound credential names count, not just the bare keyword:
+  // dbPassword / myPassword / passwordValue / tokenValue /
+  // secretAnswer / passwdHash, DB_PASS / MYSQL_PWD / SMTP_PASS,
+  // pass: / creds:, JSESSIONID / PHPSESSID / connect.sid.
+  // Over-redacting a value whose name merely contains a
+  // credential word is the safe side in a lead message.
+  const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
+    'passphrase|secret|token|credentials?|creds)' +
+    '[A-Za-z0-9_-]*|' +
+    '[A-Za-z0-9_-]*?(?:private|secret|access|encryption|' +
+    'signing|account|master|api|auth|session|jwt)[_-]?key' +
+    '[A-Za-z0-9_-]*|' +
+    '[A-Za-z0-9]+[_-](?:pass|pwd|password|passwd|secret|token|key)' +
+    '[A-Za-z0-9_-]*|' +
     'client[_-]?secret|(?:aws[_-]?)?secret[_-]?access[_-]?key|' +
     'secret[_-]?key|private[_-]?key|access[_-]?token|' +
     'refresh[_-]?token|auth[_-]?token|session[_-]?id|session|' +
+    'jsessionid|phpsessid|connect\\.sid|' +
     'secret|api[_-]?key|apikey|account[_-]?key|encryption[_-]?key|' +
-    'signing[_-]?key|credentials?|token)';
-  const VALUE = '(?:"[^"]*"|\'[^\']*\'|[^\\s,;}\\]]+)';
+    'signing[_-]?key|master[_-]?key|jwt[_-]?secret|' +
+    'credentials?|creds|pass|pwd|token)';
+  const VALUE = '(?:(?!\\[redacted\\])(?:"[^"]*"|\'[^\']*\'|[^\\s,;}\\]]+))';
   text = text
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
       '[redacted-private-key]')
@@ -101,6 +116,8 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(/\bpypi-[A-Za-z0-9_-]{10,}\b/g, '[redacted-token]')
     .replace(/\bdop_v1_[A-Za-z0-9]{16,}\b/g, '[redacted-token]')
     .replace(/\bhf_[A-Za-z0-9]{20,}\b/g, '[redacted-token]')
+    .replace(/\bshpat_[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]')
+    .replace(/\bxapp-1-[A-Za-z0-9-]{8,}\b/g, '[redacted-token]')
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
       '[redacted-jwt]')
     // URL credentials with bounded quantifiers (no backtracking
@@ -130,7 +147,19 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(/\b(?:bot)?\d{8,10}:[A-Za-z0-9_-]{30,}\b/g,
       '[redacted-token]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [redacted]')
+    // Bare "Basic <base64>" with no Authorization: prefix. A
+    // credential-shaped value (digit/symbol, or base64 mixed
+    // case) redacts; "Basic auth required" is prose and stays.
+    .replace(/\bBasic\s+([A-Za-z0-9+/=_-]{8,})/g,
+      (match, value) => (/[0-9+/=]/.test(value) ||
+        (value.match(/[A-Z]/g) || []).length >= 2
+        ? 'Basic [redacted]' : match))
     .replace(/\b((?:set-)?cookie\s*:?\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
+      '$1[redacted]')
+    // A passphrase value is multi-word: redact to the end of
+    // the sentence, not just the first word ("passphrase
+    // correct horse battery staple" leaves nothing behind).
+    .replace(/\b(passphrase\s*(?:[:=]\s*|\s+is\s+|\s+))(?:"[^"]*"|'[^']*'|[^.;]+)/gi,
       '$1[redacted]')
     // Key/value secrets, quoted or not: password=hunter2,
     // {"password":"hunter2"}, 'password':'hunter2',
@@ -150,7 +179,11 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // "aws secret access key <v>", each optionally with "is".
     // Over-redacting one following word in a lead message is
     // the safe side; storing the credential is not.
-    .replace(/\b(aws\s+secret\s+access\s+key|secret\s+access\s+key|private\s+key|client\s+secret|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|session(?:[_-]?id)?|credentials?|secret|token)\s+(?:is\s+)?(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+    // Bare compound camelCase names: "dbPassword <v>",
+    // "passwordValue <v>", "masterKey <v>", "jwtSecret <v>".
+    .replace(/\b([A-Za-z][A-Za-z0-9_-]*(?:Password|Passwd|Secret|Token|Key)|(?:password|passwd|secret|token)[A-Z][A-Za-z0-9]*)\s+(?:is\s+)?(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
+      '$1 [redacted]')
+    .replace(/\b(aws\s+secret\s+access\s+key|secret\s+access\s+key|secret[_-]?access[_-]?key|private\s+key|private[_-]?key|privateKey|client\s+secret|client[_-]?secret|clientSecret|encryption[_-]?key|encryptionKey|signing[_-]?key|signingKey|account[_-]?key|accountKey|master[_-]?key|masterKey|jwt[_-]?secret|jwtSecret|jsessionid|phpsessid|connect\.sid|db[_-]?pass|mysql[_-]?pwd|smtp[_-]?pass|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|session(?:[_-]?id)?|credentials?|secret|token)\s+(?:is\s+)?(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
       '$1 [redacted]')
     .replace(/\b(key|auth)\s+is\s+\S+/gi, '$1 is [redacted]')
     // Command-line credential shapes: curl -u user:pass,
@@ -181,12 +214,14 @@ function normalizeUri(uri, root) {
   if (/^file:\/\//i.test(value)) {
     value = value.replace(/^file:\/\//i, '');
     if (!value.startsWith('/')) {
-      // file://host/path — a host component is not a local path.
-      const slash = value.indexOf('/');
-      if (slash === -1) return null;
-      value = value.slice(slash);
+      // file://host/path — a host component is not a local
+      // path; never silently strip it into a repo lead.
+      return null;
     }
-  } else if (/^[a-z][a-z0-9+.-]*:/i.test(value) &&
+  }
+  // A query/fragment is not a canonical file path
+  // ("src/a.js?x=1" suppresses/matches nothing).
+  if (/[?#]/.test(value)) return null; else if (/^[a-z][a-z0-9+.-]*:/i.test(value) &&
       !/^[a-z]:[\\/]/i.test(value)) {
     return null; // http:, data:, javascript:, ... never a repo file
   }
@@ -361,11 +396,33 @@ function leadsFromSarif(doc, options = {}) {
         cweCacheNoRule.set(ruleId, cwe);
       }
       // A suppression recorded by the scanner is noted, never
-      // trusted; a REJECTED suppression suppresses nothing.
-      const suppressed = Array.isArray(result.suppressions) &&
-        result.suppressions.some((suppression) =>
-          isPlainObject(suppression) &&
-          suppression.status !== 'rejected');
+      // trusted; only status accepted/underReview marks the
+      // lead scanner-suppressed. Rejected suppresses nothing,
+      // and a status outside accepted|underReview|rejected
+      // (including a missing status) is malformed evidence:
+      // the lead stays untriaged and ingest is incomplete.
+      let suppressed = false;
+      if (result.suppressions !== undefined) {
+        if (!Array.isArray(result.suppressions)) {
+          drop({ reason: 'suppressions is not an array', ruleId });
+        } else {
+          for (const suppression of result.suppressions) {
+            const status = isPlainObject(suppression)
+              ? suppression.status : undefined;
+            if (status === 'accepted' || status === 'underReview') {
+              suppressed = true;
+            } else if (status !== 'rejected') {
+              drop({
+                reason: 'suppression status "' +
+                  sanitizeText(String(status), 50) +
+                  '" is not accepted/underReview/rejected; ' +
+                  'the lead is untriaged, not scanner-suppressed',
+                ruleId,
+              });
+            }
+          }
+        }
+      }
       const locations = Array.isArray(result.locations)
         ? result.locations : [];
       if (!locations.length) {
@@ -526,8 +583,12 @@ const CONFIG_FILES = [
 ];
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
-  { kind: 'exclusion', re: /^\s*["']?(?:[A-Za-z0-9_-]+\.)*(paths|exclude|excluded-paths|paths-ignore|ignore|ignored|skip|skip-path|skip-check|skip-framework)["']?\s*[:=]/i },
+  { kind: 'exclusion', re: /^\s*["']?(?:[A-Za-z0-9_-]+\.)*(paths|exclude|excluded-paths|exclude[_-]paths|paths-ignore|ignore|ignored|ignored[_-]paths|skip|skip-path|skip-check|skip-framework|whitelist|allow|suppress(?:ions?)?)["']?\s*[:=]/i },
   { kind: 'disabled-rule', re: /^\s*(disable|disabled)\s*[:=]\s*(true|yes|\[)/i },
+  // enabled:false / active:false / severity:off / mode:off
+  // silence a rule wholesale, like disable:true (broad).
+  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(enabled|active)["']?\s*[:=]\s*["']?(false|no|off)\b/i },
+  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(severity|mode)["']?\s*[:=]\s*["']?off\b/i },
   { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*=\s*"(?:GHSA|CVE|PYSEC|RUSTSEC)-/i },
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
@@ -824,7 +885,27 @@ function isBroadConcatenation(value, depth = 0) {
 }
 
 function isBroadPattern(token, depth = 0) {
-  if (depth > 10) return false;
+  // DoS bound, fail-closed: nested groups made judging
+  // quadratic (2000 parens took seconds). A pattern past the
+  // length/depth bound is judged broad — an uninspectable
+  // allowlist entry suppresses nothing quietly.
+  const rawToken = String(token);
+  if (rawToken.length > 2048) return true;
+  if (depth === 0) {
+    let nesting = 0;
+    let inClass = false;
+    for (let i = 0; i < rawToken.length; i += 1) {
+      const char = rawToken[i];
+      if (char === '\\') { i += 1; continue; }
+      if (inClass) { if (char === ']') inClass = false; continue; }
+      if (char === '[') inClass = true;
+      else if (char === '(') {
+        nesting += 1;
+        if (nesting > 32) return true;
+      } else if (char === ')') nesting = Math.max(0, nesting - 1);
+    }
+  }
+  if (depth > 32) return true;
   // Case-insensitive spellings match the lowercase tree:
   // (?i)SRC/.* and (?i:SRC)/.* are src/.* .
   if (depth < 4 && /\(\?[^)]*i/.test(String(token))) {
@@ -933,8 +1014,10 @@ function isBroadPattern(token, depth = 0) {
     })
     .replace(/\(([A-Za-z0-9_-]+)\)/g, '$1')
     .replace(/\(\?:([A-Za-z0-9_.-]+)\)/g, '$1')
-    .replace(/([A-Za-z0-9_\])./-])\{0*1(?:,0*1)?\}/g, '$1')
-    .replace(/([A-Za-z.)])\{0*[01],0*\d*\}/g, '$1')
+    .replace(/([A-Za-z0-9_\])./-])\{0*1(?:,0*1)?\}/g,
+      (match, char) => (char === '.' ? match : char))
+    .replace(/([A-Za-z.)])\{0*[01],0*\d*\}/g,
+      (match, char) => (char === '.' ? match : char))
     .replace(/\[([A-Za-z0-9_/-])\][+?]/g, '$1')
     .replace(/\(\?'[A-Za-z_$][\w$]*'([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/\(\?P<[A-Za-z_$][\w$]*>([A-Za-z0-9_.-]+)\)/g, '$1')
@@ -1058,6 +1141,11 @@ function isBroadPattern(token, depth = 0) {
   // ({src,lib}/.* suppresses the src tree). Quantifier braces
   // expand to narrow spellings and the original value is still
   // judged below, so .{0,9999} keeps its broad verdict.
+  // Quantifier braces are not brace alternatives: judge the
+  // concatenation first so .{0,64} is broad (upper bound >=64)
+  // and .{0,63} alone stays narrow, instead of expanding
+  // {0,63} into the alternatives .0 / .63.
+  if (isBroadConcatenation(value, depth)) return true;
   const braceExpanded = expandBraces(value);
   if (braceExpanded === null) return true;
   if (braceExpanded.length > 1 && depth < 6 &&
@@ -1258,9 +1346,11 @@ function auditScannerConfigs(root) {
     // the entry line carries no keyword.
     const exclusionStack = [];
     const EXCLUSION_KEYS = new Set([
-      'exclude', 'excluded-paths', 'paths-ignore', 'ignore',
-      'ignored', 'skip', 'skip-path', 'skip-check', 'skip-framework',
-      'allowlist', 'paths',
+      'exclude', 'excluded-paths', 'exclude_paths', 'exclude-paths',
+      'paths-ignore', 'ignore', 'ignored', 'ignored_paths',
+      'ignored-paths', 'skip', 'skip-path', 'skip-check',
+      'skip-framework', 'allowlist', 'paths', 'whitelist',
+      'allow', 'suppress', 'suppression', 'suppressions',
     ]);
     const isIgnoreFile = /(?:ignore)$/.test(relative);
     // Simple YAML anchors/aliases: "x: &excl [\"**\"]" +
@@ -1758,7 +1848,7 @@ function selfTest() {
             artifactLocation: { uri: './src/app.js' },
             region: { startLine: 7 },
           } }],
-          suppressions: [{ kind: 'external' }],
+          suppressions: [{ kind: 'external', status: 'accepted' }],
         },
         {
           ruleId: 'escape',

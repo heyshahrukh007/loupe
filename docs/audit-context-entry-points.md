@@ -28,16 +28,16 @@ input can change state or read sensitive data:
 
 | Kind | Detected |
 |------|----------|
-| `http-route` | Mutating routes (`POST`/`PUT`/`PATCH`/`DELETE`/`ALL`) in Express/Fastify-style calls on **any receiver** (`r.delete(...)`, `expressApp.post(...)`, `v1.post(...)` — renamed routers included; obvious HTTP clients/caches excluded by name), array paths (`app.get(['/a', '/admin'])` inventories each), every route on a line, `router.route()` chains (every chained method), mount handlers (`app.use('/transfer', handler)`), Flask/FastAPI decorators in Python files (`@app.route('/admin', methods=['POST'])` — Python files run only the Python parser, so `@app.post` is inventoried once), Nest `@Post()`-style decorators, Next.js `route.ts` handlers, Nuxt/Nitro `defineEventHandler` and `server/api|routes` default-export handlers |
+| `http-route` | Mutating routes (`POST`/`PUT`/`PATCH`/`DELETE`/`ALL`) in Express/Fastify-style calls on **any receiver** (`r.delete(...)`, `expressApp.post(...)`, `v1.post(...)` — renamed routers included; obvious HTTP clients/caches excluded by name), array paths (`app.get(['/a', '/admin'])` inventories each), every route on a line, `router.route()` chains (every chained method), mount handlers (`app.use('/transfer', handler)`), Flask/FastAPI decorators in Python files (`@app.route('/admin', methods=['POST'])` — Python files run only the Python parser, so `@app.post` is inventoried once), Nest `@Post()`-style decorators, Next.js `route.ts`/`app/api` and `pages/api` default-export handlers, Nuxt/Nitro `defineEventHandler` and `server/api|routes` default-export handlers, SvelteKit `+server.ts` method exports and `+page.server.ts` `load`/`actions`, Astro endpoint exports (`export async function POST`, `export const POST: APIRoute = ...`) in `.astro` frontmatter and under `pages/`; `.svelte`/`.vue` `<script>` blocks and `.astro` frontmatter are inspected (template text blanked), never silently skipped |
 | `webhook` | Routes whose path or handler says webhook |
-| `mcp-tool` | `server.tool()` / `registerTool()` / `addTool()` registrations — including the FastMCP object form `addTool({ name: 'delete_user', parameters, execute })` — and MCP manifest objects, when the name or annotations say write (write verbs include `save`/`destroy`/`withdraw`), or the read is sensitive |
+| `mcp-tool` | `server.tool()` / `registerTool()` / `addTool()` registrations — including the FastMCP object form `addTool({ name: 'delete_user', parameters, execute })` — and MCP manifest objects, when the name or annotations say write (write verbs include `save`/`destroy`/`withdraw` and the execution/lifecycle verbs `execute`/`run`/`deploy`/`eval`/`publish`/`import`/`sync`/`migrate`/`archive`/`restore`/`void`/`mint` — token-matched, so `runbook_get` stays a read), or the read is sensitive |
 | `job` | `cron.schedule`, `scheduleJob`, `CronJob`, `@Cron`, queue `process`/`Worker`, `agenda.define`, `setInterval` in job/worker files |
 
 Plain non-sensitive reads are out of scope. **Sensitive reads** are in
 scope: `GET` routes and MCP read tools whose path/name/handler matches
 balance, export, admin, invoice, ledger, account, download, statement,
 transaction, profile, settings, token, secret, billing, payment,
-wallet, credential, or report keywords. A gate name assigned a
+wallet, credential, report, users, customers, orders, employees, or session keywords. A gate name assigned a
 falsy value (`{requireLogin: false}`, `{withAuth: false}`,
 `{requireAdmin: null}`, `{requireAdmin: 'false'}`) is not a gate
 for any auth-ish name; neither is a dead (`if (false) {
@@ -60,7 +60,22 @@ gate in an uncalled nested function, a gate after an
 unconditional `return`, and a Python `# requireAuth` comment
 never classify a route as gated — the gate must plausibly run
 on the handler path (middleware argument, decorator,
-`Depends(requireAuth)`, or a call in the handler).
+`Depends(requireAuth)`, or a call in the handler). Argument
+order matters the same way: a gate registered after the
+terminating handler (`app.post('/transfer', handler,
+requireAdmin)`, `app.use('/x', handler, requireAuth)`) runs
+too late and does not authenticate; a gate before the handler
+(after known middleware such as `cors()`/`validateBody`) does.
+A predicate whose branch does not block
+(`if (!isAdmin(req)) { console.log('no'); } doPay()`, empty or
+log-only owner/auth checks) is ignored — the negated branch
+must return, throw, send a response, or `next(err)`, and a
+positive branch counts only when its `else` blocks. A discarded
+verification result (`verifySignature(req); doCredit()`,
+including `await`ed and `timingSafeEqual` forms) likewise does
+not authenticate a webhook; checked forms
+(`if (!verifySignature(req)) return 401`, `await
+verifyOrThrow(req)`, assigned `constructEvent`) do.
 
 Each entry point is classified by the auth signal visible at the
 registration site (including a file-level gate registered before it,
@@ -108,8 +123,9 @@ line) and bare `scheduleJob(...)` are detected; mounting
 is invisible; test files, fixtures, vendored/build output, symlinked
 directories and source files, and secret-named files are not
 inspected (symlinks are named gaps); sensitive
-reads match a keyword list. Only JS/TS and Python sources are
-scanned: server-language files in other languages (Go
+reads match a keyword list. JS/TS, Python, Astro frontmatter,
+and Svelte/Vue `<script>` blocks are scanned:
+server-language files in other languages (Go
 `http.HandleFunc`, Ruby/Rails, PHP, Java, Rust, …) beside clean
 JS are **named gaps** (exit 10), never a clean pass — trace
 those handlers manually. Treat the inventory as the starting map

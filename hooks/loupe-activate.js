@@ -35,6 +35,9 @@ function activate(mode) {
   } catch (_) { /* EPIPE */ }
 }
 
+// Bounded stdin: a hook payload is a small JSON object; anything
+// past the cap is discarded, never accumulated without bound.
+const MAX_STDIN_CHARS = 1024 * 1024;
 let input = '';
 let done = false;
 
@@ -49,7 +52,11 @@ function finish() {
 }
 
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', (chunk) => { input += chunk; });
+process.stdin.on('data', (chunk) => {
+  if (input.length < MAX_STDIN_CHARS) {
+    input += chunk.slice(0, MAX_STDIN_CHARS - input.length);
+  }
+});
 process.stdin.on('end', () => { finish(); process.exit(0); });
 process.stdin.on('error', () => { finish(); process.exit(0); });
 setTimeout(() => { finish(); process.exit(0); }, 1000);

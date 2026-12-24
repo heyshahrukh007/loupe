@@ -50,7 +50,13 @@ results whose location escapes the repo or uses a non-file scheme
 (counted in `dropped` with reasons, never silently eaten), and caps
 runs/results/file size. Every location of a multi-location result
 becomes a lead; `ruleIndex` resolves through the driver's rules; a
-suppression with `status: "rejected"` suppresses nothing.
+suppression with `status: "rejected"` suppresses nothing;
+only `accepted`/`underReview` mark a lead
+`scanner-suppressed`, and a status outside
+`accepted|underReview|rejected` (or a missing status) leaves
+the lead `untriaged` and ingest incomplete. A `file://host/…`
+URI is never silently stripped into a repo lead, and a
+query/fragment (`src/a.js?x=1`) is not a canonical file.
 Dropped, malformed, or truncated evidence (non-SARIF input, empty
 `runs`, wrong version, unresolvable rule/location, cap truncation
 — including lead-cap truncation past 10,000 deduped leads — and a
@@ -59,8 +65,15 @@ with zero results) makes ingest **incomplete (exit 10)**, never a
 clean zero. Redaction covers bare/quoted key assignments
 (`password …`, `{"password":"…"}`, `AccountKey=`, `key=`/`auth=`/
 `credentials=`/`encryption_key=`/`signing_key=`/
-`aws_secret_access_key=`), `Authorization Basic …`, bare
-`Cookie session=…`, and `pypi-…`/`dop_v1_…`/`hf_…` token shapes;
+`aws_secret_access_key=`), compound names (`dbPassword=`,
+`passwordValue=`, `secretAnswer=`, `DB_PASS=`, `MYSQL_PWD=`,
+`pass:`, `creds:`), bare credential names (`client_secret
+<v>`, `privateKey <v>`, `encryption_key <v>`, `masterKey
+<v>`, `jwtSecret <v>`, `JSESSIONID`/`PHPSESSID`/`connect.sid`
+values), `Authorization Basic …` and bare `Basic <base64>`,
+bare `Cookie session=…`, a multi-word passphrase value in
+full, and `pypi-…`/`dop_v1_…`/`hf_…`/`shpat_…`/`xapp-1-…`
+token shapes;
 sanitization is length-bounded before any pattern runs, so a
 hostile 100k-char message cannot stall ingest. Leads are
 written only under `.loupe/` (private, like the baseline).
@@ -115,8 +128,11 @@ config names) as text and flags every
 allowlist/exclusion/ignored-vuln/stopword/inline-suppression entry
 at file:line — including multiline YAML blocks (`paths:` /
 `exclude:` / `- "**"`, `paths-ignore:`, `skip-path:` lists) and
-rule-disabling entries (`disable: true` is broad: it silences a
-rule wholesale). Quoted and dotted keys (`"exclude":`,
+rule-disabling entries (`disable: true`, `enabled: false`,
+`active: false`, `severity: off`, `mode: off` are broad:
+they silence a rule wholesale), including broad lists under
+`exclude_paths` / `ignored_paths` / `whitelist` / `allow` /
+`suppress` keys. Quoted and dotted keys (`"exclude":`,
 `'exclude':`, `"paths-ignore":`, `paths.exclude:`) are the same
 exclusion key as the bare spelling, and simple YAML anchors/
 aliases are resolved (`x: &excl ["**"]` + `exclude: *excl` is
@@ -134,8 +150,10 @@ to judge. Rules that follow from this:
   a broad atom with only trivial/optional atoms beside it
   (`(?:.*)(?:.*)`, `.*\n.*`, `\s*.*`, `.*\s*`, `\w*.*`,
   `x?.*`, `.*x?`, `[a-z]*.*`, `(?:x)?.*`, `.{0,63}.*` — an
-  optional atom alone, `(.)?`, and an exact repetition,
-  `.{64}`, stay narrow, as does a required narrowing atom,
+  optional atom alone, `(.)?` and `.{0,63}`, and an exact
+  repetition, `.{64}`, stay narrow (a pattern past the
+  length/nesting bound is judged broad, fail-closed, rather
+  than judged slowly), as does a required narrowing atom,
   `.*x`), `(?s:.*)`, `(?:.*)`,
   `(?s:.*)+`, `(.)*`, `.+.*`, lazy `.*?`/`.+?`, `.{0,}` and
   bounded-large `.{0,9999}` (upper bound ≥64, not exact),
@@ -237,7 +255,7 @@ provenance (why the hunter looked here), never proof.
 |---------|---------|---------|
 | `false-positive` | The claim was never true; a control on the path kills it (cite `control` file:line) | `refuted` |
 | `used-in-tests` | The pattern exists only in test code (cite the test location as `control`) | `refuted` |
-| `mitigated` | A compensating control reduces it (cite it); fully kills → `refuted`, partial → `conditional` with the remaining condition | `refuted`/`conditional` |
+| `mitigated` | A compensating control reduces it (cite it); fully kills → `refuted`, partial → `conditional` with the remaining condition. Only the refuted form suppresses gate/SARIF; conditional mitigated gates and exports unsuppressed | `refuted`/`conditional` |
 | `accepted-risk` | The claim is **true** and the named `outcomeOwner` (required, placeholder-checked) accepts it until `outcomeExpiresAt` | `confirmed`/`conditional`, never `refuted` |
 
 These are not synonyms, and the validator rejects the mix-ups that

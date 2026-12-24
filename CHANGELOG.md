@@ -58,6 +58,55 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 23 (review round 23)
+
+- Suppression: conditional `mitigated` no longer suppresses the
+  gate or SARIF (only refuted mitigated does; residual risk needs
+  an accepted-risk owner). `scopeCovers` rejects `and excluded`,
+  `kind of covered`, expired/disputed coverage, and control/
+  zero-width characters. Exclusion scope bare negation after
+  dash/semicolon/conjunction is unresolved; long-phrase negation
+  windows widened. Confirmation qualifiers add expired/disputed/
+  retracted/withdrawn/superseded/invalid/void/cancelled/uncertain
+  and phrases (`in error`, `for the moment`, `un-confirmed`);
+  placeholder owners add proposed/candidate/nominee/fired/
+  deceased/suspended/disabled/unreachable/revoked/locked/banned.
+  Redaction covers compound credential names (`dbPassword`,
+  `DB_PASS`, bare `client_secret`/`privateKey`/`jwtSecret`),
+  session ids, bare `Basic <base64>`, `shpat_`/`xapp-1-`, and
+  multi-word passphrases. Coverage placeholder checks/reasons
+  are invalid; `finding_raised` needs a non-refuted finding.
+  Refuted-known closure pends on confidence downgrade,
+  classification change, claim rewrite, or PoC change.
+  Broad-pattern judging is bounded (fail-closed); SARIF export
+  allowlists every string and refuses malformed documents
+  without crashing; invalid scanner suppression status is
+  untriaged; config-audit flags rule-disabling entries and
+  broad lists under more exclusion keys; bare `keytab` is a
+  secret citation path.
+- Entry-points: gate after a terminating handler, ignored
+  predicate results (log-only branch), and discarded webhook
+  signature checks no longer authenticate; MCP execute/run/
+  deploy/eval/publish/import/sync/migrate/archive/restore/void/
+  mint tools are inventoried; users/customers/orders/employees/
+  sessions reads are sensitive; Astro/SvelteKit/Next endpoints
+  are inventoried, never silently skipped. Boundaries resolve
+  Node `#imports` maps, scan Svelte/Astro script imports, and
+  normalize backslash specifiers.
+- False-clean closures: supply-chain malformed declarations/
+  lock entries are invalid or named gaps, import caps are named
+  gaps; corpus-check trivial derived patterns are rejected even
+  with an example, skipped trees/extensions are named gaps, and
+  corpus/derived reads are bounded and symlink-refusing;
+  pre-check diff names untracked files and zero-scanned is
+  incomplete; contract-diff ambiguous/unknown top-level surfaces
+  are invalid/breaking-until-classified; design-notes empty
+  required set is invalid; skip-dir matching is case-insensitive;
+  hooks cap stdin; pr-status message/URL are bounded and
+  marker-sanitized, `--help` prints once; ADR supersedes refs
+  normalize; missing package scripts added. Regression tests:
+  `tests/whole-stack-r23a.test.js`, `r23b`, `r23c`.
+
 ### Whole-stack hardening round 22 (review round 22)
 
 - Baseline closure: re-filing a known finding as refuted/accepted

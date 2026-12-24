@@ -97,7 +97,15 @@ Rules the checker enforces or the review follows:
   "Scope: excludes/omit/skip/ignore/waive/drop/remove `src/a.js`",
   "everything but `src/a.js`", "`src/a.js` omitted / is exempt /
   waived / **excluded**", "category: authz excluded", and
-  "excluded category: authz" all negate that mention. A scope
+  "excluded category: authz" all negate that mention. A bare
+  negation after a dash, "--", semicolon, or conjunction
+  negates too ("`src/a.js` — excluded", "-- excluded",
+  "— not covered", "and excluded", "; excluded",
+  "category: authz — excluded"), as does a long negation
+  phrase ("not in any way shape or form at all whatsoever
+  under any circumstances covering `src/a.js`"); rationale
+  prose after the separator ("— reports hold no member
+  data") stays positive. A scope
   that only negates (no positive path/category left) and a broad
   scope (`` `.` `` / `` `*` `` / `` `**` `` path, or
   `category: *`) resolve nothing and are reported unresolved /
@@ -140,7 +148,10 @@ Rules the checker enforces or the review follows:
   exceptions/exception/needed/awaited/unreviewed/tentative/
   conditional/temporary/preliminary/without/effectively/
   partial/temp/basically/technically/reportedly/until/revoked/
-  being/revocable/interim plus contraction
+  being/revocable/interim/expired/disputed/contested/
+  retracted/withdrawn/superseded/invalid/void/cancelled/
+  canceled/uncertain/unclear/ambiguous/questioned/
+  challenged/doubtful/falsely/mistakenly/un/moment plus contraction
   stems isn/hasn/haven/wasn/weren/ain/don/won/couldn/shouldn/
   wouldn, the phrases "in progress" / "under review" / "to
   follow" / "subject to" / "in principle" / "except for" /
@@ -153,7 +164,10 @@ Rules the checker enforces or the review follows:
   "provided that", "review needed", "review required",
   "signoff awaited", "sign off awaited",
   "awaiting signoff", "awaiting review", "for the time being",
-  "until revoked", "time being", "in name", a "?" in the same
+  "until revoked", "time being", "in name", "in error",
+  "in dispute", "under dispute", "for the moment",
+  "is it confirmed", "is this confirmed",
+  "was it confirmed", a "?" in the same
   sentence, and
   be/being/get/gets
   immediately before it. Ordinary words are in the set on
@@ -194,7 +208,9 @@ Rules the checker enforces or the review follows:
   webmaster/postmaster/noreply/invalid/localhost/hiring/testing/
   demo/sample/fake/unavailable/vacation/incoming/bot/guest/
   default/generic/shared/users/account/service/test/temp/next/
-  system/admin/user/script/root, plus an assign*
+  system/admin/user/script/root/proposed/candidate/nominee/
+  suggested/confirm/fired/deceased/suspended/disabled/
+  unreachable/revoked/locked/banned, plus an assign*
   form, a numeric-suffix stem
   (tbd/tba/tbc/pending/placeholder/dummy/example/unconfirmed/
   provisional/unknown/nobody/former/none followed by digits,
@@ -205,7 +221,11 @@ Rules the checker enforces or the review follows:
   surfaced on every incremental/baseline run until the owner
   re-decides; it never silently renews.
 - **A suspected invariant break is reported as a finding, never
-  written into the model as an accepted risk.** Accepting a risk is
+  written into the model as an accepted risk** — including
+  "INV-1 compromised/defeated/circumvented", a guard
+  "ignored/skipped on admin route", "failure observed", and
+  "tenant isolation is broken" stated without the word
+  invariant. Accepting a risk is
   for an understood, bounded exposure — not for "this invariant might
   already be broken". Verify first; then either fix it or, if the
   exposure is understood and bounded, record it with a review date.

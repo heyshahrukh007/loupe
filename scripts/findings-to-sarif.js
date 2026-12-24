@@ -36,14 +36,15 @@ const { dispositionSuppresses } = require('./baseline');
 const { sanitizeText } = require('./scanner-leads');
 const { isSecretCitationPath } = require('./findings');
 const {
-  cweIdsOf, cweName, standardsSignature,
+  cweIdsOf, cweName, standardsSignature, ASVS_EDITIONS,
   OWASP_TOP10_2025, OWASP_API_TOP10_2023, OWASP_LLM_TOP10_2025,
 } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
 const {
-  designFingerprint, designVerdictOf, effectiveStatus,
+  designFingerprint, designVerdictOf, effectiveStatus, DESIGN_AXES,
 } = require('./design-findings');
-const { pickFields, writeGuarded, cliGate } = require('./lib');
+const { pickFields, writeGuarded, cliGate, isPlainObject } =
+  require('./lib');
 const { execFileSync } = require('node:child_process');
 
 // level + GitHub security-severity per Loupe severity. Rules are per
@@ -77,19 +78,98 @@ const cleanFields = (object, fields) => {
   return picked;
 };
 
+// Allowlist helpers for unvalidated documents: identifier-shaped
+// fields export only when they match the identifier grammar —
+// a raw string there ("password …" as an invariant, variantOf,
+// evidenceLevel, CWE, OpenCRE id, or ASVS version/requirement)
+// never rides into code scanning.
+const CWE_RE = /^CWE-[1-9]\d{0,4}$/;
+const INV_RE = /^INV-[1-9]\d{0,8}$/;
+const FINGERPRINT_RE = /^loupe-[0-9a-f]{16}$/;
+const CRE_RE = /^\d{3}-\d{3}$/;
+const EVIDENCE_LEVELS = new Set(['source', 'build', 'runtime']);
+const VERDICTS = new Set(
+  ['confirmed', 'conditional', 'refuted', 'unclear', 'unchecked']);
+const cleanIdList = (value, re, cap) => (Array.isArray(value)
+  ? [...new Set(value.filter((id) =>
+      typeof id === 'string' && re.test(id)))].slice(0, cap)
+  : undefined);
+function cleanAsvs(value) {
+  if (!Array.isArray(value)) return undefined;
+  const tags = [];
+  for (const tag of value.slice(0, 5)) {
+    if (!isPlainObject(tag) ||
+        !Object.hasOwn(ASVS_EDITIONS, tag.version || '') ||
+        typeof tag.chapter !== 'string' ||
+        !/^V([1-9]|1\d)$/.test(tag.chapter) ||
+        Number(tag.chapter.slice(1)) > ASVS_EDITIONS[tag.version]) {
+      continue;
+    }
+    const requirement = tag.requirement === null ? null
+      : (typeof tag.requirement === 'string' &&
+          new RegExp('^' + tag.chapter.slice(1) +
+            '\\.\\d{1,2}\\.\\d{1,2}$').test(tag.requirement)
+        ? tag.requirement : undefined);
+    tags.push({ version: tag.version, chapter: tag.chapter,
+      ...(requirement !== undefined ? { requirement } : {}) });
+  }
+  return tags.length ? tags : undefined;
+}
+function cleanStandards(standards) {
+  if (!isPlainObject(standards)) return undefined;
+  const out = {};
+  if (standards.cwe === 'not_applicable' ||
+      CWE_RE.test(standards.cwe || '')) out.cwe = standards.cwe;
+  const secondary = cleanIdList(standards.cweSecondary, CWE_RE, 5);
+  if (secondary) out.cweSecondary = secondary;
+  for (const [field, table] of [
+    ['owaspTop10', OWASP_TOP10_2025],
+    ['apiTop10', OWASP_API_TOP10_2023],
+    ['llmTop10', OWASP_LLM_TOP10_2025]]) {
+    if (standards[field] === 'not_applicable' ||
+        Object.hasOwn(table, standards[field] || '')) {
+      out[field] = standards[field];
+    }
+  }
+  const opencre = cleanIdList(standards.opencre, CRE_RE, 5);
+  if (opencre) out.opencre = opencre;
+  const asvs = cleanAsvs(standards.asvs);
+  if (asvs) out.asvs = asvs;
+  if (isPlainObject(standards.cvss)) {
+    const cvss = cleanFields(standards.cvss,
+      ['version', 'vector', 'baseScore', 'justification']);
+    if (typeof cvss.baseScore !== 'number') delete cvss.baseScore;
+    if (Object.keys(cvss).length) out.cvss = cvss;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+function assertSarifDoc(doc) {
+  if (!isPlainObject(doc) || !Array.isArray(doc.findings)) {
+    throw new Error('toSarif: document must be an object with a ' +
+      'findings array (validate it with validateFindings first)');
+  }
+}
+const cleanVersion = (version) =>
+  (typeof version === 'string' && version ? clean(version, 100)
+    : undefined);
+
 function ruleId(finding) {
   const category = String(finding.category);
-  const slug = category.toLowerCase()
+  const slug = clean(category, 500).toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'finding';
   const hash = crypto.createHash('sha256').update(category).digest('hex').slice(0, 6);
-  let id = 'loupe/' + slug + '-' + hash + '/' + finding.severity.toLowerCase() +
-    '-' + finding.confidence.toLowerCase();
+  let id = 'loupe/' + slug + '-' + hash + '/' +
+    String(finding.severity).toLowerCase() + '-' +
+    String(finding.confidence).toLowerCase();
   const signature = standardsSignature(finding.standards);
   if (signature !== null) {
     // Secondary CWEs ride in tags/relationships; they are part of rule
     // identity too, or two findings differing only there would share a
     // rule whose tags describe only one of them.
-    const secondary = [...(finding.standards.cweSecondary || [])].sort().join(',');
+    const secondary = (cleanIdList(
+      isPlainObject(finding.standards)
+        ? finding.standards.cweSecondary : undefined, CWE_RE, 5) ||
+      []).sort().join(',');
     id += '-s' + crypto.createHash('sha256')
       .update(signature + '|' + secondary).digest('hex').slice(0, 6);
   }
@@ -105,7 +185,8 @@ function ruleTags(finding) {
   }
   // Only known edition-pinned ids become tags, even if toSarif is
   // called on a document that skipped validation.
-  const standards = finding.standards || {};
+  const standards = isPlainObject(finding.standards)
+    ? finding.standards : {};
   const pinnedTags = [
     ['owasp-top10/', standards.owaspTop10, OWASP_TOP10_2025],
     ['owasp-api-top10/', standards.apiTop10, OWASP_API_TOP10_2023],
@@ -121,14 +202,9 @@ function ruleTags(finding) {
   // conformance claim. CVSS likewise stays in properties; the rule
   // security-severity remains the fixed Loupe severity band map, so
   // GitHub ordering follows Loupe severity, not a self-assessed score.
-  if (Array.isArray(standards.asvs)) {
-    for (const tag of standards.asvs) {
-      if (tag && typeof tag.version === 'string' &&
-          /^V\d{1,2}$/.test(tag.chapter || '')) {
-        tags.push('owasp-asvs/' + tag.version.replace(/\./g, '-') +
-          '-' + tag.chapter.toLowerCase());
-      }
-    }
+  for (const tag of cleanAsvs(standards.asvs) || []) {
+    tags.push('owasp-asvs/' + tag.version.replace(/\./g, '-') +
+      '-' + tag.chapter.toLowerCase());
   }
   return tags;
 }
@@ -136,8 +212,9 @@ function ruleTags(finding) {
 const DESIGN_LEVEL = { blocker: 'error', major: 'warning', minor: 'note' };
 
 function designRun(doc, version) {
+  assertSarifDoc(doc);
   const included = doc.findings.filter((finding) =>
-    finding.kind === 'design' &&
+    isPlainObject(finding) && finding.kind === 'design' &&
     designVerdictOf(finding) === 'confirmed' &&
     effectiveStatus(finding) === 'open' &&
     Object.hasOwn(DESIGN_LEVEL, finding.severity) &&
@@ -146,7 +223,7 @@ function designRun(doc, version) {
   const rules = new Map();
   // toSarif may be called on an unvalidated document: never let a raw
   // ruleId/axis inject path or tag syntax into the export.
-  const slug = (value) => String(value).toLowerCase()
+  const slug = (value) => clean(value, 500).toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'finding';
   for (const finding of included) {
     const id = 'loupe-design/' + slug(finding.ruleId) + '/' + finding.severity;
@@ -159,7 +236,9 @@ function designRun(doc, version) {
         },
         helpUri: 'https://github.com/heyshahrukh007/loupe/blob/main/docs/design-findings.md',
         defaultConfiguration: { level: DESIGN_LEVEL[finding.severity] },
-        properties: { tags: ['design', 'loupe', 'axis/' + slug(finding.axis)] },
+        properties: { tags: ['design', 'loupe', 'axis/' +
+          (DESIGN_AXES.has(finding.axis) ? finding.axis
+            : 'other')] },
       });
     }
   }
@@ -167,7 +246,8 @@ function designRun(doc, version) {
     tool: {
       driver: {
         name: 'Loupe Design',
-        ...(version ? { version } : {}),
+        ...(cleanVersion(version)
+          ? { version: cleanVersion(version) } : {}),
         informationUri: 'https://github.com/heyshahrukh007/loupe',
         rules: [...rules.values()],
       },
@@ -183,8 +263,11 @@ function designRun(doc, version) {
               .map(encodeURIComponent).join('/'),
           },
           region: {
-            startLine: finding.location.lineStart,
-            ...(finding.location.lineEnd
+            startLine: Number.isInteger(finding.location.lineStart) &&
+              finding.location.lineStart >= 1
+              ? finding.location.lineStart : 1,
+            ...(Number.isInteger(finding.location.lineEnd) &&
+                finding.location.lineEnd >= 1
               ? { endLine: finding.location.lineEnd } : {}),
           },
         },
@@ -192,19 +275,39 @@ function designRun(doc, version) {
       partialFingerprints: { loupeDesignFindingId: designFingerprint(finding) },
       properties: {
         kind: 'design',
-        axis: finding.axis,
+        // Axis exports only as a known axis or a slug — never
+        // raw unvalidated text.
+        axis: DESIGN_AXES.has(finding.axis) ? finding.axis
+          : 'other',
         severity: finding.severity,
-        confidence: finding.confidence,
+        ...(Object.hasOwn(PRECISION, finding.confidence || '')
+          ? { confidence: finding.confidence } : {}),
         verdict: designVerdictOf(finding),
-        evidenceKind: pickFields(finding.evidenceKind,
-          ['state', 'source', 'strength']),
+        evidenceKind: (() => {
+          const kind = pickFields(finding.evidenceKind,
+            ['state', 'source', 'strength']);
+          const allowed = {
+            state: ['proposed', 'implemented', 'retired'],
+            source: ['code', 'document', 'runtime', 'deployment'],
+            strength: ['unverified', 'assumed', 'documented',
+              'observed'],
+          };
+          for (const field of Object.keys(kind)) {
+            if (!allowed[field].includes(kind[field])) {
+              delete kind[field];
+            }
+          }
+          return kind;
+        })(),
         flow: clean(finding.flow),
         component: clean(finding.component),
         invariant: clean(finding.invariant),
         smallestFix: clean(finding.smallestFix),
-        reversibility: finding.reversibility,
+        ...(['reversible', 'hard-to-reverse', 'irreversible']
+            .includes(finding.reversibility)
+          ? { reversibility: finding.reversibility } : {}),
         blastRadius: clean(finding.blastRadius),
-        ...(finding.gate ? { gate: finding.gate } : {}),
+        ...(finding.gate ? { gate: clean(finding.gate, 200) } : {}),
       },
     })),
   };
@@ -239,12 +342,36 @@ function suppressionOf(finding, now = new Date()) {
 }
 
 function toSarif(doc, version, options = {}) {
+  // Refuse malformed shapes with a controlled error, never a
+  // TypeError crash: null / missing findings / a bogus severity
+  // on an exported finding is invalid input, not an export.
+  assertSarifDoc(doc);
+  if (doc.findings.some((finding) => !isPlainObject(finding))) {
+    throw new Error('toSarif: findings entries must be objects ' +
+      '(validate the document with validateFindings first)');
+  }
   const now = options.now || new Date();
   const included = doc.findings.filter((finding) =>
-    finding.kind !== 'design' &&
+    isPlainObject(finding) && finding.kind !== 'design' &&
     verdictOf(finding) !== 'unclear' &&
     (verdictOf(finding) !== 'refuted' ||
      SUPPRESSING_OUTCOMES.has(finding.outcome)));
+  for (const finding of included) {
+    if (!Object.hasOwn(SEVERITY, finding.severity || '') ||
+        !Object.hasOwn(PRECISION, finding.confidence || '') ||
+        !VERDICTS.has(verdictOf(finding)) ||
+        typeof finding.category !== 'string' ||
+        !finding.category.trim() ||
+        typeof finding.title !== 'string' ||
+        typeof finding.file !== 'string' || !finding.file ||
+        !Number.isInteger(finding.lineStart) ||
+        finding.lineStart < 1) {
+      throw new Error('toSarif: malformed finding (severity, ' +
+        'confidence, verdict, category, title, file, and ' +
+        'lineStart must be valid; validate the document with ' +
+        'validateFindings first)');
+    }
+  }
   const rules = new Map();
   const taxa = new Map();
   for (const finding of included) {
@@ -298,7 +425,8 @@ function toSarif(doc, version, options = {}) {
       tool: {
         driver: {
           name: 'Loupe',
-          ...(version ? { version } : {}),
+          ...(cleanVersion(version)
+            ? { version: cleanVersion(version) } : {}),
           informationUri: 'https://github.com/heyshahrukh007/loupe',
           rules: [...rules.values()],
         },
@@ -330,7 +458,9 @@ function toSarif(doc, version, options = {}) {
             },
             region: {
               startLine: finding.lineStart,
-              ...(finding.lineEnd ? { endLine: finding.lineEnd } : {}),
+              ...(Number.isInteger(finding.lineEnd) &&
+                  finding.lineEnd >= finding.lineStart
+                ? { endLine: finding.lineEnd } : {}),
             },
           },
         }],
@@ -340,15 +470,17 @@ function toSarif(doc, version, options = {}) {
           severity: finding.severity,
           confidence: finding.confidence,
           verdict: verdictOf(finding),
-          ...(finding.outcome ? {
+          ...(SUPPRESSING_OUTCOMES.has(finding.outcome) ? {
             outcome: finding.outcome,
             outcomeReason: clean(finding.outcomeReason),
             ...(finding.outcomeScope
               ? { outcomeScope: clean(finding.outcomeScope, 500) } : {}),
             ...(finding.outcomeOwner
               ? { outcomeOwner: clean(finding.outcomeOwner, 200) } : {}),
-            outcomeExpiresAt: finding.outcomeExpiresAt,
-            ...(finding.control ? { control: (() => {
+            ...(typeof finding.outcomeExpiresAt === 'string' &&
+                /^\d{4}-\d{2}-\d{2}$/.test(finding.outcomeExpiresAt)
+              ? { outcomeExpiresAt: finding.outcomeExpiresAt } : {}),
+            ...(isPlainObject(finding.control) ? { control: (() => {
               const control = cleanFields(finding.control,
                 ['file', 'lineStart', 'lineEnd', 'name']);
               if (isSecretCitationPath(finding.control.file)) {
@@ -357,49 +489,83 @@ function toSarif(doc, version, options = {}) {
               return control;
             })() } : {}),
           } : {}),
-          ...(finding.scannerEvidence ? { scannerEvidence:
-            finding.scannerEvidence.map((lead) => cleanFields(lead,
-              ['tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId'])) }
+          ...(Array.isArray(finding.scannerEvidence)
+            ? { scannerEvidence: finding.scannerEvidence
+                .slice(0, 20).map((lead) => {
+                  const cleaned = cleanFields(lead,
+                    ['tool', 'ruleId', 'cwe', 'file', 'lineStart',
+                      'leadId']);
+                  if (!CWE_RE.test(cleaned.cwe || '')) {
+                    delete cleaned.cwe;
+                  }
+                  if (!/^lead-[0-9a-f]{16}$/
+                    .test(cleaned.leadId || '')) {
+                    delete cleaned.leadId;
+                  }
+                  if (!Number.isInteger(cleaned.lineStart)) {
+                    delete cleaned.lineStart;
+                  }
+                  return cleaned;
+                }) }
             : {}),
-          ...(finding.poc ? { poc: {
-            bounded: finding.poc.bounded,
-            usesLiveCredentials: finding.poc.usesLiveCredentials,
-            usesRealData: finding.poc.usesRealData,
-            reproducesOnBaseline: finding.poc.reproducesOnBaseline,
-          } } : {}),
-          ...(finding.pocWaiver
+          ...(isPlainObject(finding.poc) ? { poc: Object.fromEntries(
+            ['bounded', 'usesLiveCredentials', 'usesRealData',
+              'reproducesOnBaseline']
+              .filter((field) =>
+                typeof finding.poc[field] === 'boolean')
+              .map((field) => [field, finding.poc[field]])) } : {}),
+          ...(isPlainObject(finding.pocWaiver)
             ? { pocWaiver: { reason: clean(finding.pocWaiver.reason) } } : {}),
-          ...(finding.trace ? { trace: cleanFields(finding.trace,
-            ['source', 'sink', 'precondition']) } : {}),
-          ...(finding.fixVerification ? { fixVerification: {
-            pocBefore: finding.fixVerification.pocBefore,
-            pocAfter: finding.fixVerification.pocAfter,
-            variantsTried: finding.fixVerification.variantsTried,
-            siblingPathsChecked: finding.fixVerification.siblingPathsChecked,
-            ...(finding.fixVerification.regressionTest
-              ? { regressionTest: cleanFields(
-                  finding.fixVerification.regressionTest,
-                  ['file', 'failsOnPreFix', 'name']) }
-              : {}),
-          } } : {}),
+          ...(isPlainObject(finding.trace)
+            ? { trace: cleanFields(finding.trace,
+                ['source', 'sink', 'precondition']) } : {}),
+          ...(isPlainObject(finding.fixVerification)
+            ? { fixVerification: {
+                ...(['reproduced', 'not-reproduced', 'not-run']
+                    .includes(finding.fixVerification.pocBefore)
+                  ? { pocBefore: finding.fixVerification.pocBefore }
+                  : {}),
+                ...(['blocked', 'still-reproduces', 'not-run']
+                    .includes(finding.fixVerification.pocAfter)
+                  ? { pocAfter: finding.fixVerification.pocAfter }
+                  : {}),
+                ...(Number.isInteger(
+                    finding.fixVerification.variantsTried)
+                  ? { variantsTried:
+                      finding.fixVerification.variantsTried } : {}),
+                ...(typeof finding.fixVerification
+                    .siblingPathsChecked === 'boolean'
+                  ? { siblingPathsChecked:
+                      finding.fixVerification.siblingPathsChecked }
+                  : {}),
+                ...(isPlainObject(
+                    finding.fixVerification.regressionTest)
+                  ? { regressionTest: cleanFields(
+                      finding.fixVerification.regressionTest,
+                      ['file', 'failsOnPreFix', 'name']) }
+                  : {}),
+              } } : {}),
           ...(finding.condition ? { condition: clean(finding.condition) } : {}),
-          ...(finding.invariants ? { invariants: finding.invariants } : {}),
-          ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
+          ...((() => {
+            const invariants = cleanIdList(finding.invariants,
+              INV_RE, 20);
+            return invariants && invariants.length
+              ? { invariants } : {};
+          })()),
+          ...(EVIDENCE_LEVELS.has(finding.evidenceLevel)
+            ? { evidenceLevel: finding.evidenceLevel } : {}),
           ...(finding.entryPoint ? { entryPoint: clean(finding.entryPoint, 500) } : {}),
-          ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
-          ...(finding.family ? { family: finding.family } : {}),
-          ...(finding.standards ? { standards: {
-            ...pickFields(finding.standards, ['cwe', 'cweSecondary',
-              'owaspTop10', 'apiTop10', 'llmTop10', 'opencre']),
-            ...(Array.isArray(finding.standards.asvs) ? { asvs:
-              finding.standards.asvs.map((tag) => pickFields(tag,
-                ['version', 'chapter', 'requirement'])) } : {}),
-            ...(finding.standards.cvss ? { cvss: cleanFields(
-              finding.standards.cvss,
-              ['version', 'vector', 'baseScore', 'justification']) } : {}),
-          } } : {}),
-          ...(finding.specVerdict ? { specVerdict: cleanFields(
-            finding.specVerdict, ['verdict', 'requirement', 'source']) }
+          ...(FINGERPRINT_RE.test(finding.variantOf || '')
+            ? { variantOf: finding.variantOf } : {}),
+          ...(FINGERPRINT_RE.test(finding.family || '')
+            ? { family: finding.family } : {}),
+          ...((() => {
+            const standards = cleanStandards(finding.standards);
+            return standards ? { standards } : {};
+          })()),
+          ...(isPlainObject(finding.specVerdict)
+            ? { specVerdict: cleanFields(finding.specVerdict,
+                ['verdict', 'requirement', 'source']) }
             : {}),
           attackPath: clean(finding.attackPath),
           fix: clean(finding.fix),

@@ -780,7 +780,11 @@ const TEST_CONTROL_PATH =
 // refuted re-filing): a disposition suppresses only when it is
 // internally valid — verdict compatible with the outcome
 // (false-positive + confirmed suppresses nothing, mitigated +
-// confirmed neither), a reason, an unexpired in-horizon expiry
+// confirmed neither, and mitigated + conditional neither: a
+// partial mitigation leaves a live conditional claim, so it
+// gates and exports unsuppressed until it is refuted outright
+// or an owner accepts the residual risk as accepted-risk), a
+// reason, an unexpired in-horizon expiry
 // (9999-99-99 and 2999-01-01 suppress nothing), a scope that
 // covers the file, a real owner for accepted-risk, and a
 // well-formed control citation where the outcome requires one.
@@ -793,7 +797,7 @@ function dispositionSuppresses(finding, now = new Date()) {
   const compatible = {
     'false-positive': ['refuted'],
     'used-in-tests': ['refuted'],
-    mitigated: ['refuted', 'conditional'],
+    mitigated: ['refuted'],
     'accepted-risk': ['confirmed', 'conditional'],
   }[finding.outcome];
   if (!compatible.includes(verdict)) return false;
@@ -1079,6 +1083,44 @@ function compareBaseline(root, baseline, doc, options = {}) {
         finding.severity + ' < baselined ' + prior.severity +
         '); a downgrade cannot launder closure');
     }
+    // Material-change checks, same discipline as a confirmed
+    // re-filing un-knowing: the baselined verdict judged the old
+    // claim, so a refutation of a materially different claim
+    // (confidence downgraded, CWE/OWASP classification changed,
+    // attackPath/impact/fix rewritten, PoC dropped or swapped)
+    // pends closure instead of resolving the known finding.
+    if (CONFIDENCE_RANK[finding.confidence] <
+        CONFIDENCE_RANK[prior.confidence]) {
+      reasons.push('re-filed at lower confidence (' +
+        finding.confidence + ' < baselined ' + prior.confidence +
+        '); a confidence downgrade cannot launder closure');
+    }
+    if (prior.standards &&
+        standardsSignature(finding.standards) !==
+          standardsSignature(prior.standards)) {
+      reasons.push('classification (CWE/OWASP signature) changed ' +
+        'since baselining; the refutation judges a differently ' +
+        'classified defect');
+    }
+    for (const field of ['attackPath', 'impact', 'fix']) {
+      if (prior[field] !== undefined &&
+          finding[field] !== prior[field]) {
+        reasons.push(field + ' rewritten since baselining; the ' +
+          'refutation judges a different claim than the one ' +
+          'baselined');
+      }
+    }
+    if (prior.poc !== undefined && finding.poc === undefined) {
+      reasons.push('baselined PoC dropped in the refuted ' +
+        're-filing; closure evidence weakened');
+    } else if (prior.poc !== undefined && finding.poc !== undefined &&
+        (finding.poc.marker !== prior.poc.marker ||
+         finding.poc.artifact !== prior.poc.artifact ||
+         finding.poc.reproducesOnBaseline !==
+           prior.poc.reproducesOnBaseline)) {
+      reasons.push('PoC marker/artifact changed since ' +
+        'baselining; the refutation judges different proof');
+    }
     if (reasons.length) {
       const entry = { id, severity: prior.severity, reasons };
       result.refutedKnown.push(entry);
@@ -1283,6 +1325,14 @@ function assertNoSymlinkDirs(root, target) {
 
 function scopeCovers(scope, file) {
   if (typeof scope !== 'string' || !scope.trim()) return false;
+  // Bounded, fail-closed: a huge scope (outcomeScope validates
+  // at <=500 chars; this is the library backstop) and any
+  // control/bidi/zero-width character cover nothing — a
+  // zero-width joiner inside "ex\u200bcluded" must not defeat
+  // the negation, and invisible text is never a scope.
+  if (scope.length > 5000 || CONTROL_OR_BIDI.test(scope)) {
+    return false;
+  }
   // "src/a.js covered?" is a question, not coverage: the attached
   // question mark makes the scope uncertain, and uncertain scopes
   // cover nothing (token punctuation stripping must not erase it).
@@ -1439,7 +1489,16 @@ function scopeCovers(scope, file) {
     const phraseNegated =
       /\b(unreviewed|unexamined|unchecked|uninspected|unaudited|yet to be (reviewed|checked|inspected|audited|covered)|to be (reviewed|checked|inspected|audited|covered|confirmed)|hasn'?t been|haven'?t been|hadn'?t been|falls? outside|outside (the )?scope|outside coverage|entirely outside|by no means|in no way|never been (covered|reviewed|checked|inspected|audited)|to-do|to do|n\/a|not (yet )?(reviewed|checked|inspected|audited))\b/
         .test(afterPhrase);
+    const afterClause = tokens.slice(index + 1, index + 10)
+      .join(' ').toLowerCase();
+    const conjunctionNegated =
+      /\b(?:and|but)\s+(?:also\s+|now\s+|currently\s+)?(?:excluded|uncovered|omitted|waived|exempt(?:ed)?|disputed|expired|retracted|invalid|not\s+(?:covered|included))\b/
+        .test(afterClause) ||
+      /\bkind\s+of\b/.test(afterClause) ||
+      /\bnext\s+(?:sprint|week|release|month|quarter)\b/
+        .test(afterClause);
     const negatedAfter = uncertain || coveredLater || phraseNegated ||
+      conjunctionNegated ||
       (/^(is|are|does|do)$/i.test(tokens[0] || '') && index > 0 &&
        tokens.slice(index + 1).some((token) =>
          /^covered\??$/i.test(token))) ||

@@ -119,7 +119,13 @@ function parsePackageLock(text) {
   }
   const packages = [];
   const push = (name, entry) => {
-    if (!name || !entry || typeof entry !== 'object') return;
+    // A malformed entry is invalid input, never silently dropped:
+    // dropping node_modules/evil: "x" measured the rest clean.
+    if (!name || !isPlainObject(entry)) {
+      throw new Invalid('package-lock.json entry for ' +
+        (name || '(unnamed)') + ' must be an object; a malformed ' +
+        'entry is not measured and must not read clean');
+    }
     packages.push({
       name: cleanText(name),
       version: typeof entry.version === 'string'
@@ -133,9 +139,43 @@ function parsePackageLock(text) {
       source: 'package-lock',
     });
   };
-  if (doc.packages && typeof doc.packages === 'object') {
+  if ('packages' in doc && !isPlainObject(doc.packages)) {
+    throw new Invalid('package-lock.json "packages" must be an object');
+  }
+  if ('dependencies' in doc && !isPlainObject(doc.dependencies)) {
+    throw new Invalid(
+      'package-lock.json "dependencies" must be an object');
+  }
+  // Shape-check a v1-style dependencies tree (also the mirrored
+  // tree in v2 lockfiles, where "packages" is the measured
+  // surface): a malformed entry anywhere is invalid, not dropped.
+  const checkDeps = (deps, depth, collect) => {
+    if (depth > 50) throw new Invalid('package-lock nesting too deep');
+    for (const [name, entry] of Object.entries(deps)) {
+      if (collect) push(name, entry);
+      else if (!isPlainObject(entry)) {
+        throw new Invalid('package-lock.json entry for ' + name +
+          ' must be an object; a malformed entry is not measured ' +
+          'and must not read clean');
+      }
+      if (entry.dependencies !== undefined) {
+        if (!isPlainObject(entry.dependencies)) {
+          throw new Invalid('package-lock.json nested ' +
+            '"dependencies" for ' + name + ' must be an object');
+        }
+        checkDeps(entry.dependencies, depth + 1, collect);
+      }
+    }
+  };
+  if (isPlainObject(doc.packages)) {
     for (const [key, entry] of Object.entries(doc.packages)) {
-      if (!key) continue; // root project
+      if (!key) {
+        if (!isPlainObject(entry)) {
+          throw new Invalid(
+            'package-lock.json root entry must be an object');
+        }
+        continue; // root project
+      }
       const marker = 'node_modules/';
       const idx = key.lastIndexOf(marker);
       const name = entry && typeof entry.name === 'string'
@@ -143,15 +183,11 @@ function parsePackageLock(text) {
         : idx === -1 ? key : key.slice(idx + marker.length);
       push(name, entry);
     }
-  } else if (doc.dependencies && typeof doc.dependencies === 'object') {
-    const walk = (deps, depth) => {
-      if (depth > 50) throw new Invalid('package-lock nesting too deep');
-      for (const [name, entry] of Object.entries(deps)) {
-        push(name, entry);
-        if (entry && entry.dependencies) walk(entry.dependencies, depth + 1);
-      }
-    };
-    walk(doc.dependencies, 0);
+    if (isPlainObject(doc.dependencies)) {
+      checkDeps(doc.dependencies, 0, false);
+    }
+  } else if (isPlainObject(doc.dependencies)) {
+    checkDeps(doc.dependencies, 0, true);
   } else {
     throw new Invalid('package-lock.json has neither "packages" nor ' +
       '"dependencies"; nothing measured');
@@ -166,9 +202,13 @@ function parsePackageLock(text) {
 // {integrity: ...}`, `dev: true|false`, and `requiresBuild: true`
 // fields, plus importer dependency names under `importers:`.
 // Anything outside that shape is ignored and named in limits; this
-// is not a YAML parser and does not pretend to be one.
+// is not a YAML parser and does not pretend to be one. Entries the
+// subset cannot measure (an unparseable packages/snapshots key, a
+// snapshots entry with no packages-section counterpart) are named
+// problems the caller turns into gaps — never silently dropped.
 function parsePnpmLock(text) {
   const packages = [];
+  const problems = [];
   const direct = new Set();
   let section = null;
   let current = null;
@@ -210,8 +250,12 @@ function parsePnpmLock(text) {
         hasInstallScript: false,
         source: 'pnpm-lock',
       } : null;
-      if (current && section === 'packages') packages.push(current);
-      else if (current && section === 'snapshots') {
+      if (!current) {
+        problems.push('pnpm-lock ' + section + ' entry "' +
+          cleanText(key) + '" is outside the measured subset ' +
+          'shape; it was not measured');
+      } else if (section === 'packages') packages.push(current);
+      else if (section === 'snapshots') {
         // snapshots duplicate packages in newer lockfiles; only use
         // them when no packages section was measured.
         current.snapshotOnly = true;
@@ -257,6 +301,14 @@ function parsePnpmLock(text) {
       target.integrity = target.integrity || pkg.integrity;
       target.resolved = target.resolved || pkg.resolved;
       target.dev = target.dev || pkg.dev;
+    } else if (byKey.size > 0) {
+      // A snapshots-only entry beside a measured packages section
+      // (workspace/link package, stale lockfile, or a package the
+      // subset misread) used to be filtered out and the rest read
+      // clean. Name it as a gap instead.
+      problems.push('pnpm-lock snapshots entry ' + pkg.name + '@' +
+        pkg.version + ' has no packages-section counterpart; it ' +
+        'is not measured');
     }
   }
   const measured = packages.some((pkg) => !pkg.snapshotOnly)
@@ -271,7 +323,7 @@ function parsePnpmLock(text) {
     seen.add(key);
     return true;
   });
-  return { packages: deduped, direct: [...direct] };
+  return { packages: deduped, direct: [...direct], problems };
 }
 
 // --- OSV advisory ingestion (user-supplied JSON, never network) ---
@@ -569,28 +621,59 @@ function installedMetadata(root, packages) {
 }
 
 // --- Import reachability (source specifiers + boundaries report) ---
-function importedPackages(root) {
+// Every bound here is a named gap when hit: a capped walk that
+// silently stops reads as "nothing imports the flagged package".
+function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
   const imported = new Set();
+  const gaps = [];
   let files = 0;
+  let capHit = false;
+  let depthHit = 0;
+  let oversized = 0;
+  let unreadable = 0;
+  const examples = { oversized: [], unreadable: [], depth: [] };
+  const note = (kind, absolute) => {
+    if (examples[kind].length < 3) {
+      examples[kind].push(cleanText(path.relative(root, absolute)));
+    }
+  };
   const walk = (dir, depth = 0) => {
-    if (files >= MAX_SOURCE_FILES || depth > 100) return;
+    if (depth > 100) {
+      depthHit += 1;
+      note('depth', dir);
+      return;
+    }
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
-    catch (_) { return; }
+    catch (_) {
+      unreadable += 1;
+      note('unreadable', dir);
+      return;
+    }
     for (const entry of entries) {
-      if (files >= MAX_SOURCE_FILES) return;
       if (entry.isSymbolicLink()) continue;
       const absolute = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) {
+          walk(absolute, depth + 1);
+        }
       } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
           !/\.(test|spec)\.[^.]+$/i.test(entry.name)) {
+        if (files >= maxFiles) { capHit = true; continue; }
         files += 1;
         let text;
         try {
-          if (fs.statSync(absolute).size > 1024 * 1024) continue;
+          if (fs.statSync(absolute).size > 1024 * 1024) {
+            oversized += 1;
+            note('oversized', absolute);
+            continue;
+          }
           text = fs.readFileSync(absolute, 'utf8');
-        } catch (_) { continue; }
+        } catch (_) {
+          unreadable += 1;
+          note('unreadable', absolute);
+          continue;
+        }
         const specifiers = text.matchAll(
           /(?:from\s+|import\s*\(|require\s*\()\s*['"]([^'"]+)['"]/g);
         for (const match of specifiers) {
@@ -606,7 +689,32 @@ function importedPackages(root) {
     }
   };
   walk(root);
-  return { imported, filesInspected: files };
+  if (capHit) {
+    gaps.push({ scope: 'import-reachability', reason:
+      'source-file cap reached (' + maxFiles + ' files); imports ' +
+      'in the remaining source were not inspected, so reachability ' +
+      'is partial' });
+  }
+  if (depthHit) {
+    gaps.push({ scope: 'import-reachability', reason:
+      depthHit + ' director' + (depthHit === 1 ? 'y' : 'ies') +
+      ' deeper than 100 levels not traversed (e.g. ' +
+      examples.depth.join(', ') + '); imports there were not ' +
+      'inspected' });
+  }
+  if (oversized) {
+    gaps.push({ scope: 'import-reachability', reason:
+      oversized + ' source file(s) over 1048576 bytes not read ' +
+      'for imports (e.g. ' + examples.oversized.join(', ') + ')' });
+  }
+  if (unreadable) {
+    gaps.push({ scope: 'import-reachability', reason:
+      unreadable + ' source file(s)/director' +
+      (unreadable === 1 ? 'y' : 'ies') + ' unreadable and not ' +
+      'inspected for imports (e.g. ' +
+      examples.unreadable.join(', ') + ')' });
+  }
+  return { imported, filesInspected: files, gaps };
 }
 
 // Dependency declarations outside dependencies/dev/optional:
@@ -748,6 +856,9 @@ function scanSupplyChain(root, options = {}) {
       const parsed = parsePnpmLock(text);
       packages = parsed.packages;
       pnpmDirect = parsed.direct;
+      for (const problem of parsed.problems || []) {
+        gaps.push({ scope: 'pnpm-lock', reason: problem });
+      }
     } else {
       packages = parsePackageLock(text);
     }
@@ -775,10 +886,24 @@ function scanSupplyChain(root, options = {}) {
     for (const field of ['dependencies', 'devDependencies',
       'optionalDependencies']) {
       const deps = pkg && pkg[field];
-      if (deps && typeof deps === 'object') {
-        for (const [name, range] of Object.entries(deps)) {
-          declared.set(name, String(range));
+      if (deps === undefined) continue;
+      // A non-object dependencies field ("evil", [...]) or a
+      // non-string range ({evil: 123}) used to be dropped/coerced
+      // and the lockfile read clean. Name it as a gap (10).
+      if (!isPlainObject(deps)) {
+        gaps.push({ scope: 'package.json', reason: field +
+          ' must be an object mapping names to version ranges; ' +
+          'its entries were not examined' });
+        continue;
+      }
+      for (const [name, range] of Object.entries(deps)) {
+        if (typeof range !== 'string') {
+          gaps.push({ scope: 'package.json', reason: field +
+            ' entry for ' + cleanText(name) + ' is not a string ' +
+            'version range; it was not examined' });
+          continue;
         }
+        declared.set(name, range);
       }
     }
     const extra = collectExtraDeclared(pkg);
@@ -796,7 +921,9 @@ function scanSupplyChain(root, options = {}) {
     if (!declared.has(name)) declared.set(name, '(pnpm importer)');
   }
 
-  const { imported, filesInspected } = importedPackages(root);
+  const { imported, filesInspected, gaps: importGaps } =
+    importedPackages(root);
+  gaps.push(...importGaps);
   if (options.boundariesReport) {
     let report;
     try {
@@ -1317,5 +1444,6 @@ if (require.main === module) {
 
 module.exports = {
   scanSupplyChain, parsePackageLock, parsePnpmLock, parseOsv,
+  importedPackages,
   osvMatches, normalizeVersion, redactUrl, selfTest, Invalid, main,
 };

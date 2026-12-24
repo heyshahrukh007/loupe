@@ -19,6 +19,37 @@ const MARK_PX = 28;
 
 const STAGES = ['source', 'evidence', 'finding'];
 const MAX_COUNT = 1000000;
+const MAX_MESSAGE_CHARS = 500;
+const MAX_REVIEW_URL_CHARS = 2000;
+
+// Operator-supplied --message/--review-url land in a GitHub comment
+// body: bound them and strip anything that could forge Loupe's
+// status marker or break out of the one-line chrome (newlines,
+// HTML comments, control/bidi characters). The marker is how the
+// next round finds and PATCHes this comment, so a second marker
+// smuggled in a message must never survive into the body.
+function sanitizeInline(value, maxChars) {
+  return String(value == null ? '' : value)
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<!--|-->/g, ' ')
+    .replace(/loupe:status/gi, 'loupe-status')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxChars);
+}
+
+function isValidReviewUrl(value) {
+  if (typeof value !== 'string' || !value ||
+      value.length > MAX_REVIEW_URL_CHARS ||
+      /[\s\u0000-\u001f\u007f<>]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && Boolean(url.hostname);
+  } catch (_) {
+    return false;
+  }
+}
 
 // A PR positional is handed to `gh pr view <pr>`: a value like
 // -Rvictim/repo is parsed by gh as its --repo flag and redirects
@@ -103,9 +134,10 @@ function buildChrome(opts) {
         ? '**Loupe** · Complete — no findings · round ' + round
         : '**Loupe** · Complete — ' + n + ' issue(s) · round ' + round;
   } else if (opts.state === 'failed') {
+    const message = sanitizeInline(opts.message, MAX_MESSAGE_CHARS);
     headline =
       '**Loupe** · Failed' +
-      (opts.message ? ' — ' + opts.message : '') +
+      (message ? ' — ' + message : '') +
       ' · round ' +
       round;
   } else {
@@ -119,7 +151,9 @@ function buildChrome(opts) {
     ),
   ];
   if (opts.state === 'complete' && opts.reviewUrl) {
-    lines.push(opts.reviewUrl);
+    const reviewUrl = sanitizeInline(opts.reviewUrl,
+      MAX_REVIEW_URL_CHARS);
+    if (reviewUrl) lines.push(reviewUrl);
   }
   lines.push('<sub>Trace the path. Post only real issues.</sub>');
   return lines.join('\n\n');
@@ -284,8 +318,11 @@ function parseArgs(argv) {
     valueFlags: ['--round', '--findings', '--review-url', '--message'],
   }, usage());
   if (gated.exitCode !== undefined) {
-    return gated.exitCode === 0 ? { help: true }
-      : { error: true, exitCode: gated.exitCode };
+    // cliGate already printed the usage (help or the error plus
+    // usage); main must not print it a second time.
+    return gated.exitCode === 0
+      ? { help: true, usagePrinted: true }
+      : { error: true, exitCode: gated.exitCode, usagePrinted: true };
   }
   const args = gated.args;
   const cmd = args[0];
@@ -302,6 +339,8 @@ function parseArgs(argv) {
   for (let i = 2; i < args.length; i++) {
     const a = args[i];
     if (a === '--round' || a === '--findings') {
+      if (seen.has(a)) return { error: true, exitCode: 64 };
+      seen.add(a);
       const value = nonNegativeInt(args[++i]);
       if (value === null || (a === '--round' && value < 1)) {
         return { error: true, exitCode: 64 };
@@ -311,10 +350,19 @@ function parseArgs(argv) {
       }
       out[a.slice(2)] = value;
     } else if (a === '--review-url') {
-      if (cmd !== 'complete') return { error: true, exitCode: 64 };
+      if (cmd !== 'complete' || seen.has(a) ||
+          !isValidReviewUrl(args[i + 1])) {
+        return { error: true, exitCode: 64 };
+      }
+      seen.add(a);
       out.reviewUrl = args[++i];
     } else if (a === '--message') {
-      if (cmd !== 'fail') return { error: true, exitCode: 64 };
+      if (cmd !== 'fail' || seen.has(a) ||
+          typeof args[i + 1] !== 'string' ||
+          args[i + 1].length > MAX_MESSAGE_CHARS) {
+        return { error: true, exitCode: 64 };
+      }
+      seen.add(a);
       out.message = args[++i];
     } else if (STAGES.includes(a)) {
       if (cmd !== 'stage' || seen.has('stage')) {
@@ -335,10 +383,13 @@ function parseArgs(argv) {
 function main() {
   const opts = parseArgs(process.argv);
   if (opts.help) {
-    console.log(usage());
+    if (!opts.usagePrinted) console.log(usage());
     process.exit(0);
   }
-  if (opts.error) process.exit(opts.exitCode || 64);
+  if (opts.error) {
+    if (!opts.usagePrinted) console.error(usage());
+    process.exit(opts.exitCode || 64);
+  }
   if (!opts.pr || !['start', 'stage', 'complete', 'fail'].includes(opts.cmd)) {
     console.error(usage());
     process.exit(64);
@@ -402,6 +453,11 @@ module.exports = {
   isValidPrArg,
   boundedCount,
   MAX_COUNT,
+  MAX_MESSAGE_CHARS,
+  MAX_REVIEW_URL_CHARS,
+  sanitizeInline,
+  isValidReviewUrl,
+  usage,
   parseArgs,
 };
 

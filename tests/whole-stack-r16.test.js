@@ -63,8 +63,11 @@ test('r16 qualifiers and scanner alphabet', () => {
     'confirmed by 2027', 'confirmed in theory',
     'kind of confirmed',
   ]) assert.equal(isConfirmedText(text), false, text);
+  // 'following' is a documented qualifier (round 23): "confirmed
+  // following review" does not confirm.
+  assert.equal(isConfirmedText('confirmed following review'), false);
   for (const text of [
-    'reviewed and confirmed', 'confirmed following review',
+    'reviewed and confirmed',
   ]) assert.equal(isConfirmedText(text), true, text);
   for (const pattern of [
     '[a-z._/-]*', '[a-z/]*', '[[:alnum:]/._-]*', '[!a-z]*',

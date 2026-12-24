@@ -29,7 +29,13 @@
 // --derived as {"patterns":[{"category","regex","flags"?,"note"}]}.
 // Missing or empty derived patterns are a named coverage gap, never a
 // clean result. An unreadable or invalid corpus aborts the scan —
-// categories are never guessed from memory.
+// categories are never guessed from memory. Skipped trees that can
+// carry first-party defaults (vendor/, dist/, build/), secret-named
+// files, declaration files, and code-like files outside the scan
+// extension set (.html/.jsonc/.mdx and friends) are named gaps, not
+// silently unscanned; .git/node_modules/.loupe and cache trees are
+// excluded by design. Corpus and --derived reads are bounded and
+// refuse symlinks, like the other checkers' loaders.
 //
 // Exit codes (shared Loupe checker contract):
 //   0 validate: corpus agrees · scan: complete, no candidates
@@ -61,7 +67,12 @@ const SCAN_NAMED_FILES = /^(Dockerfile(\..+)?|Makefile|Jenkinsfile|Gemfile|Rakef
 // Code-like files outside the scan set are a named gap, never
 // silently unscanned (a secret default in config.py or a
 // Dockerfile must not read clean because of its extension).
-const CODE_LIKE_EXT = /\.(vue|svelte|astro|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd)$/i;
+const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd)$/i;
+// Skipped trees named as gaps (see header): vendor/dist/build can
+// carry shipped first-party defaults. Other SKIP_DIRS trees
+// (.git, node_modules, .loupe, coverage, .next, .turbo, out,
+// .cache) are VCS/dependency/cache trees excluded by design.
+const NAMED_SKIP_DIRS = new Set(['vendor', 'dist', 'build']);
 const TEST_OR_EXAMPLE = /(^|\/)(__tests__|__mocks__|tests?|spec|fixtures?|examples?|samples?|docs?)(\/|$)|\.(test|spec)\.[^.]+$/i;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_FILES = 20000;
@@ -71,8 +82,29 @@ const MAX_LINE_CHARS = 20000;
 
 class InvalidInput extends Error {}
 
-function readText(file) {
+const MAX_CORPUS_BYTES = 1024 * 1024;
+
+// Bounded, symlink-refusing read for corpus files, the --derived
+// file, and scanned sources: an unbounded symlink-following read
+// lets a planted link pull an arbitrary huge file (or a secret
+// outside the tree) into the sweep.
+function readText(file, maxBytes = MAX_CORPUS_BYTES) {
+  const stat = fs.lstatSync(file);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(file + ' must be a regular file, not a symlink');
+  }
+  if (stat.size > maxBytes) {
+    throw new Error(file + ' exceeds ' + maxBytes + ' bytes');
+  }
   return fs.readFileSync(file, 'utf8');
+}
+
+function assertRealDir(dir, label) {
+  const stat = fs.lstatSync(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(label + ' must be a directory, not a symlink: ' +
+      dir);
+  }
 }
 
 // First fenced code block after a `## <heading>` line, or null.
@@ -874,6 +906,9 @@ function validateCorpus(skillDir) {
   let seedRaw;
   let referenceFiles;
   try {
+    assertRealDir(skillDir, 'skill-dir');
+    assertRealDir(path.join(skillDir, 'references'),
+      'skill-dir references');
     skillMd = readText(path.join(skillDir, 'SKILL.md'));
     seedRaw = readText(path.join(skillDir, 'seed-patterns.json'));
     referenceFiles = fs.readdirSync(path.join(skillDir, 'references'))
@@ -1035,10 +1070,10 @@ function validateCorpus(skillDir) {
 // it matches the empty string, carries fewer than four literal
 // alphanumeric characters, contains an empty-language
 // construct ((?!), [^\s\S]), or cannot match a witness string
-// synthesized from the pattern itself. Supplying an `example`
-// string the pattern matches (a real stack-shaped line) is the
-// escape hatch for patterns the witness synthesizer cannot
-// prove.
+// synthesized from the pattern itself. An `example` is checked
+// too (it must match), but it never waives the trivial/literal/
+// witness checks: regex "a" with example "aaaa" is still trivial
+// and cannot satisfy derived-stack coverage.
 function derivedLiteralCount(regex) {
   let count = 0;
   for (let i = 0; i < regex.length; i += 1) {
@@ -1209,27 +1244,31 @@ function derivedPatternProblem(entry, compiled) {
       '((?!) or [^\\s\\S]); it matches nothing and cannot ' +
       'satisfy derived-stack coverage';
   }
-  if (typeof entry.example === 'string' && entry.example.length) {
+  if (entry.example !== undefined &&
+      (typeof entry.example !== 'string' || !entry.example.length)) {
+    return 'derived pattern example must be a non-empty string';
+  }
+  if (typeof entry.example === 'string') {
     if (entry.example.length > 500 || entry.example.length < 4) {
       return 'derived pattern example must be 4-500 characters';
     }
-    return compiled.test(entry.example) ? null
-      : 'derived pattern does not match its own example; ' +
+    if (!compiled.test(entry.example)) {
+      return 'derived pattern does not match its own example; ' +
         'it cannot satisfy derived-stack coverage';
+    }
   }
-  if (entry.example !== undefined) {
-    return 'derived pattern example must be a string';
-  }
+  // Trivial/literal/witness checks apply with or without an
+  // example: an example proves the pattern can match that line,
+  // not that it is stack evidence.
   if (derivedLiteralCount(entry.regex) < 4) {
     return 'derived pattern is trivial (fewer than four literal ' +
-      'characters); derive a pattern from the target stack shape ' +
-      'or supply an example it matches';
+      'characters); derive a pattern from the target stack shape';
   }
   const witness = synthesizeWitness(entry.regex);
   if (witness === null || !compiled.test(witness)) {
     return 'derived pattern matches no synthesized witness ' +
-      '(empty language or unprovable); supply an example line ' +
-      'it matches or rewrite it';
+      '(empty language or unprovable); rewrite it as a ' +
+      'single-line pattern over literal stack shape';
   }
   return null;
 }
@@ -1307,8 +1346,9 @@ function collectFiles(root, excludeAbsolute) {
     for (const entry of entries) {
       const absolute = path.join(dir, entry.name);
       const relative = relPosix(root, absolute);
+      const lowerName = entry.name.toLowerCase();
       if (entry.isSymbolicLink()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) {
+        if (!SKIP_DIRS.has(lowerName) || NAMED_SKIP_DIRS.has(lowerName)) {
           gaps.push({
             scope: relative,
             reason: 'symlink not followed; defaults under it were not inspected',
@@ -1317,16 +1357,43 @@ function collectFiles(root, excludeAbsolute) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
-      } else if (entry.isFile() &&
-          (SOURCE_EXT.test(entry.name) ||
-           SCAN_NAMED_FILES.test(entry.name)) &&
-          !DECL_FILE.test(entry.name) && !SECRET_NAME.test(entry.name) &&
-          entry.name !== 'seed-patterns.json' &&
-          !excludeAbsolute.has(path.resolve(absolute))) {
+        if (NAMED_SKIP_DIRS.has(lowerName)) {
+          // vendor/dist/build can carry shipped first-party
+          // defaults: a named gap, like stack-classify, never a
+          // silently unscanned tree beside a clean sweep.
+          gaps.push({
+            scope: relative,
+            reason: 'skipped directory not inspected (' +
+              lowerName + '/ tree); insecure defaults there were ' +
+              'not inspected',
+          });
+        } else if (!SKIP_DIRS.has(lowerName)) {
+          walk(absolute, depth + 1);
+        }
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (entry.name === 'seed-patterns.json' ||
+          excludeAbsolute.has(path.resolve(absolute))) continue;
+      if (SECRET_NAME.test(entry.name)) {
+        // Named, never read: a secret-named file is exactly where
+        // an insecure default lives, and its contents stay out of
+        // the sweep — but the skip is a gap, not a clean result.
+        gaps.push({
+          scope: relative,
+          reason: 'secret-named file not inspected (contents never ' +
+            'read); insecure defaults in it were not inspected',
+        });
+      } else if (DECL_FILE.test(entry.name)) {
+        gaps.push({
+          scope: relative,
+          reason: 'declaration file (.d.ts) outside the scan set; ' +
+            'insecure defaults in it were not inspected',
+        });
+      } else if (SOURCE_EXT.test(entry.name) ||
+          SCAN_NAMED_FILES.test(entry.name)) {
         files.push(relative);
-      } else if (entry.isFile() && CODE_LIKE_EXT.test(entry.name) &&
-          !SECRET_NAME.test(entry.name)) {
+      } else if (CODE_LIKE_EXT.test(entry.name)) {
         gaps.push({
           scope: relative,
           reason: 'code-like file outside the scan extension set; ' +
@@ -1734,5 +1801,6 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   validateCorpus, scanDefaults, parseDerived, fencedBlockAfter,
-  hasNestedQuantifier, DEFAULT_SKILL_DIR, main,
+  hasNestedQuantifier, collectFiles, readText, DEFAULT_SKILL_DIR,
+  main,
 };

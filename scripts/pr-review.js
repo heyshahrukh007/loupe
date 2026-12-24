@@ -49,8 +49,11 @@ function parseArgs(argv) {
     valueFlags: ['--findings', '--round', '--comments-file'],
   }, usage());
   if (gated.exitCode !== undefined) {
-    return gated.exitCode === 0 ? { help: true }
-      : { error: true, exitCode: gated.exitCode };
+    // cliGate already printed the usage (help or the error plus
+    // usage); main must not print it a second time.
+    return gated.exitCode === 0
+      ? { help: true, usagePrinted: true }
+      : { error: true, exitCode: gated.exitCode, usagePrinted: true };
   }
   const args = gated.args;
   const out = {
@@ -169,10 +172,13 @@ function loadComments(commentsFile) {
 function main() {
   const opts = parseArgs(process.argv);
   if (opts.help) {
-    console.log(usage());
+    if (!opts.usagePrinted) console.log(usage());
     process.exit(0);
   }
-  if (opts.error) process.exit(opts.exitCode || 64);
+  if (opts.error) {
+    if (!opts.usagePrinted) console.error(usage());
+    process.exit(opts.exitCode || 64);
+  }
   if (opts.cmd !== 'post' || !opts.pr) {
     console.error(usage());
     process.exit(64);
@@ -246,4 +252,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseArgs, loadComments, MAX_COMMENTS_BYTES };
+module.exports = { parseArgs, loadComments, MAX_COMMENTS_BYTES, usage };

@@ -46,6 +46,31 @@ const MAX_UNITS = 5000;
 const MAX_NOT_INSPECTED = 1000;
 const UNIT_ID = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
 
+// Placeholder evidence text: "TODO" as an invariant/method, or
+// "tbd" as a decided-away reason, is not evidence and not a
+// decision. A placeholder token alone, or leading the text
+// ("TODO: check owner"), fails closed.
+// Deliberately narrow: "n/a" as a not_applicable reason and
+// "later" as a deferred reason are terse but real decisions
+// existing ledgers rely on; only undecided-marker spellings
+// (todo/tbd class) are placeholders.
+const PLACEHOLDER_TEXT = new Set([
+  'todo', 'tbd', 'tba', 'tbc', 'pending',
+  'placeholder', 'example', 'dummy', 'undecided',
+]);
+function isPlaceholderText(value) {
+  if (typeof value !== 'string') return false;
+  const compact = value.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (['tbd', 'todo', 'tobedetermined', 'tobedecided']
+    .includes(compact)) return true;
+  const tokens = value.toLowerCase().split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (!tokens.length) return true;
+  if (tokens.length === 1) return PLACEHOLDER_TEXT.has(tokens[0]);
+  return ['todo', 'tbd', 'tba', 'tbc', 'placeholder']
+    .includes(tokens[0]);
+}
+
 function checkString(errors, value, label, max = 10000) {
   if (typeof value !== 'string' || !value.trim()) {
     errors.push(label + ' must be a non-empty string');
@@ -79,6 +104,12 @@ function validateUnit(unit, index) {
   }
   if (REASON_REQUIRED.has(unit.status) || unit.reason !== undefined) {
     checkString(errors, unit.reason, label + ': reason');
+    if (isPlaceholderText(unit.reason)) {
+      errors.push(label + ': reason is a placeholder ("' +
+        String(unit.reason).trim() + '"); a decided-away / ' +
+        'deferred / blocked unit needs a real reason a reviewer ' +
+        'can check');
+    }
   }
   if (unit.reviewed_paths !== undefined) {
     if (!Array.isArray(unit.reviewed_paths) || unit.reviewed_paths.length > 200 ||
@@ -119,6 +150,14 @@ function validateUnit(unit, index) {
           new Set(['invariant', 'method', 'result']), checkLabel));
         checkString(errors, check.invariant, checkLabel + ': invariant', 1000);
         checkString(errors, check.method, checkLabel + ': method', 1000);
+        for (const field of ['invariant', 'method']) {
+          if (isPlaceholderText(check[field])) {
+            errors.push(checkLabel + ': ' + field +
+              ' is a placeholder ("' + String(check[field]).trim() +
+              '"); a covered check must name the real invariant ' +
+              'and method, not a TODO');
+          }
+        }
         if (!CHECK_RESULTS.has(check.result)) {
           errors.push(checkLabel + ': result must be one of ' +
             [...CHECK_RESULTS].join(', '));
@@ -259,8 +298,23 @@ function partialReasons(doc, options = {}) {
         unit.checks.some((check) => check &&
           check.result === 'finding_raised')) &&
       !(doc && Array.isArray(doc.findings) && doc.findings.some(
-        (finding) => finding && finding.kind !== 'design'))) {
+        (finding) => finding && finding.kind !== 'design' &&
+          finding.verdict !== 'refuted'))) {
     reasons.push('finding_raised_without_findings');
+  }
+  // Placeholder evidence/decisions are incomplete even when a
+  // caller skipped validation: a TODO invariant/method or a
+  // "tbd" decided-away reason never reads as complete.
+  if (units.some((unit) => unit && Array.isArray(unit.checks) &&
+      unit.checks.some((check) => check &&
+        (isPlaceholderText(check.invariant) ||
+         isPlaceholderText(check.method))))) {
+    reasons.push('placeholder_coverage_check');
+  }
+  if (units.some((unit) => unit &&
+      ['not_applicable', 'out_of_scope'].includes(unit.status) &&
+      isPlaceholderText(unit.reason))) {
+    reasons.push('placeholder_decided_away_reason');
   }
   // Denominator honesty: a ledger that decided most units away
   // (not_applicable/out_of_scope) and covered a sliver is not
@@ -379,4 +433,5 @@ module.exports = {
   partialReasons,
   summarizeCoverage,
   unitId,
+  isPlaceholderText,
 };
