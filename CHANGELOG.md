@@ -58,6 +58,24 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 12 (review round 12)
+
+check-deps: iteration callbacks over `children` that reach a
+loader or return the element flag (`children.map(c =>
+c.require('x'))`, `filter(...)[0].require`), while benign reads
+(`children.map(c => c.id)`, `reduce` sums, parenthesized benign
+reads) stay clean; copy-callee recognition handles comments and
+computed members (`Object['assign']`) and siblings
+(`setPrototypeOf`, `preventExtensions`, `Proxy.revocable`,
+`Object.entries/values`, `new Set`, `Promise.resolve`).
+Baseline: noun-form/fronted pending (`coverage needed`,
+`awaiting coverage for ...`), absence phrasings, and
+future-date coverage (`covered tomorrow/next week`) cover
+nothing. Scanner: `{0,3}`/`{1,9}` ranges, nested groups,
+empty/triple alternations, inline-flag/named groups, and group
+`?` quantifiers normalize. Regression tests:
+`tests/whole-stack-r12.test.js`.
+
 ### Whole-stack hardening round 11 (review round 11)
 
 check-deps: iteration over `module.children` (`for-of`/

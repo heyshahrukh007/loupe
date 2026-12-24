@@ -702,9 +702,20 @@ function isBroadPattern(token) {
     .replace(/\(\?:([A-Za-z0-9_.-]+)\|\)/g, '$1')
     .replace(/\(\?:([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/\(\(([A-Za-z0-9_.-]+)\)\)/g, '$1')
-    .replace(/(\([A-Za-z0-9_.|?:-]+\))[+*]/g, '$1')
+    .replace(/(\([A-Za-z0-9_|?:-]+\))[+*?]/g, '$1')
+    .replace(/\(\(([A-Za-z0-9_.-]+)\)/g, '($1')
+    .replace(/\(([A-Za-z0-9_.-]+)\|\)/g, '$1')
+    .replace(/\(\?[a-z]+:([A-Za-z0-9_.-]+)\)/g, '$1')
+    .replace(/\(\?<[A-Za-z_$][\w$]*>([A-Za-z0-9_.-]+)\)/g, '$1')
+    .replace(/\((?:\?:)?([A-Za-z|]+)\)/g, (match, branches) => {
+      const parts = branches.split('|');
+      const chars = new Set(parts.join(''));
+      return chars.size === 1 ? [...chars][0] : match;
+    })
+    .replace(/\(([A-Za-z0-9_-]+)\)/g, '$1')
+    .replace(/\(\?:([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/([A-Za-z0-9_\])./-])\{0*1(?:,0*1)?\}/g, '$1')
-    .replace(/([A-Za-z0-9_\])./-])\{[01],[012]?\}/g, '$1')
+    .replace(/([A-Za-z.)])\{[01],\d*\}/g, '$1')
     .replace(/\/(?:\{0*1(?:,0*1)?\})/g, '/')
     .replace(/([A-Za-z])[+?](?=[A-Za-z/])/g, '$1')
     .replace(/\\\//g, '/')

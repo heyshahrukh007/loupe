@@ -233,10 +233,14 @@ function scanSpecifiers(text) {
         // Object.assign({}, module), Object.create(module),
         // new Proxy(module, {}), Array.from(module.children).
         if (prevChar === '(') {
-          const callee = /([A-Za-z_$][\w$]*)$/
-            .exec(text.slice(Math.max(0, before - 24), before));
-          return Boolean(callee && ['assign', 'create', 'freeze',
-            'seal', 'Proxy', 'from', 'of'].includes(callee[1]));
+          const callee = /(?:\.|\[\s*['"`])?([A-Za-z_$][\w$]*)['"`]?\s*\]?$/
+            .exec(text.slice(Math.max(0, before - 40), before)
+              .replace(/\/\*[\s\S]*?\*\//g, ' ')
+              .replace(/\s+$/, ''));
+          return Boolean(callee && ['assign', 'create', 'freeze', 'seal', 'Proxy', 'from',
+            'of', 'setPrototypeOf', 'preventExtensions',
+            'revocable', 'entries', 'values', 'fromEntries',
+            'fromAsync', 'Set', 'resolve', 'Array'].includes(callee[1]));
         }
         let depth = 0;
         for (let j = before - 1; j >= 0 && before - j < 2000;
@@ -246,10 +250,16 @@ function scanSpecifiers(text) {
           else if (ch === '(' || ch === '[' || ch === '{') {
             if (depth === 0) {
               if (ch === '(') {
-                const callee = /([A-Za-z_$][\w$]*)$/
-                  .exec(text.slice(Math.max(0, j - 24), j));
-                if (callee && ['assign', 'create', 'freeze',
-                    'seal', 'Proxy', 'from', 'of']
+                const callee =
+                  /(?:\.|\[\s*['"`])?([A-Za-z_$][\w$]*)['"`]?\s*\]?$/
+                    .exec(text.slice(Math.max(0, j - 40), j)
+                      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+                      .replace(/\s+$/, ''));
+                if (callee && ['assign', 'create', 'freeze', 'seal', 'Proxy', 'from',
+                    'of', 'setPrototypeOf', 'preventExtensions',
+                    'revocable', 'entries', 'values',
+                    'fromEntries', 'fromAsync', 'Set', 'resolve',
+                    'Array']
                     .includes(callee[1])) return true;
               }
               break;
@@ -825,9 +835,24 @@ function scanSpecifiers(text) {
                 for (;;) {
                   const follow = readMember(followCursor);
                   if (!follow) break;
-                  if (follow.nonLiteral ||
-                      ['require', '_load', 'createRequire',
-                        'mainModule'].includes(follow.name)) {
+                  if (follow.nonLiteral) {
+                    // children[0].filename: index then benign
+                    // terminal is a read.
+                    const rest = text.slice(follow.end,
+                      follow.end + 40);
+                    const indexed =
+                      /^[^\]]*\]\s*\.\s*(filename|id|path|paths|loaded|exports|length)\b/
+                        .exec(rest);
+                    if (indexed) {
+                      lastName = indexed[1];
+                      followCursor = follow.end;
+                    } else {
+                      loaderFollow = true;
+                    }
+                    break;
+                  }
+                  if (['require', '_load', 'createRequire',
+                      'mainModule'].includes(follow.name)) {
                     loaderFollow = true;
                     break;
                   }
@@ -836,8 +861,21 @@ function scanSpecifiers(text) {
                 }
                 benignRead = !loaderFollow &&
                   ['length', 'filename', 'id', 'path', 'paths',
-                    'loaded', 'exports'].includes(lastName) &&
+                    'loaded', 'exports', 'map', 'filter',
+                    'forEach', 'some', 'every', 'reduce']
+                    .includes(lastName) &&
                   lastName !== member.name;
+                if (benignRead && ['map', 'filter', 'forEach',
+                    'some', 'every', 'reduce'].includes(lastName)) {
+                  const cbOpen = skipWsComments(followCursor);
+                  if (text[cbOpen] === '(') {
+                    const cbClose = findCloseParen(cbOpen + 1);
+                    const body = cbClose === -1 ? ''
+                      : text.slice(cbOpen + 1, cbClose);
+                    if (/(?:\.|\[\s*['"`])(require|_load|parent|children|constructor|mainModule)\b/
+                        .test(body)) benignRead = false;
+                  }
+                }
               }
               if (!benignRead) specs.push(NON_LITERAL_SPECIFIER);
             } else if (member) {
@@ -863,10 +901,35 @@ function scanSpecifiers(text) {
               // (require.main === module), object keys, and
               // call arguments stay clean.
               const last = chain[chain.length - 1];
-              const benignTerminal = ['exports', 'filename', 'id',
-                'path', 'paths', 'loaded', 'env', 'length', 'map',
-                'filter', 'forEach', 'some', 'every', 'includes',
-                'indexOf', 'join'].includes(last);
+              const iterationMethod = ['map', 'filter', 'forEach',
+                'some', 'every', 'reduce', 'find', 'flatMap']
+                .includes(last);
+              let benignTerminal = ['exports', 'filename', 'id',
+                'path', 'paths', 'loaded', 'env', 'length',
+                'includes', 'indexOf', 'join'].includes(last);
+              let iterationLoader = false;
+              if (iterationMethod) {
+                // Benign only when the callback neither reaches
+                // a loader nor returns the element itself:
+                // children.map(c => c.id) is a read;
+                // children.map(c => c.require('x')) is not.
+                const cbOpen = skipWsComments(cursor);
+                if (text[cbOpen] === '(') {
+                  const cbClose = findCloseParen(cbOpen + 1);
+                  const body = cbClose === -1 ? ''
+                    : text.slice(cbOpen + 1, cbClose);
+                  const param = /(?:function\s*\w*\s*\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?|\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?|^\s*)([A-Za-z_$][\w$]*)/
+                    .exec(body);
+                  const returnsElement = param && new RegExp(
+                    '=>\\s*\\(?\\s*' + param[1] + '\\s*\\)?\\s*$' +
+                    '|return\\s+' + param[1] + '\\b')
+                    .test(body.trim());
+                  iterationLoader = Boolean(returnsElement) ||
+                    /(?:\.|\[\s*['"`])(require|_load|parent|children|constructor|mainModule)\b/
+                      .test(body);
+                  benignTerminal = !iterationLoader;
+                }
+              }
               const loaderBearing = !chain.length ||
                 (chain.some((memberName) =>
                   ['parent', 'children', 'constructor',
@@ -890,6 +953,26 @@ function scanSpecifiers(text) {
                         specs.push(NON_LITERAL_SPECIFIER);
                       }
                     } else {
+                      specs.push(NON_LITERAL_SPECIFIER);
+                    }
+                  }
+                }
+              }
+              if (iterationLoader) {
+                specs.push(NON_LITERAL_SPECIFIER);
+              } else if (iterationMethod && chain.some(
+                  (memberName) => ['parent', 'children',
+                    'constructor', 'mainModule']
+                    .includes(memberName))) {
+                // children.filter(...)[0].require: indexing the
+                // iteration result reaches a child loader.
+                const cbOpen = skipWsComments(cursor);
+                if (text[cbOpen] === '(') {
+                  const cbClose = findCloseParen(cbOpen + 1);
+                  if (cbClose !== -1) {
+                    const follow = readMember(cbClose + 1);
+                    if (follow && (follow.nonLiteral ||
+                        ['require', '_load'].includes(follow.name))) {
                       specs.push(NON_LITERAL_SPECIFIER);
                     }
                   }
