@@ -2,7 +2,7 @@
 
 Load this reference when emitting a report or diagrams. Default report level is **standard**.
 
-Use Mermaid source by default. Generate only diagrams supported by evidence and useful to the question: context, component/dependency, sequence, ER (only with schema evidence), or deployment (only with deployment evidence). Do not generate every C4 level automatically. Do not emit an ER or deployment diagram without that evidence.
+Use Mermaid source by default. Generate only diagrams supported by evidence and useful to the question: context, component/dependency, sequence, ER (only with schema evidence), or deployment (only with deployment evidence). Do not generate every C4 level automatically. Architecture kept for the record goes in `.loupe/c4-context.md` / `.loupe/c4-container.md` (evidence-cited or marked uncertain; see [c4-quality-scenarios](c4-quality-scenarios.md)), not only in the report. Do not emit an ER or deployment diagram without that evidence.
 
 Label nodes with known responsibilities and edges with verified protocol/sync semantics. Mark inferred relationships and unknowns. Avoid secrets, credentials, private hostnames and sensitive payloads. Split large diagrams by capability/flow. Uninspected areas must not appear as completed analysis.
 

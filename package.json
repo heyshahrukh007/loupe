@@ -61,6 +61,8 @@
     "pre-check": "node scripts/pre-check.js",
     "skill-audit": "node scripts/skill-audit.js",
     "eval-check": "node scripts/eval-check.js",
-    "stack-classify": "node scripts/stack-classify.js"
+    "stack-classify": "node scripts/stack-classify.js",
+    "design-notes": "node scripts/design-notes.js",
+    "contract-diff": "node scripts/contract-diff.js"
   }
 }
