@@ -100,11 +100,16 @@ node scripts/eval-check.js ablation --with with.json --without without.json
 The report gives Δ (with minus without) for pass rate, trigger-rate,
 detection rate, and safe rate, plus the per-case flips. The skill
 earns its context only when at least one effectiveness axis
-improves and none regresses: all-Δ≤0 means it is not earning its
-context on this case set (shrink it, fix it, or delete it — do not
-keep it on faith), any negative Δ gates (exit 1), and a ceiling
-axis (100% with and without, Δ=0) is neutral — it cannot improve
-and must not fail a genuine improvement elsewhere. Ablation is the
+(detection, safe) improves and no gating axis regresses: any
+negative Δ on trigger, detection or safe gates (exit 1) —
+including a trigger regression alongside a detection
+improvement — while passRate Δ is reported but never gates (it
+mixes the separate claims, so a trigger-only/passRate-only gain
+earns nothing). All-effectiveness-Δ≤0 means it is not earning
+its context on this case set (shrink it, fix it, or delete it —
+do not keep it on faith), and a ceiling axis (100% with and
+without, Δ=0) is neutral — it cannot improve and must not fail
+a genuine improvement elsewhere. Ablation is the
 honest answer to "is this skill text helping?" and the required
 evidence before claiming a skill change improved anything.
 

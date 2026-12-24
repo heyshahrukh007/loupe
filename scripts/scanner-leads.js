@@ -45,7 +45,8 @@ const {
 const {
   CONTROL_OR_BIDI, SEVERITY_RANK, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
-  writeGuarded, cliGate, inside,
+  writeGuarded, cliGate, inside, isWholeTreePattern,
+  isMatchAllPattern,
 } = require('./lib');
 const { assertNoSymlinkDirs } = require('./baseline');
 
@@ -379,99 +380,259 @@ const CONFIG_PATTERNS = [
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
 ];
-// Broad = matches (nearly) everything: .*, .+, lazy spellings
-// (.*?, .+?), bounded-below repetitions (.{0,}), ^.*$, inline-flag
-// and grouped spellings ((?s:.*), (?s).*, (?:.*), (?s:.*)+, (.)*),
-// universal character classes ([\s\S]*, [\d\D]*, [\w\W]*, [^]*),
-// repetitions of them (.+.*), **, *, whole-tree globs (./**,
-// **/src/**), whole source-tree prefixes with any number of
-// wildcard segments (src, src/, src/*, src/**, src/**/**,
-// ./src/**), root itself.
+// Broad = matches (nearly) everything, judged structurally:
+// - top-level alternation: any broad branch is broad
+//   ((?:.*|.*), .*|.*, (?:.*|x), ^.*$|^.*$);
+// - concatenation of broad atoms separated only by trivial atoms
+//   (anchors, whitespace escapes): (?:.*)(?:.*), .*\n.*, .+.*;
+// - a broad atom is a quantified universal: .* / .+ / lazy and
+//   {n,} spellings, bounded-large .{0,9999} (upper bound >= 64),
+//   universal classes ([\s\S]*, [^]*), near-universal classes
+//   (\S*, \D*, \W*, [^ ]* — a negated class that does not exclude
+//   '/' matches across segments; [^/]* and [a-z]* stay narrow),
+//   grouped spellings ((?:.*), (?s:.*)+, (.)*);
+// - glob spellings: **, *, ?*, whole-tree globs for the shared
+//   TREE_NAMES list in lib (src/**, scripts/**, web/**, api/**,
+//   {src,lib}/**, sr?/**, **/src/**), root itself.
+// Narrow stays narrow: src/generated/**, src/*.js, [^/]*,
+// src/[a-z]*.js, fixtures/example.json.
+const BROAD_BOUND = 64;
+
+// Split on top-level | (outside groups/classes/escapes).
+function splitAlternation(value) {
+  const branches = [];
+  let depth = 0;
+  let inClass = false;
+  let start = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const char = value[i];
+    if (char === '\\') { i += 1; continue; }
+    if (inClass) { if (char === ']') inClass = false; continue; }
+    if (char === '[') inClass = true;
+    else if (char === '(') depth += 1;
+    else if (char === ')') depth = Math.max(0, depth - 1);
+    else if (char === '|' && depth === 0) {
+      branches.push(value.slice(start, i));
+      start = i + 1;
+    }
+  }
+  branches.push(value.slice(start));
+  return branches;
+}
+
+// Quantifier at i: { broad, end } where broad means unbounded or
+// bounded-large repetition; null when no quantifier.
+function readBroadQuantifier(value, i) {
+  const char = value[i];
+  if (char === '*' || char === '+') {
+    return { broad: true, end: i + 1 + (value[i + 1] === '?' ? 1 : 0) };
+  }
+  if (char === '?') return { broad: false, end: i + 1 };
+  if (char === '{') {
+    const match = /^\{(\d+)(,(\d*))?\}\??/.exec(value.slice(i));
+    if (!match) return null;
+    const hi = match[2] === undefined ? Number(match[1])
+      : (match[3] === '' ? Infinity : Number(match[3]));
+    return { broad: hi >= BROAD_BOUND, end: i + match[0].length };
+  }
+  return null;
+}
+
+// Is this character-class body near-universal (matches across
+// path segments, nearly every character)?
+function classIsUniversal(negated, content) {
+  if (negated) {
+    // [^]* is universal; [^/]* is segment-bounded (narrow); any
+    // other negated class that does not exclude '/' matches
+    // across segments ([^ ]*, [^a]*).
+    return !content.includes('/') && !content.includes('\\/');
+  }
+  if ((content.includes('\\s') && content.includes('\\S')) ||
+      (content.includes('\\d') && content.includes('\\D')) ||
+      (content.includes('\\w') && content.includes('\\W'))) {
+    return true;
+  }
+  // \S, \D, \W alone are near-universal.
+  return /\\[SDW]/.test(content);
+}
+
+// Parse a pattern branch into atoms; returns true when it is a
+// concatenation of broad atoms and trivial separators only, with
+// at least one broad atom.
+function isBroadConcatenation(value) {
+  let i = 0;
+  let broadAtoms = 0;
+  let atoms = 0;
+  while (i < value.length) {
+    const char = value[i];
+    if (char === '^' || char === '$') { i += 1; continue; }
+    let atomBroad = false;
+    let atomTrivial = false;
+    let end;
+    if (char === '(') {
+      // Group atom: judge its body (alternation inside counts).
+      let depth = 0;
+      let inClass = false;
+      let close = -1;
+      for (let j = i; j < value.length; j += 1) {
+        const inner = value[j];
+        if (inner === '\\') { j += 1; continue; }
+        if (inClass) { if (inner === ']') inClass = false; continue; }
+        if (inner === '[') inClass = true;
+        else if (inner === '(') depth += 1;
+        else if (inner === ')') {
+          depth -= 1;
+          if (depth === 0) { close = j; break; }
+        }
+      }
+      if (close === -1) return false;
+      const body = value.slice(i + 1, close)
+        .replace(/^\?(?::|[a-z]+:|<[A-Za-z_$][\w$]*>)/i, '');
+      end = close + 1;
+      const quantifier = readBroadQuantifier(value, end);
+      if (quantifier) end = quantifier.end;
+      atomBroad = isBroadPattern(body) ||
+        (quantifier !== null && quantifier.broad &&
+          (body === '.' || classIsUniversal(false, body) ||
+            isBroadPattern(body)));
+      if (!atomBroad) return false;
+    } else if (char === '[') {
+      let j = i + 1;
+      const negated = value[j] === '^';
+      if (negated) j += 1;
+      if (value[j] === ']' && !negated) j += 1;
+      let content = '';
+      while (j < value.length && value[j] !== ']') {
+        if (value[j] === '\\') {
+          content += value.slice(j, j + 2);
+          j += 2;
+        } else { content += value[j]; j += 1; }
+      }
+      if (j >= value.length) return false;
+      end = j + 1;
+      const quantifier = readBroadQuantifier(value, end);
+      if (!quantifier || !quantifier.broad ||
+          !classIsUniversal(negated, content)) return false;
+      end = quantifier.end;
+      atomBroad = true;
+    } else if (char === '\\') {
+      const esc = value[i + 1] || '';
+      end = i + 2;
+      const quantifier = readBroadQuantifier(value, end);
+      if (quantifier) end = quantifier.end;
+      if ('SDW'.includes(esc) && quantifier && quantifier.broad) {
+        atomBroad = true;
+      } else if ('nrtfv0sSwWdDbB'.includes(esc) &&
+          (!quantifier || !quantifier.broad)) {
+        atomTrivial = true; // \n, \s?, \b ... between broad atoms
+      } else return false;
+    } else if (char === '.') {
+      end = i + 1;
+      const quantifier = readBroadQuantifier(value, end);
+      if (!quantifier) {
+        atomTrivial = true; // a lone . between broad atoms
+      } else if (quantifier.broad) {
+        atomBroad = true;
+        end = quantifier.end;
+      } else return false;
+    } else {
+      return false; // a narrowing literal atom
+    }
+    atoms += 1;
+    if (atomBroad) broadAtoms += 1;
+    else if (!atomTrivial) return false;
+    i = end;
+  }
+  return atoms > 0 && broadAtoms > 0;
+}
+
 function isBroadPattern(token) {
   let value = String(token).trim()
     .replace(/^['"]|['"],?;?$/g, '').replace(/[,;]$/, '');
-  if (['.*', '.+', '^.*$', '^.+$', '**', '*', '**/*', '.', './', '/',
-    '.*.*'].includes(value)) return true;
+  if (!value) return false;
+  if (['.', './', '/'].includes(value)) return true;
+  // A list-wrapped entry: [.*] judges as .* (a negated or
+  // quantified class, [^/]* / [a-z]*, does not end in ]).
+  if (value.startsWith('[') && value.endsWith(']') &&
+      !value.startsWith('[^')) {
+    return isBroadPattern(value.slice(1, -1));
+  }
   // Strip a leading inline-flag group: (?s).* -> .*
   value = value.replace(/^\(\?[a-z]+\)/i, '');
-  // Unwrap a whole-pattern group, with or without a trailing
-  // quantifier: (?:.*), (?s:.*)+, (.)* -> judge the body.
-  if (value.startsWith('(')) {
-    let depth = 0;
-    let inClass = false;
-    let close = -1;
-    for (let i = 0; i < value.length; i += 1) {
-      const char = value[i];
-      if (char === '\\') { i += 1; continue; }
-      if (inClass) { if (char === ']') inClass = false; continue; }
-      if (char === '[') inClass = true;
-      else if (char === '(') depth += 1;
-      else if (char === ')') {
-        depth -= 1;
-        if (depth === 0) { close = i; break; }
-      }
-    }
-    if (close > 0) {
-      const rest = value.slice(close + 1);
-      if (/^([*+?]\??|\{\d+(,\d*)?\}\??|\$)?$/.test(rest)) {
-        const inner = value.slice(1, close)
-          .replace(/^\?(?::|[a-z]+:)/i, '');
-        if (isBroadPattern(inner)) return true;
-      }
-    }
+  // Alternation: any broad branch makes the pattern broad.
+  const branches = splitAlternation(value);
+  if (branches.length > 1) return branches.some(isBroadPattern);
+  if (isBroadConcatenation(value)) return true;
+  // Glob spellings.
+  if (isMatchAllPattern(value)) return true;
+  if (isWholeTreePattern(value)) return true;
+  if (/^\*\*\//.test(value) &&
+      !/[a-z0-9]/i.test(value.slice(3).replace(/\*/g, ''))) {
+    return true;
   }
-  // Dot repetitions, lazy or {n,} spelled: .*, .+?, .{0,}, .+.* ...
-  if (/^\^?(?:\.(?:[*+]|\{\d+,\})\??)+\$?$/.test(value)) return true;
-  // Universal character class, quantified: [\s\S]*, [\d\D]+,
-  // [\w\W]*, [^]* (negated empty class matches any character).
-  const classMatch = /^\^?\[(\^?)([^\]]*)\](?:[*+]|\{\d+,\})\??\$?$/
-    .exec(value) ||
-    (/^\^?\[\^\](?:[*+]|\{\d+,\})\??\$?$/.test(value)
-      ? [value, '^', ''] : null);
-  if (classMatch) {
-    const [, negated, content] = classMatch;
-    if ((negated && content === '') ||
-        (!negated && ((content.includes('\\s') &&
-            content.includes('\\S')) ||
-          (content.includes('\\d') && content.includes('\\D')) ||
-          (content.includes('\\w') && content.includes('\\W'))))) {
-      return true;
-    }
-  }
-  const glob = value.replace(/^\.\//, '');
-  const segments = glob.split('/').filter((part) => part !== '');
-  if (segments.length &&
-      segments.every((part) => part === '*' || part === '**' ||
-        part === '.')) return true; // ./**, **/**, */**, ...
-  const treeNames = ['src', 'app', 'lib', 'packages', 'services'];
-  const wildRest = (parts) =>
-    parts.every((part) => part === '*' || part === '**');
-  if (segments.length && treeNames.includes(segments[0]) &&
-      wildRest(segments.slice(1))) return true; // src, src/**/**, ...
-  if (segments.length >= 2 && segments[0] === '**' &&
-      treeNames.includes(segments[1]) &&
-      wildRest(segments.slice(2))) return true; // **/src/**/** ...
-  if (/^\*\*\//.test(glob) &&
-      !/[a-z0-9]/i.test(glob.slice(3).replace(/\*/g, ''))) return true;
   return false;
+}
+
+// Split a config line into candidate tokens without fragmenting
+// character classes or groups: [^/]* and src/[a-z]*.js stay whole
+// (splitting them used to leave a bare * that read as broad).
+function splitLineCandidates(line) {
+  const candidates = [];
+  let current = '';
+  let depth = 0;
+  let braceDepth = 0;
+  let inClass = false;
+  const flush = () => {
+    if (current) candidates.push(current);
+    current = '';
+  };
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line[i];
+    if (char === '\\' && (inClass || depth > 0)) {
+      current += line.slice(i, i + 2);
+      i += 1;
+      continue;
+    }
+    if (inClass) {
+      current += char;
+      if (char === ']') inClass = false;
+      continue;
+    }
+    if (char === '[' && depth === 0 && current === '') {
+      // List bracket or character class at token start? A class
+      // is negated ([^/]*) or quantified ([a-z]*); a list bracket
+      // (paths = [".*"], paths = [.*]) is neither — its entries
+      // are judged as their own candidates.
+      const close = line.indexOf(']', i + 1);
+      const content = close === -1 ? '' : line.slice(i + 1, close);
+      const after = close === -1 ? '' : (line[close + 1] || '');
+      if (!content.startsWith('^') && !'*+{'.includes(after)) {
+        flush();
+        continue;
+      }
+    }
+    if (char === '[') { inClass = true; current += char; continue; }
+    if (char === '(') depth += 1;
+    if (char === ')') depth = Math.max(0, depth - 1);
+    if (char === '{') braceDepth += 1;
+    if (char === '}') braceDepth = Math.max(0, braceDepth - 1);
+    if (depth === 0 && braceDepth === 0 &&
+        /[\s,=:]/.test(char)) { flush(); continue; }
+    if (depth === 0 && braceDepth === 0 && char === ']') {
+      flush();
+      continue;
+    }
+    current += char;
+  }
+  flush();
+  return candidates;
 }
 
 function isBroadLine(line) {
   const quoted = [...line.matchAll(/["']([^"']+)["']/g)]
     .map((match) => match[1]);
   if (quoted.some(isBroadPattern)) return true;
-  // Candidates: the whole line, whitespace/comma tokens (so a
-  // grouped pattern containing ':' or '[' survives intact), each
-  // token with a key=/key: prefix and list brackets stripped, and
-  // the older delimiter split.
-  const candidates = [line.trim()];
-  for (const token of line.split(/\s+/)) {
-    candidates.push(token, ...token.split(','));
-    const stripped = token.replace(/^[A-Za-z0-9_-]+\s*[:=]\s*/, '')
-      .replace(/^\[|\]$/g, '');
-    candidates.push(stripped);
-  }
-  candidates.push(...line.split(/[\s,=:[\]]+/));
+  const candidates = [line.trim(), ...splitLineCandidates(line)];
   return candidates.some((candidate) => candidate &&
     isBroadPattern(candidate));
 }
@@ -518,7 +679,7 @@ function auditScannerConfigs(root) {
       if (isIgnoreFile && line.trim() && !line.trim().startsWith('#')) {
         findings.push({
           file: relative, line: index + 1, kind: 'exclusion',
-          broad: BROAD_RE.test(line) || /^\s*\/?(?:src|app|lib)\/?\s*$/.test(line),
+          broad: BROAD_RE.test(line),
           detail: sanitizeText(line, 200),
         });
         return;

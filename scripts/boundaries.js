@@ -90,6 +90,8 @@ const {
   assertNotBackdated,
   DECL_FILE,
   isRepoRelativePath,
+  expandBraces, segmentMatchesName, isWildSegment,
+  isWholeTreePattern, isMatchAllPattern,
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
@@ -961,36 +963,51 @@ function checkBoundaries(root, options = {}) {
       reason: 'cycle detection is disabled in config (cycles: false); ' +
         'import cycles are not checked' });
   }
-  for (const entry of allowlist) {
-    // Broad = matches everything: **, *, **/*, **/**, */**, ./ **
-    // (segments all wildcards), on either side. A specific-rule
-    // entry from **/** to **/**, or any entry to **, suppresses
-    // crossings wholesale even when the rule id is narrow. So does
-    // a whole-tree entry on both sides (src/** to src/**, src/**
-    // to lib/**): every crossing between the trees is suppressed,
-    // which is the scanner-leads broad class in boundary form.
+  // Broad allowlist entries are gaps, never clean: an entry that
+  // matches everything on either side (**, ?*), covers a whole
+  // source tree on EITHER side (src/** -> src/infra/**,
+  // src/domain/** -> src/**, web/** -> server/**, brace/wild
+  // spellings {src,lib}/**, sr?/**, s*/** — shared TREE_NAMES in
+  // lib), or covers a whole declared rule (identical to the rule,
+  // or src/{domain,infra}/** on both sides of a domain->infra
+  // rule) disables the rule it names instead of excepting one
+  // crossing. Narrow entries (one file -> one file) stay clean.
+  const patternCovers = (entryPattern, rulePattern) => {
+    const coversSegments = (entrySegs, ruleSegs) => {
+      if (!entrySegs.length) return true; // prefix covers under it
+      if (!ruleSegs.length) return entrySegs.every(isWildSegment);
+      const [head, ...rest] = entrySegs;
+      if (head === '**') return true;
+      if (isWildSegment(head)) {
+        return coversSegments(rest, ruleSegs.slice(1));
+      }
+      // A literal/glob entry segment covers a rule segment it
+      // matches as a name (sr? covers src, src covers src); it
+      // does not cover a rule wildcard segment (** / *).
+      if (isWildSegment(ruleSegs[0]) || ruleSegs[0] === '**') {
+        return false;
+      }
+      return segmentMatchesName(head, ruleSegs[0]) &&
+        coversSegments(rest, ruleSegs.slice(1));
+    };
     const segmentsOf = (pattern) => String(pattern)
       .replace(/^\.\//, '').split('/').filter((part) => part !== '');
-    const broad = (pattern) => {
-      const segments = segmentsOf(pattern);
-      return segments.length > 0 &&
-        segments.every((part) => part === '*' || part === '**');
-    };
-    const treeNames = ['src', 'app', 'lib', 'packages', 'services',
-      'scripts', 'tests', 'hooks'];
-    const wholeTree = (pattern) => {
-      const segments = segmentsOf(pattern);
-      const wildRest = (parts) =>
-        parts.every((part) => part === '*' || part === '**');
-      return (segments.length > 0 && treeNames.includes(segments[0]) &&
-          wildRest(segments.slice(1))) ||
-        (segments.length >= 2 && segments[0] === '**' &&
-          treeNames.includes(segments[1]) &&
-          wildRest(segments.slice(2)));
-    };
-    if (!entry.expired &&
-        (broad(entry.from) || broad(entry.to) ||
-          (wholeTree(entry.from) && wholeTree(entry.to)))) {
+    const entryExpansions = expandBraces(entryPattern)
+      .map(segmentsOf);
+    return expandBraces(rulePattern).every((ruleExpanded) =>
+      entryExpansions.some((entrySegs) =>
+        coversSegments(entrySegs, segmentsOf(ruleExpanded))));
+  };
+  for (const entry of allowlist) {
+    if (entry.expired) continue;
+    const coversRule = rules.some((rule) =>
+      (entry.rule === '*' || entry.rule === rule.id) &&
+      patternCovers(entry.from, rule.from) &&
+      patternCovers(entry.to, rule.to));
+    if (isMatchAllPattern(entry.from) ||
+        isMatchAllPattern(entry.to) ||
+        isWholeTreePattern(entry.from) ||
+        isWholeTreePattern(entry.to) || coversRule) {
       gaps.push({ scope: configPath || '.loupe/boundaries.json',
         reason: 'broad allowlist entry (rule "' + entry.rule + '", from "' +
           entry.from + '", to "' + entry.to + '") suppresses crossings ' +

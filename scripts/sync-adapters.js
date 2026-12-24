@@ -7,8 +7,6 @@ const { cliGate, writeGuarded, assertNoSymlinkDirs } =
   require('./lib');
 
 const ROOT = path.join(__dirname, '..');
-const SOURCE = path.join(ROOT, 'content', 'ruleset.md');
-
 const TARGETS = [
   { file: 'AGENTS.md', wrap: (body) => body.trimEnd() + '\n' },
   {
@@ -63,8 +61,11 @@ function sync(checkOnly, root = ROOT) {
     return drifted;
   }
   // Pre-check every target before writing any: a symlinked target
-  // or parent directory late in the list must not leave a partial
-  // sync behind. Guarded writes below re-check at write time.
+  // or parent directory late in the list is refused before any
+  // write. This is not atomicity: a write-time failure partway
+  // through the loop can still leave earlier targets written —
+  // re-running sync converges them. Guarded writes re-check at
+  // write time.
   for (const plan of plans) {
     assertNoSymlinkDirs(plan.abs, root);
     let existing = null;
@@ -109,8 +110,9 @@ function main(argv, root = ROOT) {
     return 0;
   } catch (error) {
     // Clean one-line error, never an uncaught stack: a refused
-    // sync is invalid input/state (64), and the pre-check above
-    // means nothing was partially written.
+    // sync is invalid input/state (64). A pre-check refusal
+    // wrote nothing; a write-time failure may have written
+    // earlier targets (re-run sync to converge).
     console.error('sync-adapters: ' + error.message);
     return 64;
   }

@@ -15,9 +15,13 @@
 // at a severity inside the expected band, without inventing one on
 // safe code). Ablation runs the same cases with and without the skill
 // and reports the delta per axis: a skill earns its context only
-// when at least one effectiveness axis improves (Δ>0) and none
-// regresses (Δ<0); a ceiling-equal axis (100% both ways, Δ=0) is
-// neutral, and all-Δ<=0 means it is not earning its context.
+// when at least one effectiveness axis (detection, safe)
+// improves (Δ>0) and no axis regresses (Δ<0 on trigger,
+// detection or safe; passRate is reported but never gates — it
+// mixes the claims). A trigger-only improvement does not earn
+// context, and a trigger regression gates even when detection
+// improves. A ceiling-equal axis (100% both ways, Δ=0) is
+// neutral, and all-effectiveness-Δ<=0 means it is not earning.
 //
 // Exit codes (shared Loupe checker contract): 0 pass, 1 gate failure,
 // 10 incomplete (zero cases, missing results, missing case kinds),
@@ -501,9 +505,9 @@ function ablation(root, withFile, withoutFile) {
       safeRate: withoutSkill.effectiveness.safeRate,
     },
     // Δ = with-skill minus without-skill, per axis. Earning its
-    // context (earnsContext below) needs an improvement on at
-    // least one axis and a regression on none; a ceiling-equal
-    // axis (Δ=0 at 100% both ways) is neutral.
+    // context (earnsContext below) needs an effectiveness
+    // improvement and no regression on trigger/detection/safe;
+    // passRate Δ is reported for context and never gates.
     delta: {
       passRate: delta(withSkill.passRate, withoutSkill.passRate),
       triggerRate: delta(withSkill.triggerRate.rate, withoutSkill.triggerRate.rate),
@@ -513,22 +517,29 @@ function ablation(root, withFile, withoutFile) {
         withoutSkill.effectiveness.safeRate),
     },
     flips,
-    // Earning its context requires real improvement without
-    // regression: fail when any measured axis regresses (Δ<0) or
-    // when no axis improves (all Δ<=0). A ceiling axis (100% with
-    // and without, Δ=0) is neutral — it cannot improve, and must
-    // not fail an otherwise genuine improvement.
+    // Earning its context requires an effectiveness improvement
+    // (detection or safe Δ>0) and no regression on any gating
+    // axis (trigger, detection, safe Δ<0 gates — including a
+    // trigger regression alongside a detection improvement).
+    // passRate is not a gating axis: it averages the separate
+    // trigger/effectiveness claims, so a passRate-only gain
+    // (e.g. trigger-only) earns nothing. A ceiling axis (100%
+    // with and without, Δ=0) is neutral.
     earnsContext: (() => {
-      const axes = [
-        delta(withSkill.passRate, withoutSkill.passRate),
+      const effectiveness = [
         delta(withSkill.effectiveness.detectionRate,
           withoutSkill.effectiveness.detectionRate),
         delta(withSkill.effectiveness.safeRate,
           withoutSkill.effectiveness.safeRate),
       ].filter((value) => value !== null);
-      return axes.length > 0 &&
-        axes.every((value) => value >= 0) &&
-        axes.some((value) => value > 0);
+      const gating = [
+        delta(withSkill.triggerRate.rate,
+          withoutSkill.triggerRate.rate),
+        ...effectiveness,
+      ].filter((value) => value !== null);
+      return effectiveness.length > 0 &&
+        gating.every((value) => value >= 0) &&
+        effectiveness.some((value) => value > 0);
     })(),
   };
 }

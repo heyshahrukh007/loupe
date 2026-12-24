@@ -385,47 +385,81 @@ function exclusionScope(entry) {
   return { paths, categories };
 }
 
-// Placeholder owners, including qualified forms ("none yet",
-// "n/a - pending", "tbd (assign later)") and bracketed/dash forms
-// ("(none)", "[none]", "—"): a placeholder word or phrase at the
-// start means nobody owns it, whatever trails after. Conservative:
-// a suppression needs a named owner, so every synonym for "no one
-// yet" is a placeholder, never an owner.
-const PLACEHOLDER_OWNER =
-  /^[\[(]?\s*(none|tbd|n\/?a|n\.a\.|unknown|unassigned|pending|no owner|no one|no-one|nobody|unowned|ownerless|unclaimed|vacant|nil|not assigned|to be assigned|awaiting assignment|assign later|-+|[—–]+|\?+)(\b|\s|[-–—(:)\]]|$)/i;
+// Placeholder owners, structurally: an owner is rejected when ANY
+// token in it is a placeholder token (none/tbd/tba/tbc/pending/
+// awaiting/unassigned/unowned/nobody/no/not/null/undefined/
+// unknown/vacant/unclaimed/ownerless/nil/yet/later/future/
+// determined/decided, or an assign* form), wherever it sits —
+// "TBA", "to be determined", "awaiting owner", "no assignee",
+// "{none}", '"none"', "alice (pending)" are all no owner. An
+// owner with no alphanumeric token ("...", "—", "?") is no owner.
+// Conservative by design: a suppression needs a named owner, so
+// the owner field must be a name, not a sentence about the future.
+const PLACEHOLDER_OWNER_TOKENS = new Set([
+  'none', 'tbd', 'tba', 'tbc', 'pending', 'awaiting', 'unassigned',
+  'unowned', 'nobody', 'no', 'not', 'never', 'null', 'undefined',
+  'unknown', 'vacant', 'unclaimed', 'ownerless', 'nil', 'yet',
+  'later', 'future', 'determined', 'decided', 'unresolved',
+  'missing', 'empty', 'blank', 'anyone', 'someone', 'open',
+]);
 
-function validOwner(owner) {
-  return typeof owner === 'string' && owner.trim().length > 0 &&
-    !PLACEHOLDER_OWNER.test(owner.trim());
+function ownerTokens(owner) {
+  return String(owner).toLowerCase().split(/[^a-z0-9]+/)
+    .filter(Boolean);
 }
 
-// Negation/future/question-aware: "not confirmed", "not yet
-// confirmed", "confirmed: no", "isn't confirmed", "never been
-// confirmed", "unconfirmed", "to be confirmed", "will be
-// confirmed", "confirmed later", "confirmed? No", "confirmed — no",
-// "confirmed (no)" must not read as confirmed just because the
-// substring is present. A negation word within a small window
-// before "confirmed", a no/false value after it, a future marker
-// on either side, or a question mark after it wins. Conservative:
-// a suppression needs an unqualified present confirmation.
+function validOwner(owner) {
+  if (typeof owner !== 'string' || !owner.trim()) return false;
+  if (/\bn\s*[./]\s*a\b/i.test(owner)) return false;
+  const tokens = ownerTokens(owner);
+  if (!tokens.length) return false;
+  return !tokens.some((token) =>
+    PLACEHOLDER_OWNER_TOKENS.has(token) || token.startsWith('assign'));
+}
+
+// Confirmation, structurally: the word "confirmed" must appear
+// unqualified. Any negation/future/pending/modal/qualifier token
+// (not/no/never/nobody/none/pending/later/future/eventually/
+// shortly/must/should/will/shall/would/could/may/might/pre/semi/
+// ish/yet/soon/awaiting/unresolved/false, a "?" nearby, or a
+// be/being/get immediately before it) within ten tokens on either
+// side of "confirmed" means it is not confirmed: "confirmed
+// (pending)", "confirmed — later", "nobody has confirmed",
+// "must be confirmed", "pre-confirmed", "confirmed-ish",
+// "confirmed but not yet" all fail. Err wide, documented: write
+// a plain "Status: confirmed" with owner and date. The one
+// exception is "no issues/problems/findings/concerns" after it
+// ("confirmed — no issues found" is a confirmation).
+const CONFIRMATION_QUALIFIERS = new Set([
+  'not', 'no', 'never', 'nobody', 'none', 'pending', 'later',
+  'future', 'eventually', 'shortly', 'must', 'should', 'will',
+  'shall', 'would', 'could', 'may', 'might', 'pre', 'semi', 'ish',
+  'yet', 'soon', 'tomorrow', 'awaiting', 'unresolved', 'false',
+  'unconfirmed', 'needs', 'need', 'required', 'requires', 'tbd',
+  'tba', 'tbc', 'once', 'after', 'when', 'next',
+  // Contraction stems (isn't -> isn + t after tokenizing).
+  'isn', 'hasn', 'haven', 'wasn', 'weren', 'ain', 'don',
+  'won', 'couldn', 'shouldn', 'wouldn',
+]);
+
 function isConfirmedText(text) {
-  if (/\bconfirmed\s*[:=]\s*(no|false|not|never|pending|tbd)\b/i
-    .test(text)) return false;
-  // Negated answer after the word, alone or bracketed/dashed:
-  // "confirmed — no", "confirmed (no)", "confirmed? No." (a
-  // following noun, as in "confirmed — no issues", is not this).
-  if (/\bconfirmed\s*[?—–\-(:]*\s*(no|not|never|false)\s*[)..!]?\s*($|[.;])/i
-    .test(text)) return false;
-  if (/\bconfirmed\s*\?/i.test(text)) return false;
-  if (/\b(not|never|no|non|un|isn'?t|hasn'?t|haven'?t|wasn'?t|weren'?t|ain'?t)[-\s]+(?:\w+[-\s]+){0,2}?confirmed\b/i
-    .test(text)) return false;
-  if (/\b(not|never|no|non|un)[-\s]?confirmed\b|\bunconfirmed\b|to be confirmed|will be confirmed|shall be confirmed|going to be confirmed|yet to be confirmed|pending confirmation|needs confirmation|awaiting confirmation|confirmation pending|confirmation to follow/i
-    .test(text)) return false;
-  if (/\bconfirmed\s+(later|soon|tomorrow|next|after|once|when|pending)\b/i
-    .test(text)) return false;
-  if (/\b(will|shall|must|needs? to|going to)\s+confirm\b/i
-    .test(text)) return false;
-  return /\bconfirmed\b/i.test(text);
+  const cleaned = String(text)
+    .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,
+      'noissues');
+  const tokens = cleaned.toLowerCase().split(/[^a-z0-9?]+/)
+    .filter(Boolean);
+  let found = false;
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokens[index] !== 'confirmed') continue;
+    found = true;
+    const window = tokens.slice(Math.max(0, index - 10), index + 11);
+    if (window.some((token) => token.includes('?') ||
+        CONFIRMATION_QUALIFIERS.has(token))) return false;
+    const before = tokens[index - 1];
+    if (before === 'be' || before === 'being' || before === 'get' ||
+        before === 'gets') return false;
+  }
+  return found;
 }
 
 function exclusionState(entry, today) {

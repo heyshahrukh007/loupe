@@ -157,7 +157,8 @@ function parseAddedLines(diffText) {
   let current = null;
   let newLine = 0;
   let inHunk = false;
-  for (const raw of diffText.split('\n')) {
+  for (const rawLine of diffText.split('\n')) {
+    const raw = rawLine.replace(/\r$/, '');
     if (raw.startsWith('diff --git ')) {
       current = null;
       inHunk = false;
@@ -247,7 +248,7 @@ function diffSectionSkips(diffText) {
     }
     if (section.specialMode) {
       skips.push({ file: section.file,
-        reason: 'new ' + (section.specialMode === '120000'
+        reason: (section.specialMode === '120000'
           ? 'symlink (mode 120000); its target was not inspected'
           : 'gitlink/submodule (mode 160000); the subproject ' +
             'commit was not inspected') });
@@ -272,7 +273,10 @@ function diffSectionSkips(diffText) {
     }
     section = null;
   };
-  for (const raw of diffText.split('\n')) {
+  for (const rawLine of diffText.split('\n')) {
+    // CRLF patches: a trailing \r must not hide mode/Subproject
+    // lines from the exact-match checks below.
+    const raw = rawLine.replace(/\r$/, '');
     const header = raw.startsWith('diff --git ')
       ? diffHeaderPaths(raw) : null;
     if (header) {
@@ -294,7 +298,11 @@ function diffSectionSkips(diffText) {
     if (/^Binary files .* differ$/.test(raw) || raw === 'GIT binary patch') {
       section.binary = true;
     } else if (/^@@ /.test(raw)) section.hasHunk = true;
-    else if (/^(old mode|new mode) /.test(raw)) section.modeChange = true;
+    else if (/^(old mode|new mode) /.test(raw)) {
+      section.modeChange = true;
+      const special = /^(?:old|new) mode (120000|160000)$/.exec(raw);
+      if (special) section.specialMode = special[1];
+    }
     else if (/^rename from /.test(raw)) {
       section.rename = decodeGitPath(raw.slice(12));
     } else if (/^rename to /.test(raw)) {
@@ -306,9 +314,17 @@ function diffSectionSkips(diffText) {
     }
     else if (/^(new file mode|deleted file mode) /.test(raw)) {
       section.newOrDeleted = true;
-      const special = /^new file mode (120000|160000)$/.exec(raw);
+      const special = /^(?:new|deleted) file mode (120000|160000)$/
+        .exec(raw);
       if (special) section.specialMode = special[1];
-    } else if (/^\+Subproject commit [0-9a-f]+$/.test(raw)) {
+    } else if (/^(?:old mode|new mode) (120000|160000)$/.test(raw)) {
+      section.specialMode = / (120000|160000)$/.exec(raw)[1];
+    } else if (/^index [0-9a-f]+\.\.[0-9a-f]+ (120000|160000)$/
+        .test(raw)) {
+      // A symlink/gitlink retarget carries no mode lines, only
+      // the mode suffix on the index line: index abc..def 120000.
+      section.specialMode = / (120000|160000)$/.exec(raw)[1];
+    } else if (/^[+-]Subproject commit [0-9a-f]+$/.test(raw)) {
       section.specialMode = '160000';
     }
   }
@@ -482,12 +498,13 @@ function checkPatch(root, patchFile) {
     throw new Error('patch exceeds ' + MAX_PATCH_BYTES + ' byte bound');
   }
   const text = fs.readFileSync(patchFile, 'utf8');
-  if (text.includes('\0') || /^GIT binary patch$/m.test(text)) {
+  if (text.includes('\0') || /^GIT binary patch\r?$/m.test(text)) {
     problems.push('binary patch refused (panel cannot review what it cannot read)');
   }
   const files = [];
   const allPaths = [];
-  for (const match of text.matchAll(/^diff --git a\/(.+) b\/(.+)$/gm)) {
+  for (const match of text.matchAll(
+    /^diff --git a\/(.+?) b\/(.+?)\r?$/gm)) {
     allPaths.push(match[1], match[2]);
     for (const candidate of [match[1], match[2]]) {
       if (candidate.startsWith('/') || candidate.split('/').includes('..') ||
@@ -502,9 +519,16 @@ function checkPatch(root, patchFile) {
     SENSITIVE_PATCH_PATH.test(file)))];
   // A patch creating a symlink (120000) or gitlink (160000) changes
   // what later reads follow; the panel/owner confirms those modes.
-  const sensitiveModes = [...text.matchAll(
-    /^(?:new file mode|old mode|new mode) (120000|160000)$/gm)]
-    .map((match) => match[1]);
+  const sensitiveModes = text.split('\n')
+    .map((line) => line.replace(/\r$/, ''))
+    .flatMap((line) => {
+      const mode = /^(?:new file mode|deleted file mode|old mode|new mode) (120000|160000)$/
+        .exec(line) ||
+        /^index [0-9a-f]+\.\.[0-9a-f]+ (120000|160000)$/.exec(line) ||
+        (/^[+-]Subproject commit [0-9a-f]+$/.test(line)
+          ? [line, '160000'] : null);
+      return mode ? [mode[1]] : [];
+    });
   let applies = false;
   if (!problems.length) {
     try {

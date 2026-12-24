@@ -87,11 +87,14 @@ not be redirectable.
   exception without either is a config error, not a suppression.
   The expiry must be **within 2 years** of the validation date: a
   far-future expiry is permanent suppression wearing a date, and is
-  a config error. A broad allowlist entry (either side matching
-  everything — `**`, `**/**`, `*/**` — whatever the rule id, or
-  whole-tree on both sides such as `src/**` → `src/**` /
-  `src/**` → `lib/**`, which suppresses every crossing between
-  the trees) and an
+  a config error. A broad allowlist entry — either side matching
+  everything (`**`, `?*`), a whole source tree on **either** side
+  (`src/**` → `src/infra/**`, `src/domain/**` → `src/**`,
+  `web/**` → `server/**`, brace/wild spellings `{src,lib}/**`,
+  `sr?/**`, `s*/**`), or an entry covering a whole declared rule
+  (identical to the rule, or `src/{domain,infra}/**` on both
+  sides of a domain→infra rule), which disables the rule instead
+  of excepting one crossing — and an
   `include` set that narrows rule sources/targets out of the scan
   are named gaps (exit 10), never a clean pass. Unknown config,
   rule, allowlist, module, and metrics fields are rejected.
@@ -99,7 +102,11 @@ not be redirectable.
   acceptance never silently renews — and expired/unused entries are
   listed in the report for re-decision. `"rule": "cycle"` allowlists
   one import cycle (name a `from`/`to` pair inside it); `"rule": "*"`
-  matches any rule.
+  matches any rule. Whole-tree names are the shared list in
+  `scripts/lib.js` (`TREE_NAMES`: src, app, lib, packages,
+  services, scripts, tests, hooks, server, backend, source,
+  code, internal, pkg, web, api, client, frontend), the same
+  list scanner-leads uses for broad scanner allowlists.
 - `cycles: false` disables cycle detection (say why in the commit;
   a disabled check is a coverage decision). With no config file at
   all, only cycles and metrics run, and the report says so.

@@ -273,9 +273,12 @@ separate, measured on `evals/` fixture pairs (real finding vs safe
 look-alike, conditional below High, no-trigger, known-defect canary,
 clean control) with `scripts/eval-check.js validate|score|ablation`.
 A skill with no seeded case is a named gap, and an ablation earns
-its context only when at least one effectiveness axis improves
-(Δ>0) and none regresses (Δ<0) — a ceiling-equal axis (Δ=0 at
-100% both ways) is neutral, all-Δ≤0 is not evidence it works. Every skill's `SPEC.md` is its
+its context only when at least one effectiveness axis (detection,
+safe) improves (Δ>0) and no gating axis (trigger, detection,
+safe) regresses (Δ<0); passRate Δ never gates and a trigger-only
+improvement earns nothing — a ceiling-equal axis (Δ=0 at 100%
+both ways) is neutral, all-effectiveness-Δ≤0 is not evidence it
+works. Every skill's `SPEC.md` is its
 maintenance contract.
 
 ## Rationalizations to Reject

@@ -92,13 +92,18 @@ Rules the checker enforces or the review follows:
   `Review by:` date.
   Review-by dates (exclusions and accepted risks alike) must be
   **within 2 years**: further out is permanent suppression wearing
-  a date. Confirmation is negation/future/question-aware — "not
-  yet confirmed", "confirmed: no", "isn't confirmed", "will be
-  confirmed", "confirmed later", "confirmed? No", "confirmed — no"
-  never read as confirmed — and placeholder owners ("none yet",
-  "n/a - pending", "nobody", "no one", "unowned", "ownerless",
-  "vacant", "to be assigned", "awaiting assignment", "—", "(none)",
-  "[none]", "n.a.", "nil", "unclaimed") are no owner. Acceptance without expiry is permanent
+  a date. Confirmation and ownership are judged structurally and
+  err wide: any negation/future/pending/modal/qualifier token
+  (not/no/never/nobody/pending/later/future/eventually/shortly/
+  must/should/will/pre-/semi-/-ish, a nearby "?") within ten
+  tokens of "confirmed" means not confirmed — "confirmed
+  (pending)", "confirmed — later", "nobody has confirmed",
+  "must be confirmed", "pre-confirmed", "confirmed-ish" never
+  read as confirmed ("confirmed — no issues found" does) — and
+  an owner containing any placeholder token anywhere
+  (none/tbd/tba/tbc/pending/awaiting/unassigned/unowned/nobody/
+  no/null/undefined, an assign* form, "...") is no owner. Write
+  a plain `Status: confirmed` with a named owner and date. Acceptance without expiry is permanent
   suppression, so a missing date is a problem and a passed date is
   surfaced on every incremental/baseline run until the owner
   re-decides; it never silently renews.

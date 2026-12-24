@@ -99,7 +99,7 @@ describe('r3 S1: corpus sequential overlapping quantifiers', () => {
   });
   it('disjoint neighbours and required separators stay legal', () => {
     for (const pattern of ['\\w+\\s+\\w+', '\\w*\\s*=', 'a*b*c',
-      '(abc)+', 'a+?b', 'x{2,3}', '\\s*\\[?\\s*']) {
+      '(abc)+', 'a+?b', 'x{2,3}', '\\s*\\[?\\s{0,8}']) {
       assert.equal(hasNestedQuantifier(pattern), false, pattern);
     }
     const corpus = validateCorpus(
@@ -121,7 +121,20 @@ describe('r3 S2: scanner broad spellings', () => {
     for (const pattern of ['src/generated/**', 'src/*.js',
       'fixtures/example.json', '[^/]*']) {
       assert.equal(isBroadPattern(pattern), false, pattern);
+      // Narrow at the line layer too, quoted and unquoted (r4 S8:
+      // candidate splitting must not fragment [^/]* into a bare *).
+      assert.equal(isBroadLine('paths = ["' + pattern + '"]'), false,
+        pattern);
+      assert.equal(isBroadLine('paths: ' + pattern), false, pattern);
     }
+    // And at the CLI layer: a narrow allowlist is flagged as
+    // attack surface but config-audit exits 10 (not-inspected
+    // configs), never 1 (broad).
+    const dir = tempDir();
+    fs.writeFileSync(path.join(dir, '.gitleaks.toml'),
+      '[allowlist]\npaths = ["[^/]*", "src/[a-z]*.js"]\n');
+    assert.equal(run('scanner-leads.js',
+      ['config-audit', '--root', dir]).status, 10);
   });
   it('config-audit exits 1 on each broad spelling', () => {
     const dir = tempDir();
@@ -287,8 +300,21 @@ describe('r3 Q3: --flag=--value consumed everywhere', () => {
       { cwd: dir }).status, 0);
     assert.equal(run('skill-audit.js',
       ['scan', '--root=--skillroot'], { cwd: dir }).status, 0);
-    assert.equal(run('boundaries.js', ['--root=--dashroot'],
-      { cwd: dir }).status, 0);
+    // Boundaries pin asserts the consumed outcome, not just
+    // status 0 (r4 S8): the report must name the dash root's
+    // config and inspected files.
+    fs.mkdirSync(path.join(dashRoot, '.loupe'), { recursive: true });
+    fs.writeFileSync(path.join(dashRoot, '.loupe', 'boundaries.json'),
+      JSON.stringify({ version: 1, rules: [] }));
+    fs.mkdirSync(path.join(dashRoot, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dashRoot, 'src', 'a.js'),
+      'export const a = 1;\n');
+    const boundariesRun = run('boundaries.js', ['--root=--dashroot'],
+      { cwd: dir });
+    assert.equal(boundariesRun.status, 0, boundariesRun.stderr);
+    const report = JSON.parse(boundariesRun.stdout);
+    assert.equal(report.config, '.loupe/boundaries.json');
+    assert.ok(report.filesInspected >= 1, boundariesRun.stdout);
   });
 });
 
@@ -383,16 +409,17 @@ describe('r3 nice: sync-adapters, hashTree, scope, re-exports', () => {
     assert.equal(syncAdapters.main([], dir), 64);
   });
   it('hashTree cap applies to the symlink branch', () => {
+    // Symlink-only tree (r4 S8): no regular file can trip the cap
+    // for the symlink branch, so this fails if links are uncapped.
     const dir = tempDir();
-    fs.writeFileSync(path.join(dir, 'target.txt'), 'x\n');
     for (const name of ['a', 'b', 'c']) {
-      fs.symlinkSync(path.join(dir, 'target.txt'),
+      fs.symlinkSync(path.join(dir, 'missing-target'),
         path.join(dir, name));
     }
     assert.throws(
       () => hashTree(dir, undefined, undefined, { maxFiles: 2 }),
       /exceeds 2 files/);
-    assert.equal(Object.keys(hashTree(dir)).length, 4);
+    assert.equal(Object.keys(hashTree(dir)).length, 3);
   });
   it('scopeCovers: path segments are not negation words', () => {
     assert.equal(scopeCovers('src/no/a.js', 'src/no/a.js'), true);

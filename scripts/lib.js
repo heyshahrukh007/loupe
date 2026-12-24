@@ -203,7 +203,9 @@ function writeGuarded(targetPath, contents, options = {}) {
 //   --self-test            -> only alone; extra args are invalid (64)
 //   --flag=value           -> accepted for value flags everywhere
 //   duplicate flags        -> invalid (repeatable flags opt in)
-//   value flag + --flag    -> invalid (a flag is never a value)
+//   value flag + --flag    -> invalid in space form (a flag is
+//                             never a value); --flag=--value is the
+//                             explicit = form and IS consumed
 // normalizeCliArgs rewrites argv (the args after `node script.js`)
 // into canonical `--flag value` form for each checker's own parser,
 // or throws CliUsageError. Returns { help: true } for --help.
@@ -315,6 +317,100 @@ function assertNotBackdated(flag, ymd, now = new Date()) {
   }
 }
 
+
+// Whole source-tree names, shared by scanner-leads (broad scanner
+// allowlists) and boundaries (broad allowlist entries) so the two
+// cannot drift: an allowlist covering one of these trees wholesale
+// (src/**, web/**, {src,lib}/**, sr?/**, s*/**) suppresses a whole
+// tree, not a specific crossing/lead. Documented in
+// docs/boundaries.md and docs/scanner-leads-fp-loop.md.
+const TREE_NAMES = [
+  'src', 'app', 'lib', 'packages', 'services', 'scripts', 'tests',
+  'hooks', 'server', 'backend', 'source', 'code', 'internal', 'pkg',
+  'web', 'api', 'client', 'frontend',
+];
+
+// Expand {a,b} brace groups (bounded); a pattern with no braces
+// expands to itself.
+function expandBraces(pattern, cap = 64) {
+  const value = String(pattern);
+  const open = value.indexOf('{');
+  if (open === -1) return [value];
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < value.length; i += 1) {
+    if (value[i] === '{') depth += 1;
+    else if (value[i] === '}') {
+      depth -= 1;
+      if (depth === 0) { close = i; break; }
+    }
+  }
+  if (close === -1) return [value];
+  const inner = value.slice(open + 1, close);
+  const parts = [];
+  let partDepth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === '{') partDepth += 1;
+    else if (inner[i] === '}') partDepth -= 1;
+    else if (inner[i] === ',' && partDepth === 0) {
+      parts.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start));
+  const out = [];
+  for (const part of parts) {
+    for (const expanded of expandBraces(
+      value.slice(0, open) + part + value.slice(close + 1), cap)) {
+      out.push(expanded);
+      if (out.length >= cap) return out;
+    }
+  }
+  return out;
+}
+
+// Does a glob segment (with * / ?) match a literal name?
+function segmentMatchesName(segment, name) {
+  const source = String(segment).split('').map((char) =>
+    char === '*' ? '[^/]*' : char === '?' ? '[^/]'
+      : char.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('');
+  return new RegExp('^' + source + '$').test(name);
+}
+
+// A segment that matches (nearly) any name: *, **, ?*, *?, ???* ...
+function isWildSegment(segment) {
+  return /^[?*]+$/.test(segment) && segment.includes('*');
+}
+
+// Whole-tree pattern: a tree name (possibly glob-spelled, possibly
+// one brace alternative) followed only by wild segments, optionally
+// behind a leading **/. A bare tree name counts: patterns cover
+// everything under them. Any brace alternative being whole-tree
+// makes the pattern whole-tree (it suppresses that tree).
+function isWholeTreePattern(pattern) {
+  return expandBraces(String(pattern).trim()).some((expanded) => {
+    const segments = expanded.replace(/^\.\//, '')
+      .split('/').filter((part) => part !== '');
+    const check = (parts) => parts.length > 0 &&
+      TREE_NAMES.some((name) => segmentMatchesName(parts[0], name)) &&
+      parts.slice(1).every(isWildSegment);
+    return check(segments) ||
+      (segments.length >= 2 && segments[0] === '**' &&
+        check(segments.slice(1)));
+  });
+}
+
+// Matches-everything pattern: every segment wild (*, **, ?*, ...),
+// in any brace alternative.
+function isMatchAllPattern(pattern) {
+  return expandBraces(String(pattern).trim()).some((expanded) => {
+    const segments = expanded.replace(/^\.\//, '')
+      .split('/').filter((part) => part !== '');
+    return segments.length > 0 && segments.every(isWildSegment);
+  });
+}
+
 // TypeScript declaration files are not runtime source; one
 // definition so checkers cannot drift (.d.ts/.d.mts/.d.cts).
 const DECL_FILE = /\.d\.(ts|mts|cts)$/i;
@@ -342,4 +438,10 @@ module.exports = {
   normalizeCliArgs,
   cliGate,
   assertNotBackdated,
+  TREE_NAMES,
+  expandBraces,
+  segmentMatchesName,
+  isWildSegment,
+  isWholeTreePattern,
+  isMatchAllPattern,
 };

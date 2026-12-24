@@ -95,10 +95,20 @@ every allowlist/exclusion/ignored-vuln/stopword/inline-suppression
 entry at file:line. A **broad** entry — `.*`, `**`, a whole source
 tree — trips the gate (exit 1); a narrow entry is reported for a human
 to judge. Rules that follow from this:
-  Broad spellings include `(?s:.*)`, `(?:.*)`, `(?s:.*)+`, `(.)*`,
-  `.+.*`, lazy `.*?`/`.+?`, `.{0,}`, universal classes
-  `[\s\S]*`/`[\d\D]*`/`[^]*`, `./**`, `**/src/**`, `src/*`,
-  and `src/**/**`. Configs outside the audited file list are a named
+  Broad spellings are judged structurally: any broad alternation
+  branch (`(?:.*|.*)`, `.*|.*`, `^.*$|^.*$`), a concatenation of
+  broad atoms (`(?:.*)(?:.*)`, `.*\n.*`), `(?s:.*)`, `(?:.*)`,
+  `(?s:.*)+`, `(.)*`, `.+.*`, lazy `.*?`/`.+?`, `.{0,}` and
+  bounded-large `.{0,9999}` (upper bound ≥64), universal and
+  near-universal classes `[\s\S]*`/`[\d\D]*`/`[^]*`/`\S*`/
+  `[^ ]*` (a negated class not excluding `/`; `[^/]*` and
+  `src/[a-z]*.js` stay narrow), `./**`, `**/src/**`, `src/*`,
+  `src/**/**`, and whole-tree globs for the shared `TREE_NAMES`
+  list in `scripts/lib.js` (src, app, lib, packages, services,
+  scripts, tests, hooks, server, backend, source, code,
+  internal, pkg, web, api, client, frontend — so `scripts/**`,
+  `web/**`, `server/**`, `api/**` are broad), the same list
+  boundaries uses for broad allowlist entries. Configs outside the audited file list are a named
   `not_inspected` gap, so `config-audit` exits **10** (incomplete)
   even when nothing broad is found — it never reports clean for
   configs it did not look at. Outcome/control expiries and

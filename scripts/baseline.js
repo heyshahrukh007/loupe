@@ -135,12 +135,24 @@ function linkClassHash(root, linkDir, target) {
 }
 
 function hashTree(root, only, exclude, limits = {}) {
-  const maxFiles = limits.maxFiles || MAX_HASH_FILES;
+  const maxFiles = limits.maxFiles ?? MAX_HASH_FILES;
+  if (!Number.isInteger(maxFiles) || maxFiles < 0) {
+    throw new Error('hashTree maxFiles must be a non-negative integer');
+  }
+  // Breadth cap: a tree of empty directories hashes no files but
+  // still costs a walk; bound directories visited too.
+  const maxDirs = limits.maxDirs ?? Math.max(maxFiles, 1);
+  let dirCount = 0;
   const files = Object.create(null);
   const wanted = only ? new Set(only) : null;
   let hashedBytes = 0;
   let fileCount = 0; // counter, not Object.keys(files).length per file
   const walk = (dir, depth = 0) => {
+    dirCount += 1;
+    if (dirCount > maxDirs) {
+      throw new Error('tree exceeds ' + maxDirs +
+        ' directories; use --files to scope the baseline');
+    }
     if (depth > MAX_HASH_DEPTH) {
       throw new Error('directory tree deeper than ' + MAX_HASH_DEPTH +
         ' levels at ' + dir + '; refusing to hash unbounded depth');
@@ -899,30 +911,43 @@ function assertNoSymlinkDirs(root, target) {
 // Does an outcome scope cover this finding file? A scope token must
 // equal the file or be a directory prefix at a path boundary —
 // substring naming is not coverage ("src/a.js.bak" does not cover
-// src/a.js), and a negated scope ("does NOT cover src/a.js")
-// covers nothing. Anything else suppresses nothing here.
+// src/a.js), and a negated scope covers nothing: any negation
+// token before the path token (excluded/uncovered/outside/
+// doesn't-cover/isn't-covered/non-covered/except/not/no/never/
+// without ...) or immediately after it ("src/a.js excluded")
+// negates that path. Path segments are not negation words
+// (src/no/a.js is a path). Anything else suppresses nothing here.
+const SCOPE_NEGATIONS = new Set([
+  'not', 'never', 'no', 'except', 'excluding', 'excluded',
+  'excludes', 'exclusion', 'uncovered', 'outside', 'without',
+  'beyond', 'non', "doesn't", 'doesnt', "isn't", 'isnt',
+  "don't", 'dont', "can't", 'cannot', 'neither', 'nor',
+]);
+
 function scopeCovers(scope, file) {
   if (typeof scope !== 'string' || !scope.trim()) return false;
-  // Negation counts only as a separate word outside a path token:
-  // "does NOT cover src/a.js" and "except src/a.js" cover nothing,
-  // but the path src/no/a.js is a path, not a negation.
-  const negated = scope.split(/[\s,;]+/).some((rawToken) => {
-    const token = rawToken.replace(/^[`'"(\[]+|[`'")\].:]+$/g, '');
-    if (/^(not|never|no|excludes?|excluding|except|doesn'?t|isn'?t)$/i
-      .test(token)) return true;
-    if (/^(not|never|no|except)[:=]/i.test(token)) return true;
-    // Hyphenated prose ("does-not-cover") negates; a hyphenated
-    // path segment (src/no-cover/a.js) does not.
-    return !token.includes('/') && token.split('-').some((part) =>
-      /^(not|never|no|except)$/i.test(part));
-  });
-  if (negated) return false;
   const tokens = scope.split(/[\s,;]+/)
     .map((token) => token.replace(/^[`'"(\[]+|[`'")\].:]+$/g, ''))
     .filter(Boolean);
-  return tokens.some((token) => {
+  const isNegation = (token) => {
+    if (!token || token.includes('/')) return false;
+    // Hyphenated prose negates (does-not-cover, non-covered);
+    // a hyphenated path segment does not (no slash check above).
+    return token.toLowerCase().split('-')
+      .some((part) => SCOPE_NEGATIONS.has(part));
+  };
+  return tokens.some((token, index) => {
+    // Attached prefix negation: not:src/a.js, except=src/a.js.
+    const attached = /^(not|never|no|except|excluded)[:=]/i
+      .test(token);
+    if (attached) return false;
     const clean = token.replace(/^\.\//, '').replace(/\/+$/, '');
-    return clean === file || file.startsWith(clean + '/');
+    if (!(clean === file || file.startsWith(clean + '/'))) {
+      return false;
+    }
+    const negatedBefore = tokens.slice(0, index).some(isNegation);
+    const negatedAfter = isNegation(tokens[index + 1]);
+    return !negatedBefore && !negatedAfter;
   });
 }
 

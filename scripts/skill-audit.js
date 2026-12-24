@@ -42,10 +42,12 @@ const SCRIPT_EXT = new Set([
 ]);
 // Invisible instruction carriers in prose a human reviewer reads as
 // clean: the shared control/bidi/zero-width/tag set from lib (a
-// superset of the old local HIDDEN_CHARS subset). Tab and CR are
-// ordinary whitespace: a CRLF file must not lead on every line.
+// superset of the old local HIDDEN_CHARS subset). Tab is ordinary
+// whitespace, and a single trailing CR is a CRLF line ending: a
+// CRLF file must not lead on every line. A lone CR anywhere else
+// is a carriage-return overwrite hiding text, and leads.
 const HIDDEN_CHARS = { test: (line) =>
-  CONTROL_OR_BIDI.test(line.replace(/[\t\r]/g, '')) };
+  CONTROL_OR_BIDI.test(line.replace(/\t/g, '').replace(/\r$/, '')) };
 // Load-time shell injection in skill markdown (dynamic context): the
 // command runs when the skill is loaded, before any user intent.
 const SHELL_INJECTION = /!`[^`\n]+`/;

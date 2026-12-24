@@ -8,7 +8,7 @@
           "flags": "i",
           "id": "env-secret-literal-fallback",
           "note": "Secret-named env var falls back to a literal shipped in source; anyone with the code knows the production value whenever the var is unset.",
-          "regex": "process\\.env\\.[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL)[A-Z0-9_]*\\s*(\\|\\||\\?\\?)\\s*['\"`][^'\"`]+['\"`]"
+          "regex": "process\\.env\\.[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL)[A-Z0-9_]{0,32}\\s*(\\|\\||\\?\\?)\\s*['\"`][^'\"`]+['\"`]"
         },
         {
           "flags": "i",
@@ -236,7 +236,7 @@
         {
           "id": "scope-or-tool-wildcard",
           "note": "An MCP/API scope or tool allowlist defaults to the wildcard, granting write and purge tools alike.",
-          "regex": "\\b(scopes?|allowedTools|tools)\\s*[:=]\\s*\\[?\\s*['\"]\\*['\"]"
+          "regex": "\\b(scopes?|allowedTools|tools)\\s*[:=]\\s*\\[?\\s{0,8}['\"]\\*['\"]"
         },
         {
           "id": "tool-readonly-false",

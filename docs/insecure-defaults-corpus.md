@@ -30,16 +30,23 @@ Categories are derived for TS/Node/Mongo/MCP stacks:
 - the category sets in workflow rows, seed JSON, and reference files
   are identical (drift in any direction is named);
 - every pattern compiles, has a slug id and a note, uses no
-  stateful `g`/`y` flags, and has no catastrophic-backtracking
-  shape: a quantified group containing a quantifier or an
-  alternation at any nesting depth (`((a+))+$`, `(a|aa)+$`,
-  `(a?)+$`), backreferences, and sequential overlapping
-  quantifiers (more than two unbounded quantifiers over
-  overlapping classes with no required separator, `a*a*a*b`,
-  `.*.*.*x`, `\w+\w+\w+`; at most 12 unbounded quantifiers
-  per pattern) are rejected conservatively — patterns are
-  auditor-authored probes, so merge overlapping quantifiers
-  into one rather than argue disjointness;
+  stateful `g`/`y` flags, and stays inside the
+  catastrophic-backtracking bound: a quantified group containing
+  a quantifier or an alternation at any nesting depth
+  (`((a+))+$`, `(a|aa)+$`, `(a?)+$`), backreferences, and two
+  overlapping unbounded quantifiers in one run (`a*a*b`,
+  `.*.*x`, `\w*\w*x` — two already hang) are rejected. A
+  required separator pins a run only when disjoint from it
+  (`\w+\s+\w+` is legal, `.*x.*` and `a*aa*` are not); an
+  optional atom pins nothing, so `\s*\[?\s*` is rejected and
+  the bounded `\s*\[?\s{0,8}` is the legal idiom (a finite
+  bound ≤64 is a constant partition count). Overlap is
+  case-insensitive under the `i` flag; at most 12 unbounded
+  quantifiers per pattern. This is a bound, not a proof of
+  safety: a pattern inside it can still be slow on adversarial
+  input, just not by these shapes. Patterns are
+  auditor-authored probes — merge overlapping quantifiers into
+  one rather than argue disjointness;
 - every reference has Report-when / Skip-when / Vulnerable / Secure
   sections;
 - the vulnerable example matches at least one of its category's seed

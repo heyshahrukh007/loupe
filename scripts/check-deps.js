@@ -26,11 +26,23 @@ const BUILTINS = new Set(builtinModules.flatMap((name) =>
 // specifier can hide behind one (require /*c*/ ('x'),
 // require//c\n('x'), import x from/*c*/'x'), template
 // interpolations are code (`${require('x')}`), and
-// module.require('x') is a require. Specifiers are captured from
-// the same scan.
+// module.require('x') is a require. Control-flow parentheses
+// (if/while/for/with/switch/catch) end in operator context, so a
+// regex literal after them is not read as division. Identifiers
+// may be \uXXXX-escaped (requ\u0069re), member access may be
+// computed or optional (module['require'], require?.('x'),
+// process.mainModule.require), and an interpolated, concatenated
+// or otherwise non-literal specifier is captured as the
+// NON_LITERAL marker, which checkDeps flags: a specifier this
+// scan cannot read literally is not proven builtin/relative.
+// Specifiers are captured from the same scan.
 const REGEX_ALLOWED_AFTER = new Set([
   'return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void',
   'instanceof', 'yield', 'await', 'do', 'else', 'throw',
+]);
+const NON_LITERAL_SPECIFIER = '<non-literal specifier>';
+const CONTROL_PAREN_KEYWORDS = new Set([
+  'if', 'while', 'for', 'with', 'switch', 'catch',
 ]);
 function scanSpecifiers(text) {
   const specs = [];
@@ -50,6 +62,36 @@ function scanSpecifiers(text) {
       }
       return i;
     }
+  };
+  // Read an identifier at start, decoding \uXXXX / \u{...}
+  // escapes (requ\u0069re is require). Returns { name, end }.
+  const readWord = (start) => {
+    let name = '';
+    let j = start;
+    while (j < text.length) {
+      const char = text[j];
+      if (/[A-Za-z_$]/.test(char) || (name && /[0-9]/.test(char))) {
+        name += char;
+        j += 1;
+        continue;
+      }
+      if (char === '\\' && text[j + 1] === 'u') {
+        const braced = /^\\u\{([0-9a-fA-F]+)\}/.exec(text.slice(j));
+        const plain = /^\\u([0-9a-fA-F]{4})/.exec(text.slice(j));
+        const match = braced || plain;
+        if (match) {
+          const decoded = String.fromCodePoint(
+            parseInt(match[1], 16));
+          if (!/[A-Za-z_$]/.test(decoded) &&
+              !(name && /[0-9]/.test(decoded))) break;
+          name += decoded;
+          j += match[0].length;
+          continue;
+        }
+      }
+      break;
+    }
+    return name ? { name, end: j } : null;
   };
   // text[start] is the opening quote. Returns { value, end } for a
   // literal string/template, or { interpolated: true, end } where
@@ -79,15 +121,26 @@ function scanSpecifiers(text) {
     let i = start;
     let prev = 'operator';
     let braceDepth = 0;
+    const parenStack = [];
+    let pendingControlParen = false;
     const captureAt = (quoteAt) => {
       // Capture a literal specifier at quoteAt; returns the index
-      // to continue from, scanning interpolations as code.
+      // to continue from, scanning interpolations as code. An
+      // interpolated template or a concatenated literal
+      // ('ev' + 'il') is not a literal specifier: flag it.
       const read = readString(quoteAt);
       if (read.value !== undefined) {
+        if (text[skipWsComments(read.end)] === '+') {
+          specs.push(NON_LITERAL_SPECIFIER);
+          return read.end; // keep scanning the concatenation
+        }
         specs.push(read.value);
         return read.end;
       }
-      if (read.interpolated) return scanTemplate(quoteAt);
+      if (read.interpolated) {
+        specs.push(NON_LITERAL_SPECIFIER);
+        return scanTemplate(quoteAt);
+      }
       return read.end;
     };
     const scanTemplate = (quoteAt) => {
@@ -103,24 +156,52 @@ function scanSpecifiers(text) {
       }
       return j;
     };
-    // After require/import/module.require: optional .resolve, then
-    // a parenthesised literal specifier. Returns continue index or
-    // null when the shape is not a specifier call.
+    // One member access at j: .name, ?.name, ['name'], ["name"]
+    // or [`name`]. Returns { name, end } or null.
+    const readMember = (start) => {
+      let j = skipWsComments(start);
+      if (text[j] === '?' && text[j + 1] === '.') j += 2;
+      else if (text[j] === '.') j += 1;
+      else if (text[j] === '[') {
+        const quoteAt = skipWsComments(j + 1);
+        if (text[quoteAt] === "'" || text[quoteAt] === '"' ||
+            text[quoteAt] === '`') {
+          const read = readString(quoteAt);
+          if (read.value !== undefined) {
+            const close = skipWsComments(read.end);
+            if (text[close] === ']') {
+              return { name: read.value, end: close + 1 };
+            }
+          }
+        }
+        return null;
+      } else return null;
+      const member = readWord(skipWsComments(j));
+      return member ? { name: member.name, end: member.end } : null;
+    };
+    // After require/import/module.require: optional .resolve
+    // (any member spelling), optional ?. , then a parenthesised
+    // literal specifier. Returns continue index or null when the
+    // shape is not a specifier call. A non-literal argument is
+    // flagged, not skipped.
     const scanCall = (afterWord, allowResolve) => {
       let j = skipWsComments(afterWord);
-      if (allowResolve && text[j] === '.') {
-        const member = /^[A-Za-z_$][\w$]*/.exec(
-          text.slice(skipWsComments(j + 1)));
-        if (member && member[0] === 'resolve') {
-          j = skipWsComments(skipWsComments(j + 1) + member[0].length);
+      if (allowResolve) {
+        const member = readMember(j);
+        if (member && member.name === 'resolve') {
+          j = skipWsComments(member.end);
         }
+      }
+      if (text[j] === '?' && text[j + 1] === '.') {
+        j = skipWsComments(j + 2);
       }
       if (text[j] !== '(') return null;
       j = skipWsComments(j + 1);
       if (text[j] === "'" || text[j] === '"' || text[j] === '`') {
         return captureAt(j);
       }
-      return j; // non-literal specifier: keep scanning its code
+      if (text[j] !== ')') specs.push(NON_LITERAL_SPECIFIER);
+      return j; // keep scanning the argument code
     };
     while (i < text.length) {
       const char = text[i];
@@ -129,11 +210,28 @@ function scanSpecifiers(text) {
         i = skipWsComments(i);
         continue;
       }
+      if (char !== '(' && !/[A-Za-z_$\\]/.test(char)) {
+        pendingControlParen = false;
+      }
       if (char === '{') { braceDepth += 1; prev = 'operator'; i += 1; continue; }
       if (char === '}') {
         if (stopAtBrace && braceDepth === 0) return i + 1;
         braceDepth = Math.max(0, braceDepth - 1);
         prev = 'operator';
+        i += 1;
+        continue;
+      }
+      if (char === '(') {
+        parenStack.push(pendingControlParen);
+        pendingControlParen = false;
+        prev = 'operator';
+        i += 1;
+        continue;
+      }
+      if (char === ')') {
+        // A control-flow paren (if (a) /'/...) ends in operator
+        // context: a following / opens a regex, not division.
+        prev = parenStack.pop() ? 'operator' : 'value';
         i += 1;
         continue;
       }
@@ -169,21 +267,33 @@ function scanSpecifiers(text) {
         }
         continue;
       }
-      const word = /^[A-Za-z_$][\w$]*/.exec(text.slice(i));
+      const word = readWord(i);
       if (word) {
-        const name = word[0];
-        const after = i + name.length;
+        const name = word.name;
+        const after = word.end;
         const memberAccess = prev === 'dot';
-        if (!memberAccess && name === 'module') {
-          const dotAt = skipWsComments(after);
-          if (text[dotAt] === '.') {
-            const memberAt = skipWsComments(dotAt + 1);
-            const member = /^[A-Za-z_$][\w$]*/
-              .exec(text.slice(memberAt));
-            if (member && member[0] === 'require') {
-              const end = scanCall(memberAt + member[0].length, true);
-              if (end !== null) { i = end; prev = 'value'; continue; }
-            }
+        pendingControlParen = !memberAccess &&
+          CONTROL_PAREN_KEYWORDS.has(name);
+        if (!memberAccess &&
+            (name === 'module' || name === 'process')) {
+          // module.require, module['require'],
+          // process.mainModule.require (any member spelling).
+          const chain = [];
+          let cursor = after;
+          for (;;) {
+            const member = readMember(cursor);
+            if (!member) break;
+            chain.push(member.name);
+            cursor = member.end;
+            if (chain.length > 4) break;
+          }
+          const isRequireChain =
+            (name === 'module' && chain[0] === 'require') ||
+            (name === 'process' && chain[0] === 'mainModule' &&
+              chain[1] === 'require');
+          if (isRequireChain) {
+            const end = scanCall(cursor, true);
+            if (end !== null) { i = end; prev = 'value'; continue; }
           }
         }
         if (!memberAccess && (name === 'require' || name === 'import')) {
@@ -229,7 +339,7 @@ function scanSpecifiers(text) {
         i += 2;
         continue;
       }
-      prev = (char === ')' || char === ']') ? 'value'
+      prev = char === ']' ? 'value'
         : char === '.' ? 'dot' : 'operator';
       i += 1;
     }
@@ -267,8 +377,11 @@ function checkDeps(root) {
     for (const spec of scanSpecifiers(text)) {
       if (spec.startsWith('.') || spec.startsWith('node:') ||
           BUILTINS.has(spec)) continue;
-      problems.push('scripts/' + name + ' requires non-builtin "' +
-        spec + '"');
+      problems.push(spec === NON_LITERAL_SPECIFIER
+        ? 'scripts/' + name + ' has a non-literal require/import ' +
+          'specifier (interpolated, concatenated or computed); ' +
+          'only literal builtin/relative specifiers are allowed'
+        : 'scripts/' + name + ' requires non-builtin "' + spec + '"');
     }
   }
   return { ok: problems.length === 0, problems };
@@ -333,4 +446,5 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { checkDeps, scanSpecifiers, selfTest, main };
+module.exports = { checkDeps, scanSpecifiers, selfTest, main,
+  NON_LITERAL_SPECIFIER };

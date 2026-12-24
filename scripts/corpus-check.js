@@ -96,20 +96,26 @@ const MAX_PATTERN_CHARS = 500;
 const MAX_DERIVED_PATTERNS = 100;
 
 // Sequential overlapping quantifiers are the other catastrophic
-// shape: a*a*a*...b, .*.*.*x, \w+\w+\w+ partition one run of
-// characters exponentially many ways even with no group at all.
-// Bound them conservatively: within a run separated by no required
-// atom, at most two unbounded quantifiers (*, +, {n,}, wide
-// {n,m}) may overlap each other (a third partitions the run
-// exponentially; merge them into one — two stays legal for the
-// \s*\[?\s* idiom), an optional atom (? or narrow {n,m}) may
-// overlap at most one unbounded atom and at most three may
-// overlap each other, and a
-// pattern may carry at most MAX_UNBOUNDED_QUANTIFIERS unbounded
-// quantifiers in total. Disjoint neighbours (\w*\s*, a*b*) and
-// required separators (\w+\s+\w+) stay legal. Overlap is judged
-// conservatively: '.' overlaps everything, negated classes overlap
-// everything, \w overlaps \d and word literals, and so on.
+// shape: a*a*b, .*.*x, \w*\w*x partition one run of characters
+// many ways even with no group at all (two overlapping unbounded
+// quantifiers already hang on a few thousand characters), and a
+// separator that overlaps the run does not pin it (.*x.*x.*xy,
+// a*aa*ab). Bound them conservatively: NO two unbounded
+// quantifiers (*, +, {n,}, wide {n,m}) may overlap in a run. A
+// required atom (min >= 1: a literal, an exact {n}, a +) pins the
+// run only for atoms disjoint from it (\w+\s+\w+ and a*b*a* stay
+// legal; .*x.* and a*aa* do not); an optional atom (? or narrow
+// {n,m}, min 0) pins nothing, so \s*\[?\s* is rejected and the
+// bounded spelling \s*\[?\s{0,3} is the legal idiom. An optional
+// atom may overlap at most one unbounded atom and at most three
+// optionals may overlap each other; a pattern may carry at most
+// MAX_UNBOUNDED_QUANTIFIERS unbounded quantifiers in total.
+// Overlap is judged conservatively and case-insensitively when
+// the pattern carries the i flag (a*[A]* with i overlaps): '.'
+// overlaps everything, negated classes overlap everything, \w
+// overlaps \d and word literals, and so on. This is a bound, not
+// a proof of safety: a pattern inside it can still be slow on
+// adversarial input, just not by these shapes.
 const MAX_UNBOUNDED_QUANTIFIERS = 12;
 const ESCAPE_CATS = { d: 'd', w: 'w', s: 's', D: 'D', W: 'W', S: 'S' };
 function catMatches(cat, char) {
@@ -127,21 +133,27 @@ function catsOverlap(a, b) {
   // \d/\D, \w/\w handled above. Everything else shares a char.
   return !['ds', 'sw', 'Wd', 'Ww', 'Ss', 'Dd'].includes(pair);
 }
-function atomOverlap(a, b) {
+function atomOverlap(a, b, ci = false) {
   if (a.kind === 'dot' || b.kind === 'dot') return true;
   if (a.kind === 'group' || b.kind === 'group') {
     const group = a.kind === 'group' ? a : b;
     const other = a.kind === 'group' ? b : a;
-    if (other.kind === 'group') return group.body === other.body ||
-      group.body.includes(other.body) || other.body.includes(group.body);
-    if (other.kind === 'lit') return group.body.includes(other.value);
+    const body = ci ? group.body.toLowerCase() : group.body;
+    const otherBody = other.kind === 'group'
+      ? (ci ? other.body.toLowerCase() : other.body) : '';
+    if (other.kind === 'group') return body === otherBody ||
+      body.includes(otherBody) || otherBody.includes(body);
+    if (other.kind === 'lit') {
+      return body.includes(ci ? other.value.toLowerCase() : other.value);
+    }
     if (other.kind === 'escape') {
       return [...group.body.matchAll(/\\([dwsDWS])/g)]
         .some((m) => catsOverlap(m[1], other.value));
     }
     if (other.kind === 'class') {
       if (other.negated) return true;
-      return [...other.chars].some((char) => group.body.includes(char)) ||
+      return [...other.chars].some((char) =>
+          body.includes(ci ? char.toLowerCase() : char)) ||
         [...other.cats].some((cat) =>
           [...group.body.matchAll(/\\([dwsDWS])/g)]
             .some((m) => catsOverlap(m[1], cat)));
@@ -149,7 +161,8 @@ function atomOverlap(a, b) {
     return true;
   }
   if (a.kind === 'lit' && b.kind === 'lit') {
-    return a.value.toLowerCase() === b.value.toLowerCase();
+    return ci ? a.value.toLowerCase() === b.value.toLowerCase()
+      : a.value === b.value;
   }
   if (a.kind === 'lit' && b.kind === 'escape') {
     return catMatches(b.value, a.value);
@@ -165,7 +178,11 @@ function atomOverlap(a, b) {
   if (cls.negated || cls.wildcard) return true;
   if (other.kind === 'class') {
     if (other.negated || other.wildcard) return true;
-    if ([...cls.chars].some((char) => other.chars.has(char))) return true;
+    const clsChars = ci ? new Set([...cls.chars]
+      .map((char) => char.toLowerCase())) : cls.chars;
+    const otherChars = ci ? new Set([...other.chars]
+      .map((char) => char.toLowerCase())) : other.chars;
+    if ([...clsChars].some((char) => otherChars.has(char))) return true;
     if ([...cls.chars].some((char) =>
       [...other.cats].some((cat) => catMatches(cat, char)))) return true;
     if ([...other.chars].some((char) =>
@@ -174,7 +191,9 @@ function atomOverlap(a, b) {
       [...other.cats].some((otherCat) => catsOverlap(cat, otherCat)));
   }
   if (other.kind === 'lit') {
-    return cls.chars.has(other.value) ||
+    const chars = ci ? new Set([...cls.chars]
+      .map((char) => char.toLowerCase())) : cls.chars;
+    return chars.has(ci ? other.value.toLowerCase() : other.value) ||
       [...cls.cats].some((cat) => catMatches(cat, other.value));
   }
   if (other.kind === 'escape') {
@@ -225,7 +244,9 @@ function parseClassAtom(regex, start) {
   return { atom: { kind: 'class', negated, chars, cats, wildcard },
     end: Math.min(i + 1, regex.length) };
 }
-function hasSequentialQuantifiers(regex) {
+function hasSequentialQuantifiers(regex, ci = false) {
+  // An inline (?i) makes overlap case-insensitive too.
+  if (/\(\?[a-z]*i/.test(regex)) ci = true;
   let unboundedTotal = 0;
   const newFrame = (bodyStart) => ({
     run: [], branches: [[]], bodyStart, lookahead: false,
@@ -233,36 +254,48 @@ function hasSequentialQuantifiers(regex) {
   const stack = [newFrame(0)];
   const frame = () => stack[stack.length - 1];
   // Returns true when the atom makes the pattern catastrophic.
+  // current.run holds the quantified atoms not yet pinned by a
+  // required separator disjoint from them.
   const addAtom = (atom, quantifier) => {
     const current = frame();
     const min = quantifier ? quantifier.min : (atom.min ?? 1);
     current.branches[current.branches.length - 1].push(min);
+    const overlaps = (prev) => atomOverlap(prev.atom, atom, ci);
     if (!quantifier) {
       if (min === 0) {
-        // Maybe-empty group: it can be skipped, so it joins the
-        // run as an optional atom instead of resetting it.
+        // Maybe-empty group: optional, pins nothing.
         if (current.run.filter((prev) => prev.unbounded &&
-            atomOverlap(prev.atom, atom)).length >= 2) return true;
+            overlaps(prev)).length >= 2) return true;
         current.run.push({ atom, unbounded: false });
-      } else current.run = [];
+      } else {
+        // Required separator: pins only the atoms disjoint from it.
+        current.run = current.run.filter(overlaps);
+      }
       return false;
     }
-    if (quantifier.cls === 'exact') { current.run = []; return false; }
+    if (quantifier.cls === 'exact') {
+      current.run = current.run.filter(overlaps);
+      return false;
+    }
     if (quantifier.cls === 'unbounded') {
       unboundedTotal += 1;
       if (unboundedTotal > MAX_UNBOUNDED_QUANTIFIERS) return true;
-      if (current.run.filter((prev) =>
-          atomOverlap(prev.atom, atom)).length >= 2) {
-        return true;
+      // Two overlapping unbounded quantifiers in one run hang.
+      if (current.run.some((prev) => prev.unbounded &&
+          overlaps(prev))) return true;
+      if (min >= 1) {
+        // A required unbounded atom pins disjoint predecessors
+        // (\w+\s+\w+); a min-0 one pins nothing (\w*\s*\w*).
+        current.run = current.run.filter(overlaps);
       }
       current.run.push({ atom, unbounded: true });
       return false;
     }
-    // optional / narrow bounded
+    // optional / narrow bounded: pins nothing.
     if (current.run.filter((prev) => prev.unbounded &&
-        atomOverlap(prev.atom, atom)).length >= 2) return true;
+        overlaps(prev)).length >= 2) return true;
     if (current.run.filter((prev) => !prev.unbounded &&
-        atomOverlap(prev.atom, atom)).length >= 3) return true;
+        overlaps(prev)).length >= 3) return true;
     current.run.push({ atom, unbounded: false });
     return false;
   };
@@ -281,8 +314,12 @@ function hasSequentialQuantifiers(regex) {
           : (match[3] === '' ? Infinity : Number(match[3]));
         quantifier = {
           min: lo,
+          // A finite bound is a constant partition count, not a
+          // hang: {0,64} and below is narrow/optional however wide
+          // the range; only unbounded or very wide finite bounds
+          // partition with input length.
           cls: hi === lo ? 'exact'
-            : (hi === Infinity || hi - lo >= 4 || hi >= 16)
+            : (hi === Infinity || hi > 64)
               ? 'unbounded' : 'optional',
         };
         end = i + match[0].length;
@@ -379,8 +416,8 @@ function hasSequentialQuantifiers(regex) {
 // programming
 // language; a pattern needing these is rewritten (hoist the
 // alternation out of the repetition, or bound the repetition).
-function hasNestedQuantifier(regex) {
-  if (hasSequentialQuantifiers(regex)) return true;
+function hasNestedQuantifier(regex, ci = false) {
+  if (hasSequentialQuantifiers(regex, ci)) return true;
   const stack = [];
   let inClass = false;
   // A ? is a quantifier only when it does not open a group prefix
@@ -469,20 +506,21 @@ function compilePattern(entry, errors, where) {
       MAX_PATTERN_CHARS + ' chars');
     return null;
   }
-  if (hasNestedQuantifier(entry.regex)) {
-    errors.push(where + ': pattern regex has a nested quantifier or ' +
-      'backreference, or sequential overlapping quantifiers ' +
-      '(catastrophic-backtracking shape); rewrite it without ' +
-      'quantifying a group that contains a quantifier or an ' +
-      'alternation at any nesting depth, and merge consecutive ' +
-      'quantifiers over overlapping classes into one');
-    return null;
-  }
   const flags = entry.flags === undefined ? '' : entry.flags;
   if (typeof flags !== 'string' || !/^[ims]*$/.test(flags) ||
       new Set(flags).size !== flags.length) {
     errors.push(where + ': flags must be a subset of "ims" without repeats ' +
       '(stateful g/y flags are not allowed)');
+    return null;
+  }
+  if (hasNestedQuantifier(entry.regex, flags.includes('i'))) {
+    errors.push(where + ': pattern regex has a nested quantifier or ' +
+      'backreference, or sequential overlapping quantifiers ' +
+      '(catastrophic-backtracking shape); rewrite it without ' +
+      'quantifying a group that contains a quantifier or an ' +
+      'alternation at any nesting depth, merge overlapping ' +
+      'unbounded quantifiers into one, and bound the second ' +
+      'quantifier of an idiom like \\s*\\[?\\s{0,8}');
     return null;
   }
   if (typeof entry.note !== 'string' || entry.note.trim().length === 0 ||
