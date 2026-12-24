@@ -103,8 +103,8 @@ const MAX_DERIVED_PATTERNS = 100;
 // a*aa*ab). Bound them conservatively: NO two unbounded
 // quantifiers (*, +, {n,}, wide {n,m}) may overlap in a run. A
 // required atom (min >= 1: a literal, an exact {n}, a +) pins the
-// run only for atoms disjoint from it (\w+\s+\w+ and a*b*a* stay
-// legal; .*x.* and a*aa* do not); an optional atom (? or narrow
+// run only for atoms disjoint from it (\w+\s+\w+ and a+b+a+ stay
+// legal; .*x.*, a*b*a* and a*aa* do not); an optional atom (? or narrow
 // {n,m}, min 0) pins nothing, so \s*\[?\s* is rejected and the
 // bounded spelling \s*\[?\s{0,3} is the legal idiom. An optional
 // atom may overlap at most one unbounded atom and at most three
@@ -118,7 +118,10 @@ const MAX_DERIVED_PATTERNS = 100;
 // ((?:a*)(?:a*)b, .*(?:x.*)y reject like a*a*b, .*x.*y; a required
 // separator inside the group pins enclosing atoms disjoint from it,
 // and a skippable group pins nothing), and class escapes decode
-// ([\x61]* is [a]*). This is a bound, not
+// ([\x61]* is [a]*, in-class \b is backspace, \cA is \x01, octal
+// [\141] is [a]; \u{...} does NOT decode — patterns compile
+// without the u flag, so [\u{61}] is the class {u,{,6,1,}}).
+// This is a bound, not
 // a proof of safety: a pattern inside it can still be slow on
 // adversarial input, just not by these shapes.
 const MAX_UNBOUNDED_QUANTIFIERS = 12;
@@ -221,26 +224,39 @@ function parseClassAtom(regex, start) {
   const chars = new Set();
   const cats = new Set();
   let wildcard = false;
-  // One class character at j, decoding \xHH / \uHHHH / \u{...}
-  // ([\x61] is [a], not [x61]) in atoms and range endpoints alike.
+  // One class character at j, decoding \xHH / \uHHHH, in-class
+  // \b (backspace), \cX control characters and octal escapes
+  // ([\x61], [\141] are [a], not [x61]) in atoms and range
+  // endpoints alike. \u{...} does not decode: patterns compile
+  // without the u flag, so [\u{61}] is {u,{,6,1,}}, not [a].
   // Returns { char, end } or { cat, end } for \d-style escapes.
   const readClassChar = (j) => {
     if (content[j] !== '\\') return { char: content[j], end: j + 1 };
     const esc = content[j + 1] || '';
     if (ESCAPE_CATS[esc]) return { cat: esc, end: j + 2 };
+    if (esc === 'c' && /[A-Za-z]/.test(content[j + 2] || '')) {
+      return { char: String.fromCharCode(
+        content[j + 2].toUpperCase().charCodeAt(0) ^ 64),
+        end: j + 3 };
+    }
     const hex = esc === 'x'
       ? /^\\x([0-9a-fA-F]{2})/.exec(content.slice(j))
       : esc === 'u'
-        ? (/^\\u\{([0-9a-fA-F]+)\}/.exec(content.slice(j)) ||
-           /^\\u([0-9a-fA-F]{4})/.exec(content.slice(j)))
+        ? /^\\u([0-9a-fA-F]{4})/.exec(content.slice(j))
         : null;
     if (hex) {
       const code = parseInt(hex[1], 16);
       return { char: code <= 0x10ffff
         ? String.fromCodePoint(code) : '\uFFFD', end: j + hex[0].length };
     }
+    const octal = /^[0-7]{1,3}/.exec(content.slice(j + 1));
+    if (octal && esc >= '0' && esc <= '7') {
+      const digits = esc <= '3' ? octal[0] : octal[0].slice(0, 2);
+      return { char: String.fromCharCode(parseInt(digits, 8)),
+        end: j + 1 + digits.length };
+    }
     return { char: { n: '\n', r: '\r', t: '\t', f: '\f', v: '\v',
-      0: '\0' }[esc] || esc, end: j + 2 };
+      b: '\b', 0: '\0' }[esc] || esc, end: j + 2 };
   };
   for (let j = 0; j < content.length;) {
     const lo = readClassChar(j);
@@ -460,13 +476,13 @@ function hasSequentialQuantifiers(regex, ci = false) {
         atom = { kind: 'lit',
           value: String.fromCharCode(parseInt(regex.slice(i + 2, i + 4), 16)) };
         i += 2;
-      } else if (esc === 'u' &&
-          /^\{[0-9a-fA-F]+\}/.test(regex.slice(i + 2))) {
-        const braced = /^\{([0-9a-fA-F]+)\}/.exec(regex.slice(i + 2));
-        const code = parseInt(braced[1], 16);
-        atom = { kind: 'lit', value: code <= 0x10ffff
-          ? String.fromCodePoint(code) : '\uFFFD' };
-        i += braced[0].length;
+      } else if (esc === 'c' && /[A-Za-z]/.test(regex[i + 2] || '')) {
+        // \cX is a control character (\cA is \x01) outside a
+        // class too; \u{...} is not decoded (no u flag: \u is
+        // a literal u and {61} its quantifier).
+        atom = { kind: 'lit', value: String.fromCharCode(
+          regex[i + 2].toUpperCase().charCodeAt(0) ^ 64) };
+        i += 1;
       } else if (esc === 'u' && /^[0-9a-fA-F]{4}/.test(regex.slice(i + 2))) {
         atom = { kind: 'lit',
           value: String.fromCharCode(parseInt(regex.slice(i + 2, i + 6), 16)) };

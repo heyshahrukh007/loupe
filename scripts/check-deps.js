@@ -39,10 +39,21 @@ const BUILTINS = new Set(builtinModules.flatMap((name) =>
 // require base (module['requ'+'ire'], module[foo],
 // process['main'+'Module'].require) — is captured as the
 // NON_LITERAL marker, which checkDeps flags: a specifier this
-// scan cannot read literally is not proven builtin/relative. A
-// createRequire factory result is a loader: an immediate call's
-// specifier is captured, any other use of the factory is
-// NON_LITERAL (the variable it lands in is not tracked).
+// scan cannot read literally is not proven builtin/relative
+// (member names also decode octal escapes: module['\162equire']
+// is module.require). A loader used outside a recognized direct
+// shape is NON_LITERAL too: a bare require reference ((require),
+// (0, require), [require][0], require.call/apply, const r =
+// require; only require('...'), require.resolve('...') and
+// require.main are recognized), a parenthesized module/process
+// base reaching a non-benign member ((module).require,
+// ((module))['require'], (process).mainModule.require,
+// (module?.require)('x')), and any createRequire identifier or
+// member use (bare, m.createRequire, m['createRequire'],
+// destructured or renamed) that is not an immediate factory
+// call whose result is immediately called with a captured
+// specifier — the variable a loader lands in is never tracked,
+// so write plain require('node:...') instead.
 // Specifiers are captured from the same scan.
 const REGEX_ALLOWED_AFTER = new Set([
   'return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void',
@@ -54,6 +65,22 @@ const CONTROL_PAREN_KEYWORDS = new Set([
 ]);
 function scanSpecifiers(text) {
   const specs = [];
+  // Member positions (word or '[' index) of a createRequire
+  // member already captured by scanLoaderChain lookahead, so
+  // the main scan walking past it does not capture twice.
+  const handledFactoryAt = new Set();
+  // Members a parenthesized module/process base may reach
+  // without reaching a loader: (module).exports, (process).env.
+  const BENIGN_PAREN_MEMBERS = {
+    module: new Set(['exports', 'filename', 'id', 'path', 'paths',
+      'children', 'parent', 'loaded']),
+    process: new Set(['env', 'argv', 'cwd', 'exit', 'exitCode',
+      'platform', 'arch', 'version', 'versions', 'pid', 'ppid',
+      'stdout', 'stderr', 'stdin', 'nextTick', 'hrtime',
+      'memoryUsage', 'uptime', 'title', 'execPath', 'on', 'once',
+      'off', 'emit', 'kill', 'umask', 'features', 'config',
+      'release', 'allowedNodeEnvironmentFlags']),
+  };
   const skipWsComments = (start) => {
     let i = start;
     for (;;) {
@@ -128,6 +155,14 @@ function scanSpecifiers(text) {
           value += code <= 0x10ffff
             ? String.fromCodePoint(code) : '\uFFFD';
           j += hex[0].length;
+          continue;
+        }
+        // Legacy octal escapes decode too ('\162equire').
+        const octal = /^[0-7]{1,3}/.exec(text.slice(j + 1));
+        if (octal && esc >= '0' && esc <= '7') {
+          const digits = esc <= '3' ? octal[0] : octal[0].slice(0, 2);
+          value += String.fromCharCode(parseInt(digits, 8));
+          j += 1 + digits.length;
           continue;
         }
         if (esc === '\n') { j += 2; continue; } // line continuation
@@ -241,14 +276,17 @@ function scanSpecifiers(text) {
           if (read.value !== undefined) {
             const close = skipWsComments(read.end);
             if (text[close] === ']') {
-              return { name: read.value, end: close + 1 };
+              return { name: read.value, end: close + 1, start: j };
             }
           }
         }
-        return { nonLiteral: true, end: j + 1 };
+        return { nonLiteral: true, end: j + 1, start: j };
       }
-      const member = readWord(skipWsComments(j));
-      return member ? { name: member.name, end: member.end } : null;
+      const wordAt = skipWsComments(j);
+      const member = readWord(wordAt);
+      return member
+        ? { name: member.name, end: member.end, start: wordAt }
+        : null;
     };
     // A createRequire factory call whose '(' is at/after
     // afterWord (optional ?. first): createRequire(__filename)
@@ -296,7 +334,10 @@ function scanSpecifiers(text) {
         return;
       }
       if (member.name === 'createRequire') {
-        scanFactoryCall(member.end);
+        handledFactoryAt.add(member.start);
+        if (!scanFactoryCall(member.end)) {
+          specs.push(NON_LITERAL_SPECIFIER);
+        }
       }
     };
     // After require/import/module.require: optional .resolve
@@ -329,6 +370,19 @@ function scanSpecifiers(text) {
       }
       if (text[j] !== ')') specs.push(NON_LITERAL_SPECIFIER);
       return j; // keep scanning the argument code
+    };
+    // A computed createRequire member on any base
+    // (m['createRequire'](__filename)('x')): capture an
+    // immediate factory+loader call, flag any other use.
+    // Returns continue index or null when not that member.
+    const scanComputedFactory = (at) => {
+      const member = readMember(at);
+      if (!member || member.name !== 'createRequire' ||
+          handledFactoryAt.has(member.start)) return null;
+      if (!scanFactoryCall(member.end)) {
+        specs.push(NON_LITERAL_SPECIFIER);
+      }
+      return member.end;
     };
     while (i < text.length) {
       const char = text[i];
@@ -394,6 +448,11 @@ function scanSpecifiers(text) {
         }
         continue;
       }
+      if (prev === 'value' &&
+          (char === '[' || text.startsWith('?.[', i))) {
+        const end = scanComputedFactory(i);
+        if (end !== null) { i = end; prev = 'value'; continue; }
+      }
       const word = readWord(i);
       if (word) {
         const name = word.name;
@@ -445,17 +504,59 @@ function scanSpecifiers(text) {
           if (isRequireChain) {
             const end = scanCall(cursor, true);
             if (end !== null) { i = end; prev = 'value'; continue; }
+            // Bare loader reference: (module?.require)('x'),
+            // const r = module.require — not a direct call.
+            specs.push(NON_LITERAL_SPECIFIER);
+          } else if (name === 'process' &&
+              chain.length === 1 && chain[0] === 'mainModule') {
+            specs.push(NON_LITERAL_SPECIFIER); // bare mainModule
+          } else if (!chain.length && !nonLiteralAt) {
+            // Parenthesized base: (module).require,
+            // ((module))['require'], (process).mainModule —
+            // closing parens then a member access. Benign
+            // members ((module).exports, (process).env) pass;
+            // anything else could reach the loader.
+            let j = skipWsComments(after);
+            let parens = 0;
+            while (text[j] === ')') {
+              parens += 1;
+              j = skipWsComments(j + 1);
+            }
+            if (parens) {
+              const member = readMember(j);
+              if (member && (member.nonLiteral ||
+                  !BENIGN_PAREN_MEMBERS[name].has(member.name))) {
+                specs.push(NON_LITERAL_SPECIFIER);
+              }
+            }
           }
         }
-        if (!memberAccess && name === 'createRequire') {
-          // Bare loader factory (destructured from node:module):
-          // capture an immediate call's specifier, flag any
-          // other use of the factory result.
-          scanFactoryCall(after);
+        if (name === 'createRequire' &&
+            !handledFactoryAt.has(i)) {
+          // Any createRequire identifier/member use (bare,
+          // m.createRequire, destructured or renamed): capture
+          // an immediate factory+loader call's specifier, flag
+          // every other use — the factory variable is untracked.
+          if (!scanFactoryCall(after)) {
+            specs.push(NON_LITERAL_SPECIFIER);
+          }
         }
         if (!memberAccess && (name === 'require' || name === 'import')) {
           const end = scanCall(after, name === 'require');
           if (end !== null) { i = end; prev = 'value'; continue; }
+          if (name === 'require') {
+            // Bare require reference ((require)('x'),
+            // (0, require)('x'), [require][0]('x'),
+            // require.call/apply, const r = require): only
+            // require.main (also parenthesized) is recognized
+            // besides the direct/resolve calls above.
+            let j = skipWsComments(after);
+            while (text[j] === ')') j = skipWsComments(j + 1);
+            const member = readMember(j);
+            if (!member || member.name !== 'main') {
+              specs.push(NON_LITERAL_SPECIFIER);
+            }
+          }
           if (name === 'import') {
             // Side-effect import: import /*c*/ 'spec'
             const quoteAt = skipWsComments(after);

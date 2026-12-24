@@ -97,11 +97,17 @@ not be redirectable.
   or one whole side alone: `src/domain/**` → `src/infra/db.js`
   and `src/domain/a.js` → `src/infra/**` are gaps exactly like
   the both-sides entry — the narrow other side does not save
-  it). Slash-free patterns match that segment anywhere, so
+  it; covering any one declared brace alternative wholesale
+  also covers the rule, so against a `{src/domain,src/app}/**`
+  rule side, `src/domain/**` → `src/infra/db.js` is a gap).
+  Slash-free patterns match that segment anywhere, so
   `domain` → `infra`, `*.js` → `db.js`, `a.js` → `infra`, and
-  `*.{js,ts}` cover a rule side; a specific file on both sides
+  `*.{js,ts}` cover a rule side; a `*`-segment with a literal
+  part covers only its subset (`**/a.*` → `**/db.js`,
+  `src/domain/a.*` → `src/infra/db.js`, `a*.js` → `db.js`
+  stay narrow), as does a specific file on both sides
   (`src/domain/a.js` → `src/infra/db.js`, `**/a.js` →
-  `**/db.js`) stays clean. A broad entry disables the rule
+  `**/db.js`). A broad entry disables the rule
   instead of excepting one crossing — and an
   `include` set that narrows rule sources/targets out of the scan
   are named gaps (exit 10), never a clean pass. Unknown config,

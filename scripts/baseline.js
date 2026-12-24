@@ -914,9 +914,12 @@ function assertNoSymlinkDirs(root, target) {
 // src/a.js), and a negated scope covers nothing: a negation token
 // before the path token (excluded/uncovered/outside/doesn't-cover/
 // isn't-covered/non-covered/except/not/no/never/without, the verbs
-// exclude/omit/skip/ignore, "out of scope src/a.js") or after it
-// through a copula/dash window ("src/a.js excluded", "src/a.js is
-// excluded", "src/a.js — excluded", "src/a.js is not covered")
+// exclude/omit/skip/ignore/waive/drop/remove, exception/exemption,
+// "out of scope src/a.js", attached "not:src/a.js" /
+// "except=src/a.js") or after it through a copula/dash window
+// ("src/a.js excluded", "src/a.js is/has been/got/stays/is
+// currently/is also/— now excluded", "src/a.js — excluded",
+// "src/a.js is exempt/waived", "src/a.js is not covered")
 // negates that path. Curly apostrophes normalize (doesn’t cover).
 // A negated specific path overrides a broader positive prefix
 // ("covers src/ but not src/a.js" does not cover src/a.js). Path
@@ -930,6 +933,10 @@ const SCOPE_NEGATIONS = new Set([
   'omit', 'omits', 'omitted', 'omitting', 'skip', 'skips',
   'skipped', 'skipping', 'ignore', 'ignores', 'ignored',
   'ignoring', 'out',
+  'exception', 'exceptions', 'exemption', 'exemptions', 'exempt',
+  'exempted', 'waive', 'waives', 'waived', 'waiving', 'waiver',
+  'drop', 'drops', 'dropped', 'dropping', 'remove', 'removes',
+  'removed', 'removing', 'removal',
 ]);
 
 function scopeCovers(scope, file) {
@@ -948,16 +955,21 @@ function scopeCovers(scope, file) {
   const covering = [];
   tokens.forEach((token, index) => {
     // Attached prefix negation: not:src/a.js, except=src/a.js.
-    const attached = /^(not|never|no|except|excluded)[:=]/i
-      .test(token);
-    const clean = token.replace(/^\.\//, '').replace(/\/+$/, '');
+    // The path after the prefix is the negated mention, so it
+    // can override a broader positive prefix ("src/ not:src/a.js").
+    const attachedMatch =
+      /^(?:not|never|no|except|excluding|excluded|exception|exemption|exempt|waive|waived|drop|remove)[:=](.+)$/i
+        .exec(token);
+    const attached = Boolean(attachedMatch);
+    const clean = (attachedMatch ? attachedMatch[1] : token)
+      .replace(/^\.\//, '').replace(/\/+$/, '');
     if (!(clean === file || file.startsWith(clean + '/'))) return;
     // Negation after the path, through a copula/dash window:
     // "src/a.js is excluded", "src/a.js — not covered",
     // "src/a.js is out of scope".
     let after = index + 1;
     while (after < tokens.length &&
-        /^(is|are|was|were|be|been|being|remains|—|–|-|:|=)$/i
+        /^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|—|–|-|:|=)$/i
           .test(tokens[after])) after += 1;
     const negatedAfter = isNegation(tokens[after]);
     const negatedBefore = tokens.slice(0, index).some(isNegation);

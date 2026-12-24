@@ -40,7 +40,12 @@ Categories are derived for TS/Node/Mongo/MCP stacks:
   enclosing run per branch, so `(?:a*)(?:a*)b`, `a*(?:a*)b`,
   `.*(?:x.*)y`, and `(?:.*)(?:.*)y` reject like `a*a*b` /
   `.*x.*y`, and class escapes decode (`[\x61]*a*b`,
-  `[\u0061]*a*b` are `[a]*a*b`). A
+  `[\u0061]*a*b`, `[\141]*a*b` are `[a]*a*b`; in-class `\b`
+  is backspace and `\cA` is `\x01`, so `[\b-\x7f]*a*b`,
+  `[\b]*\x08*b`, and `[\cA]*\x01*b` reject; `\u{...}` does
+  not decode — patterns compile without the `u` flag, so
+  `[\u{61}]` is the class `{u,{,6,1,}}` and `[\u{61}]*u*b`
+  rejects while `[\u{61}]*a*b` is legal). A
   required separator pins a run only when disjoint from it
   (`\w+\s+\w+` and `\s*(?:x.*)y` are legal, `.*x.*` and
   `a*aa*` are not); a separator inside a skippable group pins

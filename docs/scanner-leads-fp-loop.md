@@ -107,13 +107,19 @@ to judge. Rules that follow from this:
   bounded-large `.{0,9999}` (upper bound ≥64, not exact),
   Go anchors `\A.*` / `.*\z`, universal and
   near-universal classes `[\s\S]*`/`[\d\D]*`/`[^]*`/`\S*`/
-  `[^ ]*` and ranges covering printable ASCII
-  (`[\x00-\xff]*`, `[\x00-\x7f]*`, `[ -~]*`; a negated class
-  not excluding `/`; `[^/]*` and
-  `src/[a-z]*.js` stay narrow), `./**`, `**/src/**`, `src/*`,
-  `src/**/**`, a tree name + `/` + a broad atom (`src/.*`,
-  `src/.+`, `^src/.*$`, `(?:src/.*)`; `fixtures/.*` stays
-  narrow), and whole-tree globs for the shared `TREE_NAMES`
+  `[^ ]*`, Unicode property universals `\p{Any}*`/`\P{L}*`,
+  and ranges covering printable ASCII
+  (`[\x00-\xff]*`, `[\x00-\x7f]*`, `[ -~]*`, octal
+  `[\0-\177]*`/`[\000-\377]*`; a negated class not excluding
+  `/`; `[^/]*`, `[^\x2f]*`, and `src/[a-z]*.js` stay narrow),
+  `./**`, `**/src/**`, `src/*`, `src/**/**`, a tree name +
+  `/` + a broad atom (`src/.*`, `src/.+`, `^src/.*$`,
+  `(?:src/.*)`; `fixtures/.*` stays narrow) — spellings
+  normalize first: escaped slash `src\/.*` / `^src\/.*$`,
+  `./` prefix `./src/.*` / `./*`, single-char classes
+  `[s]rc/**` / `src[/].*`, grouped/brace tree segments
+  `(?:src)/.*` / `{src,lib}/.*` — and whole-tree globs for
+  the shared `TREE_NAMES`
   list in `scripts/lib.js` (src, app, lib, packages, services,
   scripts, tests, hooks, server, backend, source, code,
   internal, pkg, web, api, client, frontend — so `scripts/**`,

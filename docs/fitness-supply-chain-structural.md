@@ -86,11 +86,23 @@ check. Loupe ships its own `.loupe/fitness.md` whose entries run real
 repo checks (zero-dependency assertion via `scripts/check-deps.js`
 — which scans through optional/computed members
 (`module?.['require']`, `require?.['resolve']`), string-escaped
-member names (`module['requ\u0069re']`), non-literal member names
-on module/process/require bases (flagged, never assumed safe),
-`createRequire` loader factories (an immediate call's specifier
-is captured, any other factory use is flagged), and regex
-literals after control parens including `for await` — the
+member names including octal (`module['requ\u0069re']`,
+`module['\162equire']`), non-literal member names on
+module/process/require bases (flagged, never assumed safe),
+loader uses outside a recognized direct shape (a bare
+`require` reference — `(require)('x')`, `(0, require)('x')`,
+`[require][0]('x')`, `require.call/apply`; a parenthesized
+module/process base — `(module).require`,
+`((module))['require']`, `(process).mainModule.require`,
+`(module?.require)('x')`; only `require('...')`,
+`require.resolve('...')`, and `require.main` are recognized),
+and any `createRequire` identifier/member use (bare,
+`m.createRequire`, `m['createRequire']`, destructured or
+renamed) that is not an immediate factory call whose result
+is immediately called with a captured specifier — the loader
+variable is never tracked, so plain `require('node:...')` is
+the supported shape — and regex literals after control
+parens including `for await` — the
 boundaries check on this repo, registry self-validation, ruleset
 sync) — not tool self-tests — and passes it with checks executed.
 

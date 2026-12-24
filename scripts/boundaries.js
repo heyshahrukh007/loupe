@@ -973,9 +973,15 @@ function checkBoundaries(root, options = {}) {
   // src/infra/** are gaps exactly like the both-sides entry:
   // one whole rule side suppresses crossings wholesale, the
   // narrow other side does not save it) disables the rule it
-  // names instead of excepting one crossing. Slash-free patterns
-  // match that segment anywhere (domain -> infra, *.js -> db.js,
-  // a.js -> infra all cover a rule side); a specific file on both
+  // names instead of excepting one crossing. Covering any one
+  // declared brace alternative wholesale is covering the rule
+  // (rule {src/domain,src/app}/**, entry src/domain/** ->
+  // src/infra/db.js is a gap). Slash-free patterns match that
+  // segment anywhere (domain -> infra, *.js -> db.js, a.js ->
+  // infra all cover a rule side); a *-segment with a literal
+  // part covers only its subset, not a rule ** (**/a.* ->
+  // **/db.js, src/domain/a.* -> src/infra/db.js, a*.js ->
+  // db.js stay narrow, like **/a.js); a specific file on both
   // sides (src/domain/a.js -> src/infra/db.js, **/a.js ->
   // **/db.js) stays clean.
   const patternCovers = (entryPattern, rulePattern) => {
@@ -997,10 +1003,13 @@ function checkBoundaries(root, options = {}) {
         return false;
       }
       if (ruleSegs[0] === '**') {
-        // Only a *-bearing entry segment covers a rule ** (the
-        // crossing files under it: *.js, *); a specific name
-        // (a.js, db.js) covers one file, not the subtree.
-        return head.includes('*') &&
+        // Only a wild entry segment covers a rule ** (the
+        // crossing files under it: *, ?*, *.js, *.*); a
+        // specific name (a.js, db.js) or a *-segment with a
+        // literal part (a.*, a*.js) covers a subset, not the
+        // subtree.
+        return (isWildSegment(head) ||
+            /^[?*]*\*(\.([A-Za-z0-9]+|\*))?$/.test(head)) &&
           coversSegments(rest, ruleSegs.slice(1));
       }
       if (isWildSegment(head)) {
@@ -1026,7 +1035,9 @@ function checkBoundaries(root, options = {}) {
         const segs = segmentsOf(expanded);
         return expanded.includes('/') ? segs : ['**', ...segs];
       });
-    return expandBraces(rulePattern).every((ruleExpanded) =>
+    // Covering any one declared brace alternative wholesale
+    // suppresses that branch of the rule: some, not every.
+    return expandBraces(rulePattern).some((ruleExpanded) =>
       entryExpansions.some((entrySegs) =>
         coversSegments(entrySegs, segmentsOf(ruleExpanded))));
   };

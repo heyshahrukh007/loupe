@@ -237,6 +237,65 @@ deduplicated (gitlink named once), a dead mode branch is
 removed, and deleted-symlink sections are documented as named.
 Regression tests: `tests/whole-stack-r5.test.js`.
 
+### Whole-stack hardening round 6 (review round 6)
+
+A sixth fresh-eyes whole-stack review was fixed in full. The
+zero-dependency check flags loader uses outside a recognized
+direct shape: bare `require` references (`(require)('x')`,
+`(0, require)('x')`, `[require][0]('x')`,
+`require.call/apply`, `require?.call`), parenthesized
+module/process bases (`(module).require`,
+`((module))['require']`, `(process).mainModule.require`,
+`(module?.require)('x')`; `(module).exports`/`(process).env`
+stay ordinary), octal member names (`module['\162equire']`
+captures), and any `createRequire` identifier/member use
+(bare, `m.createRequire`, `m['createRequire']`, destructured
+or renamed `const {createRequire: cr} = …`) that is not an
+immediate factory call whose result is immediately called
+with a captured specifier; plain `require('node:...')`,
+`require.resolve('...')`, and `require.main` stay clean.
+Corpus class decoding is complete: in-class `\b` is
+backspace and `\cX` a control character (`[\b-\x7f]*a*b`,
+`[\b]*\x08*b`, `[\cA]*\x01*b` reject; octal `[\141]` decodes
+too), and `\u{...}` no longer decodes — patterns compile
+without the `u` flag, so `[\u{61}]` is `{u,{,6,1,}}`
+(`[\u{61}]*u*b` rejects, `[\u{61}]*a*b` is legal; the round-5
+pin was corrected). Security-model: a semicolon and
+abbreviation/initial/date periods no longer reset the
+qualifier window ("confirmed; pending review", "confirmed by
+Dr. May, pending", "confirmed on 2026.12.24, pending" do not
+confirm; plain confirmed still does), qualifiers gain
+almost/nearly/barely/mostly/temporarily/except/subject and
+the phrases "subject to"/"in principle"/"except for"/"for
+now", placeholder owners gain anybody/somebody/everyone/
+whoever/undecided/unallocated/anonymous/na/named/appointed/
+left/resigned/ex ("to be named", "alice (left)", "ex-alice"),
+and `docs/security-model.md` lists the full sets including
+be/being/get/gets, the numeric-suffix stems, and the
+abbreviation list. Scanner broad allowlists normalize
+escaped slash (`src\/.*`, `^src\/.*$`), `./` prefix
+(`./src/.*`, `./*`), single-char classes (`[s]rc/**`,
+`src[/].*`), and grouped/brace tree segments (`(?:src)/.*`,
+`{src,lib}/.*`), and judge octal universal ranges
+(`[\0-\177]*`, `[\000-\377]*`) and Unicode property
+universals (`\p{Any}*`, `\P{L}*`); `[^\x2f]*` is `[^/]*`
+segment-bounded and stays narrow, as do `src/[a-z]*.js` and
+`fixtures/.*`. Boundaries: covering any one declared brace
+alternative wholesale is a gap (rule `{src/domain,src/app}/**`,
+entry `src/domain/**` → `src/infra/db.js`), while a
+`*`-segment with a literal part no longer covers a rule `**`
+(`**/a.*` → `**/db.js`, `src/domain/a.*` →
+`src/infra/db.js`, `a*.js` → `db.js` stay narrow, like
+`**/a.js`); one-side subtree gaps on either side re-verified.
+Baseline scope negation gains the wider copula window
+(`src/a.js has been/got/stays/is currently/is also/— now
+excluded`), exception/exemption/waive/drop/remove verbs and
+`src/a.js is exempt/waived`, and attached negations now
+override a broader prefix (`src/ not:src/a.js`,
+`src/ except=src/a.js` cover nothing). Seed variable-name
+fixtures exceeding the old `{0,32}` env-suffix bound are
+pinned. Regression tests: `tests/whole-stack-r6.test.js`.
+
 - Fitness/MADR confirmation + supply-chain subset + structural diff + ASVS/CVSS (final adoption slice): accepted decisions get executable checks via the committed `.loupe/fitness.md` registry (`FF-n` entries protecting an `ADR-####`, `INV-n`, or free-text invariant, with a `command:`/`script:`/`reference:` check and `Mode: blocking|tracked`), validated by `scripts/design-notes.js validate --require fitness [--run-fitness --i-trust-this-repo]` — validation never executes, `--run-fitness` runs only `command: node <repo-relative .js>` checks with no shell and reports everything else not-executed, never silently passed; drift (missing/failed check, stale ADR/invariant, an accepted ADR no fitness entry protects) is a fingerprinted `kind:"design"` finding for the design baseline (blocking exit 1, tracked 10, malformed 64), and `scripts/design.js decisions validate` stale-checks ADR confirmation references (backticked paths, `scripts/...`, `node <path>`, `npm run <script>` must still exist). Loupe ships its own fitness registry and passes it with checks executed. New zero-dependency offline `scripts/supply-chain.js scan --root . [--lockfile] [--osv <osv.json>] [--boundaries-report]` parses package-lock v1/v2/v3 and a documented pnpm-lock subset itself: install/build scripts, missing integrity, non-registry sources, publisher concentration from offline `node_modules` metadata (absent metadata is `not_inspected`, not zero), duplicate versions, measured counts separated from narrative judgement; advisories arrive only as user-supplied OSV JSON (never a network query by default, absence is a named gap) and are judged by direct-imported / direct-declared / transitive-only reachability (direct flagged for the reachable-path trace, transitive-only guidance, never dismissed); verdicts clean/flagged/unassessable with zero measured refusing clean (exit 0/1/10/64, fixture lockfiles in tests). Structural growth triggers incremental audit via `scripts/structural-diff.js snapshot|diff` (private snapshot composing entry-point inventory + boundary report; new entry points, weakened auth classification, and new boundary crossings gate at exit 1, gaps/zero-inspected incomplete at 10) and Ca/Ce/Instability trend via `boundaries.js --trend <old-report.json>` (evidence, never a gate); bounded context packets for subagents documented. Findings gain optional strict `standards.asvs` chapter tags (`{version: "4.0.3"|"5.0", chapter: "V<n>", requirement: null|<id>}`, no level/conformance fields), evidence-justified `standards.cvss` v4.0 (`{version, vector, baseScore, justification}`; base-vector shape + severity-band consistency validated, score deliberately not recomputed), and `standards.opencre` ids (identifiers only, no crosswalk claim); SARIF exports ASVS tags and the full standards block while `security-severity` stays the fixed Loupe band map, retagging un-knows baselined findings, and severity calibration anchors are documented. Architecture/system-design/supply-config/audit/help skills and the ruleset wired. `docs/fitness-supply-chain-structural.md` cross-references the complete adoption program (S1–S13) for merge review. Ideas in Loupe's own words; see NOTICE for MADR (MIT/CC0), OWASP ASVS CC-BY-SA fencing, and FIRST CVSS attribution.
 
 - Reliability pack + C4/quality scenarios + contract snapshot diff: reliability in scope (deep, critical flow, migration, readiness) now runs a pack recorded in `.loupe/reliability.md` — profile + critical-flow header gate (state owner, invariants, justified N/As; a bare skip is a silent gap), FMEA-lite per critical flow/dependency (failure mode/cause/effect/prevention/detection/recovery/blast radius; dependency down/slow/wrong, quota exhausted, duplicate/replay, partial write, stale cache, bad deploy, restore failure; qualitative only, no RPN multiplication, catastrophic modes non-compensable), capacity/quota/cost-cliff table (hard quotas with time-to-exhaust — platform/cache/database caps, CI minutes, egress, bundle budgets — every estimate ending in a decision/trigger), data-flow and consistency review (authoritative vs derived, transaction boundary, dual writes, ordering, idempotency, reconciliation, deletion propagation, crash-between-steps), migration/rollout gate (expand → dual-write/resumable backfill → verify → switch behind a flag with owner/kill/expiry → contract; rollback vs roll-forward per step), and operability PRR-lite (1–2 SLIs, symptom alerts, runbook, timed restore drill, quota alerts, owner); no saga or pattern prescribed by default. Architecture for the record is C4 L1/L2 notes (`.loupe/c4-context.md`, `.loupe/c4-container.md`, Mermaid) with every element/relationship evidence-cited or marked uncertain under a modelling-uncertainty gate (material uncertainty stops and asks; unsupported architecture is never drawn as fact), an incremental C4 diff treated as a design finding, an optional arc42-heading drawer with omitted sections marked (headings only — no full arc42, no full ATAM, no pillar scoring), and 3–5 measurable quality scenarios (`.loupe/quality-scenarios.md`: source/stimulus/artifact/environment/response/response-measure) that design findings name as threatened. Zero-dependency `scripts/design-notes.js validate --root . [--require ...] [--allow-partial] --self-test` (exit 0/10/64; missing required note or zero inspected is incomplete, numeric RPN/pillar scoring rejected, symlinks refused) shape-checks the notes. Zero-dependency `scripts/contract-diff.js --old <before.json> --new <after.json> [--json] [--report-only] [--allow-empty] --self-test` (exit 0/1/10/64) diffs MCP tool manifests and JSON Schema snapshots, classifying breaking vs compatible from existing clients' perspective (removed/renamed tool/schema/field with identical-schema rename detection, newly required input, narrowed input enum/type/constraints, widened output enum/type, changed default/error contract/auth scope, effect flips, unprovable composition changes); breaking changes are emitted as `kind:"design"` findings (axis `contract-compatibility`) needing a recorded versioning/deprecation/shim decision, and oasdiff is recommended externally for OpenAPI, never vendored. System-design/architecture/design/flow/help skills and the ruleset wired. Ideas in Loupe's own words; see docs/reliability-c4-contracts.md and NOTICE.

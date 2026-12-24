@@ -390,7 +390,10 @@ function exclusionScope(entry) {
 // assign* form, or a placeholder stem with a numeric suffix like
 // tbd123), wherever it sits — "TBA", "t.b.d.", "to be determined",
 // "alice — to be confirmed", "awaiting owner", "no assignee",
-// "{none}", '"none"', "alice (pending)", "alice (former)" are all
+// "{none}", '"none"', "alice (pending)", "alice (former)",
+// "anybody", "somebody", "everyone", "whoever", "undecided",
+// "unallocated", "anonymous", "na", "to be named/appointed",
+// "alice (left)", "alice (resigned)", "ex-alice" are all
 // no owner. An owner with no letter/digit token ("...", "—", "?")
 // is no owner; a Unicode-letter name (CJK, accented) is a name.
 // Conservative by design: a suppression needs a named owner, so
@@ -404,7 +407,16 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'missing', 'empty', 'blank', 'anyone', 'someone', 'open',
   'placeholder', 'unconfirmed', 'provisional', 'dummy', 'example',
   'inactive', 'departed', 'former', 'confirmed',
+  'anybody', 'somebody', 'everyone', 'everybody', 'whoever',
+  'undecided', 'unallocated', 'anonymous', 'na', 'named',
+  'appointed', 'left', 'resigned', 'ex',
 ]);
+// Placeholder stems that also reject with a numeric suffix
+// (tbd123, pending2): listed in docs/security-model.md.
+const PLACEHOLDER_NUMERIC_STEMS = [
+  'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'dummy',
+  'example', 'unconfirmed', 'provisional',
+];
 
 function ownerTokens(owner) {
   return String(owner).toLowerCase().split(/[^\p{L}\p{N}]+/u)
@@ -420,25 +432,33 @@ function validOwner(owner) {
   return !tokens.some((token) =>
     PLACEHOLDER_OWNER_TOKENS.has(token) ||
     token.startsWith('assign') ||
-    /^(?:tbd|tba|tbc|pending|placeholder|dummy|example|unconfirmed|provisional)\d+$/
-      .test(token));
+    PLACEHOLDER_NUMERIC_STEMS.some((stem) =>
+      token.startsWith(stem) &&
+      /^\d+$/.test(token.slice(stem.length))));
 }
 
 // Confirmation, structurally: the word "confirmed" must appear
 // unqualified. Any negation/future/pending/modal/qualifier token
 // (the full set below, a "?" in the same sentence, a qualifier
 // phrase — in progress / under review / to follow — or a
-// be/being/get immediately before it) within ten tokens on either
-// side of "confirmed" in the same sentence means it is not
-// confirmed: "confirmed (pending)", "confirmed — later",
-// "provisionally confirmed", "confirmed if the owner agrees",
+// be/being/get/gets immediately before it) within ten tokens on
+// either side of "confirmed" in the same sentence means it is
+// not confirmed: "confirmed (pending)", "confirmed — later",
+// "provisionally confirmed", "almost/nearly/barely/mostly
+// confirmed", "confirmed subject to review", "confirmed in
+// principle", "confirmed except for X", "confirmed temporarily",
+// "confirmed for now", "confirmed if the owner agrees",
 // "nobody has confirmed", "must be confirmed", "pre-confirmed",
 // "confirmed-ish", "confirmed but not yet" all fail. Ordinary
 // words are in the set on purpose (may/after/next/when/if/unless
 // within ten tokens void it: "confirmed after review" fails), so
 // write a plain "Status: confirmed" with owner and date; a
 // sentence boundary resets the window ("confirmed. Owner: May
-// Chen" and "confirmed. Next review: June" confirm). The one
+// Chen" and "confirmed. Next review: June" confirm) — but a
+// semicolon is not a boundary ("confirmed; pending review"
+// fails), and neither is an abbreviation or date period
+// ("confirmed by Dr. May, pending" and "confirmed on
+// 2026.12.24, pending" fail). The one
 // exception is "no issues/problems/findings/concerns" after it
 // ("confirmed — no issues found" is a confirmation). The full
 // token set is listed in docs/security-model.md.
@@ -453,28 +473,55 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'unverified', 'incomplete', 'open', 'expected', 'planned',
   'scheduled', 'forthcoming', 'draft', 'placeholder',
   'outstanding', 'waiting', 'if', 'unless',
+  'almost', 'nearly', 'barely', 'mostly', 'temporarily',
+  'except', 'subject',
   // Contraction stems (isn't -> isn + t after tokenizing).
   'isn', 'hasn', 'haven', 'wasn', 'weren', 'ain', 'don',
   'won', 'couldn', 'shouldn', 'wouldn',
 ]);
 const CONFIRMATION_QUALIFIER_PHRASES = [
   ['in', 'progress'], ['under', 'review'], ['to', 'follow'],
+  ['subject', 'to'], ['in', 'principle'], ['except', 'for'],
+  ['for', 'now'],
 ];
+// A period after one of these (or a single-letter initial, or
+// between digits in a date/decimal) is not a sentence boundary.
+const SENTENCE_ABBREVIATIONS = new Set([
+  'dr', 'mr', 'mrs', 'ms', 'prof', 'sr', 'jr', 'st', 'vs', 'etc',
+  'eg', 'ie', 'approx', 'dept', 'fig', 'no', 'vol', 'pp', 'jan',
+  'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct',
+  'nov', 'dec', 'inc', 'ltd', 'corp', 'al',
+]);
 
 function isConfirmedText(text) {
   const cleaned = String(text)
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,
       'noissues');
-  // Tokens carry a sentence id: [.!?;] and newlines end a
+  // Tokens carry a sentence id: [.!?] and newlines end a
   // sentence, so a qualifier in the next sentence ("confirmed.
-  // Owner: May Chen") does not void this one. A "?" belongs to
-  // the sentence it ends ("confirmed?" fails).
+  // Owner: May Chen") does not void this one. A semicolon does
+  // not ("confirmed; pending review" fails), and neither does
+  // an abbreviation/date/initial period ("confirmed by Dr.
+  // May, pending", "confirmed on 2026.12.24, pending"), nor a
+  // period glued to the next word. A "?" belongs to the
+  // sentence it ends ("confirmed?" fails).
+  const lower = cleaned.toLowerCase();
   const tokens = [];
   let sentence = 0;
-  for (const match of cleaned.toLowerCase()
-      .matchAll(/[a-z0-9]+|[.!?;\n]/g)) {
+  for (const match of lower.matchAll(/[a-z0-9]+|[.!?\n]/g)) {
     const token = match[0];
-    if (/^[.!;\n]$/.test(token)) { sentence += 1; continue; }
+    if (token === '.' ) {
+      const before = /([a-z0-9]+)$/.exec(lower.slice(0, match.index));
+      const prevWord = before ? before[1] : '';
+      const nextChar = lower[match.index + 1] || '';
+      const isBoundary = !/[a-z0-9.]/.test(nextChar) &&
+        prevWord.length > 1 &&
+        !SENTENCE_ABBREVIATIONS.has(prevWord) &&
+        !/^\d+$/.test(prevWord);
+      if (isBoundary) sentence += 1;
+      continue;
+    }
+    if (/^[!\n]$/.test(token)) { sentence += 1; continue; }
     tokens.push({ token, sentence });
     if (token === '?') sentence += 1;
   }
@@ -906,6 +953,9 @@ module.exports = {
   validOwner,
   isConfirmedText,
   PLACEHOLDER_OWNER_TOKENS,
+  PLACEHOLDER_NUMERIC_STEMS,
   CONFIRMATION_QUALIFIERS,
+  CONFIRMATION_QUALIFIER_PHRASES,
+  SENTENCE_ABBREVIATIONS,
   main,
 };

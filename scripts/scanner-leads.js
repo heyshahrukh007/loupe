@@ -46,7 +46,7 @@ const {
   CONTROL_OR_BIDI, SEVERITY_RANK, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   writeGuarded, cliGate, inside, isWholeTreePattern,
-  isMatchAllPattern, TREE_NAMES, segmentMatchesName,
+  isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
 } = require('./lib');
 const { assertNoSymlinkDirs } = require('./baseline');
 
@@ -394,15 +394,20 @@ const CONFIG_PATTERNS = [
 //   {n,} spellings, bounded-large .{0,9999} (upper bound >= 64,
 //   not exact), universal classes ([\s\S]*, [^]*, and ranges
 //   covering printable ASCII: [\x00-\xff]*, [\x00-\x7f]*,
-//   [ -~]*), near-universal classes (\S*, \D*, \W*, [^ ]* — a
-//   negated class that does not exclude '/' matches across
-//   segments; [^/]* and [a-z]* stay narrow), grouped spellings
-//   ((?:.*), (?s:.*)+, (.)*);
+//   [ -~]*, octal [\0-\177]* / [\000-\377]*), Unicode property
+//   universals (\p{Any}*, \P{L}*), near-universal classes
+//   (\S*, \D*, \W*, [^ ]* — a negated class that does not
+//   exclude '/' matches across segments; [^/]*, [^\x2f]* and
+//   [a-z]* stay narrow), grouped spellings ((?:.*), (?s:.*)+,
+//   (.)*);
 // - glob/regex whole-tree spellings: **, *, ?*, whole-tree globs
 //   for the shared TREE_NAMES list in lib (src/**, scripts/**,
 //   web/**, api/**, {src,lib}/**, sr?/**, **/src/**), a tree
 //   name + '/' + a broad atom (src/.*, src/.+, ^src/.*$,
-//   (?:src/.*)), root itself.
+//   (?:src/.*)), root itself. Spellings normalize first:
+//   escaped slash (src\/.*), ./ prefix (./src/.*, ./*),
+//   single-char classes ([s]rc/**, src[/].*), grouped or brace
+//   tree segments ((?:src)/.*, {src,lib}/.*).
 // Narrow stays narrow: src/generated/**, src/*.js, [^/]*,
 // src/[a-z]*.js, fixtures/example.json, fixtures/.*.
 const BROAD_BOUND = 64;
@@ -458,9 +463,17 @@ function classIsUniversal(negated, content) {
   if (negated) {
     // [^]* is universal; [^/]* is segment-bounded (narrow); any
     // other negated class that does not exclude '/' matches
-    // across segments ([^ ]*, [^a]*).
-    return !content.includes('/') && !content.includes('\\/');
+    // across segments ([^ ]*, [^a]*). The slash may be spelled
+    // escaped: [^\x2f]*, [^\57]*, [^\/]* are [^/]* (narrow).
+    return !/(?:^|[^\\])\//.test(content) &&
+      !/\\\//.test(content) &&
+      !/\\x2f/i.test(content) && !/\\x\{2f\}/i.test(content) &&
+      !/\\u002f/i.test(content) && !/\\u\{2f\}/i.test(content) &&
+      !/\\0*57(?![0-9])/.test(content);
   }
+  // Unicode property universals inside a class.
+  if (/\\p\{Any\}/.test(content) ||
+      /\\P\{(?!Any\})[^}]+\}/.test(content)) return true;
   if ((content.includes('\\s') && content.includes('\\S')) ||
       (content.includes('\\d') && content.includes('\\D')) ||
       (content.includes('\\w') && content.includes('\\W'))) {
@@ -470,15 +483,21 @@ function classIsUniversal(negated, content) {
   if (/\\[SDW]/.test(content)) return true;
   // A range union covering (nearly) all printable ASCII is
   // universal for path allowlists: [\x00-\xff], [\x00-\x7f],
-  // [ -~]. Decode \xHH / \uHHHH / \u{...} endpoints.
+  // [ -~], octal [\0-\177] / [\000-\377]. Decode \xHH /
+  // \uHHHH / \u{...} / octal / \b / \cX endpoints.
   const ranges = [];
   const readChar = (j) => {
     if (content[j] !== '\\') {
       return { code: content.codePointAt(j), end: j + 1 };
     }
     const esc = content[j + 1] || '';
+    if (esc === 'c' && /[A-Za-z]/.test(content[j + 2] || '')) {
+      return { code: content[j + 2].toUpperCase().charCodeAt(0) ^ 64,
+        end: j + 3 };
+    }
     const hex = esc === 'x'
-      ? /^\\x([0-9a-fA-F]{2})/.exec(content.slice(j))
+      ? (/^\\x\{([0-9a-fA-F]+)\}/.exec(content.slice(j)) ||
+         /^\\x([0-9a-fA-F]{2})/.exec(content.slice(j)))
       : esc === 'u'
         ? (/^\\u\{([0-9a-fA-F]+)\}/.exec(content.slice(j)) ||
            /^\\u([0-9a-fA-F]{4})/.exec(content.slice(j)))
@@ -486,7 +505,13 @@ function classIsUniversal(negated, content) {
     if (hex) {
       return { code: parseInt(hex[1], 16), end: j + hex[0].length };
     }
-    const simple = { n: 10, r: 13, t: 9, f: 12, v: 11, 0: 0 }[esc];
+    const octal = /^[0-7]{1,3}/.exec(content.slice(j + 1));
+    if (octal && esc >= '0' && esc <= '7') {
+      const digits = esc <= '3' ? octal[0] : octal[0].slice(0, 2);
+      return { code: parseInt(digits, 8), end: j + 1 + digits.length };
+    }
+    const simple = { n: 10, r: 13, t: 9, f: 12, v: 11, b: 8,
+      0: 0 }[esc];
     return { code: simple ?? esc.codePointAt(0), end: j + 2 };
   };
   for (let j = 0; j < content.length;) {
@@ -584,9 +609,24 @@ function isBroadConcatenation(value) {
     } else if (char === '\\') {
       const esc = value[i + 1] || '';
       end = i + 2;
+      // Unicode property escapes: \p{Any} / \P{L} quantified
+      // are universal atoms; \p{L} is a letter class (narrow,
+      // like \w) and \P{Any} matches nothing.
+      const property = (esc === 'p' || esc === 'P')
+        ? /^\{([^}]+)\}/.exec(value.slice(end)) ||
+          /^([A-Za-z])/.exec(value.slice(end))
+        : null;
+      if (property) end += property[0].length;
       const quantifier = readBroadQuantifier(value, end);
       if (quantifier) end = quantifier.end;
-      if ('SDW'.includes(esc) && quantifier && quantifier.broad) {
+      if (property && quantifier && quantifier.broad &&
+          ((esc === 'p' && property[1] === 'Any') ||
+            (esc === 'P' && property[1] !== 'Any'))) {
+        atomBroad = true;
+      } else if (property &&
+          (!quantifier || quantifier.optional)) {
+        atomTrivial = true;
+      } else if ('SDW'.includes(esc) && quantifier && quantifier.broad) {
         atomBroad = true;
       } else if ('AzGbB'.includes(esc) && !quantifier) {
         atomTrivial = true; // zero-width anchors (Go \A / \z too)
@@ -631,6 +671,31 @@ function isBroadPattern(token) {
     .replace(/^['"]|['"],?;?$/g, '').replace(/[,;]$/, '');
   if (!value) return false;
   if (['.', './', '/'].includes(value)) return true;
+  // Normalize spellings: escaped slash (src\/.*), ./ prefix
+  // (./src/.*, ./*), single-char classes ([s]rc/**, src[/].*;
+  // [.] stays a class — it is not the dot atom), grouped tree
+  // segment ((?:src)/.*, (src)/.*).
+  value = value.replace(/\\\//g, '/')
+    .replace(/\[([A-Za-z0-9_/-])\]/g, '$1')
+    .replace(/\[\\x([0-9a-fA-F]{2})\]/g, (match, hex) => {
+      const char = String.fromCharCode(parseInt(hex, 16));
+      return /[A-Za-z0-9_/-]/.test(char) ? char : match;
+    })
+    .replace(/^(\^|\\A)?(?:\.\/)+/, '$1')
+    .replace(/^(\^|\\A)?\(\?:([A-Za-z0-9_.-]+(?:\|[A-Za-z0-9_.-]+)+)\)\//,
+      (match, anchor, names) =>
+        (anchor || '') + '{' + names.replace(/\|/g, ',') + '}/')
+    .replace(/^(\^|\\A)?\(\?:([A-Za-z0-9_.-]+)\)\//, '$1$2/')
+    .replace(/^(\^|\\A)?\(([A-Za-z0-9_.-]+)\)\//, '$1$2/');
+  if (['.', './', '/'].includes(value)) return true;
+  // Brace alternatives: any broad alternative is broad
+  // ({src,lib}/.* suppresses the src tree). Quantifier braces
+  // expand to narrow spellings and the original value is still
+  // judged below, so .{0,9999} keeps its broad verdict.
+  const braceExpanded = expandBraces(value);
+  if (braceExpanded.length > 1 &&
+      braceExpanded.some((expanded) => expanded !== value &&
+        isBroadPattern(expanded))) return true;
   // A list-wrapped entry: [.*] judges as .* (a negated or
   // quantified class, [^/]* / [a-z]*, does not end in ]).
   if (value.startsWith('[') && value.endsWith(']') &&

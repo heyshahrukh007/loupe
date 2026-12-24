@@ -62,10 +62,16 @@ describe('r5 M1: corpus group-hidden overlapping unbounded', () => {
 describe('r5 M2: corpus class escapes decoded', () => {
   it('hex/unicode class atoms and range endpoints decode', () => {
     for (const pattern of [String.raw`[\x61]*a*b`,
-      String.raw`[\u0061]*a*b`, String.raw`[\u{61}]*a*b`,
+      String.raw`[\u0061]*a*b`,
       String.raw`[\x61-\x63]*a*b`, String.raw`[a-\x63]*a*b`]) {
       assert.equal(hasNestedQuantifier(pattern), true, pattern);
     }
+    // \u{...} does not decode without the u flag (r6 M2):
+    // [\u{61}] is {u,{,6,1,}}, disjoint from a, overlapping u.
+    assert.equal(hasNestedQuantifier(
+      String.raw`[\u{61}]*a*b`), false);
+    assert.equal(hasNestedQuantifier(
+      String.raw`[\u{61}]*u*b`), true);
     // A decoded disjoint class stays legal.
     assert.equal(hasNestedQuantifier(
       String.raw`[\x62]*a*b`), false);

@@ -102,30 +102,45 @@ Rules the checker enforces or the review follows:
   needs/need/required/requires/tbd/tba/tbc/once/after/when/next/
   provisionally/tentatively/conditionally/partially/unverified/
   incomplete/open/expected/planned/scheduled/forthcoming/draft/
-  placeholder/outstanding/waiting/if/unless plus contraction
+  placeholder/outstanding/waiting/if/unless/almost/nearly/
+  barely/mostly/temporarily/except/subject plus contraction
   stems isn/hasn/haven/wasn/weren/ain/don/won/couldn/shouldn/
   wouldn, the phrases "in progress" / "under review" / "to
-  follow", a "?" in the same sentence, and be/being/get
+  follow" / "subject to" / "in principle" / "except for" /
+  "for now", a "?" in the same sentence, and be/being/get/gets
   immediately before it. Ordinary words are in the set on
   purpose: may/after/next/when/if/unless within ten tokens void
   it ("confirmed after review" is not confirmed), so write a
   plain `Status: confirmed` with a named owner and date. A
-  sentence boundary resets the window: "confirmed. Owner: May
-  Chen" and "confirmed. Next review: June" do confirm, as does
-  "confirmed — no issues found". "confirmed (pending)",
-  "provisionally confirmed", "confirmed if the owner agrees",
-  "nobody has confirmed", "must be confirmed", "pre-confirmed",
-  "confirmed-ish" never read as confirmed. An owner containing
-  any placeholder token anywhere is no owner; the full
-  placeholder token set is
+  sentence boundary (`.!?` or a newline) resets the window:
+  "confirmed. Owner: May Chen" and "confirmed. Next review:
+  June" do confirm, as does "confirmed — no issues found". A
+  semicolon is not a boundary ("confirmed; pending review"
+  does not confirm), and neither is an abbreviation, initial,
+  or date period ("confirmed by Dr. May, pending" and
+  "confirmed on 2026.12.24, pending" do not confirm;
+  abbreviations: dr/mr/mrs/ms/prof/sr/jr/st/vs/etc/eg/ie/approx/
+  dept/fig/no/vol/pp/jan/feb/mar/apr/jun/jul/aug/sep/sept/oct/
+  nov/dec/inc/ltd/corp/al). "confirmed (pending)",
+  "provisionally confirmed", "almost confirmed", "confirmed
+  subject to review", "confirmed in principle", "confirmed
+  except for X", "confirmed temporarily", "confirmed for now",
+  "confirmed if the owner agrees", "nobody has confirmed",
+  "must be confirmed", "pre-confirmed", "confirmed-ish" never
+  read as confirmed. An owner containing any placeholder token
+  anywhere is no owner; the full placeholder token set is
   none/tbd/tba/tbc/pending/awaiting/unassigned/unowned/nobody/
   no/not/never/null/undefined/unknown/vacant/unclaimed/
   ownerless/nil/yet/later/future/determined/decided/unresolved/
   missing/empty/blank/anyone/someone/open/placeholder/
   unconfirmed/provisional/dummy/example/inactive/departed/
-  former/confirmed, plus an assign* form, a placeholder stem
-  with a numeric suffix (`tbd123`), `t.b.d.`/`n/a` spellings,
-  and "...". A Unicode-letter name (CJK, accented) is a name. Acceptance without expiry is permanent
+  former/confirmed/anybody/somebody/everyone/everybody/whoever/
+  undecided/unallocated/anonymous/na/named/appointed/left/
+  resigned/ex, plus an assign* form, a numeric-suffix stem
+  (tbd/tba/tbc/pending/placeholder/dummy/example/unconfirmed/
+  provisional followed by digits, e.g. `tbd123`), `t.b.d.`/`n/a`
+  spellings, and "...". A Unicode-letter name (CJK, accented)
+  is a name. Acceptance without expiry is permanent
   suppression, so a missing date is a problem and a passed date is
   surfaced on every incremental/baseline run until the owner
   re-decides; it never silently renews.
