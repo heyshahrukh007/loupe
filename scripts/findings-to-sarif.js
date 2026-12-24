@@ -6,8 +6,14 @@
 // Exit codes: 0 exported, 10 exported but the document is incomplete
 // (coverage gaps / not_inspected / unfinished ledger units), 64
 // invalid usage/input or refused output.
-// Refuted and unclear findings are excluded: refuted was rejected by the
-// second check, unclear is chat/report-only until evidence is complete.
+// Unclear findings are excluded (chat/report-only until evidence is
+// complete). Refuted findings are excluded too — unless they carry an
+// outcome (false-positive / used-in-tests / mitigated), in which case
+// they export with a SARIF suppressions[] entry so code scanning shows
+// the decision and its justification instead of re-raising the lead
+// forever. Accepted-risk findings export suppressed the same way: the
+// claim is true, an owner accepted it until outcomeExpiresAt. A
+// refutation without an outcome/justification suppresses nothing.
 // Design findings (kind:"design") export as a separate "Loupe Design"
 // run, never mixed into the security run: only confirmed, locatable,
 // effectively-open defects (blocker->error, major->warning,
@@ -165,10 +171,27 @@ function designRun(doc, version) {
   };
 }
 
+const SUPPRESSING_OUTCOMES = new Set([
+  'false-positive', 'used-in-tests', 'mitigated', 'accepted-risk',
+]);
+
+function suppressionOf(finding) {
+  if (!SUPPRESSING_OUTCOMES.has(finding.outcome)) return undefined;
+  const justification = [finding.outcome + ': ' +
+    (finding.outcomeReason || finding.verdictReason || ''),
+  finding.control
+    ? 'control ' + finding.control.file + ':' + finding.control.lineStart
+    : '',
+  finding.outcomeExpiresAt ? 'expires ' + finding.outcomeExpiresAt : '']
+    .filter(Boolean).join('; ');
+  return [{ kind: 'external', status: 'accepted', justification }];
+}
+
 function toSarif(doc, version) {
   const included = doc.findings.filter((finding) =>
     finding.kind !== 'design' &&
-    !['refuted', 'unclear'].includes(verdictOf(finding)));
+    verdictOf(finding) !== 'unclear' &&
+    (verdictOf(finding) !== 'refuted' || suppressionOf(finding)));
   const rules = new Map();
   const taxa = new Map();
   for (const finding of included) {
@@ -253,10 +276,20 @@ function toSarif(doc, version) {
           },
         }],
         partialFingerprints: { loupeFindingId: fingerprint(finding) },
+        ...(suppressionOf(finding)
+          ? { suppressions: suppressionOf(finding) } : {}),
         properties: {
           severity: finding.severity,
           confidence: finding.confidence,
           verdict: verdictOf(finding),
+          ...(finding.outcome ? {
+            outcome: finding.outcome,
+            outcomeReason: finding.outcomeReason,
+            outcomeExpiresAt: finding.outcomeExpiresAt,
+            ...(finding.control ? { control: finding.control } : {}),
+          } : {}),
+          ...(finding.scannerEvidence
+            ? { scannerEvidence: finding.scannerEvidence } : {}),
           ...(finding.condition ? { condition: finding.condition } : {}),
           ...(finding.invariants ? { invariants: finding.invariants } : {}),
           ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
@@ -305,8 +338,20 @@ function selfTest() {
     location: { file: 'src/billing.js', lineStart: 3 },
   }] };
   const designSarif = toSarif(designDoc, '0.0.0');
+  const suppressed = toSarif({ version: 1, findings: [{
+    id: 'F-3', severity: 'HIGH', confidence: 'LIKELY', verdict: 'refuted',
+    verdictReason: 'guard on path', category: 'authz', title: 'x',
+    file: 'src/a.js', lineStart: 1, attackPath: 'a', impact: 'i', fix: 'f',
+    outcome: 'false-positive', outcomeReason: 'guard kills it',
+    outcomeExpiresAt: '2999-01-01',
+    control: { file: 'src/guard.js', lineStart: 3 },
+  }] }, '0.0.0').runs[0].results;
   const checks = [
     sarif.runs[0].results.length === 0,
+    suppressed.length === 1 &&
+      suppressed[0].suppressions[0].status === 'accepted' &&
+      suppressed[0].suppressions[0].justification
+        .includes('src/guard.js:3'),
     designSarif.runs.length === 2 &&
       designSarif.runs[1].tool.driver.name === 'Loupe Design' &&
       designSarif.runs[1].results.length === 1 &&

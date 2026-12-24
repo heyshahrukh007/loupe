@@ -54,6 +54,8 @@
     "design": "node scripts/design.js",
     "boundaries": "node scripts/boundaries.js",
     "pr-ledger": "node scripts/pr-ledger.js",
-    "corpus-check": "node scripts/corpus-check.js"
+    "corpus-check": "node scripts/corpus-check.js",
+    "scanner-leads": "node scripts/scanner-leads.js",
+    "semgrep-tripwire": "node scripts/semgrep-tripwire.js"
   }
 }

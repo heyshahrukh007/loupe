@@ -9,6 +9,15 @@
 //   node scripts/baseline.js check  --root <repo> [--findings <findings.json>]
 //        [--baseline .loupe/baseline.json] [--fail-on-new]
 //
+// Rejected findings (verdict refuted with outcome false-positive /
+// used-in-tests / mitigated) persist in the baseline's `rejected` list
+// with their refutation, scope, expiry, and a hash of the cited control
+// lines (docs/scanner-leads-fp-loop.md): they stay suppressed only
+// while the control code is unchanged and the expiry has not passed —
+// either event re-raises them for a fresh trace. check reports the
+// false-positive share per category so a category that is mostly
+// refutations gets its hunting rules fixed, not just its findings.
+//
 // check without --findings is files-only mode (what to re-review).
 // The baseline lists unfixed defects: keep it private (gitignore .loupe/),
 // and only trust a baseline from a private store — never one supplied by
@@ -27,6 +36,7 @@ const { execFileSync } = require('node:child_process');
 const {
   loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete, SEVERITIES,
   CONTROL_OR_BIDI, INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
+  isRepoRelativePath, validCalendarDate,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage');
@@ -124,6 +134,62 @@ function hashTree(root, only, exclude) {
   return files;
 }
 
+const REJECTED_OUTCOMES = new Set(['false-positive', 'used-in-tests', 'mitigated']);
+
+// Hash exactly the cited control lines. A rejected finding is only as
+// good as the control that refutes it: if those lines change (or the
+// file moves/vanishes), the refutation must be re-traced, so check
+// re-raises it. Line moves elsewhere in the file do not re-raise —
+// the hunter updates the citation on the next baseline.
+function controlHash(root, control) {
+  if (isSecretFile(control.file, path.posix.basename(control.file))) {
+    throw new Error('control citation points at a secret file: ' +
+      control.file + ' (its hash must not ride in the baseline)');
+  }
+  const absolute = path.join(root, control.file);
+  const stat = fs.lstatSync(absolute);
+  if (!stat.isFile()) throw new Error('control file is not a regular file: ' + control.file);
+  if (stat.size > MAX_BASELINE_BYTES) {
+    throw new Error('control file too large to hash: ' + control.file);
+  }
+  const lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
+  const end = control.lineEnd || control.lineStart;
+  if (end > lines.length) {
+    throw new Error('control citation ' + control.file + ':' + end +
+      ' is past end of file (' + lines.length + ' lines)');
+  }
+  return crypto.createHash('sha256')
+    .update(lines.slice(control.lineStart - 1, end).join('\n'))
+    .digest('hex');
+}
+
+function falsePositiveShare(baseline) {
+  const byCategory = Object.create(null);
+  const bump = (category, field) => {
+    byCategory[category] = byCategory[category] ||
+      { known: 0, rejected: 0, share: 0 };
+    byCategory[category][field] += 1;
+  };
+  for (const finding of baseline.findings || []) bump(finding.category, 'known');
+  for (const finding of baseline.rejected || []) bump(finding.category, 'rejected');
+  let known = 0;
+  let rejected = 0;
+  for (const entry of Object.values(byCategory)) {
+    known += entry.known;
+    rejected += entry.rejected;
+    const total = entry.known + entry.rejected;
+    entry.share = total ? Math.round((entry.rejected / total) * 1000) / 1000 : 0;
+  }
+  const total = known + rejected;
+  return {
+    byCategory,
+    overall: {
+      known, rejected,
+      share: total ? Math.round((rejected / total) * 1000) / 1000 : 0,
+    },
+  };
+}
+
 function createBaseline(root, doc, options = {}) {
   const files = hashTree(root, options.files, options.excludeFile);
   if (options.files) {
@@ -169,7 +235,52 @@ function createBaseline(root, doc, options = {}) {
         ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
         ...(finding.family ? { family: finding.family } : {}),
         ...(finding.standards ? { standards: finding.standards } : {}),
+        ...(finding.scannerEvidence
+          ? { scannerEvidence: finding.scannerEvidence } : {}),
+        ...(finding.outcome ? {
+          outcome: finding.outcome,
+          outcomeReason: finding.outcomeReason,
+          outcomeExpiresAt: finding.outcomeExpiresAt,
+          ...(finding.outcomeScope ? { outcomeScope: finding.outcomeScope } : {}),
+          ...(finding.control ? { control: finding.control } : {}),
+        } : {}),
         status: 'known',
+      })),
+    // Rejected findings persist so the same lead is not re-filed every
+    // run — but only with a refutation, a scope, an expiry, and the
+    // hashed control lines that justify the rejection. A refuted
+    // finding without an outcome is not recorded: an unexplained
+    // rejection suppresses nothing.
+    rejected: doc.findings
+      .filter((finding) => finding.kind !== 'design' &&
+        verdictOf(finding) === 'refuted' &&
+        REJECTED_OUTCOMES.has(finding.outcome))
+      .map((finding) => ({
+        id: fingerprint(finding),
+        severity: finding.severity,
+        confidence: finding.confidence,
+        verdict: 'refuted',
+        title: finding.title,
+        file: finding.file,
+        category: finding.category,
+        ...(finding.sink ? { sink: finding.sink } : {}),
+        ...(finding.standards ? { standards: finding.standards } : {}),
+        ...(finding.scannerEvidence
+          ? { scannerEvidence: finding.scannerEvidence } : {}),
+        outcome: finding.outcome,
+        refutation: finding.verdictReason,
+        outcomeReason: finding.outcomeReason,
+        scope: finding.outcomeScope || finding.file,
+        expiresAt: finding.outcomeExpiresAt,
+        control: {
+          file: finding.control.file,
+          lineStart: finding.control.lineStart,
+          ...(finding.control.lineEnd
+            ? { lineEnd: finding.control.lineEnd } : {}),
+          ...(finding.control.name ? { name: finding.control.name } : {}),
+          hash: controlHash(root, finding.control),
+        },
+        status: 'rejected',
       })),
   };
 }
@@ -265,6 +376,15 @@ function validateBaseline(baseline) {
           'not the finding itself');
       }
       errors.push(...validateStandards(finding.standards, label));
+      if (finding.outcome !== undefined &&
+          (!['false-positive', 'accepted-risk', 'mitigated', 'used-in-tests']
+            .includes(finding.outcome) ||
+           typeof finding.outcomeExpiresAt !== 'string' ||
+           !/^\d{4}-\d{2}-\d{2}$/.test(finding.outcomeExpiresAt) ||
+           !validCalendarDate(finding.outcomeExpiresAt))) {
+        errors.push(label + ': outcome must be a known outcome with a ' +
+          'YYYY-MM-DD outcomeExpiresAt');
+      }
       if (finding.status !== 'known') errors.push(label + ': status must be "known"');
       if (typeof finding.file !== 'string' || !finding.file ||
           finding.file.split('/').some((part) => !part || part === '.' || part === '..')) {
@@ -289,6 +409,73 @@ function validateBaseline(baseline) {
       if (seen.has(finding.id)) errors.push(label + ': duplicate id');
       seen.add(finding.id);
     });
+    // Rejected list (optional for baselines written before the FP loop).
+    // A crafted rejected record must not suppress a real finding: same
+    // fingerprint binding as known findings, plus refutation, scope,
+    // expiry, and a hashed control citation are all mandatory.
+    if (baseline.rejected !== undefined) {
+      if (!Array.isArray(baseline.rejected) ||
+          baseline.rejected.length > 10000) {
+        errors.push('baseline rejected must be an array of at most 10000 entries');
+      } else {
+        baseline.rejected.forEach((finding, index) => {
+          const label = 'baseline rejected[' + index + ']';
+          if (!finding || typeof finding !== 'object') {
+            errors.push(label + ' must be an object');
+            return;
+          }
+          if (!SEVERITIES.has(finding.severity)) errors.push(label + ': bad severity');
+          if (!Object.hasOwn(CONFIDENCE_RANK, finding.confidence)) {
+            errors.push(label + ': bad confidence');
+          }
+          if (finding.verdict !== 'refuted' || finding.status !== 'rejected') {
+            errors.push(label + ': verdict must be "refuted" and status "rejected"');
+          }
+          if (!REJECTED_OUTCOMES.has(finding.outcome)) {
+            errors.push(label + ': outcome must be one of ' +
+              [...REJECTED_OUTCOMES].join(', ') +
+              ' (accepted-risk is a known finding, never a rejection)');
+          }
+          for (const field of ['title', 'category', 'refutation',
+            'outcomeReason', 'scope']) {
+            if (typeof finding[field] !== 'string' || !finding[field].trim() ||
+                finding[field].length > 10000 ||
+                CONTROL_OR_BIDI.test(finding[field])) {
+              errors.push(label + ': ' + field +
+                ' must be a non-empty bounded string');
+            }
+          }
+          if (typeof finding.expiresAt !== 'string' ||
+              !/^\d{4}-\d{2}-\d{2}$/.test(finding.expiresAt) ||
+              !validCalendarDate(finding.expiresAt)) {
+            errors.push(label + ': expiresAt must be a YYYY-MM-DD date ' +
+              '(rejections expire; they never suppress forever)');
+          }
+          if (!isRepoRelativePath(finding.file)) {
+            errors.push(label + ': bad file path');
+          }
+          const control = finding.control;
+          if (!control || typeof control !== 'object' ||
+              !isRepoRelativePath(control.file) ||
+              !Number.isInteger(control.lineStart) || control.lineStart < 1 ||
+              (control.lineEnd !== undefined &&
+                (!Number.isInteger(control.lineEnd) ||
+                 control.lineEnd < control.lineStart ||
+                 control.lineEnd - control.lineStart > 200)) ||
+              typeof control.hash !== 'string' ||
+              !/^[0-9a-f]{64}$/.test(control.hash)) {
+            errors.push(label + ': control must cite file:line with a ' +
+              'sha256 hash of those lines');
+          }
+          errors.push(...validateStandards(finding.standards, label));
+          if (finding.id !== fingerprint(finding)) {
+            errors.push(label + ': id does not match its fingerprint');
+          }
+          if (seen.has(finding.id)) errors.push(label + ': duplicate id');
+          seen.add(finding.id);
+        });
+      }
+    }
   }
   return errors;
 }
@@ -318,7 +505,54 @@ function compareBaseline(root, baseline, doc, options = {}) {
     resolved: [],
     unclear: [],
     refuted: [],
+    rejectedSuppressed: [],
+    rejectedReraise: [],
+    expiredOutcomes: [],
+    falsePositiveShare: falsePositiveShare(baseline),
   };
+  // FP loop: a rejected finding stays suppressed only while its cited
+  // control lines are byte-identical and its expiry has not passed.
+  // Either event (or a fresh confirmed re-filing) re-raises it for a
+  // new trace — the old refutation no longer describes the code.
+  const today = (options.now || new Date()).toISOString().slice(0, 10);
+  const refiled = new Set(doc ? doc.findings
+    .filter((finding) => finding.kind !== 'design' &&
+      Object.hasOwn(VERDICT_RANK, verdictOf(finding)))
+    .map((finding) => fingerprint(finding)) : []);
+  for (const rejected of baseline.rejected || []) {
+    const reasons = [];
+    if (rejected.expiresAt < today) {
+      reasons.push('rejection expired ' + rejected.expiresAt);
+    }
+    let currentHash = null;
+    try {
+      currentHash = controlHash(root, rejected.control);
+    } catch (_) {
+      reasons.push('cited control ' + rejected.control.file + ':' +
+        rejected.control.lineStart + ' is unreadable or moved');
+    }
+    if (currentHash && currentHash !== rejected.control.hash) {
+      reasons.push('cited control code changed at ' +
+        rejected.control.file + ':' + rejected.control.lineStart);
+    }
+    if (refiled.has(rejected.id)) {
+      reasons.push('re-filed as confirmed/conditional with new evidence');
+    }
+    if (reasons.length) {
+      result.rejectedReraise.push({
+        id: rejected.id, category: rejected.category,
+        outcome: rejected.outcome, reasons,
+      });
+    } else {
+      result.rejectedSuppressed.push(rejected.id);
+    }
+  }
+  // A known finding whose outcome (accepted risk / mitigation) expired
+  // is overdue for re-decision even in files-only mode.
+  result.expiredOutcomes = (baseline.findings || [])
+    .filter((finding) => finding.outcomeExpiresAt &&
+      finding.outcomeExpiresAt < today)
+    .map((finding) => finding.id);
   if (!doc) {
     result.carryOver = baseline.findings.map((finding) => finding.id);
     return result;
@@ -465,13 +699,35 @@ function selfTest() {
       file: 'src/a.js', lineStart: 1, invariants: ['INV-1'],
       attackPath: 'GET /records/:id', impact: 'disclosure', fix: 'check owner',
     }] };
-    const baseline = createBaseline(root, doc);
+    fs.writeFileSync(path.join(root, 'src', 'guard.js'),
+      'export function requireOwner() { return true; }\n');
+    const fpDoc = { version: 1, findings: [...doc.findings, {
+      id: 'F-2', severity: 'HIGH', confidence: 'LIKELY', verdict: 'refuted',
+      verdictReason: 'owner guard on the path',
+      category: 'authz', title: 'Record readable without owner check',
+      file: 'src/a.js', lineStart: 1,
+      attackPath: 'GET /records/:id', impact: 'disclosure', fix: 'none',
+      outcome: 'false-positive', outcomeReason: 'guard kills the claim',
+      outcomeExpiresAt: '2999-01-01',
+      control: { file: 'src/guard.js', lineStart: 1 },
+    }] };
+    const baseline = createBaseline(root, fpDoc);
     const result = compareBaseline(root, baseline, doc);
+    fs.writeFileSync(path.join(root, 'src', 'guard.js'),
+      'export function requireOwner() { return false; }\n');
+    const reraise = compareBaseline(root, baseline, doc);
     const checks = [
       ['baselined finding is known on re-check', result.known.length === 1],
       ['crafted baseline is rejected',
         validateBaseline({ ...baseline, findings: [{ ...baseline.findings[0], title: 'other' }] }).length > 0],
-      ['empty tree still hashes files', Object.keys(baseline.files).length === 1],
+      ['rejected finding persists and stays suppressed while control holds',
+        baseline.rejected.length === 1 &&
+        result.rejectedSuppressed.length === 1 &&
+        result.rejectedReraise.length === 0],
+      ['control change re-raises the rejection',
+        reraise.rejectedReraise.length === 1],
+      ['false-positive share is reported per category',
+        result.falsePositiveShare.byCategory.authz.share === 0.5],
     ];
     const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
     if (failed.length) {
@@ -567,13 +823,15 @@ function main(argv) {
       writeFileAtomic(out, serialized);
       fs.chmodSync(out, 0o600);
       console.log('baseline written: ' + out + ' (' + baseline.findings.length +
-        ' findings, ' + Object.keys(baseline.files).length + ' files)');
+        ' findings, ' + baseline.rejected.length + ' rejected, ' +
+        Object.keys(baseline.files).length + ' files)');
       console.log('Keep it private: it lists unfixed defects. Gitignore .loupe/.');
-      const excluded = doc.findings.length - baseline.findings.length;
+      const excluded = doc.findings.length - baseline.findings.length -
+        baseline.rejected.length;
       if (excluded) {
         console.log(excluded + ' finding(s) not baselined here ' +
-          '(unclear/unchecked/refuted, or design findings — those use ' +
-          'scripts/design.js baseline).');
+          '(unclear/unchecked, refuted without an outcome, or design ' +
+          'findings — those use scripts/design.js baseline).');
       }
       // Baselined despite recorded incompleteness: still incomplete.
       return isIncomplete(doc) ? 10 : 0;
@@ -647,13 +905,22 @@ function main(argv) {
       resolved: result.resolved,
       unclear: result.unclear,
       refuted: result.refuted,
+      expiredOutcomes: result.expiredOutcomes,
+      rejectedSuppressed: result.rejectedSuppressed,
+      rejectedReraise: result.rejectedReraise,
+      falsePositiveShare: result.falsePositiveShare,
       ...(baseline.scope === 'subset'
         ? { warnings: ['subset baseline: changes outside the subset are unobservable'] } : {}),
       ...(result.carryOver ? { carryOver: result.carryOver } : {}),
     }, null, 2));
     if (args['fail-on-new'] && result.new.length) return 1;
     if (args['fail-on-unclear'] && result.unclear.length) return 1;
-    if ((doc && isIncomplete(doc)) ||
+    // A re-raised rejection needs a fresh trace: incomplete, and under
+    // --fail-on-new it gates like a new finding (the suppression that
+    // kept it quiet no longer holds).
+    if (args['fail-on-new'] && result.rejectedReraise.length) return 1;
+    if (result.rejectedReraise.length || result.expiredOutcomes.length ||
+        (doc && isIncomplete(doc)) ||
         (securityModel && (securityModel.expiredAcceptedRisks.length ||
           securityModel.problems.length ||
           (securityModel.unknownInvariantCitations || []).length))) return 10;
@@ -668,6 +935,7 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   createBaseline, compareBaseline, validateBaseline, hashTree, main,
+  controlHash, falsePositiveShare, REJECTED_OUTCOMES,
   // Shared private-baseline file protections for scripts/design.js.
   inside, assertNoSymlinkDirs, isTracked, isIgnored,
 };

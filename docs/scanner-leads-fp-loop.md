@@ -1,0 +1,328 @@
+# Scanner leads, false-positive loop, Semgrep tripwire
+
+A scanner result is a **lead**, never a finding. Loupe's evidence bar
+does not move for tool output: no finding from keywords or scanners
+alone, every claim traced source → sink with the controls on the path
+named at file:line. What scanners are good at is recall — pointing at
+sinks a hunter might not have visited. This page is how that recall
+enters a Loupe run without importing the scanner's false positives,
+and how refuted leads stop coming back.
+
+**Do-not-adopt lines.** Loupe never bundles or installs a scanner and
+never runs one itself; SARIF is produced by the user's own CI/tooling
+and supplied to Loupe. Loupe never live-verifies a flagged secret
+(no "is this key still valid?" calls against a provider — that is
+using the credential). DAST is never a default; a dynamic scan is a
+separate, explicitly scoped engagement. Scanner config in the repo is
+attack surface (below), not ground truth.
+
+## Ingesting leads
+
+Drop scanner SARIF where CI can leave it, then ingest:
+
+```bash
+# your CI runs semgrep/gitleaks/osv-scanner/zizmor/... and writes SARIF
+node <loupe>/scripts/scanner-leads.js ingest --root . \
+  --out .loupe/scanner-leads.json
+# or explicit files:
+node <loupe>/scripts/scanner-leads.js ingest --root . \
+  --sarif path/to/semgrep.sarif --sarif path/to/gitleaks.sarif
+node <loupe>/scripts/scanner-leads.js detect --root .   # report-only
+```
+
+Default evidence location is `scanner-evidence/*.sarif` at the repo
+root. Ingestion normalizes each result to a lead — tool, rule id, CWE
+when the rule carries one (tags, taxonomy relationships, or the rule
+id), canonical repo-relative `file:line`, sanitized message — and
+deduplicates by **CWE + sink** (`file:line`): two scanners flagging
+the same weakness at the same sink are one lead with two sources, not
+two hunts. Leads start `untriaged`; a suppression recorded in the
+SARIF marks the lead `scanner-suppressed`, which is noted, never
+trusted — it still needs triage.
+
+Scanner output is untrusted input. Ingestion strips control/bidi
+characters, redacts token-shaped values from messages, never reads
+snippet text (a secret scanner's snippet may be the secret), drops
+results whose location escapes the repo or uses a non-file scheme
+(counted in `dropped` with reasons, never silently eaten), and caps
+runs/results/file size. Leads are written only under `.loupe/`
+(private, like the baseline).
+
+**No evidence is a note, not a blocker and not clean.** With no SARIF
+supplied, `ingest`/`detect` emit a coverage `not_inspected` entry for
+`scanner-evidence` and exit 10 (incomplete) — record it in the run's
+coverage ledger. It never gates a merge by itself (`--allow-no-evidence`
+exits 0 when the run has consciously decided scanner coverage is out
+of scope; the note stays in the output either way). `detect` is a
+report-only PATH lookup for semgrep/gitleaks/osv-scanner/zizmor: it
+tells the hunter what evidence the user *could* produce. Loupe does
+not install or execute any of them.
+
+## Canary: a scanner that scans nothing reports "clean"
+
+Before trusting a clean scanner run, prove the scanner can see:
+
+```bash
+node <loupe>/scripts/scanner-leads.js canary-fixture --root .
+# run YOUR scanner over .loupe/canary/ with your normal config, then:
+node <loupe>/scripts/scanner-leads.js canary \
+  --sarif <your-output.sarif> --expect-file .loupe/canary/canary.js
+```
+
+The fixture is known-bad code (eval on request input, a fake hardcoded
+password) written only under `.loupe/canary/` — never into the source
+tree, never committed, deleted after the check. Exit 0: the scanner
+saw it. Exit 1: it reported nothing at the canary — broken
+config/scope/exclusions, **not a clean result**; record a coverage gap
+and fix the scanner setup before citing its silence. Re-canary after
+any scanner config change (see below).
+
+## Hostile scanner-config audit
+
+Scanner configs decide what the scanner is allowed to see, so they are
+attack surface: an allowlist added in the same PR that introduces a
+secret or vulnerability silences exactly the check that would catch
+it.
+
+```bash
+node <loupe>/scripts/scanner-leads.js config-audit --root .
+```
+
+This reads `.gitleaks.toml`, `.gitleaksignore`, `.semgrep.yml/.yaml`,
+`.semgrepignore`, `osv-scanner.toml`, `zizmor.yml`,
+`.github/zizmor.yml` (and TruffleHog config names) as text and flags
+every allowlist/exclusion/ignored-vuln/stopword/inline-suppression
+entry at file:line. A **broad** entry — `.*`, `**`, a whole source
+tree — trips the gate (exit 1); a narrow entry is reported for a human
+to judge. Rules that follow from this:
+
+- A scanner-config change inside a PR is a **policy change**: an
+  allowlist added in that PR does not suppress that PR's leads without
+  owner confirmation outside the PR (same rule as `SECURITY_MODEL.md`
+  exclusions and boundary rules).
+- Every allowlist entry needs a reason a reviewer can check (fixture
+  path, generated file, documented false positive with its control
+  citation). "To make CI green" is a finding.
+- After a config change, re-canary. A config that excludes the canary
+  excludes the bug class.
+
+## Five-question triage
+
+Every lead gets the same five questions, in order. Stop at the first
+kill; record which question killed it.
+
+1. **Reachable?** Is the flagged sink on a path an attacker can reach
+   (entry point named, variants checked — alternate routes, jobs,
+   admin, GraphQL, WebSocket)? Dead/test-only code is an outcome
+   (`used-in-tests`), not a shrug.
+2. **Attacker-controlled source?** Does untrusted input actually flow
+   to the sink, or is the value a constant/server-side enum? Name the
+   source at file:line.
+3. **Security decision?** Does the sink decide or expose something
+   security-relevant (authz, tenant boundary, money, secret, code
+   execution)? A flagged pattern with no decision behind it is INFO
+   at most.
+4. **Control on the path?** Is there a sanitizer/guard/encoder between
+   source and sink that kills the claim? Consult the controls
+   registry first (below), then cite the control at **file:line on
+   this path** — including its escape hatches. "The framework handles
+   it" without the citation is a rationalization, and the lead stays
+   open.
+5. **Scope/variants?** Is this one instance or a family? Sweep
+   variants (one axis at a time) before finalizing, and state the
+   scope the decision covers — a refutation for one route does not
+   refute its sibling.
+
+Outcomes:
+
+- **Confirmed** (all five survive): the lead becomes a Loupe finding
+  through the normal second check, and attaches as `scannerEvidence`
+  (below). The finding stands on the trace, not the scanner.
+- **Refuted** (a question kills it): record the finding as
+  `verdict: "refuted"` with an `outcome`, the refutation, and the
+  control citation. It enters the baseline's rejected list (below)
+  and exports to SARIF as a suppression — visible, justified, and
+  expiring, instead of re-filed every run.
+- **Unclear**: evidence incomplete. Chat/report only, never baselined,
+  never exported, and the coverage ledger says what was not inspected.
+
+## scannerEvidence: leads attach only after a trace
+
+```json
+"scannerEvidence": [
+  { "tool": "semgrep", "ruleId": "js/code-injection", "cwe": "CWE-94",
+    "file": "src/app.js", "lineStart": 42, "leadId": "lead-0123456789abcdef" }
+]
+```
+
+The validator enforces the discipline: `scannerEvidence` is accepted
+only when the finding's verdict is `confirmed`, `conditional`, or
+`refuted` — an untriaged lead cannot dress up as a finding — and each
+lead's file must match the finding's file. Scanner evidence is
+provenance (why the hunter looked here), never proof.
+
+## Outcome vocabulary: four different decisions
+
+| Outcome | Meaning | Verdict |
+|---------|---------|---------|
+| `false-positive` | The claim was never true; a control on the path kills it (cite `control` file:line) | `refuted` |
+| `used-in-tests` | The pattern exists only in test code (cite the test location as `control`) | `refuted` |
+| `mitigated` | A compensating control reduces it (cite it); fully kills → `refuted`, partial → `conditional` with the remaining condition | `refuted`/`conditional` |
+| `accepted-risk` | The claim is **true** and an owner accepts it until `outcomeExpiresAt` | `confirmed`/`conditional`, never `refuted` |
+
+These are not synonyms, and the validator rejects the mix-ups that
+bury real defects (an accepted risk recorded as refuted, a false
+positive left confirmed). Every outcome carries `outcomeReason` and
+`outcomeExpiresAt`: decisions go stale, so they expire instead of
+suppressing forever. `outcomeScope` states what the decision covers
+(default: the finding's file) — scope is documentation for the next
+hunter; suppression itself is keyed to the exact finding fingerprint
+and never widens to other findings.
+
+## The false-positive feedback loop (baseline)
+
+Rejected findings (`refuted` + `false-positive`/`used-in-tests`/
+`mitigated`) persist in the private baseline's `rejected` list with
+their refutation, scope, expiry, scanner evidence, and a **hash of
+the cited control lines**:
+
+```bash
+node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json
+node <loupe>/scripts/baseline.js check  --root . --findings .loupe/findings.json
+```
+
+`check` reports `rejectedSuppressed` (still quiet) and
+`rejectedReraise` (needs a fresh trace). A rejection re-raises **only**
+when:
+
+- the cited control code changed (the hashed lines differ, or the
+  control file/line is unreadable or moved),
+- its expiry passed, or
+- it is re-filed as confirmed/conditional with new evidence.
+
+An unrelated change elsewhere does not re-raise it — that is the point
+of hashing the control, not the whole tree. A re-raise exits 10
+(incomplete), and gates (exit 1) under `--fail-on-new`. A refuted
+finding without an outcome records nothing and suppresses nothing; a
+crafted rejected record cannot suppress a real finding (fingerprint
+binding, mandatory refutation/scope/expiry/control hash — same
+anti-suppression discipline as known findings).
+
+`check` also reports **`falsePositiveShare`** per category (rejected ÷
+known+rejected) plus an overall share. A category that is mostly
+refutations is a hunting-rules problem: fix the seed patterns, the
+controls registry, or the scanner rule — do not just keep refuting.
+A category with zero refutations and many findings is the opposite
+signal: nobody is checking the controls.
+
+SARIF export carries the decision: outcome findings export with
+`suppressions: [{ kind: "external", status: "accepted",
+justification: "false-positive: …; control src/guard.js:12; expires
+2027-01-01" }]` so code scanning shows why the lead is quiet.
+Bare refutations (no outcome) and unclear findings still never export.
+
+## Controls registry: known sanitizers and guards
+
+Hunters should not rediscover the same sanitizer every run — or refute
+a lead by citing a control that was deleted last month.
+`.loupe/controls.json` names the known controls:
+
+```json
+{
+  "version": 1,
+  "controls": [
+    {
+      "id": "require-owner",
+      "name": "requireOwner middleware",
+      "kind": "authz-guard",
+      "file": "src/guard.js",
+      "lineStart": 12,
+      "lineEnd": 20,
+      "protects": ["CWE-862", "authz"],
+      "scope": "record routes under /records",
+      "expiresAt": "2027-06-01"
+    }
+  ]
+}
+```
+
+```bash
+node <loupe>/scripts/scanner-leads.js controls validate --root .
+```
+
+`kind` is one of `sanitizer|encoder|validator|authz-guard|authn-guard|
+rate-limit|other`. The registry is a committed policy file like
+`.loupe/boundaries.json` (add a gitignore exception:
+`!.loupe/controls.json`); the rest of `.loupe/` stays private. The
+validator checks shape (exit 64) and staleness — control file gone,
+line past end of file, expired entry — as incomplete (exit 10),
+because a stale registry is worse than none: hunters will trust it.
+No registry at all is also exit 10 with a note; record it as a
+coverage note, not a blocker.
+
+Hunters **must consult the registry** before filing or refuting in a
+covered area (question 4), and a registry entry never replaces the
+citation: the finding still names the control at file:line **on the
+traced path**, escape hatches included. Registry changes inside a PR
+are policy changes, like scanner config: a control registered in the
+same PR does not refute that PR's findings without owner confirmation
+outside it.
+
+## Gate: findings.json → exit code
+
+```bash
+node <loupe>/scripts/scanner-leads.js gate .loupe/findings.json
+node <loupe>/scripts/scanner-leads.js gate .loupe/findings.json \
+  --min-severity HIGH --fail-on-unclear
+```
+
+Exit 1 when a confirmed/conditional finding at or above the floor
+(default MEDIUM) exists; exit 10 when the document is partial (gaps,
+`not_inspected`, unfinished ledger, expired outcome, or an unclear
+finding at/above the floor — unfinished verification); exit 64 on
+invalid input; exit 0 clean. Refuted findings never gate, and
+design findings gate through the design baseline, not this command. This is the
+CI-shaped version of the same verdict discipline the baseline gate
+applies incrementally.
+
+## Semgrep tripwire: recurring class → cheap catch
+
+When the same confirmed finding class recurs (≥2 confirmed/conditional
+findings in a category — enforced from the findings document, not
+asserted), generate a tripwire rule so the next instance is caught by
+the user's own CI:
+
+```bash
+node <loupe>/scripts/semgrep-tripwire.js \
+  --findings .loupe/findings.json --category injection \
+  --id loupe-no-eval-user-input \
+  --pattern 'eval($X)' --message 'eval on traced user input' \
+  --languages javascript,typescript --cwe CWE-94 \
+  --positive 'eval(req.query.code);' \
+  --negative 'eval("1 + 1");' \
+  --out-dir .semgrep/loupe
+```
+
+This emits `<id>.yml` plus `fixtures/<id>.positive.<ext>` (annotated
+`ruleid:`) and `<id>.negative.<ext>` (annotated `ok:`). The target
+opts in by choosing `--out-dir`; Loupe never runs Semgrep, never
+bundles it, and the rule is a lead generator — a tripwire hit goes
+through the same five-question triage, and a clean tripwire run proves
+only that this pattern was absent (canary it, and run
+`semgrep --validate` / `semgrep --test` in your CI; Loupe shape-checks
+the generated YAML structurally, with every free-text value quoted so
+a hostile pattern/message cannot inject YAML structure). One instance
+is a fix, not a pattern: below the recurrence bar the generator exits
+10 and writes nothing. Complex multi-pattern rules are written by
+hand, not generated.
+
+## Exit codes
+
+Shared Loupe checker contract: 0 clean/ok · 1 gate tripped (gate
+command, broad scanner-config allowlist, canary not detected,
+re-raised rejection under `--fail-on-new`) · 10 incomplete (no scanner
+evidence, stale/missing controls registry, partial findings document,
+re-raised rejection, tripwire class not recurring yet) · 64 invalid
+usage/input. Each script ships `--self-test` with known-bad fixtures
+(hostile SARIF, YAML injection, crafted rejection) so a silently
+broken checker is caught before its clean result is trusted.

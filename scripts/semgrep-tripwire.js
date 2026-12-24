@@ -1,0 +1,349 @@
+#!/usr/bin/env node
+'use strict';
+
+// Semgrep tripwire generator (docs/scanner-leads-fp-loop.md).
+//
+//   node scripts/semgrep-tripwire.js --findings .loupe/findings.json \
+//     --category injection --id loupe-no-eval-user-input \
+//     --pattern 'eval($X)' --message 'eval on traced user input' \
+//     --languages javascript,typescript --cwe CWE-94 \
+//     --positive 'eval(req.query.code);' \
+//     --negative 'eval("1 + 1"); // constant, traced safe' \
+//     --out-dir .semgrep/loupe [--force]
+//   node scripts/semgrep-tripwire.js --self-test
+//
+// When the same confirmed finding class recurs, a tripwire rule makes
+// the next instance cheap to catch. The target opts in: Loupe only
+// emits the rule YAML plus positive/negative fixtures — it never runs
+// Semgrep, never bundles it, and the rule is a lead generator for the
+// user's own CI, not a Loupe core check. A tripwire hit still goes
+// through scanner-lead triage; a clean tripwire run proves only that
+// this one pattern was absent (canary it like any scanner).
+//
+// Recurrence is enforced, not asserted: --findings must contain at
+// least two confirmed/conditional findings in --category (one instance
+// is a fix, not a pattern). The pattern itself is supplied by the
+// human/agent who traced the class — Loupe does not invent a pattern
+// from prose. Generated YAML is shape-checked here by string structure
+// (zero dependencies, no YAML parser); run `semgrep --validate` in
+// your own CI before relying on it.
+//
+// Exit codes: 0 generated, 10 not recurring yet (incomplete evidence
+// for a tripwire), 64 invalid usage/input or refused output.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  loadFindings, verdictOf, CONTROL_OR_BIDI, CWE_ID,
+} = require('./findings');
+const { writeFileAtomic } = require('./atomic-file');
+
+const LANGUAGES = new Set([
+  'javascript', 'typescript', 'python', 'go', 'java', 'ruby', 'php',
+  'c', 'cpp', 'csharp', 'rust', 'generic',
+]);
+const COMMENT_PREFIX = {
+  javascript: '//', typescript: '//', go: '//', java: '//', php: '//',
+  c: '//', cpp: '//', csharp: '//', rust: '//',
+  python: '#', ruby: '#', generic: '#',
+};
+const EXTENSION = {
+  javascript: 'js', typescript: 'ts', python: 'py', go: 'go',
+  java: 'java', ruby: 'rb', php: 'php', c: 'c', cpp: 'cpp',
+  csharp: 'cs', rust: 'rs', generic: 'txt',
+};
+const SEVERITIES = new Set(['ERROR', 'WARNING', 'INFO']);
+const RULE_ID = /^[a-z][a-z0-9-]{2,80}$/;
+
+// Double-quoted JSON strings are valid YAML scalars; quoting every
+// free-text value this way makes YAML injection through a hostile
+// pattern/message structurally impossible (no newlines can escape).
+function yamlString(value) {
+  return JSON.stringify(String(value));
+}
+
+function validateTripwireInput(input) {
+  const errors = [];
+  if (!RULE_ID.test(input.id || '')) {
+    errors.push('--id must be a lowercase slug (a-z, 0-9, -)');
+  }
+  for (const field of ['pattern', 'message', 'positive', 'negative']) {
+    const value = input[field];
+    if (typeof value !== 'string' || !value.trim() ||
+        value.length > 2000 || CONTROL_OR_BIDI.test(value)) {
+      errors.push('--' + field + ' must be a non-empty string <=2000 chars ' +
+        'without control/bidi characters');
+    }
+  }
+  if (typeof input.pattern === 'string' &&
+      /^\s*(?:patterns|pattern-either|pattern-not|metavariable-regex)\s*:/m
+        .test(input.pattern)) {
+    errors.push('--pattern is a single Semgrep pattern, not a YAML block; ' +
+      'complex rules are written by hand, not generated');
+  }
+  if (!Array.isArray(input.languages) || !input.languages.length ||
+      input.languages.some((language) => !LANGUAGES.has(language)) ||
+      new Set(input.languages).size !== input.languages.length) {
+    errors.push('--languages must be unique values from ' +
+      [...LANGUAGES].join(', '));
+  }
+  if (!SEVERITIES.has(input.severity || 'WARNING')) {
+    errors.push('--severity must be one of ' + [...SEVERITIES].join(', '));
+  }
+  if (input.cwe !== undefined && !CWE_ID.test(input.cwe)) {
+    errors.push('--cwe must be a CWE-<n> id when present');
+  }
+  if (input.positive && input.negative &&
+      input.positive.trim() === input.negative.trim()) {
+    errors.push('--positive and --negative fixtures must differ ' +
+      '(a fixture pair that agrees proves nothing)');
+  }
+  return errors;
+}
+
+function generateTripwire(input) {
+  const severity = input.severity || 'WARNING';
+  const lines = [
+    '# Loupe tripwire: generated from a confirmed recurring finding class.',
+    '# Target-opt-in lead generator for your own CI. Loupe never runs',
+    '# Semgrep; a hit is a scanner lead that still needs a Loupe trace,',
+    '# and a clean run proves only this pattern was absent (canary it).',
+    'rules:',
+    '  - id: ' + input.id,
+    '    languages: [' + input.languages.join(', ') + ']',
+    '    severity: ' + severity,
+    '    message: ' + yamlString(input.message),
+    '    pattern: ' + yamlString(input.pattern),
+    '    metadata:',
+    '      loupe-tripwire: true',
+    '      category: ' + yamlString(input.category || 'uncategorized'),
+  ];
+  if (input.cwe) lines.push('      cwe: ' + yamlString(input.cwe));
+  if (input.findingIds && input.findingIds.length) {
+    lines.push('      loupe-findings: ' +
+      yamlString(input.findingIds.join(',')));
+  }
+  const yaml = lines.join('\n') + '\n';
+  const prefix = COMMENT_PREFIX[input.languages[0]] || '#';
+  const ext = EXTENSION[input.languages[0]] || 'txt';
+  const positive = prefix + ' ruleid: ' + input.id + '\n' +
+    input.positive.trim() + '\n';
+  const negative = prefix + ' ok: ' + input.id + '\n' +
+    input.negative.trim() + '\n';
+  return {
+    yaml,
+    positive,
+    negative,
+    files: {
+      rule: input.id + '.yml',
+      positive: input.id + '.positive.' + ext,
+      negative: input.id + '.negative.' + ext,
+    },
+  };
+}
+
+// Structural shape check of generated YAML without a YAML parser:
+// exactly one rule, required keys at the expected indentation, quoted
+// scalars single-line, no tabs, no document markers smuggled in.
+function validateTripwireYaml(yaml, id) {
+  const errors = [];
+  if (typeof yaml !== 'string' || !yaml.endsWith('\n')) {
+    errors.push('rule YAML must be a string ending in a newline');
+    return errors;
+  }
+  if (yaml.includes('\t')) errors.push('rule YAML must not contain tabs');
+  if (/^---/m.test(yaml) || /^\.\.\./m.test(yaml)) {
+    errors.push('rule YAML must not contain document markers');
+  }
+  const body = yaml.split('\n').filter((line) => line && !line.startsWith('#'));
+  const required = [
+    /^rules:$/,
+    new RegExp('^  - id: ' + id + '$'),
+    /^    languages: \[[a-z, ]+\]$/,
+    /^    severity: (ERROR|WARNING|INFO)$/,
+    /^    message: ".*"$/,
+    /^    pattern: ".*"$/,
+    /^    metadata:$/,
+    /^      loupe-tripwire: true$/,
+  ];
+  for (const pattern of required) {
+    if (!body.some((line) => pattern.test(line))) {
+      errors.push('rule YAML is missing a line matching ' + pattern);
+    }
+  }
+  if (body.filter((line) => /^  - id: /.test(line)).length !== 1) {
+    errors.push('rule YAML must contain exactly one rule');
+  }
+  for (const line of body) {
+    if (/^    (message|pattern): /.test(line)) {
+      try {
+        JSON.parse(line.slice(line.indexOf(': ') + 2));
+      } catch (_) {
+        errors.push('quoted scalar does not parse: ' + line.slice(0, 60));
+      }
+    }
+  }
+  return errors;
+}
+
+function recurringFindings(doc, category) {
+  return doc.findings.filter((finding) =>
+    finding.kind !== 'design' &&
+    finding.category === category &&
+    ['confirmed', 'conditional'].includes(verdictOf(finding)));
+}
+
+function selfTest() {
+  const input = {
+    id: 'loupe-no-eval-user-input', category: 'injection',
+    pattern: 'eval($X)', message: 'eval: "quoted" \n not a new key',
+    languages: ['javascript'], severity: 'ERROR', cwe: 'CWE-94',
+    positive: 'eval(req.query.code);', negative: 'eval("1+1");',
+    findingIds: ['F-1', 'F-2'],
+  };
+  const generated = generateTripwire(input);
+  const checks = [
+    ['generated YAML shape is valid',
+      validateTripwireYaml(generated.yaml, input.id).length === 0],
+    ['hostile message cannot inject a YAML key',
+      !/^    injected:/m.test(generated.yaml) &&
+      generated.yaml.split('\n').filter((l) => l.startsWith('    message:')).length === 1],
+    ['fixtures carry ruleid/ok annotations',
+      generated.positive.startsWith('// ruleid: ' + input.id) &&
+      generated.negative.startsWith('// ok: ' + input.id)],
+    ['identical fixtures are rejected',
+      validateTripwireInput({ ...input, negative: input.positive }).length > 0],
+    ['YAML-block pattern is rejected',
+      validateTripwireInput({ ...input, pattern: 'patterns:\n  - pattern: eval($X)' }).length > 0],
+    ['recurrence needs two confirmed in the category',
+      recurringFindings({ findings: [
+        { category: 'injection', verdict: 'confirmed' },
+        { category: 'injection', verdict: 'refuted' },
+      ] }, 'injection').length === 1],
+  ];
+  const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+  if (failed.length) {
+    console.error('semgrep-tripwire self-test FAILED: ' + failed.join('; '));
+    return 1;
+  }
+  console.log('semgrep-tripwire self-test: ok (' + checks.length + ' checks)');
+  return 0;
+}
+
+function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const valueFlags = new Set([
+    'findings', 'category', 'id', 'pattern', 'message', 'languages',
+    'severity', 'cwe', 'positive', 'negative', 'out-dir', 'root',
+  ]);
+  const args = {};
+  try {
+    for (let i = 2; i < argv.length; i += 1) {
+      const arg = argv[i];
+      if (arg === '--force') {
+        if (args.force) throw new Error('duplicate flag --force');
+        args.force = true;
+        continue;
+      }
+      const eq = arg.indexOf('=');
+      const key = arg.startsWith('--')
+        ? (eq === -1 ? arg.slice(2) : arg.slice(2, eq)) : null;
+      if (!key || !valueFlags.has(key)) {
+        throw new Error('unknown argument: ' + arg);
+      }
+      if (args[key] !== undefined) throw new Error('duplicate flag --' + key);
+      const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+      if (value === undefined || value === '') {
+        throw new Error('--' + key + ' needs a value');
+      }
+      args[key] = value;
+    }
+    for (const required of ['findings', 'category', 'id', 'pattern',
+      'message', 'languages', 'positive', 'negative', 'out-dir']) {
+      if (!args[required]) throw new Error('--' + required + ' is required');
+    }
+    const input = {
+      id: args.id, category: args.category, pattern: args.pattern,
+      message: args.message,
+      languages: args.languages.split(',').map((s) => s.trim()).filter(Boolean),
+      severity: args.severity ? args.severity.toUpperCase() : 'WARNING',
+      cwe: args.cwe, positive: args.positive, negative: args.negative,
+    };
+    const inputErrors = validateTripwireInput(input);
+    if (inputErrors.length) throw new Error(inputErrors.join('; '));
+    const { doc, errors } = loadFindings(args.findings);
+    if (errors.length) {
+      throw new Error(args.findings + ': ' + errors.slice(0, 5).join('; '));
+    }
+    const recurring = recurringFindings(doc, args.category);
+    if (recurring.length < 2) {
+      console.error('category "' + args.category + '" has ' +
+        recurring.length + ' confirmed/conditional finding(s); a ' +
+        'tripwire needs a recurring class (>=2). Fix the instance; ' +
+        'generate the tripwire when it recurs.');
+      return 10;
+    }
+    input.findingIds = recurring.map((finding) => finding.id);
+    const generated = generateTripwire(input);
+    const yamlErrors = validateTripwireYaml(generated.yaml, input.id);
+    if (yamlErrors.length) {
+      throw new Error('generated rule failed shape check: ' +
+        yamlErrors.join('; '));
+    }
+    const root = path.resolve(args.root || '.');
+    const outDir = path.resolve(root, args['out-dir']);
+    const relative = path.relative(root, outDir);
+    if (relative.startsWith('..' + path.sep) || relative === '..' ||
+        path.isAbsolute(relative)) {
+      throw new Error('--out-dir must stay inside --root');
+    }
+    let current = root;
+    for (const part of relative.split(path.sep)) {
+      if (!part || part === '.') continue;
+      current = path.join(current, part);
+      try {
+        if (fs.lstatSync(current).isSymbolicLink()) {
+          throw new Error('refusing to write through symlinked directory: ' + current);
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    const targets = [
+      [generated.files.rule, generated.yaml],
+      [path.join('fixtures', generated.files.positive), generated.positive],
+      [path.join('fixtures', generated.files.negative), generated.negative],
+    ];
+    for (const [name] of targets) {
+      if (fs.existsSync(path.join(outDir, name)) && !args.force) {
+        throw new Error(path.join(outDir, name) +
+          ' already exists (pass --force to overwrite)');
+      }
+    }
+    fs.mkdirSync(path.join(outDir, 'fixtures'), { recursive: true });
+    for (const [name, content] of targets) {
+      writeFileAtomic(path.join(outDir, name), content);
+    }
+    console.log(JSON.stringify({
+      tripwire: input.id,
+      category: args.category,
+      basedOnFindings: input.findingIds,
+      files: targets.map(([name]) =>
+        path.relative(root, path.join(outDir, name)).split(path.sep).join('/')),
+      note: 'opt-in lead generator for your CI; Loupe does not run ' +
+        'Semgrep. Validate with semgrep --validate and canary the ' +
+        'positive fixture before trusting a clean run.',
+    }, null, 2));
+    return 0;
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+}
+
+if (require.main === module) process.exitCode = main(process.argv);
+
+module.exports = {
+  validateTripwireInput, generateTripwire, validateTripwireYaml,
+  recurringFindings, main,
+};

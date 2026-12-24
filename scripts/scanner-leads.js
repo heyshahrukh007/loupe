@@ -1,0 +1,959 @@
+#!/usr/bin/env node
+'use strict';
+
+// Scanner leads + false-positive feedback loop (docs/scanner-leads-fp-loop.md).
+//
+//   node scripts/scanner-leads.js ingest --root . [--sarif <file.sarif> ...]
+//        [--out .loupe/scanner-leads.json] [--allow-no-evidence]
+//   node scripts/scanner-leads.js detect --root .
+//   node scripts/scanner-leads.js config-audit --root .
+//   node scripts/scanner-leads.js canary --sarif <file.sarif>
+//        --expect-file <repo/path> [--expect-cwe CWE-89] [--expect-rule <substr>]
+//   node scripts/scanner-leads.js canary-fixture --root . [--out .loupe/canary]
+//   node scripts/scanner-leads.js controls validate --root .
+//        [--file .loupe/controls.json]
+//   node scripts/scanner-leads.js gate <findings.json>
+//        [--min-severity MEDIUM] [--fail-on-unclear] [--allow-incomplete]
+//   node scripts/scanner-leads.js --self-test
+//
+// A scanner result is a LEAD, never a finding: no finding from keywords
+// or scanners alone. Loupe ingests user-supplied SARIF (produced by the
+// user's own CI/tooling — Loupe never bundles, installs, or runs a
+// scanner, never live-verifies a secret, and never runs DAST by
+// default), normalizes and deduplicates the leads, and hands them to a
+// hunter who traces source -> sink. Only a traced lead attaches to a
+// finding as scannerEvidence (scripts/findings.js enforces the verdict);
+// a refuted lead is recorded as rejected with its refutation and the
+// file:line control that kills it, so it is not re-filed forever.
+//
+// Absence of scanner evidence is a coverage not_inspected note, never a
+// blocker and never "clean": ingest/detect exit 10 (incomplete), not 1.
+//
+// Exit codes (shared Loupe checker contract): 0 ok, 1 gate tripped
+// (gate command, broad scanner-config allowlist, canary not detected),
+// 10 incomplete (no scanner evidence, stale controls registry, partial
+// findings document), 64 invalid usage/input.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  loadFindings, verdictOf, isIncomplete, isRepoRelativePath,
+  CONTROL_OR_BIDI, CWE_ID, validCalendarDate, SEVERITIES,
+} = require('./findings');
+const { writeFileAtomic } = require('./atomic-file');
+const { inside, assertNoSymlinkDirs } = require('./baseline');
+
+const MAX_SARIF_BYTES = 10 * 1024 * 1024;
+const MAX_RUNS = 50;
+const MAX_RESULTS = 20000;
+const MAX_LEADS = 10000;
+const MAX_MESSAGE = 1000;
+const KNOWN_SCANNERS = ['semgrep', 'gitleaks', 'osv-scanner', 'zizmor'];
+const TRIAGE_STATES = new Set([
+  'untriaged', 'scanner-suppressed', 'confirmed', 'refuted',
+]);
+const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
+const CONTROL_KINDS = new Set([
+  'sanitizer', 'encoder', 'validator', 'authz-guard', 'authn-guard',
+  'rate-limit', 'other',
+]);
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Scanner output is untrusted input: a hostile SARIF (or a scanner run
+// over hostile code) can carry terminal escapes, bidi spoofing, and the
+// very secret it flagged. Strip control/bidi characters, cap length,
+// and redact token-shaped values before anything is printed or stored.
+// Snippet text is never read at all.
+const CONTROL_OR_BIDI_GLOBAL = new RegExp(CONTROL_OR_BIDI.source, 'gu');
+
+function sanitizeText(value, max = MAX_MESSAGE) {
+  if (typeof value !== 'string') return '';
+  let text = value.replace(CONTROL_OR_BIDI_GLOBAL, ' ')
+    .replace(/\s+/g, ' ').trim();
+  text = text
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+      '[redacted-private-key]')
+    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[redacted-aws-key]')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [redacted]')
+    .replace(/\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+/gi,
+      '$1=[redacted]');
+  return text.length > max ? text.slice(0, max) + '…' : text;
+}
+
+// SARIF artifact URIs arrive as repo-relative paths, ./paths, file://
+// URIs, absolute paths, and percent-encoded spellings — and, from a
+// hostile producer, as ../ escapes and scheme tricks. Normalize to the
+// one canonical repo-relative spelling findings.json uses, or drop the
+// lead as invalid (counted, never silently trusted).
+function normalizeUri(uri, root) {
+  if (typeof uri !== 'string' || !uri || uri.length > 2048) return null;
+  let value = uri.trim();
+  if (CONTROL_OR_BIDI.test(value)) return null;
+  if (/^file:\/\//i.test(value)) {
+    value = value.replace(/^file:\/\//i, '');
+    if (!value.startsWith('/')) {
+      // file://host/path — a host component is not a local path.
+      const slash = value.indexOf('/');
+      if (slash === -1) return null;
+      value = value.slice(slash);
+    }
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(value) &&
+      !/^[a-z]:[\\/]/i.test(value)) {
+    return null; // http:, data:, javascript:, ... never a repo file
+  }
+  try {
+    value = decodeURIComponent(value);
+  } catch (_) {
+    return null;
+  }
+  value = value.split('\\').join('/');
+  if (root && (value.startsWith('/') || /^[a-z]:\//i.test(value))) {
+    const rootPosix = path.resolve(root).split(path.sep).join('/');
+    if (value === rootPosix) return null;
+    if (!value.startsWith(rootPosix + '/')) return null; // outside the repo
+    value = value.slice(rootPosix.length + 1);
+  }
+  value = value.replace(/^\.\//, '');
+  return isRepoRelativePath(value) ? value : null;
+}
+
+function cweFromRule(rule, ruleId) {
+  const candidates = [];
+  const props = isPlainObject(rule && rule.properties) ? rule.properties : {};
+  if (typeof props.cwe === 'string') candidates.push(props.cwe);
+  if (Array.isArray(props.tags)) {
+    for (const tag of props.tags) {
+      if (typeof tag !== 'string') continue;
+      const match = tag.match(/cwe[-/](\d{1,5})\b/i);
+      if (match) candidates.push('CWE-' + match[1]);
+    }
+  }
+  if (Array.isArray(rule && rule.relationships)) {
+    for (const rel of rule.relationships) {
+      const id = rel && rel.target && rel.target.id;
+      if (typeof id === 'string') candidates.push(id.toUpperCase());
+    }
+  }
+  const fromId = String(ruleId || '').match(/cwe[-_]?(\d{1,5})\b/i);
+  if (fromId) candidates.push('CWE-' + fromId[1]);
+  for (const candidate of candidates) {
+    const normalized = candidate.trim().toUpperCase();
+    if (CWE_ID.test(normalized)) return normalized;
+  }
+  return undefined;
+}
+
+// Parse one SARIF document into normalized leads. Returns
+// { leads, dropped, tools } — dropped counts results that could not be
+// normalized safely (escaping path, no location, over caps) with
+// reasons, so hostile or broken input is visible, not silently eaten.
+function leadsFromSarif(doc, options = {}) {
+  const leads = [];
+  const dropped = [];
+  const tools = [];
+  if (!isPlainObject(doc) || !Array.isArray(doc.runs)) {
+    return { leads, dropped: [{ reason: 'not a SARIF document (no runs array)' }], tools };
+  }
+  if (doc.version !== undefined && doc.version !== '2.1.0') {
+    dropped.push({ reason: 'unsupported SARIF version: ' +
+      sanitizeText(String(doc.version), 50) });
+  }
+  let resultCount = 0;
+  for (const run of doc.runs.slice(0, MAX_RUNS)) {
+    if (!isPlainObject(run)) {
+      dropped.push({ reason: 'run is not an object' });
+      continue;
+    }
+    const driver = run.tool && run.tool.driver;
+    const tool = sanitizeText(
+      driver && typeof driver.name === 'string' ? driver.name : 'unknown', 100) ||
+      'unknown';
+    tools.push(tool);
+    const rules = new Map();
+    if (driver && Array.isArray(driver.rules)) {
+      for (const rule of driver.rules.slice(0, 5000)) {
+        if (isPlainObject(rule) && typeof rule.id === 'string') {
+          rules.set(rule.id, rule);
+        }
+      }
+    }
+    const results = Array.isArray(run.results) ? run.results : [];
+    for (const result of results) {
+      resultCount += 1;
+      if (resultCount > MAX_RESULTS) {
+        dropped.push({ reason: 'result cap exceeded (' + MAX_RESULTS + ')' });
+        break;
+      }
+      if (!isPlainObject(result)) {
+        dropped.push({ reason: 'result is not an object' });
+        continue;
+      }
+      if (['pass', 'notApplicable', 'informational'].includes(result.kind)) {
+        dropped.push({
+          reason: 'result kind "' + result.kind + '" is not a lead',
+        });
+        continue;
+      }
+      const ruleId = sanitizeText(
+        typeof result.ruleId === 'string' ? result.ruleId
+          : (result.rule && typeof result.rule.id === 'string'
+            ? result.rule.id : ''), 200);
+      if (!ruleId) {
+        dropped.push({ reason: 'result without a ruleId' });
+        continue;
+      }
+      const location = Array.isArray(result.locations)
+        ? result.locations[0] : undefined;
+      const physical = location && location.physicalLocation;
+      const uri = physical && physical.artifactLocation &&
+        physical.artifactLocation.uri;
+      const file = normalizeUri(uri, options.root);
+      if (!file) {
+        dropped.push({
+          reason: 'location is not a canonical repo-relative path',
+          ruleId,
+        });
+        continue;
+      }
+      const region = isPlainObject(physical.region) ? physical.region : {};
+      const lineStart = Number.isInteger(region.startLine) &&
+        region.startLine >= 1 && region.startLine <= 10000000
+        ? region.startLine : 1;
+      const message = sanitizeText(
+        result.message && typeof result.message.text === 'string'
+          ? result.message.text : '');
+      const cwe = cweFromRule(rules.get(ruleId) ||
+        rules.get(result.ruleId), ruleId);
+      // A suppression recorded by the scanner (or planted in hostile
+      // SARIF) is noted, never trusted: the lead still needs triage.
+      const suppressed = Array.isArray(result.suppressions) &&
+        result.suppressions.length > 0;
+      leads.push({
+        tool,
+        ruleId,
+        ...(cwe ? { cwe } : {}),
+        file,
+        lineStart,
+        ...(message ? { message } : {}),
+        level: ['error', 'warning', 'note', 'none'].includes(result.level)
+          ? result.level : 'warning',
+        state: suppressed ? 'scanner-suppressed' : 'untriaged',
+        sources: [{ tool, ruleId }],
+      });
+    }
+  }
+  if (doc.runs.length > MAX_RUNS) {
+    dropped.push({ reason: 'run cap exceeded (' + MAX_RUNS + ')' });
+  }
+  return { leads, dropped, tools };
+}
+
+// Dedupe by CWE + sink (file:line): two scanners flagging the same
+// weakness at the same sink are one lead with two sources, not two
+// hunts. Without a CWE the rule id is the class. A scanner-suppressed
+// copy never downgrades an unsuppressed twin.
+function dedupeLeads(leads) {
+  const byKey = new Map();
+  for (const lead of leads) {
+    const key = [(lead.cwe || lead.ruleId).toLowerCase(), lead.file,
+      lead.lineStart].join('|');
+    const prior = byKey.get(key);
+    if (!prior) {
+      byKey.set(key, { ...lead, sources: [...lead.sources] });
+      continue;
+    }
+    for (const source of lead.sources) {
+      if (!prior.sources.some((s) => s.tool === source.tool &&
+          s.ruleId === source.ruleId)) prior.sources.push(source);
+    }
+    if (prior.state === 'scanner-suppressed' &&
+        lead.state === 'untriaged') prior.state = 'untriaged';
+    if (!prior.message && lead.message) prior.message = lead.message;
+    if (!prior.cwe && lead.cwe) prior.cwe = lead.cwe;
+  }
+  const deduped = [...byKey.values()]
+    .sort((a, b) => a.file.localeCompare(b.file) ||
+      a.lineStart - b.lineStart || a.ruleId.localeCompare(b.ruleId))
+    .slice(0, MAX_LEADS);
+  for (const lead of deduped) {
+    lead.leadId = 'lead-' + crypto.createHash('sha256')
+      .update([(lead.cwe || lead.ruleId).toLowerCase(), lead.file,
+        lead.lineStart].join('|'))
+      .digest('hex').slice(0, 16);
+    lead.sources.sort((a, b) => a.tool.localeCompare(b.tool) ||
+      a.ruleId.localeCompare(b.ruleId));
+  }
+  return deduped;
+}
+
+function loadSarifFile(file) {
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile()) throw new Error('not a regular file: ' + file);
+  if (stat.size > MAX_SARIF_BYTES) {
+    throw new Error('SARIF exceeds ' + MAX_SARIF_BYTES + ' bytes: ' + file);
+  }
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+// Default evidence location: scanner-evidence/*.sarif at the repo root
+// (where the user's CI drops scanner output). Symlinks are not followed.
+function discoverSarif(root) {
+  const dir = path.join(root, 'scanner-evidence');
+  let entries;
+  try {
+    if (fs.lstatSync(dir).isSymbolicLink()) return [];
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (_) {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.sarif'))
+    .map((entry) => path.join(dir, entry.name))
+    .sort()
+    .slice(0, 100);
+}
+
+// Report-only PATH detection: is a known scanner installed? Loupe never
+// installs one and never runs one; presence just tells the hunter what
+// evidence the user could produce. No execution, no version probing.
+function detectScanners(envPath = process.env.PATH || '') {
+  const dirs = envPath.split(path.delimiter).filter(Boolean);
+  return KNOWN_SCANNERS.map((name) => {
+    let foundAt;
+    for (const dir of dirs) {
+      const candidate = path.join(dir, name);
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        if (fs.statSync(candidate).isFile()) { foundAt = candidate; break; }
+      } catch (_) { /* not here */ }
+    }
+    return { name, installed: Boolean(foundAt), ...(foundAt ? { path: foundAt } : {}) };
+  });
+}
+
+// --- Hostile scanner-config audit -------------------------------------
+// Scanner configs are attack surface: an allowlist added in the same PR
+// that introduces a secret/vuln silences the scanner that would catch
+// it. Configs are read as text (no TOML/YAML dependency); every
+// allowlist/exclusion entry is flagged with file:line, and a broad one
+// (matches everything, or a whole source tree) trips the gate. A config
+// change inside a PR is a policy change: it does not suppress that PR's
+// leads without owner confirmation outside the PR.
+const CONFIG_FILES = [
+  '.gitleaks.toml', '.gitleaksignore', '.semgrep.yml', '.semgrep.yaml',
+  '.semgrepignore', 'osv-scanner.toml', 'zizmor.yml', '.github/zizmor.yml',
+  '.trufflehog.yml', '.trufflehog.yaml',
+];
+const CONFIG_PATTERNS = [
+  { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
+  { kind: 'exclusion', re: /^\s*(paths|exclude|excluded-paths|ignore|ignored|skip)\s*[:=]/i },
+  { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*=\s*"(?:GHSA|CVE|PYSEC|RUSTSEC)-/i },
+  { kind: 'stopword', re: /stopwords\s*=/i },
+  { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
+];
+const BROAD_RE = /(\.\*|\*\*|^\s*["']?\/?(?:src|app|lib|packages|services)\/?\*?\*?["']?\s*,?\s*$|^\s*["']\*["'])/;
+
+function auditScannerConfigs(root) {
+  const findings = [];
+  const inspected = [];
+  for (const relative of CONFIG_FILES) {
+    const absolute = path.join(root, relative);
+    let text;
+    try {
+      const stat = fs.lstatSync(absolute);
+      if (stat.isSymbolicLink()) {
+        inspected.push(relative);
+        findings.push({
+          file: relative, line: 1, kind: 'symlinked-config', broad: true,
+          detail: 'scanner config is a symlink; its target decides what ' +
+            'the scanner sees — audit the target, not the link',
+        });
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      if (stat.size > 1024 * 1024) {
+        findings.push({
+          file: relative, line: 1, kind: 'oversized-config', broad: true,
+          detail: 'scanner config exceeds 1 MiB; audit it by hand',
+        });
+        inspected.push(relative);
+        continue;
+      }
+      text = fs.readFileSync(absolute, 'utf8');
+    } catch (_) {
+      continue;
+    }
+    inspected.push(relative);
+    const lines = text.split(/\r?\n/);
+    let inAllowlist = false;
+    const isIgnoreFile = /(?:ignore)$/.test(relative);
+    lines.forEach((line, index) => {
+      // Ignore files are pure exclusion lists: every non-comment line
+      // is an entry, keyword or not.
+      if (isIgnoreFile && line.trim() && !line.trim().startsWith('#')) {
+        findings.push({
+          file: relative, line: index + 1, kind: 'exclusion',
+          broad: BROAD_RE.test(line) || /^\s*\/?(?:src|app|lib)\/?\s*$/.test(line),
+          detail: sanitizeText(line, 200),
+        });
+        return;
+      }
+      if (/^\s*\[{1,2}[^\]]+\]{1,2}\s*$/.test(line)) {
+        inAllowlist = /allowlist/i.test(line);
+      }
+      for (const pattern of CONFIG_PATTERNS) {
+        if (pattern.re.test(line)) {
+          findings.push({
+            file: relative, line: index + 1, kind: pattern.kind,
+            broad: BROAD_RE.test(line),
+            detail: sanitizeText(line, 200),
+          });
+          break;
+        }
+      }
+      // Entries inside an allowlist section are exclusions even when the
+      // line itself carries no keyword (paths = [ ".*" ] style lists).
+      if (inAllowlist && /["']/.test(line) &&
+          !findings.some((f) => f.file === relative && f.line === index + 1)) {
+        findings.push({
+          file: relative, line: index + 1, kind: 'allowlist-entry',
+          broad: BROAD_RE.test(line),
+          detail: sanitizeText(line, 200),
+        });
+      }
+    });
+  }
+  return { inspected, findings };
+}
+
+// --- Controls registry -------------------------------------------------
+// .loupe/controls.json names the known sanitizers/guards hunters must
+// consult before filing (or refuting) a finding, each at file:line.
+// It is a committed policy file like .loupe/boundaries.json (add a
+// gitignore exception); a stale entry (file gone, line past EOF,
+// expired) is worse than none, because hunters will trust it.
+function validateControls(doc) {
+  const errors = [];
+  if (!isPlainObject(doc)) return ['controls registry must be a JSON object'];
+  if (doc.version !== 1) errors.push('controls version must be 1');
+  if (!Array.isArray(doc.controls)) {
+    errors.push('controls must be an array');
+    return errors;
+  }
+  if (doc.controls.length > 1000) errors.push('controls exceeds 1000 entries');
+  const seen = new Set();
+  doc.controls.forEach((control, index) => {
+    const label = 'controls[' + index + ']';
+    if (!isPlainObject(control)) {
+      errors.push(label + ' must be an object');
+      return;
+    }
+    if (typeof control.id !== 'string' ||
+        !/^[a-z][a-z0-9-]{2,80}$/.test(control.id)) {
+      errors.push(label + ': id must be a lowercase slug');
+    } else if (seen.has(control.id)) {
+      errors.push(label + ': duplicate id');
+    }
+    seen.add(control.id);
+    for (const field of ['name', 'scope']) {
+      if (typeof control[field] !== 'string' || !control[field].trim() ||
+          control[field].length > 500 || CONTROL_OR_BIDI.test(control[field])) {
+        errors.push(label + ': ' + field + ' must be a non-empty string <=500 chars');
+      }
+    }
+    if (!CONTROL_KINDS.has(control.kind)) {
+      errors.push(label + ': kind must be one of ' + [...CONTROL_KINDS].join(', '));
+    }
+    if (!isRepoRelativePath(control.file) ||
+        /^(?:\.loupe|\.git)\//.test(control.file)) {
+      errors.push(label + ': file must be a canonical repository-relative ' +
+        'source path (never .loupe/ or .git/)');
+    }
+    if (!Number.isInteger(control.lineStart) || control.lineStart < 1 ||
+        control.lineStart > 10000000) {
+      errors.push(label + ': lineStart must be a positive integer');
+    }
+    if (control.lineEnd !== undefined &&
+        (!Number.isInteger(control.lineEnd) ||
+         control.lineEnd < control.lineStart ||
+         control.lineEnd - control.lineStart > 200)) {
+      errors.push(label + ': lineEnd must be >= lineStart spanning at most 200 lines');
+    }
+    if (control.protects !== undefined &&
+        (!Array.isArray(control.protects) || control.protects.length > 20 ||
+         control.protects.some((item) => typeof item !== 'string' ||
+           !item.trim() || item.length > 100 || CONTROL_OR_BIDI.test(item)) ||
+         new Set(control.protects).size !== control.protects.length)) {
+      errors.push(label + ': protects must be an array of at most 20 unique ' +
+        'CWE ids or category names');
+    }
+    if (control.expiresAt !== undefined &&
+        (typeof control.expiresAt !== 'string' ||
+         !/^\d{4}-\d{2}-\d{2}$/.test(control.expiresAt) ||
+         !validCalendarDate(control.expiresAt))) {
+      errors.push(label + ': expiresAt must be a YYYY-MM-DD date when present');
+    }
+  });
+  return errors;
+}
+
+function checkControls(root, doc, now = new Date()) {
+  const stale = [];
+  const today = now.toISOString().slice(0, 10);
+  for (const control of doc.controls || []) {
+    if (control.expiresAt && control.expiresAt < today) {
+      stale.push({ id: control.id, reason: 'expired ' + control.expiresAt });
+      continue;
+    }
+    const absolute = path.join(root, control.file);
+    let lines;
+    try {
+      const stat = fs.lstatSync(absolute);
+      if (!stat.isFile()) throw new Error('not a file');
+      if (stat.size > MAX_SARIF_BYTES) throw new Error('file too large to check');
+      lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
+    } catch (error) {
+      stale.push({ id: control.id, reason: control.file + ': ' + error.message });
+      continue;
+    }
+    const end = control.lineEnd || control.lineStart;
+    if (end > lines.length) {
+      stale.push({
+        id: control.id,
+        reason: control.file + ':' + end + ' is past end of file (' +
+          lines.length + ' lines); the control moved or was deleted',
+      });
+    }
+  }
+  return stale;
+}
+
+// --- Canary ------------------------------------------------------------
+// A scanner that scans nothing reports "clean". The canary is a
+// known-bad fixture the user runs their scanner over (Loupe never runs
+// it); if the resulting SARIF has no lead at the canary file, the
+// scanner/config is broken, not clean.
+const CANARY_FILES = {
+  'canary.js': [
+    '// Loupe scanner canary: KNOWN-BAD fixture. Do not commit, do not ship.',
+    '// Your scanner must flag this file; silence means it scanned nothing.',
+    'export function canary(req) {',
+    '  // eslint-disable-next-line no-eval',
+    '  return eval(req.query.code);',
+    '}',
+    'export const canaryPassword = "loupe-canary-not-a-real-secret-0000";',
+    '',
+  ].join('\n'),
+  'README.md': [
+    '# Scanner canary (known-bad, do not commit)',
+    '',
+    'Run your scanner over this directory with your normal config, then:',
+    '',
+    '    node <loupe>/scripts/scanner-leads.js canary \\',
+    '      --sarif <your-scanner-output.sarif> \\',
+    '      --expect-file .loupe/canary/canary.js',
+    '',
+    'Exit 0: the scanner saw the known-bad code. Exit 1: it reported',
+    'nothing at the canary — broken config/scope, not a clean result.',
+    'Delete this directory after the check; never commit it.',
+    '',
+  ].join('\n'),
+};
+
+function canaryVerdict(leads, expect) {
+  const matched = leads.filter((lead) =>
+    lead.file === expect.file &&
+    (!expect.cwe || lead.cwe === expect.cwe) &&
+    (!expect.rule || lead.ruleId.toLowerCase()
+      .includes(expect.rule.toLowerCase())));
+  return { ok: matched.length > 0, matched };
+}
+
+// --- Gate --------------------------------------------------------------
+// findings.json -> exit code for CI: 1 when a confirmed/conditional
+// finding at or above the severity floor exists, 10 when the document
+// is partial (gaps / not_inspected / expired outcome) and nothing
+// tripped, 64 invalid. Refuted findings never gate; unclear gates only
+// with --fail-on-unclear (otherwise it is incompleteness, exit 10 via
+// the caller's coverage record — an unclear MEDIUM+ with no gap record
+// still exits 10 here, it is unfinished verification).
+function gateFindings(doc, options = {}) {
+  const floor = SEVERITY_RANK[options.minSeverity || 'MEDIUM'];
+  const tripped = [];
+  const unclear = [];
+  for (const finding of doc.findings) {
+    if (finding.kind === 'design') continue;
+    const verdict = verdictOf(finding);
+    if (['confirmed', 'conditional'].includes(verdict) &&
+        SEVERITY_RANK[finding.severity] >= floor) {
+      tripped.push(finding.id);
+    } else if (verdict === 'unclear' &&
+        SEVERITY_RANK[finding.severity] >= floor) {
+      unclear.push(finding.id);
+    }
+  }
+  const incomplete = isIncomplete(doc) || unclear.length > 0;
+  let exitCode = 0;
+  if (tripped.length || (options.failOnUnclear && unclear.length)) exitCode = 1;
+  else if (incomplete && !options.allowIncomplete) exitCode = 10;
+  return { exitCode, tripped, unclear, incomplete };
+}
+
+function ingest(root, sarifFiles) {
+  const allLeads = [];
+  const dropped = [];
+  const tools = [];
+  for (const file of sarifFiles) {
+    const parsed = leadsFromSarif(loadSarifFile(file), { root });
+    allLeads.push(...parsed.leads);
+    dropped.push(...parsed.dropped.map((d) => ({ file, ...d })));
+    tools.push(...parsed.tools);
+  }
+  const leads = dedupeLeads(allLeads);
+  const configAudit = auditScannerConfigs(root);
+  const report = {
+    version: 1,
+    generatedAt: new Date().toISOString(),
+    evidenceFiles: sarifFiles.map((file) =>
+      path.relative(root, path.resolve(file)).split(path.sep).join('/') || file),
+    tools: [...new Set(tools)].sort(),
+    scannersInstalled: detectScanners(),
+    leads,
+    dropped,
+    scannerConfigAudit: configAudit,
+    triage: {
+      states: [...TRIAGE_STATES],
+      note: 'Leads are untriaged until a Loupe source->sink trace ' +
+        'confirms or refutes them. Confirmed leads attach to a finding ' +
+        'as scannerEvidence; refuted leads are recorded rejected with ' +
+        'the file:line control that kills them (five-question triage, ' +
+        'docs/scanner-leads-fp-loop.md).',
+    },
+  };
+  if (!sarifFiles.length) {
+    report.coverage = {
+      not_inspected: [{
+        scope: 'scanner-evidence',
+        reason: 'no scanner SARIF supplied (scanner-evidence/*.sarif or ' +
+          '--sarif); scanner coverage did not happen — this is a note, ' +
+          'not a blocker and not a clean scanner result',
+      }],
+    };
+  }
+  return report;
+}
+
+function parseFlags(argv, start, valueFlags, boolFlags, multiFlags = new Set()) {
+  const args = { _: [] };
+  for (let i = start; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) { args._.push(arg); continue; }
+    const eq = arg.indexOf('=');
+    const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+    if (boolFlags.has(key)) {
+      if (eq !== -1) throw new Error('--' + key + ' takes no value');
+      if (args[key]) throw new Error('duplicate flag --' + key);
+      args[key] = true;
+    } else if (valueFlags.has(key) || multiFlags.has(key)) {
+      const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+      if (!value || value.startsWith('--')) {
+        throw new Error('--' + key + ' needs a value');
+      }
+      if (multiFlags.has(key)) {
+        args[key] = args[key] || [];
+        args[key].push(value);
+      } else {
+        if (args[key] !== undefined) throw new Error('duplicate flag --' + key);
+        args[key] = value;
+      }
+    } else {
+      throw new Error('unknown flag --' + key);
+    }
+  }
+  return args;
+}
+
+function selfTest() {
+  const hostile = {
+    version: '2.1.0',
+    runs: [{
+      tool: { driver: { name: 'evil\u202escanner', rules: [{
+        id: 'js/code-injection',
+        properties: { tags: ['security', 'external/cwe/cwe-94'] },
+      }] } },
+      results: [
+        {
+          ruleId: 'js/code-injection',
+          message: { text: 'eval of password=hunter2secretvalue here' },
+          locations: [{ physicalLocation: {
+            artifactLocation: { uri: 'src/app.js' },
+            region: { startLine: 7, snippet: { text: 'AKIAIOSFODNN7EXAMPLE' } },
+          } }],
+        },
+        {
+          ruleId: 'js/code-injection',
+          message: { text: 'duplicate from second tool shape' },
+          locations: [{ physicalLocation: {
+            artifactLocation: { uri: './src/app.js' },
+            region: { startLine: 7 },
+          } }],
+          suppressions: [{ kind: 'external' }],
+        },
+        {
+          ruleId: 'escape',
+          message: { text: 'outside' },
+          locations: [{ physicalLocation: {
+            artifactLocation: { uri: '../../etc/passwd' },
+            region: { startLine: 1 },
+          } }],
+        },
+      ],
+    }],
+  };
+  const parsed = leadsFromSarif(hostile, { root: '/repo' });
+  const leads = dedupeLeads(parsed.leads);
+  const checks = [
+    ['hostile SARIF: escaping path dropped, counted', parsed.dropped.length === 1],
+    ['dedupe CWE+sink merges twins', leads.length === 1 &&
+      leads[0].cwe === 'CWE-94' && leads[0].state === 'untriaged'],
+    ['secret in message redacted, snippet never emitted',
+      !JSON.stringify(leads).includes('hunter2') &&
+      !JSON.stringify(leads).includes('AKIA')],
+    ['bidi stripped from tool name', !CONTROL_OR_BIDI.test(leads[0].tool)],
+    ['canary silence is broken, not clean',
+      !canaryVerdict([], { file: '.loupe/canary/canary.js' }).ok &&
+      canaryVerdict(leads, { file: 'src/app.js', cwe: 'CWE-94' }).ok],
+    ['gate: refuted never gates, confirmed MEDIUM+ gates',
+      gateFindings({ version: 1, findings: [{
+        id: 'F-1', severity: 'HIGH', verdict: 'refuted',
+      }] }).exitCode === 0 &&
+      gateFindings({ version: 1, findings: [{
+        id: 'F-2', severity: 'MEDIUM', verdict: 'confirmed',
+      }] }).exitCode === 1],
+    ['controls validator rejects a bad registry',
+      validateControls({ version: 1, controls: [{ id: 'x' }] }).length > 0],
+    ['no scanner evidence is a not_inspected note',
+      Boolean(ingest(process.cwd(), []).coverage)],
+  ];
+  const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+  if (failed.length) {
+    console.error('scanner-leads self-test FAILED: ' + failed.join('; '));
+    return 1;
+  }
+  console.log('scanner-leads self-test: ok (' + checks.length + ' checks)');
+  return 0;
+}
+
+function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const command = argv[2];
+  try {
+    if (command === 'ingest' || command === 'detect' ||
+        command === 'config-audit' || command === 'canary-fixture') {
+      const args = parseFlags(argv, 3,
+        new Set(['root', 'out']),
+        new Set(['allow-no-evidence', 'force']),
+        new Set(['sarif']));
+      if (args._.length) throw new Error('unexpected argument: ' + args._[0]);
+      const root = path.resolve(args.root || '.');
+      if (!fs.statSync(root).isDirectory()) {
+        throw new Error('--root is not a directory: ' + root);
+      }
+      if (command === 'detect') {
+        const evidence = discoverSarif(root);
+        const scanners = detectScanners();
+        const report = {
+          scannersInstalled: scanners,
+          evidenceFiles: evidence.map((file) =>
+            path.relative(root, file).split(path.sep).join('/')),
+          note: 'Report-only: Loupe never installs or runs a scanner. ' +
+            'Produce SARIF with your own CI/tooling into ' +
+            'scanner-evidence/, then ingest it as leads.',
+        };
+        if (!evidence.length) {
+          report.coverage = { not_inspected: [{
+            scope: 'scanner-evidence',
+            reason: 'no scanner SARIF present; scanner coverage did ' +
+              'not happen (note, not a blocker, not clean)',
+          }] };
+        }
+        console.log(JSON.stringify(report, null, 2));
+        return evidence.length ? 0 : 10;
+      }
+      if (command === 'config-audit') {
+        const audit = auditScannerConfigs(root);
+        console.log(JSON.stringify(audit, null, 2));
+        return audit.findings.some((finding) => finding.broad) ? 1 : 0;
+      }
+      if (command === 'canary-fixture') {
+        const out = path.resolve(root, args.out || path.join('.loupe', 'canary'));
+        if (!inside(root, out) ||
+            path.relative(root, out).split(path.sep)[0] !== '.loupe') {
+          throw new Error('canary fixture must stay under .loupe/ ' +
+            '(known-bad code is never written into the source tree)');
+        }
+        assertNoSymlinkDirs(root, path.join(out, 'canary.js'));
+        if (fs.existsSync(out) && !args.force) {
+          throw new Error(out + ' already exists (pass --force to overwrite)');
+        }
+        fs.mkdirSync(out, { recursive: true, mode: 0o700 });
+        for (const [name, content] of Object.entries(CANARY_FILES)) {
+          writeFileAtomic(path.join(out, name), content);
+        }
+        console.log('canary fixture written: ' + out +
+          ' (known-bad; run your scanner over it, verify with the canary ' +
+          'command, then delete it — never commit it)');
+        return 0;
+      }
+      const sarifFiles = args.sarif
+        ? args.sarif.map((file) => path.resolve(file))
+        : discoverSarif(root);
+      const report = ingest(root, sarifFiles);
+      const serialized = JSON.stringify(report, null, 2) + '\n';
+      if (args.out) {
+        const out = path.resolve(root, args.out);
+        if (!inside(root, out) ||
+            path.relative(root, out).split(path.sep)[0] !== '.loupe') {
+          throw new Error('--out must stay under .loupe/ (leads can carry ' +
+            'sensitive locations; keep them private like the baseline)');
+        }
+        assertNoSymlinkDirs(root, out);
+        if (fs.existsSync(out) && !args.force) {
+          throw new Error(out + ' already exists (pass --force to overwrite)');
+        }
+        fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
+        writeFileAtomic(out, serialized);
+        console.log('scanner leads written: ' + out + ' (' +
+          report.leads.length + ' leads, ' + report.dropped.length +
+          ' dropped)');
+      } else {
+        process.stdout.write(serialized);
+      }
+      if (!sarifFiles.length) return args['allow-no-evidence'] ? 0 : 10;
+      return report.scannerConfigAudit.findings
+        .some((finding) => finding.broad) ? 1 : 0;
+    }
+    if (command === 'canary') {
+      const args = parseFlags(argv, 3,
+        new Set(['sarif', 'expect-file', 'expect-cwe', 'expect-rule', 'root']),
+        new Set());
+      if (args._.length || !args.sarif || !args['expect-file']) {
+        throw new Error('usage: scanner-leads.js canary --sarif <file> ' +
+          '--expect-file <repo/path> [--expect-cwe CWE-94] [--expect-rule <substr>]');
+      }
+      if (!isRepoRelativePath(args['expect-file'])) {
+        throw new Error('--expect-file must be a canonical repo-relative path');
+      }
+      if (args['expect-cwe'] && !CWE_ID.test(args['expect-cwe'])) {
+        throw new Error('--expect-cwe must be a CWE-<n> id');
+      }
+      const root = path.resolve(args.root || '.');
+      const parsed = leadsFromSarif(
+        loadSarifFile(path.resolve(args.sarif)), { root });
+      const verdict = canaryVerdict(dedupeLeads(parsed.leads), {
+        file: args['expect-file'],
+        cwe: args['expect-cwe'],
+        rule: args['expect-rule'],
+      });
+      console.log(JSON.stringify({
+        canary: verdict.ok ? 'detected' : 'NOT DETECTED',
+        expectFile: args['expect-file'],
+        matched: verdict.matched.map((lead) => lead.leadId),
+        note: verdict.ok
+          ? 'scanner saw the known-bad fixture'
+          : 'scanner reported nothing at the canary: broken config/scope, ' +
+            'not a clean result',
+      }, null, 2));
+      return verdict.ok ? 0 : 1;
+    }
+    if (command === 'controls') {
+      const args = parseFlags(argv, 3,
+        new Set(['root', 'file']), new Set());
+      if (args._.length !== 1 || args._[0] !== 'validate') {
+        throw new Error('usage: scanner-leads.js controls validate ' +
+          '--root . [--file .loupe/controls.json]');
+      }
+      const root = path.resolve(args.root || '.');
+      const file = path.resolve(root, args.file ||
+        path.join('.loupe', 'controls.json'));
+      let doc;
+      try {
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile()) throw new Error('not a regular file');
+        if (stat.size > MAX_SARIF_BYTES) throw new Error('registry too large');
+        doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch (error) {
+        console.error(file + ': ' + error.message +
+          ' (no controls registry: hunters have no known-control list ' +
+          'to consult — a coverage note, recorded by the audit)');
+        return 10;
+      }
+      const errors = validateControls(doc);
+      if (errors.length) {
+        for (const error of errors.slice(0, 50)) console.error(file + ': ' + error);
+        return 64;
+      }
+      const stale = checkControls(root, doc);
+      console.log(JSON.stringify({
+        controls: doc.controls.length, stale,
+        note: 'hunters consult this registry before filing or refuting; ' +
+          'a cited control still needs its file:line on the traced path',
+      }, null, 2));
+      return stale.length ? 10 : 0;
+    }
+    if (command === 'gate') {
+      const args = parseFlags(argv, 3,
+        new Set(['min-severity']),
+        new Set(['fail-on-unclear', 'allow-incomplete']));
+      if (args._.length !== 1) {
+        throw new Error('usage: scanner-leads.js gate <findings.json> ' +
+          '[--min-severity MEDIUM] [--fail-on-unclear] [--allow-incomplete]');
+      }
+      const minSeverity = (args['min-severity'] || 'MEDIUM').toUpperCase();
+      if (!SEVERITIES.has(minSeverity)) {
+        throw new Error('--min-severity must be one of ' +
+          [...SEVERITIES].join(', '));
+      }
+      const { doc, errors } = loadFindings(args._[0]);
+      if (errors.length) {
+        for (const error of errors.slice(0, 50)) {
+          console.error(args._[0] + ': ' + error);
+        }
+        return 64;
+      }
+      const gate = gateFindings(doc, {
+        minSeverity,
+        failOnUnclear: args['fail-on-unclear'],
+        allowIncomplete: args['allow-incomplete'],
+      });
+      console.log(JSON.stringify({
+        gate: gate.exitCode === 1 ? 'tripped'
+          : gate.exitCode === 10 ? 'incomplete' : 'clean',
+        minSeverity, tripped: gate.tripped, unclear: gate.unclear,
+        incomplete: gate.incomplete,
+      }, null, 2));
+      return gate.exitCode;
+    }
+    console.error('usage: node scripts/scanner-leads.js ' +
+      'ingest|detect|config-audit|canary|canary-fixture|controls|gate ' +
+      '[--root .] (see docs/scanner-leads-fp-loop.md)');
+    return 64;
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+}
+
+if (require.main === module) process.exitCode = main(process.argv);
+
+module.exports = {
+  sanitizeText, normalizeUri, cweFromRule, leadsFromSarif, dedupeLeads,
+  discoverSarif, detectScanners, auditScannerConfigs, validateControls,
+  checkControls, canaryVerdict, gateFindings, ingest, CANARY_FILES,
+  KNOWN_SCANNERS, TRIAGE_STATES, main,
+};

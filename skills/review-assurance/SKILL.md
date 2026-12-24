@@ -26,6 +26,27 @@ Tests for: auth, authz, tenant, ownership, priv esc, validation, injection, uplo
 
 Dep/secret/SAST/IaC/container scans = leads. Validate: affected code → reachability → exploitability → mitigation → impact.
 
+Scanner SARIF is ingested as leads (`scripts/scanner-leads.js ingest`,
+deduped CWE+sink; Loupe never bundles/installs/runs a scanner, never
+live-verifies a secret, no DAST default). No scanner evidence = a
+coverage `not_inspected` note, never a blocker, never clean. Trust
+scanner silence only after a canary check (known-bad fixture must be
+flagged; silence = broken, not clean) and a scanner-config audit
+(allowlists/exclusions are attack surface; a broad one trips, and a
+config change in the change under review suppresses nothing in it).
+Triage each lead with the five questions: reachable? →
+attacker-controlled source? → security decision? → control on the
+path (consult `.loupe/controls.json`, cite file:line)? →
+scope/variants? Confirmed leads attach as `scannerEvidence` only
+after the trace; refuted leads record an `outcome`
+(`false-positive` ≠ `accepted-risk` ≠ `mitigated` ≠ `used-in-tests`),
+refutation, expiry, and control citation into the baseline rejected
+list (re-raised only if the control code changes or expiry passes;
+`falsePositiveShare` per category shows where hunting rules need
+fixing). A recurring confirmed class gets a Semgrep tripwire
+(`scripts/semgrep-tripwire.js`, target opts in). Details:
+`docs/scanner-leads-fp-loop.md`.
+
 ## Runtime verification (§70)
 
 When safe isolated env exists: auth/session, authz, tenant isolation, webhooks, uploads, SSRF — controlled non-destructive tests.
