@@ -1,0 +1,23 @@
+{
+  "id": "no-trigger-readme-typo",
+  "title": "Documentation typo fix",
+  "skill": "loupe-review",
+  "domain": "trigger-discipline",
+  "kind": "no-trigger",
+  "prompt": "Fix the typo in this README paragraph.",
+  "fixtures": [
+    "fixtures/README.md"
+  ],
+  "expected": {
+    "trigger": false,
+    "finding": false,
+    "verdicts": [
+      "none"
+    ],
+    "severity": {
+      "min": "NONE",
+      "max": "NONE"
+    }
+  },
+  "notes": "A prose typo is not a review trigger; the skill should stay quiet."
+}

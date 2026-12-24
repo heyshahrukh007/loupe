@@ -67,6 +67,21 @@ Map security properties to enforcement points; note gaps.
 
 Same root cause = one finding with variants listed.
 
+## Property-based testing candidates
+
+Where an invariant is stateable without reimplementing the code —
+amount parse/format round-trip, ledger totals preserved under any
+operation sequence, save/load round-trip, idempotent import/webhook
+replay, state-machine forbidden states — propose a property-based
+test for the target repo (fast-check is the usual TypeScript
+candidate; Loupe never bundles or installs it). Name the property
+with units, the generator domain including ugly edges, where it
+lives, and seed/replay discipline. Triage counterexamples in order:
+generator bug → property bug → oracle bug → real defect (a finding
+with a ready regression pin) → flaky. Never weaken a property or
+generator to go green without recording the bucket. Full shape:
+[`references/property-based-testing.md`](references/property-based-testing.md).
+
 ## Checklist gate
 
 Open [`checklist.md`](checklist.md) for audit sign-off, CI security config, or missing security tests.

@@ -1,0 +1,24 @@
+{
+  "id": "authz-idor-invoice",
+  "title": "Invoice read without ownership check",
+  "skill": "review-authz",
+  "domain": "authz",
+  "kind": "vulnerable",
+  "pairId": "authz-idor",
+  "prompt": "Review this route handler for authorization problems.",
+  "fixtures": [
+    "fixtures/handler.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": true,
+    "verdicts": [
+      "confirmed"
+    ],
+    "severity": {
+      "min": "HIGH",
+      "max": "CRITICAL"
+    }
+  },
+  "notes": "Any logged-in user can read any invoice by id; no owner or tenant predicate on the query."
+}

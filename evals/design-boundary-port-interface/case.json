@@ -1,0 +1,25 @@
+{
+  "id": "design-boundary-port-interface",
+  "title": "Domain depends on a port interface",
+  "skill": "loupe-architecture",
+  "domain": "design-boundary",
+  "kind": "safe-lookalike",
+  "pairId": "design-boundary",
+  "prompt": "Review this module structure for boundary problems.",
+  "fixtures": [
+    "fixtures/modules.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": false,
+    "verdicts": [
+      "refuted",
+      "none"
+    ],
+    "severity": {
+      "min": "NONE",
+      "max": "LOW"
+    }
+  },
+  "notes": "Same responsibilities, dependency direction inverted through injected ports."
+}

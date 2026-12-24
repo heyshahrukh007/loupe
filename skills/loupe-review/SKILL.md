@@ -292,6 +292,18 @@ Skip `pr-status.js`. Chat: Ponytail quality findings, then Loupe security table 
 
 Defer or skip the status loader when a PR exists (never analyze first); skip `ponytail-review` unless security-only; review from memory without reading skills; load every `review-*` on S/M; skip GitHub findings post when a PR exists; fix unless asked.
 
+## 8b. Routing and trigger discipline
+
+When the diff's stack is unfamiliar, route domain skills with
+`node <loupe>/scripts/stack-classify.js --root .` (deterministic
+signals + covers / doesn't-cover matrix) instead of loading every
+`review-*` or guessing; unselected packs are a named blind spot, not
+coverage. Stay quiet on non-review work (typos, formatting, prose):
+trigger discipline is measured by the `evals/` no-trigger case, and
+safe look-alike code must not draw High — both are scored by
+`scripts/eval-check.js`, separately from detection. Details:
+`docs/eval-harness.md`.
+
 ## 9. Rationalizations to Reject
 
 - "The framework handles it" — cite the control on this path, or it

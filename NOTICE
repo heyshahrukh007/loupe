@@ -155,3 +155,28 @@ Agent Playbook, whose license is ambiguous and which was therefore
 read for ideas only). No code, checklist text, or corpora were
 copied from any of them; Loupe's wording, scanner, and schema are
 original. OWASP LLM Top 10 identifiers follow the fencing above.
+
+The eval harness design (fixture pairs of a real finding against its
+safe look-alike, conditional cases rated below High, a no-trigger
+case, and with/without-skill runs) was adapted from the design of
+agamm's claude-code-owasp skill
+(https://github.com/agamm/claude-code-owasp), MIT License. The
+stack-classification routing shape (a deterministic script selecting
+only relevant review packs, with an explicit covers / doesn't-cover
+matrix) was adapted from dandrok's security-review-skill
+(https://github.com/dandrok/security-review-skill), MIT License.
+Eval methodology (trigger-rate vs effectiveness as separate claims,
+known-defect fixture plus clean control, ablation delta, harness
+--self-test, zero-inspection as loud failure), the
+property-based-testing shape reference, and the per-skill SPEC.md
+maintenance-contract idea were adapted in Loupe's own words from
+Trail of Bits' skills (https://github.com/trailofbits/skills),
+CC-BY-SA-4.0, read for ideas only. The dual-OR hunter mode (two
+independent hunters whose findings are unioned for high-stakes
+audits at roughly twice the cost) follows the pattern described in
+Anthropic's claude-security material. No code, fixture, checklist
+text, or corpus was copied from any of them; Loupe's cases,
+fixtures, scripts, and wording are original. fast-check is named
+only as a library target repositories may choose themselves; it is
+not bundled, vendored, installed, or required, and no endorsement
+is implied.
