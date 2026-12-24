@@ -410,12 +410,16 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'anybody', 'somebody', 'everyone', 'everybody', 'whoever',
   'undecided', 'unallocated', 'anonymous', 'na', 'named',
   'appointed', 'left', 'resigned', 'ex',
+  'noone', 'anon', 'whomever', 'any', 'chosen', 'selected',
+  'unfilled', 'orphaned', 'gone', 'quit', 'retired', 'leave',
+  'away', 'maybe',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
 const PLACEHOLDER_NUMERIC_STEMS = [
   'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'dummy',
-  'example', 'unconfirmed', 'provisional',
+  'example', 'unconfirmed', 'provisional', 'unknown', 'nobody',
+  'former', 'none',
 ];
 
 function ownerTokens(owner) {
@@ -474,7 +478,9 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'scheduled', 'forthcoming', 'draft', 'placeholder',
   'outstanding', 'waiting', 'if', 'unless',
   'almost', 'nearly', 'barely', 'mostly', 'temporarily',
-  'except', 'subject',
+  'except', 'subject', 'non', 'half', 'partly', 'largely',
+  'mainly', 'hardly', 'caveats', 'assuming', 'provided',
+  'excluding', 'exceptions', 'exception',
   // Contraction stems (isn't -> isn + t after tokenizing).
   'isn', 'hasn', 'haven', 'wasn', 'weren', 'ain', 'don',
   'won', 'couldn', 'shouldn', 'wouldn',
@@ -482,7 +488,8 @@ const CONFIRMATION_QUALIFIERS = new Set([
 const CONFIRMATION_QUALIFIER_PHRASES = [
   ['in', 'progress'], ['under', 'review'], ['to', 'follow'],
   ['subject', 'to'], ['in', 'principle'], ['except', 'for'],
-  ['for', 'now'],
+  ['for', 'now'], ['in', 'part'], ['with', 'exceptions'],
+  ['with', 'caveats'], ['provided', 'that'],
 ];
 // A period after one of these (or a single-letter initial, or
 // between digits in a date/decimal) is not a sentence boundary.
@@ -491,6 +498,7 @@ const SENTENCE_ABBREVIATIONS = new Set([
   'eg', 'ie', 'approx', 'dept', 'fig', 'no', 'vol', 'pp', 'jan',
   'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct',
   'nov', 'dec', 'inc', 'ltd', 'corp', 'al',
+  'capt', 'lt', 'col', 'gen', 'rev', 'hon', 'sgt', 'cmdr',
 ]);
 
 function isConfirmedText(text) {

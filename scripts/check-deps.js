@@ -377,6 +377,18 @@ function scanSpecifiers(text) {
     // Returns continue index or null when not that member.
     const scanComputedFactory = (at) => {
       const member = readMember(at);
+      if (member && member.nonLiteral) {
+        // m['create' + 'Require'](...): a computed member whose
+        // expression spells loader fragments is flagged.
+        const expr = text.slice(member.end, member.end + 80);
+        const close = expr.indexOf(']');
+        const inside = close === -1 ? expr : expr.slice(0, close);
+        if (/['"`](?:create|Require|require)['"`]/.test(inside)) {
+          specs.push(NON_LITERAL_SPECIFIER);
+          return member.end;
+        }
+        return null;
+      }
       if (!member || member.name !== 'createRequire' ||
           handledFactoryAt.has(member.start)) return null;
       if (!scanFactoryCall(member.end)) {
@@ -417,7 +429,17 @@ function scanSpecifiers(text) {
         continue;
       }
       if (char === "'" || char === '"') {
-        i = readString(i).end;
+        const read = readString(i);
+        // Destructured computed factory key:
+        // const { ['createRequire']: cr } = require('node:module')
+        if (read.value === 'createRequire') {
+          const close = skipWsComments(read.end);
+          if (text[close] === ']' &&
+              text[skipWsComments(close + 1)] === ':') {
+            specs.push(NON_LITERAL_SPECIFIER);
+          }
+        }
+        i = read.end;
         prev = 'value';
         continue;
       }
@@ -489,7 +511,12 @@ function scanSpecifiers(text) {
               (name === 'module' && chain[0] === 'require' &&
                 chain.length === 1) ||
               (name === 'process' && chain[0] === 'mainModule' &&
-                chain.length <= 2);
+                chain.length <= 2) ||
+              // module.children[0].require: a computed index
+              // into a loader-bearing member is sensitive too.
+              chain.some((memberName) =>
+                ['parent', 'children', 'constructor',
+                  'mainModule', 'require'].includes(memberName));
             if (sensitivePosition) {
               specs.push(NON_LITERAL_SPECIFIER);
               i = nonLiteralAt.end;
@@ -506,6 +533,15 @@ function scanSpecifiers(text) {
             if (end !== null) { i = end; prev = 'value'; continue; }
             // Bare loader reference: (module?.require)('x'),
             // const r = module.require — not a direct call.
+            specs.push(NON_LITERAL_SPECIFIER);
+          } else if (chain.includes('require') ||
+              chain.includes('_load')) {
+            // Loader-bearing member chain: require.main.require,
+            // module.parent.require, module.children[0].require,
+            // process.mainModule.parent.require,
+            // module.constructor._load — capture the specifier.
+            const end = scanCall(cursor, true);
+            if (end !== null) { i = end; prev = 'value'; continue; }
             specs.push(NON_LITERAL_SPECIFIER);
           } else if (name === 'process' &&
               chain.length === 1 && chain[0] === 'mainModule') {
@@ -526,6 +562,36 @@ function scanSpecifiers(text) {
               const member = readMember(j);
               if (member && (member.nonLiteral ||
                   !BENIGN_PAREN_MEMBERS[name].has(member.name))) {
+                specs.push(NON_LITERAL_SPECIFIER);
+              } else if (member) {
+                // (module).parent.require: a benign first member
+                // does not bless a loader member after it.
+                let followCursor = member.end;
+                for (;;) {
+                  const follow = readMember(followCursor);
+                  if (!follow) break;
+                  if (follow.nonLiteral ||
+                      ['require', '_load', 'createRequire',
+                        'mainModule'].includes(follow.name)) {
+                    specs.push(NON_LITERAL_SPECIFIER);
+                    break;
+                  }
+                  followCursor = follow.end;
+                }
+              }
+            } else {
+              // Bare alias of the base itself: const m = module;
+              // const { mainModule } = process; [module][0];
+              // (module || {}).require; (cond ? module : x) —
+              // the loader variable is never tracked. An object
+              // key (module: value) is not an alias: its
+              // preceding token is { or ,.
+              let before = i - 1;
+              while (before >= 0 && /\s/.test(text[before])) before -= 1;
+              const prevChar = before >= 0 ? text[before] : '';
+              const nextChar = text[skipWsComments(after)] || '';
+              if ('=[(?:'.includes(prevChar) &&
+                  ';,)]|&?:'.includes(nextChar)) {
                 specs.push(NON_LITERAL_SPECIFIER);
               }
             }
@@ -555,6 +621,22 @@ function scanSpecifiers(text) {
             const member = readMember(j);
             if (!member || member.name !== 'main') {
               specs.push(NON_LITERAL_SPECIFIER);
+            } else {
+              // require.main.require('x') is a loader call, not
+              // the recognized require.main value.
+              const follow = readMember(member.end);
+              if (follow && (follow.nonLiteral ||
+                  follow.name === 'require' ||
+                  follow.name === '_load')) {
+                if (follow.nonLiteral) {
+                  specs.push(NON_LITERAL_SPECIFIER);
+                } else {
+                  const end = scanCall(follow.end, true);
+                  if (end === null) {
+                    specs.push(NON_LITERAL_SPECIFIER);
+                  }
+                }
+              }
             }
           }
           if (name === 'import') {

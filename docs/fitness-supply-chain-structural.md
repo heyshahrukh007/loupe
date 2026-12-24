@@ -95,7 +95,14 @@ loader uses outside a recognized direct shape (a bare
 module/process base — `(module).require`,
 `((module))['require']`, `(process).mainModule.require`,
 `(module?.require)('x')`; only `require('...')`,
-`require.resolve('...')`, and `require.main` are recognized),
+`require.resolve('...')`, and `require.main` as a value are
+recognized; loader-bearing chains after it
+(`require.main.require`, `module.parent.require`,
+`module.constructor._load`), aliased module/process bases
+(`const m = module`), and computed-destructure factory keys
+are captured or flagged; Reflect/eval indirect execution is
+not scanned — a documented residual, since builtin access
+already permits it),
 and any `createRequire` identifier/member use (bare,
 `m.createRequire`, `m['createRequire']`, destructured or
 renamed) that is not an immediate factory call whose result

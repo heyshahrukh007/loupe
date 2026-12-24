@@ -472,7 +472,7 @@ function classIsUniversal(negated, content) {
       !/\\0*57(?![0-9])/.test(content);
   }
   // Unicode property universals inside a class.
-  if (/\\p\{Any\}/.test(content) ||
+  if (/\\p\{(?:Any|Assigned|ASCII)\}/.test(content) ||
       /\\P\{(?!Any\})[^}]+\}/.test(content)) return true;
   if ((content.includes('\\s') && content.includes('\\S')) ||
       (content.includes('\\d') && content.includes('\\D')) ||
@@ -620,7 +620,8 @@ function isBroadConcatenation(value) {
       const quantifier = readBroadQuantifier(value, end);
       if (quantifier) end = quantifier.end;
       if (property && quantifier && quantifier.broad &&
-          ((esc === 'p' && property[1] === 'Any') ||
+          ((esc === 'p' &&
+              ['Any', 'Assigned', 'ASCII'].includes(property[1])) ||
             (esc === 'P' && property[1] !== 'Any'))) {
         atomBroad = true;
       } else if (property &&
@@ -675,18 +676,39 @@ function isBroadPattern(token) {
   // (./src/.*, ./*), single-char classes ([s]rc/**, src[/].*;
   // [.] stays a class — it is not the dot atom), grouped tree
   // segment ((?:src)/.*, (src)/.*).
+  const decodeClassChar = (code) => {
+    const char = String.fromCharCode(code);
+    return /[A-Za-z0-9_/-]/.test(char) ? char : null;
+  };
   value = value.replace(/\\\//g, '/')
     .replace(/\[([A-Za-z0-9_/-])\]/g, '$1')
-    .replace(/\[\\x([0-9a-fA-F]{2})\]/g, (match, hex) => {
-      const char = String.fromCharCode(parseInt(hex, 16));
-      return /[A-Za-z0-9_/-]/.test(char) ? char : match;
-    })
-    .replace(/^(\^|\\A)?(?:\.\/)+/, '$1')
-    .replace(/^(\^|\\A)?\(\?:([A-Za-z0-9_.-]+(?:\|[A-Za-z0-9_.-]+)+)\)\//,
-      (match, anchor, names) =>
-        (anchor || '') + '{' + names.replace(/\|/g, ',') + '}/')
-    .replace(/^(\^|\\A)?\(\?:([A-Za-z0-9_.-]+)\)\//, '$1$2/')
-    .replace(/^(\^|\\A)?\(([A-Za-z0-9_.-]+)\)\//, '$1$2/');
+    .replace(/\[\\x([0-9a-fA-F]{2})\]/g, (match, hex) =>
+      decodeClassChar(parseInt(hex, 16)) || match)
+    .replace(/\[\\u([0-9a-fA-F]{4})\]/g, (match, hex) =>
+      decodeClassChar(parseInt(hex, 16)) || match)
+    .replace(/\[\\0*([0-7]{2,3})\]/g, (match, oct) =>
+      decodeClassChar(parseInt(oct, 8)) || match)
+    .replace(/\((?:\?:)?([A-Za-z0-9_.-])\)/g, '$1')
+    .replace(/^(\^|\\A)?(?:\.\/)+/, '$1');
+  // Grouped tree segment, capturing or not, nested or not:
+  // (src|lib)/.*, ((?:src|lib))/.*, (?i:src)/.*,
+  // (?<name>src)/.*, (?:src)/.* all normalize to the brace or
+  // plain tree spelling. Repeat for nested groups.
+  for (let pass = 0; pass < 3; pass += 1) {
+    const before = value;
+    // Nested group wrapper: ((?:src|lib))/.* -> (src|lib)/.*,
+    // ((?:src))/.* -> (src)/.* (then the segment rule below).
+    value = value.replace(/^(\^|\\A)?\(\((?:\?:)?/, '$1(')
+      .replace(/^(\^|\\A)?\(\?:\(/, '$1(')
+      .replace(/\)\)\//, ')/');
+    value = value.replace(
+      /^(\^|\\A)?\((?:\?:|\?[a-z]+:|\?<[A-Za-z_$][\w$]*>)?([A-Za-z0-9_.-]+(?:\|[A-Za-z0-9_.-]+)*)\)\//,
+      (match, anchor, names) => (anchor || '') +
+        (names.includes('|')
+          ? '{' + names.replace(/\|/g, ',') + '}/'
+          : names + '/'));
+    if (value === before) break;
+  }
   if (['.', './', '/'].includes(value)) return true;
   // Brace alternatives: any broad alternative is broad
   // ({src,lib}/.* suppresses the src tree). Quantifier braces

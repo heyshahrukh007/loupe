@@ -487,6 +487,16 @@ function hasSequentialQuantifiers(regex, ci = false) {
         atom = { kind: 'lit',
           value: String.fromCharCode(parseInt(regex.slice(i + 2, i + 6), 16)) };
         i += 4;
+      } else if (esc >= '0' && esc <= '7' &&
+          /[0-7]/.test(regex[i + 2] || '')) {
+        // Outside-class octal escape: \01 is U+0001, \077 is
+        // '?' — the same character its hex spelling names, so
+        // \01*\x01*b is the a*a*b shape.
+        const octal = /^[0-7]{1,3}/.exec(regex.slice(i + 1))[0];
+        const digits = esc <= '3' ? octal : octal.slice(0, 2);
+        atom = { kind: 'lit',
+          value: String.fromCharCode(parseInt(digits, 8)) };
+        i += digits.length - 1;
       } else {
         atom = { kind: 'lit',
           value: { n: '\n', r: '\r', t: '\t', f: '\f', v: '\v', 0: '\0' }[esc] || esc };
@@ -542,7 +552,10 @@ function hasNestedQuantifier(regex, ci = false) {
   for (let i = 0; i < regex.length; i++) {
     const char = regex[i];
     if (char === '\\') {
-      if (/[1-9]/.test(regex[i + 1] || '')) return true; // backreference
+      if (/[1-9]/.test(regex[i + 1] || '') ||
+          (regex[i + 1] === 'k' && regex[i + 2] === '<')) {
+        return true; // backreference, numeric or named \k<name>
+      }
       i++;
       prevQuantifier = false;
       prevOpenParen = false;

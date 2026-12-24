@@ -937,6 +937,9 @@ const SCOPE_NEGATIONS = new Set([
   'exempted', 'waive', 'waives', 'waived', 'waiving', 'waiver',
   'drop', 'drops', 'dropped', 'dropping', 'remove', 'removes',
   'removed', 'removing', 'removal',
+  'excepted', 'deleted', 'delete', 'disregarded', 'disregard',
+  'bypassed', 'bypass', 'excepting', 'exempting', 'minus',
+  'apart', 'other', 'carved', 'left',
 ]);
 
 function scopeCovers(scope, file) {
@@ -958,7 +961,7 @@ function scopeCovers(scope, file) {
     // The path after the prefix is the negated mention, so it
     // can override a broader positive prefix ("src/ not:src/a.js").
     const attachedMatch =
-      /^(?:not|never|no|except|excluding|excluded|exception|exemption|exempt|waive|waived|drop|remove)[:=](.+)$/i
+      /^(?:not|never|no|except|excluding|excluded|exception|exemption|exempt|waive|waived|drop|remove|exclude|omit|skip|ignore|without|dropped|removed|delete|excepting|exempting|bypass|disregard)[:=](.+)$/i
         .exec(token);
     const attached = Boolean(attachedMatch);
     const clean = (attachedMatch ? attachedMatch[1] : token)
@@ -969,7 +972,7 @@ function scopeCovers(scope, file) {
     // "src/a.js is out of scope".
     let after = index + 1;
     while (after < tokens.length &&
-        /^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|—|–|-|:|=)$/i
+        /^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|to|going|became|become|becomes|fully|explicitly|recently|—|–|-|:|=)$/i
           .test(tokens[after])) after += 1;
     const negatedAfter = isNegation(tokens[after]);
     const negatedBefore = tokens.slice(0, index).some(isNegation);

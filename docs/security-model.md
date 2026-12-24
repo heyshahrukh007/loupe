@@ -103,11 +103,15 @@ Rules the checker enforces or the review follows:
   provisionally/tentatively/conditionally/partially/unverified/
   incomplete/open/expected/planned/scheduled/forthcoming/draft/
   placeholder/outstanding/waiting/if/unless/almost/nearly/
-  barely/mostly/temporarily/except/subject plus contraction
+  barely/mostly/temporarily/except/subject/non/half/partly/
+  largely/mainly/hardly/caveats/assuming/provided/excluding/
+  exceptions/exception plus contraction
   stems isn/hasn/haven/wasn/weren/ain/don/won/couldn/shouldn/
   wouldn, the phrases "in progress" / "under review" / "to
   follow" / "subject to" / "in principle" / "except for" /
-  "for now", a "?" in the same sentence, and be/being/get/gets
+  "for now" / "in part" / "with exceptions" / "with caveats" /
+  "provided that", a "?" in the same sentence, and
+  be/being/get/gets
   immediately before it. Ordinary words are in the set on
   purpose: may/after/next/when/if/unless within ten tokens void
   it ("confirmed after review" is not confirmed), so write a
@@ -121,7 +125,7 @@ Rules the checker enforces or the review follows:
   "confirmed on 2026.12.24, pending" do not confirm;
   abbreviations: dr/mr/mrs/ms/prof/sr/jr/st/vs/etc/eg/ie/approx/
   dept/fig/no/vol/pp/jan/feb/mar/apr/jun/jul/aug/sep/sept/oct/
-  nov/dec/inc/ltd/corp/al). "confirmed (pending)",
+  nov/dec/inc/ltd/corp/al/capt/lt/col/gen/rev/hon/sgt/cmdr). "confirmed (pending)",
   "provisionally confirmed", "almost confirmed", "confirmed
   subject to review", "confirmed in principle", "confirmed
   except for X", "confirmed temporarily", "confirmed for now",
@@ -136,9 +140,12 @@ Rules the checker enforces or the review follows:
   unconfirmed/provisional/dummy/example/inactive/departed/
   former/confirmed/anybody/somebody/everyone/everybody/whoever/
   undecided/unallocated/anonymous/na/named/appointed/left/
-  resigned/ex, plus an assign* form, a numeric-suffix stem
+  resigned/ex/noone/anon/whomever/any/chosen/selected/unfilled/
+  orphaned/gone/quit/retired/leave/away/maybe, plus an assign*
+  form, a numeric-suffix stem
   (tbd/tba/tbc/pending/placeholder/dummy/example/unconfirmed/
-  provisional followed by digits, e.g. `tbd123`), `t.b.d.`/`n/a`
+  provisional/unknown/nobody/former/none followed by digits,
+  e.g. `tbd123`), `t.b.d.`/`n/a`
   spellings, and "...". A Unicode-letter name (CJK, accented)
   is a name. Acceptance without expiry is permanent
   suppression, so a missing date is a problem and a passed date is

@@ -58,6 +58,24 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 7 (review round 7)
+
+Loader-bearing member chains (`require.main.require`,
+`module.parent.require`, `module.constructor._load`), aliased
+module/process bases, computed-destructure `createRequire`, and
+fragment-spelled computed members are captured or flagged in
+check-deps (Reflect/eval indirect execution remains a documented
+residual); corpus outside-class octal escapes decode and named
+backreferences reject; security-model qualifier/owner sets extended
+(non-/half-/partly confirmed, caveats/assuming/provided, noone/anon/
+unfilled/orphaned owners, honorific abbreviations); scanner
+capturing-group tree alternations, nested/flag/named group segments,
+octal/unicode single-char classes, and Assigned/ASCII property
+universals are broad; boundaries literal entries covering one
+alternative of a wildcard rule segment gap; baseline scope modal/
+synonym/attached negation covers nothing. Regression tests:
+`tests/whole-stack-r7.test.js`.
+
 ### Whole-stack hardening round (review round 1)
 
 A fresh-eyes whole-stack review (security/quality/docs) was fixed in

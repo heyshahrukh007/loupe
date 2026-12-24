@@ -1008,17 +1008,28 @@ function checkBoundaries(root, options = {}) {
         // specific name (a.js, db.js) or a *-segment with a
         // literal part (a.*, a*.js) covers a subset, not the
         // subtree.
-        return (isWildSegment(head) ||
+        if ((isWildSegment(head) ||
             /^[?*]*\*(\.([A-Za-z0-9]+|\*))?$/.test(head)) &&
-          coversSegments(rest, ruleSegs.slice(1));
+          coversSegments(rest, ruleSegs.slice(1))) return true;
+        // A literal head eaten by the rule ** (entry
+        // src/domain/** against rule **/domain/**) covers when
+        // the remaining entry still covers the whole rule; a
+        // specific file (src/a.js) does not.
+        return rest.some((seg) => seg === '**' ||
+            isWildSegment(seg)) &&
+          coversSegments(rest, ruleSegs);
       }
       if (isWildSegment(head)) {
         return coversSegments(rest, ruleSegs.slice(1));
       }
-      // A literal/glob entry segment covers a rule segment it
-      // matches as a name (sr? covers src, src covers src); it
-      // does not cover a rule wildcard segment (*).
-      if (isWildSegment(ruleSegs[0])) return false;
+      // A literal entry segment covers one alternative of a
+      // rule wildcard segment (entry src/domain/** against
+      // rule src/*/** suppresses the domain branch wholesale,
+      // like one brace alternative) when the rest covers the
+      // rest; a specific file under it does not.
+      if (isWildSegment(ruleSegs[0])) {
+        return coversSegments(rest, ruleSegs.slice(1));
+      }
       return segmentMatchesName(head, ruleSegs[0]) &&
         coversSegments(rest, ruleSegs.slice(1));
     };
