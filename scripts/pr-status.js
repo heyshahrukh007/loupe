@@ -39,15 +39,57 @@ function sanitizeInline(value, maxChars) {
     .slice(0, maxChars);
 }
 
+// A review URL lands verbatim in a public GitHub comment, so a
+// credential riding in it (userinfo, ?token=..., #access_token=)
+// would be published. Credential-bearing URLs are invalid usage
+// on the CLI path and redacted on the direct-build path.
+const CREDENTIAL_PARAM =
+  /^(access[-_]?token|api[-_]?key|auth|authorization|credential|key|passwd|password|pwd|secret|session|sig|signature|token)$/i;
+function credentialParams(params) {
+  return [...params.keys()].filter((key) =>
+    CREDENTIAL_PARAM.test(key));
+}
 function isValidReviewUrl(value) {
   if (typeof value !== 'string' || !value ||
       value.length > MAX_REVIEW_URL_CHARS ||
       /[\s\u0000-\u001f\u007f<>]/.test(value)) return false;
   try {
     const url = new URL(value);
+    if (url.username || url.password) return false;
+    if (credentialParams(url.searchParams).length) return false;
+    const fragment = new URLSearchParams(
+      url.hash.replace(/^#/, ''));
+    if (credentialParams(fragment).length) return false;
     return url.protocol === 'https:' && Boolean(url.hostname);
   } catch (_) {
     return false;
+  }
+}
+
+// Direct-build path (buildChrome/buildFindingsReviewBody bypass
+// CLI validation): strip userinfo and redact credential query/
+// fragment values instead of echoing them into the comment.
+function redactReviewUrl(value) {
+  try {
+    const url = new URL(value);
+    url.username = '';
+    url.password = '';
+    for (const key of credentialParams(url.searchParams)) {
+      url.searchParams.set(key, 'REDACTED');
+    }
+    if (url.hash.includes('=')) {
+      const fragment = new URLSearchParams(
+        url.hash.replace(/^#/, ''));
+      let changed = false;
+      for (const key of credentialParams(fragment)) {
+        fragment.set(key, 'REDACTED');
+        changed = true;
+      }
+      if (changed) url.hash = fragment.toString();
+    }
+    return url.href;
+  } catch (_) {
+    return value;
   }
 }
 
@@ -151,8 +193,8 @@ function buildChrome(opts) {
     ),
   ];
   if (opts.state === 'complete' && opts.reviewUrl) {
-    const reviewUrl = sanitizeInline(opts.reviewUrl,
-      MAX_REVIEW_URL_CHARS);
+    const reviewUrl = sanitizeInline(
+      redactReviewUrl(opts.reviewUrl), MAX_REVIEW_URL_CHARS);
     if (reviewUrl) lines.push(reviewUrl);
   }
   lines.push('<sub>Trace the path. Post only real issues.</sub>');
@@ -457,6 +499,7 @@ module.exports = {
   MAX_REVIEW_URL_CHARS,
   sanitizeInline,
   isValidReviewUrl,
+  redactReviewUrl,
   usage,
   parseArgs,
 };

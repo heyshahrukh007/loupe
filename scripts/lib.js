@@ -28,6 +28,206 @@ const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.n
 // spoof identifiers. One set for every checker.
 const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
 
+
+// --- Shared negation/qualifier vocabulary ---------------------------
+// ONE token set for every "is this really covered/confirmed/
+// decided" judgement: baseline scopeCovers, security-model
+// exclusionScope + isConfirmedText, and disposition suppression
+// (via scopeCovers + the placeholder-reason check below) all
+// consume QUALIFIER_NEGATIONS, so the vocabularies cannot drift
+// apart again (round 24 root cause: "revoked/lapsed/proposed"
+// negated a scope but not a confirmation, and vice versa).
+// Tokens are apostrophe-free spellings (doesnt, isnt): consumers
+// strip apostrophes before lookup. The full set is listed in
+// docs/security-model.md; r5/r6 doc-token tests pin the sync.
+// Err wide by design: a qualifier token near the claim voids it,
+// so write plain "Status: confirmed" / "src/a.js covered".
+const QUALIFIER_NEGATIONS = new Set([
+  'absent', 'afaik', 'after', 'ain', 'allegedly', 'almost',
+  'ambiguous', 'anticipated', 'apart', 'apparently', 'appears',
+  'approval', 'aside', 'assumed', 'assuming', 'awaited',
+  'awaiting', 'backlog', 'barely', 'barred', 'barring',
+  'basically', 'being', 'believed', 'beyond', 'blocked', 'but',
+  'bypass', 'bypassed', 'cancel', 'cancels', 'canceled',
+  'cancelled', 'cannot', 'cant', 'carved', 'caveats',
+  'challenge', 'challenged', 'challenges', 'coming',
+  'conditional', 'conditionally', 'contested', 'contesting',
+  'contingent', 'could', 'couldn', 'deferred', 'delayed',
+  'delete', 'deleted', 'depending', 'denied', 'denies', 'deny',
+  'disallowed', 'dispute', 'disputed', 'disputes', 'disregard',
+  'disregarded', 'doesnt', 'don', 'dont', 'doubt', 'doubtful',
+  'doubts', 'draft', 'drop', 'dropped', 'dropping', 'drops',
+  'due', 'effectively', 'ended', 'eventually', 'except',
+  'excepted', 'excepting', 'exception', 'exceptions', 'exclude',
+  'excluded', 'excludes', 'excluding', 'exclusion', 'exempt',
+  'exempted', 'exempting', 'exemption', 'exemptions', 'expected',
+  'expire', 'expired', 'expires', 'expiring', 'fall', 'falls',
+  'false', 'falsely', 'follow', 'following', 'forbidden',
+  'former', 'formerly', 'forthcoming', 'future', 'gap', 'gone',
+  'hadnt', 'half', 'hardly', 'hasn', 'hasnt', 'haven', 'havent',
+  'historical', 'historically', 'hold', 'hopefully', 'however',
+  'hypothetically', 'if', 'ignore', 'ignored', 'ignores',
+  'ignoring', 'incomplete', 'ineligible', 'intend', 'intends',
+  'interim', 'intermittently', 'invalid', 'invalidated', 'ish',
+  'isn', 'isnt', 'kept', 'kind', 'lacking', 'lapse', 'lapsed',
+  'lapsing', 'largely', 'later', 'left', 'likely', 'looks',
+  'mainly', 'may', 'maybe', 'might', 'minus', 'missing',
+  'mistakenly', 'moment', 'mostly', 'must', 'nearly', 'need',
+  'needed', 'needs', 'neither', 'never', 'next', 'no', 'nobody',
+  'nominally', 'non', 'none', 'nor', 'not', 'occasionally',
+  'off', 'omit', 'omits', 'omitted', 'omitting', 'once', 'open',
+  'ostensibly', 'other', 'out', 'outside', 'outstanding',
+  'overdue', 'paper', 'partial', 'partially', 'partly',
+  'past', 'pause', 'paused', 'pauses', 'pending', 'perhaps',
+  'pipeline', 'placeholder', 'planned', 'possibly', 'postponed',
+  'pre', 'preliminary', 'presumably', 'presumptively',
+  'previous', 'previously', 'principle', 'probably', 'progress',
+  'promised', 'propose', 'proposed', 'proposes', 'provided',
+  'provisional', 'provisionally', 'purportedly', 'question',
+  'questioned', 'questions', 'rejected', 'reject', 'rejects',
+  'removal', 'remove', 'removed', 'removes', 'removing',
+  'reportedly', 'reputedly', 'required', 'requires', 'retract',
+  'retracted', 'retracts', 'review', 'revocable', 'revoke',
+  'revoked', 'revokes', 'revoking', 'roadmap', 'ruled',
+  'scheduled', 'seemingly', 'seems', 'semi', 'shall', 'shortly',
+  'should', 'shouldn', 'skip', 'skipped', 'skipping', 'skips',
+  'someday', 'sometimes', 'soon', 'sorta', 'subject',
+  'supersede', 'superseded', 'supersedes', 'supposedly',
+  'suspend', 'suspended', 'suspends', 'taken', 'tba', 'tbc',
+  'tbd', 'technically', 'temp', 'temporarily', 'temporary',
+  'tentative', 'tentatively', 'theoretically', 'theory', 'todo',
+  'tomorrow', 'un', 'unaudited', 'uncertain', 'uncertainty',
+  'unchecked', 'unclear', 'unconfirmed', 'uncovered', 'underway',
+  'unexamined', 'uninspected', 'unless', 'unresolved',
+  'unreviewed', 'unstarted', 'untested', 'until', 'untracked',
+  'unverified', 'upcoming', 'upon', 'void', 'voided', 'waiting',
+  'waive', 'waived', 'waiver', 'waives', 'waiving', 'wanted',
+  'was', 'wasn', 'wasnt', 'weren', 'werent', 'when', 'will',
+  'wip', 'withdrawn', 'withdrawing', 'without', 'won', 'would',
+  'wouldn', 'yet', 'zero',
+]);
+// Strong revocation subset of the shared set: a claim followed
+// (even in the next sentence, or after "covered") by one of
+// these is revoked, not merely qualified ("covered, excluded",
+// "confirmed. disputed"). Every entry is in QUALIFIER_NEGATIONS.
+const REVOKED_QUALIFIERS = new Set([
+  'excluded', 'uncovered', 'omitted', 'waived', 'exempt',
+  'exempted', 'disputed', 'expired', 'retracted', 'invalid',
+  'revoked', 'void', 'withdrawn', 'contested', 'uncertain',
+  'unclear', 'ambiguous', 'questioned', 'challenged', 'doubtful',
+  'cancelled', 'canceled', 'superseded', 'lapsed', 'suspended',
+  'denied', 'rejected', 'paused', 'proposed', 'formerly',
+  'previously', 'was', 'sometimes', 'however', 'unless', 'until',
+  'ended',
+]);
+// Qualifier phrases (token sequences) shared the same way.
+const QUALIFIER_PHRASES = [
+  ['in', 'progress'], ['under', 'review'], ['to', 'follow'],
+  ['subject', 'to'], ['in', 'principle'], ['except', 'for'],
+  ['for', 'now'], ['in', 'part'], ['with', 'exceptions'],
+  ['in', 'due', 'course'], ['at', 'some', 'point'],
+  ['to', 'come'], ['post', 'release'], ['kind', 'of'],
+  ['to', 'be', 'reviewed'], ['once', 'reviewed'],
+  ['in', 'name', 'only'], ['one', 'day'],
+  ['down', 'the', 'line'], ['in', 'the', 'pipeline'],
+  ['sort', 'of'], ['as', 'far', 'as'],
+  ['on', 'the', 'roadmap'],
+  ['with', 'caveats'], ['provided', 'that'],
+  ['review', 'needed'], ['review', 'required'],
+  ['signoff', 'awaited'], ['sign', 'off', 'awaited'],
+  ['awaiting', 'signoff'], ['awaiting', 'review'],
+  ['for', 'the', 'time', 'being'], ['in', 'name'],
+  ['until', 'revoked'], ['time', 'being'],
+  ['in', 'error'], ['in', 'dispute'], ['under', 'dispute'],
+  ['for', 'the', 'moment'],
+  ['is', 'it', 'confirmed'], ['is', 'this', 'confirmed'],
+  ['was', 'it', 'confirmed'],
+  ['no', 'longer'], ['in', 'a', 'week'], ['in', 'a', 'month'],
+  ['in', 'a', 'day'], ['by', 'tomorrow'],
+];
+
+// Placeholder evidence/reason text, one definition for coverage
+// checks, decided-away reasons, and disposition reasons
+// (outcomeReason/verdictReason): "TODO"/"tbd" anywhere, an
+// undecided marker alone ("unknown", "none", "xxx", "wip",
+// "unreviewed", "n/a" as check evidence), or a leading
+// not-yet-checked phrase ("pending review", "not checked",
+// "will check/decide", "no check", "not yet") is not evidence
+// and not a decision. Terse real reasons stay valid only where
+// documented: "n/a" and "later" as a decided-away reason
+// (options.terseReason), never as check evidence or a
+// disposition reason.
+const PLACEHOLDER_ANYWHERE = new Set(['todo', 'tbd', 'tba', 'tbc', 'xxx']);
+const PLACEHOLDER_EXACT = new Set([
+  'todo', 'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'example',
+  'dummy', 'undecided', 'unknown', 'none', 'xxx', 'wip',
+  'unreviewed', 'unchecked', 'skipped', 'skip', 'deferred',
+  'assumed', 'na',
+]);
+const PLACEHOLDER_LEADING = new Set([
+  'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
+  'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
+]);
+const PLACEHOLDER_PHRASES = [
+  ['pending', 'review'], ['not', 'checked'], ['not', 'reviewed'],
+  ['will', 'check'], ['will', 'decide'], ['no', 'check'],
+  ['not', 'yet'], ['to', 'be', 'determined'], ['to', 'be', 'decided'],
+  ['to', 'be', 'confirmed'], ['to', 'be', 'reviewed'],
+  ['to', 'be', 'checked'], ['in', 'progress'],
+];
+function isPlaceholderText(value, options = {}) {
+  if (typeof value !== 'string') return false;
+  const tokens = value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const compact = tokens.join('');
+  if (options.terseReason &&
+      (compact === 'na' || compact === 'notapplicable' ||
+       (tokens.length === 1 && tokens[0] === 'later'))) {
+    return false;
+  }
+  if (['tbd', 'todo', 'tobedetermined', 'tobedecided', 'na',
+      'notapplicable'].includes(compact)) {
+    return true;
+  }
+  if (tokens.some((token) => PLACEHOLDER_ANYWHERE.has(token))) return true;
+  if (tokens.length === 1) return PLACEHOLDER_EXACT.has(tokens[0]);
+  if (PLACEHOLDER_LEADING.has(tokens[0])) return true;
+  if (options.terseReason &&
+      ['unknown', 'none', 'xxx'].includes(tokens[0])) return true;
+  return PLACEHOLDER_PHRASES.some((phrase) =>
+    phrase.every((word, at) => tokens[at] === word));
+}
+
+// Secret/private citation paths: a poc artifact, control,
+// regression test, scanner-evidence file, or reviewed path must
+// never point at credential material (its path would ride into
+// SARIF/baseline exports). One definition for every consumer.
+function isSecretCitationPath(file) {
+  if (typeof file !== 'string') return true;
+  const segments = file.split('/');
+  const base = segments[segments.length - 1] || '';
+  if (segments.some((segment) =>
+    ['.aws', '.ssh', '.gnupg', '.kube', '.docker', '.azure',
+      'secrets', 'credentials'].includes(segment.toLowerCase()))) {
+    return true;
+  }
+  if (SECRET_NAME.test(base) || /access[-_]?tokens?/i.test(base) ||
+      /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/i.test(base)) {
+    return true;
+  }
+  // Credential stores whose names SECRET_NAME does not carry:
+  // truststore, keychain / login.keychain-db, recovery-phrase,
+  // otp/totp/2fa and vault files, bare dockercfg, and the
+  // Firebase google-services.json. Source files merely named
+  // for the concept (otp.js, vault.ts) stay citable.
+  if (/(^|[._-])google[-_]services\.json$/i.test(base)) return true;
+  if (/\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$/i.test(base)) {
+    return false;
+  }
+  return /(^|[._-])(truststore|keychain|recovery[-_]?phrase|otp|totp|2fa|vault|dockercfg)([._-]|$)/i
+    .test(base);
+}
+
 const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
 
 // Base directory skip set; callers add their own extras explicitly
@@ -333,7 +533,7 @@ function assertNotBackdated(flag, ymd, now = new Date()) {
 // tree, not a specific crossing/lead. Documented in
 // docs/boundaries.md and docs/scanner-leads-fp-loop.md.
 const TREE_NAMES = [
-  'src', 'app', 'lib', 'packages', 'services', 'scripts', 'tests',
+  'src', 'app', 'apps', 'lib', 'packages', 'services', 'scripts', 'tests',
   'hooks', 'server', 'backend', 'source', 'code', 'internal', 'pkg',
   'web', 'api', 'client', 'frontend',
 ];
@@ -623,6 +823,11 @@ const DECL_FILE = /\.d\.(ts|mts|cts)$/i;
 module.exports = {
   DECL_FILE,
   SECRET_NAME,
+  QUALIFIER_NEGATIONS,
+  REVOKED_QUALIFIERS,
+  QUALIFIER_PHRASES,
+  isPlaceholderText,
+  isSecretCitationPath,
   CONTROL_OR_BIDI,
   SEVERITY_RANK,
   SKIP_DIRS,

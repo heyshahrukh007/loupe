@@ -17,7 +17,7 @@ const { validateCoverage, isPartial } = require('./coverage-ledger');
 const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
-  SECRET_NAME,
+  QUALIFIER_NEGATIONS, isPlaceholderText, isSecretCitationPath,
 } = require('./lib');
 
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
@@ -164,59 +164,12 @@ function validateVariantFields(record, label, ownFingerprint) {
   return errors;
 }
 
-// Shared scope-negation vocabulary: baseline scopeCovers and
-// security-model exclusionScope must agree on what negates a
-// scope mention, so the set lives here (both import it).
-const SCOPE_NEGATIONS = new Set([
-  'not', 'never', 'no', 'except', 'excluding', 'excluded',
-  'excludes', 'exclude', 'exclusion', 'uncovered', 'outside',
-  'without', 'beyond', 'non', "doesn't", 'doesnt', "isn't",
-  'isnt', "don't", 'dont', "can't", 'cannot', 'neither', 'nor',
-  'omit', 'omits', 'omitted', 'omitting', 'skip', 'skips',
-  'skipped', 'skipping', 'ignore', 'ignores', 'ignored',
-  'ignoring', 'out',
-  'exception', 'exceptions', 'exemption', 'exemptions', 'exempt',
-  'exempted', 'waive', 'waives', 'waived', 'waiving', 'waiver',
-  'drop', 'drops', 'dropped', 'dropping', 'remove', 'removes',
-  'removed', 'removing', 'removal',
-  'excepted', 'deleted', 'delete', 'disregarded', 'disregard',
-  'bypassed', 'bypass', 'excepting', 'exempting', 'minus',
-  'apart', 'other', 'carved', 'left',
-  'ineligible', 'forbidden', 'barred', 'disallowed', 'ruled',
-  'untested', 'gone', 'pending', 'todo', 'missing',
-  'needed', 'required', 'wanted', 'awaited', 'awaiting',
-  'lacking', 'absent', 'outstanding', 'overdue', 'waiting',
-  'gap', 'none', 'will', 'shall', 'scheduled', 'planned',
-  'due', 'intend', 'intends', 'forthcoming', 'tbd', 'tbc',
-  'incomplete', 'partial', 'wip', 'underway', 'expected',
-  'coming', 'progress', 'follow', 'deferred', 'postponed',
-  'delayed', 'upcoming', 'anticipated', 'promised', 'blocked',
-  'backlog', 'unstarted', 'zero', 'hold', 'later', 'almost',
-  'mostly', 'partially', 'largely', 'eventually', 'someday',
-  'sorta', 'theory', 'paper', 'principle', 'subject',
-  'contingent', 'depending', 'assuming', 'provided', 'barring',
-  'tentatively', 'provisionally', 'theoretically',
-  'hypothetically', 'nominally', 'allegedly', 'apparently', 'seemingly', 'ostensibly',
-  'purportedly', 'reputedly', 'supposedly',
-  'reportedly', 'pipeline', 'roadmap', 'following',
-  'presumably', 'probably', 'likely', 'maybe', 'hopefully',
-  'perhaps', 'caveats', 'exceptions', 'draft', 'review',
-  'temporarily', 'unverified', 'assumed', 'believed', 'looks',
-  'half', 'afaik', 'must',
-  'taken', 'kept', 'aside', 'off',
-  'unreviewed', 'unexamined', 'unchecked', 'uninspected',
-  'unaudited', 'unverified', "hasn't", 'hasnt', "haven't",
-  'havent', "hadn't", 'hadnt', "wasn't", 'wasnt', "weren't",
-  'werent', 'falls', 'fall', 'but', 'untracked',
-  // A coverage decision that expired / is disputed / was
-  // retracted or invalidated covers nothing now, however it
-  // read when written ("src/a.js coverage expired", "src/a.js
-  // is disputed").
-  'expired', 'disputed', 'dispute', 'retracted', 'invalid',
-  'contested', 'withdrawn', 'superseded', 'void', 'cancelled',
-  'canceled', 'uncertain', 'unclear', 'ambiguous', 'questioned',
-  'challenged', 'doubtful', 'revoked',
-]);
+// Shared negation/qualifier vocabulary lives in scripts/lib.js
+// (QUALIFIER_NEGATIONS): baseline scopeCovers, security-model
+// exclusionScope + isConfirmedText, and disposition suppression
+// all consume the one set, so they cannot drift apart.
+// SCOPE_NEGATIONS is the historical alias for the same set.
+const SCOPE_NEGATIONS = QUALIFIER_NEGATIONS;
 
 // Placeholder owners, structurally (see docs/security-model.md):
 // any placeholder token anywhere in the owner is no owner.
@@ -253,6 +206,8 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'proposed', 'candidate', 'nominee', 'suggested', 'confirm',
   'fired', 'deceased', 'suspended', 'disabled', 'unreachable',
   'revoked', 'locked', 'banned',
+  // "Alice absent" / "Alice contract ended" is no owner either.
+  'absent', 'ended',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -288,21 +243,6 @@ function validOwner(owner) {
       /^\d+$/.test(token.slice(stem.length))));
 }
 
-// Secret/private citation paths: a poc artifact or control
-// citation must never point at credential material (its path
-// would ride into SARIF/baseline exports).
-function isSecretCitationPath(file) {
-  if (typeof file !== 'string') return true;
-  const segments = file.split('/');
-  const base = segments[segments.length - 1] || '';
-  return segments.some((segment) =>
-    ['.aws', '.ssh', '.gnupg', '.kube', '.docker', '.azure',
-      'secrets', 'credentials'].includes(segment.toLowerCase())) ||
-    SECRET_NAME.test(base) ||
-    /access[-_]?tokens?/i.test(base) ||
-    /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/i.test(base);
-}
-
 // Outcome + control citation + scanner evidence (docs/scanner-leads-fp-loop.md).
 // A false-positive justification must name the control that kills the
 // claim at file:line — "the framework handles it" without a location is
@@ -318,6 +258,17 @@ function validateOutcomeFields(finding, label, verdict, options = {}) {
   }
   if (finding.outcome !== undefined || finding.outcomeReason !== undefined) {
     requireString(errors, finding, 'outcomeReason', label);
+    // A placeholder reason ("TODO", "tbd") is no reason: the
+    // disposition suppresses nothing until a real, checkable
+    // reason is recorded (shared isPlaceholderText, lib.js).
+    if (typeof finding.outcomeReason === 'string' &&
+        finding.outcomeReason.trim() &&
+        isPlaceholderText(finding.outcomeReason)) {
+      errors.push(label + ': outcomeReason is a placeholder ("' +
+        finding.outcomeReason.trim() + '"); a disposition needs ' +
+        'a real reason a reviewer can check — a placeholder ' +
+        'reason suppresses nothing');
+    }
   }
   if (REJECTING_OUTCOMES.has(finding.outcome) && verdict !== 'refuted') {
     errors.push(label + ': outcome "' + finding.outcome +
@@ -782,6 +733,13 @@ function validateFinding(finding, index, options = {}) {
   }
   if (verdict === 'refuted' || finding.verdictReason !== undefined) {
     requireString(errors, finding, 'verdictReason', label);
+    if (typeof finding.verdictReason === 'string' &&
+        finding.verdictReason.trim() &&
+        isPlaceholderText(finding.verdictReason)) {
+      errors.push(label + ': verdictReason is a placeholder ("' +
+        finding.verdictReason.trim() + '"); a refutation needs ' +
+        'a real reason a reviewer can check');
+    }
   }
   if (finding.invariants !== undefined) {
     if (!Array.isArray(finding.invariants) || finding.invariants.length > 20 ||
@@ -1212,6 +1170,7 @@ module.exports = {
   validateSpecVerdict,
   validateOutcomeFields,
   SCOPE_NEGATIONS,
+  QUALIFIER_NEGATIONS,
   PLACEHOLDER_OWNER_TOKENS,
   PLACEHOLDER_NUMERIC_STEMS,
   validOwner,

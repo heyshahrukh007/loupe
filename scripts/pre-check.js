@@ -19,7 +19,10 @@
 // Bounded reads everywhere; anything skipped for size/binary/symlink
 // reasons is named in `skipped` and makes the run incomplete, never
 // silently clean. A working-tree/staged diff also names untracked
-// files in `skipped` (git diff cannot see them, so a live key in an
+// files and the opposite half of the change in `skipped`:
+// --staged names unstaged modifications and a plain diff names
+// staged modifications, so neither half is silently unscanned
+// (git diff cannot see them, so a live key in an
 // untracked file must not read as a clean zero-file scan), and a
 // diff that scans zero files is incomplete (10), never clean.
 // No hooks, no SDK, no network, zero dependencies.
@@ -1115,6 +1118,28 @@ function untrackedFiles(root) {
   };
 }
 
+// The half of the change this diff mode does not scan:
+// --staged (git diff --cached) cannot see unstaged working-tree
+// modifications, and a plain working-tree diff cannot see staged
+// modifications. Name them in skipped (incomplete, exit 10)
+// instead of reporting the scanned half as the whole change.
+// A file changed in both halves is named too: the unscanned
+// half of it was not judged. Bounded like untrackedFiles.
+function oppositeHalfFiles(root, staged) {
+  const gitArgs = ['-c', 'core.fsmonitor=', '-c',
+    'core.hooksPath=', '-c', 'core.pager=cat', '-c',
+    'protocol.ext.allow=never', '-C', root, 'diff',
+    '--name-only', '-z', '--no-textconv', '--no-ext-diff'];
+  if (!staged) gitArgs.push('--cached');
+  const out = execFileSync('git', gitArgs,
+    { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
+  const names = out.split('\0').filter(Boolean);
+  return {
+    names: names.slice(0, MAX_FILES),
+    truncated: names.length > MAX_FILES,
+  };
+}
+
 const USAGE = 'usage: node scripts/pre-check.js ' +
   'diff|files|guidance|patch-check [--root <repo>] [--staged] ' +
   '[--base <ref>] [--diff-file <file>] [--for <path>] | --self-test';
@@ -1208,6 +1233,18 @@ function main(argv) {
               '(add it so its lines are scanned, or remove it)' });
         }
         if (untracked.truncated) result.truncated = true;
+        const opposite = oppositeHalfFiles(root, Boolean(args.staged));
+        for (const file of opposite.names) {
+          result.skipped.push({ file,
+            reason: args.staged
+              ? 'unstaged modification not in the staged diff; ' +
+                'not scanned (stage it, stash it, or run a plain ' +
+                'diff so its lines are scanned)'
+              : 'staged modification not in the working-tree ' +
+                'diff; not scanned (run diff --staged so its ' +
+                'lines are scanned)' });
+        }
+        if (opposite.truncated) result.truncated = true;
       }
       if (result.filesScanned === 0) {
         result.skipped.push({ file: '.',
@@ -1267,5 +1304,6 @@ module.exports = {
   classifyPath, scanLines, scanDiff, scanFiles, parseAddedLines,
   diffSectionSkips, diffStructureProblem, isSecretName,
   resolveGuidance, checkPatch, parsePatchSections, untrackedFiles,
+  oppositeHalfFiles,
   main, GUIDANCE_FILE_BUDGET, GUIDANCE_TOTAL_BUDGET,
 };

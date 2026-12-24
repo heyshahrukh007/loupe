@@ -3,7 +3,11 @@
 `scripts/boundaries.js` is the deterministic half of system-design
 review: it parses import / export-from / `require` / dynamic-import
 specifiers in JS/TS sources (`.js .mjs .cjs .jsx .ts .tsx .mts .cts`),
-Vue/Svelte SFC `<script>` blocks, and Astro frontmatter/`<script>`
+Vue/Svelte SFC `<script>` blocks and template expressions
+(`{#await import(...)}`, `@click="import(...)"`), Astro
+frontmatter/`<script>` blocks and template expressions
+(`{await import(...)}`), MDX ESM statements/`<script>` blocks,
+and HTML `<script>` blocks,
 blocks, builds the module graph, detects import cycles, checks declared
 boundary rules, and reports coupling metrics. A boundary crossing or
 cycle is observed in the graph, not inferred, so findings are
@@ -127,7 +131,7 @@ not be redirectable.
   entry cannot suppress a whole strongly connected component that
   contains a second cycle. `"rule": "*"`
   matches any rule. Whole-tree names are the shared list in
-  `scripts/lib.js` (`TREE_NAMES`: src, app, lib, packages,
+  `scripts/lib.js` (`TREE_NAMES`: src, app, apps, lib, packages,
   services, scripts, tests, hooks, server, backend, source,
   code, internal, pkg, web, api, client, frontend), the same
   list scanner-leads uses for broad scanner allowlists.
@@ -168,7 +172,12 @@ listed, never a gap. `#subpath` specifiers resolve through the
 nearest `package.json` `imports` map (exact keys, `/*` patterns,
 condition objects, and fallback arrays; targets relative to that
 `package.json`) — a `#` specifier with no matching entry is an
-unresolved gap, never an external dependency. Backslash separators
+unresolved gap, never an external dependency. In a fallback
+array, a missing first target is a named gap, not a safe re-edge
+to a later fallback: the first target names where the import is
+meant to land, and silently resolving to the fallback can move
+an edge across a boundary or hide that the intended target
+vanished. Fix the first target or remove it. Backslash separators
 (`require('..\\infrastructure\\db.js')`) normalize to slashes before
 resolution, and query/hash suffixes strip without eating a leading
 `#` (`#infra/db.js?query`, `./db.js#hash`). Asset specifiers
@@ -204,10 +213,16 @@ carried in every report:
   (`new Worker(new URL('./w.js', import.meta.url))`), worker
   `importScripts('../infra/x.js')` literal arguments (every
   argument is an edge), Vue/Svelte SFC `<script>` block imports
-  (including `<script src="…">`; template/style blocks are not
-  scanned), and Astro frontmatter/`<script>` imports are edges;
-  non-literal forms and unclosed script/frontmatter blocks are
-  named gaps.
+  (including `<script src="…">`) and template-expression dynamic
+  imports (Svelte `{#await import('./x.js')}`, Vue
+  `@click="import('./x.js')"` and mustaches — import-shaped prose
+  and plain attribute text are not edges), Astro
+  frontmatter/`<script>` imports and template-expression dynamic
+  imports (`{await import('./x.js')}`), MDX ESM import/export
+  statements and `<script>` blocks (fenced examples are not
+  edges), and HTML module/classic `<script>` block imports and
+  `<script src="…">` are edges; non-literal forms and unclosed
+  script/frontmatter blocks are named gaps.
 - An edge to a target that exists but was not inspected (a skip
   directory such as `fixtures/`, include/exclude narrowing, a
   secret/decl name) is a named gap (exit 10), never a silent

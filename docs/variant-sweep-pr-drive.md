@@ -202,7 +202,13 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   against ReDoS-shaped patterns, and unknown ledger fields are
   rejected, not ignored. `--base` is cross-checked against the
   ledger: `pr.baseRef` must name that ref (`origin/main` for
-  `main`) or resolve to the same commit — `--base HEAD` against
+  `main`, or the remote recorded in `pr.baseRef` itself, e.g.
+  `upstream/main` for `refs/remotes/upstream/main`) or resolve
+  to the same commit. Only `origin` or the recorded remote may
+  stand in for the recorded base: `refs/remotes/evil/main`
+  never matches a recorded `main`, even at the same commit —
+  stripping any remote would let a foreign remote's branch pose
+  as the base. `--base HEAD` against
   a `main` base diffs the head against itself, empties the
   scope, and is invalid (exit 64) — and the latest recorded
   round `headSha` must match `HEAD`, or the ledger describes a

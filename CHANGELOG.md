@@ -58,6 +58,52 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 24 (review round 24)
+
+- Negation/qualifier vocabulary unified into one shared set in
+  `scripts/lib.js` consumed by scope, exclusion, confirmation,
+  and disposition checks (revoked/lapsed/suspended/denied/
+  rejected/formerly/was/sometimes/however and verb forms negate
+  everywhere). Placeholder disposition reasons never suppress;
+  coverage placeholder evidence/reasons and identity fields are
+  invalid; SARIF deep-cleans non-primitive fields and redacts
+  secret-path locations; redaction adds dbPass/passcode/sid/otp/
+  pin/cvv/clientId/private, bare cookie values, longer AKIA/AIza
+  tokens, `shppa_`; refuted-known closure pends on entryPoint/
+  invariants/evidenceLevel/specVerdict/variant/trace changes;
+  contradictory scanner suppressions are untriaged+incomplete;
+  gate/coverage library surfaces refuse malformed documents;
+  config-audit disabling/key variants and `apps/**`/`SRC/**`
+  broad; secret citation names expanded; scanner `uriBaseId`/
+  bogus lines drop incomplete; coverage triple keys are JSON
+  tuples and Unicode unit ids hash-suffixed.
+- Entry-points: assigned-then-ignored, `||`/ternary/`&&`/while/
+  switch/try-catch/optional-chain gate results and gates after
+  mutation no longer authenticate; middleware-substring handler
+  names are handlers (camelCase tokens, shared middleware set);
+  sensitive singular reads, more MCP write verbs, and Remix/
+  Lambda/tRPC/WebSocket/queue/Cloudflare/Bun/Deno/Vercel/
+  Firebase/TanStack/GraphQL surfaces are inventoried or gapped,
+  never silent. Boundaries scan template dynamic imports and
+  MDX/HTML module scripts; `#imports` fallback missing target
+  gaps. Pre-check names the opposite staged/unstaged half.
+  pr-ledger foreign-remote base refs do not match. Contract-diff
+  `__proto__`/dotted-key surfaces, output guarantee weakening,
+  additionalProperties-governed declarations, and redundant
+  integer-beside-number are judged correctly.
+- Supply-chain prerelease leading zeros normalize, bare/SFC/MDX
+  imports count, symlinked sources gap. Corpus skipped trees/
+  extensions are named gaps and derived patterns must be
+  stack-shaped. pr-status review URLs reject credentials.
+  Stack-classify routes MCP content signals. Check-deps captures
+  Worker/importScripts/global-require/import.meta.resolve.
+  Ponytail config rejects inconsistent install state. Structural
+  snapshots validate generatedAt/fields/ranges. Eval ablation
+  earns nothing with missing results. Cursor Loupe-hook
+  detection is scoped. Hooks surface stdin truncation.
+  Regression tests: `tests/whole-stack-r24a.test.js`, `r24b`,
+  `r24c`.
+
 ### Whole-stack hardening round 23 (review round 23)
 
 - Suppression: conditional `mitigated` no longer suppresses the

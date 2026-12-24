@@ -144,7 +144,8 @@ describe('r11 scanner: brace ranges and nested groups', () => {
     ]) {
       assert.equal(isBroadPattern(pattern), true, pattern);
     }
-    for (const pattern of ['SRC/**', 's{2}rc/**', 'src/*.js',
+    assert.equal(isBroadPattern('SRC/**'), true, 'SRC/**');
+    for (const pattern of ['s{2}rc/**', 'src/*.js',
       'src/a.js']) {
       assert.equal(isBroadPattern(pattern), false, pattern);
     }

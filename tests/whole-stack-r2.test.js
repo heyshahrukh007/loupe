@@ -322,6 +322,7 @@ describe('r2 S4/S5: broad allowlist/include/scope gaps', () => {
 describe('r2 S6: structural duplicates + filesInspected', () => {
   const snap = (entryPoints, filesInspected) => ({
     version: 1, kind: 'structural-baseline',
+    generatedAt: '2026-12-24T00:00:00.000Z',
     filesInspected: filesInspected ||
       { entryPoints: 1, boundaries: 1 },
     entryPoints, boundaryFindings: [], modules: [], gaps: [],

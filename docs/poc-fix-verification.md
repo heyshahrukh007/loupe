@@ -171,7 +171,14 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   deduplicated (a gitlink names 160000 once, not once per
   mode/Subproject line). A working-tree or `--staged` diff also
   names **untracked files** in `skipped` (git diff cannot see
-  them; gitignored files are not named), and a diff that scans
+  them; gitignored files are not named) and the **opposite half**
+  of the change: `--staged` names unstaged modifications and a
+  plain diff names staged modifications (a file changed in both
+  halves is named too — its unscanned half was not judged), so
+  neither half is silently unscanned and the run is incomplete
+  (exit 10) until that half is scanned; `--base` ranges and
+  `--diff-file` inputs are explicit captures, judged as given. A
+  diff that scans
   zero files is incomplete (exit 10), never clean — a live key
   in an untracked file must not read as a clean zero-file scan.
   `--base` ranges and `--diff-file` captures are explicit inputs,

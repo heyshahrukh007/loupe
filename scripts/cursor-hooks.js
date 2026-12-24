@@ -12,11 +12,21 @@ const ROOT = path.join(__dirname, '..');
 const LOUPE_TEMPLATE = path.join(ROOT, 'hooks', 'cursor-hooks.json');
 const PONYTAIL_ROOT = path.join(ROOT, 'vendor', 'ponytail');
 const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json');
-const LOUPE_HOOK = /[\\/]hooks[\\/]loupe-[\w-]+\.js(?=["'\s]|$)/;
+const LOUPE_HOOK = /[\\/]hooks[\\/]loupe-(?:activate|mode-tracker)\.js(?=["'\s]|$)/;
 const PONYTAIL_HOOK = /[\\/]hooks[\\/]ponytail-[\w-]+\.js(?=["'\s]|$)/;
 
 function isLoupeHook(entry) {
-  return Boolean(entry && typeof entry.command === 'string' && LOUPE_HOOK.test(entry.command));
+  if (!entry || typeof entry.command !== 'string' ||
+      !LOUPE_HOOK.test(entry.command)) return false;
+  const command = entry.command.replace(/\\/g, '/').toLowerCase();
+  const root = ROOT.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
+  // Scoped like isPonytailHook: own checkout root, or the stable
+  // loupe*/hooks/loupe-<known>.js suffix a moved checkout keeps.
+  // A foreign /x/hooks/loupe-activate.js is someone else's hook
+  // and must survive install/uninstall.
+  return command.includes(root + '/hooks/loupe-') ||
+    /(^|[\s"'])(?:\S*\/)?loupe[^/\s"']*\/hooks\/loupe-(?:activate|mode-tracker)\.js(?=["'\s]|$)/
+      .test(command);
 }
 
 function isPonytailHook(entry) {
@@ -49,6 +59,9 @@ function readConfig(file) {
     const stat = fs.lstatSync(file);
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(file + ' must be a regular file; nothing was changed');
+    }
+    if (stat.size > 1024 * 1024) {
+      throw new Error(file + ' exceeds 1048576 bytes; nothing was changed');
     }
     // Duplicate keys are a parser differential; refuse (64).
     try {

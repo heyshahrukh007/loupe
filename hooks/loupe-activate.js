@@ -39,11 +39,19 @@ function activate(mode) {
 // past the cap is discarded, never accumulated without bound.
 const MAX_STDIN_CHARS = 1024 * 1024;
 let input = '';
+let truncated = false;
 let done = false;
 
 function finish() {
   if (done) return;
   done = true;
+  if (truncated) {
+    // Surface, never silently drop: an oversized payload's
+    // source field was not honoured; say so on stderr.
+    process.stderr.write('loupe hook: payload exceeded ' +
+      MAX_STDIN_CHARS + ' chars and was truncated; the buried ' +
+      'source field was not processed, default mode applied\n');
+  }
   let source = '';
   try {
     source = JSON.parse(input.replace(/^\uFEFF/, '')).source;
@@ -54,7 +62,12 @@ function finish() {
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
   if (input.length < MAX_STDIN_CHARS) {
+    if (chunk.length > MAX_STDIN_CHARS - input.length) {
+      truncated = true;
+    }
     input += chunk.slice(0, MAX_STDIN_CHARS - input.length);
+  } else if (chunk.length) {
+    truncated = true;
   }
 });
 process.stdin.on('end', () => { finish(); process.exit(0); });

@@ -61,10 +61,10 @@ const CLASSIFICATIONS = [
 
 // Auth signals, strongest first. Each is a name pattern an auditor
 // would recognise as a gate; absence proves nothing (see header).
-const ADMIN_SIGNAL = /\b(requireAdmin|adminOnly|isAdmin|checkAdmin|ensureAdmin|adminGuard|hasRole\s*\(\s*['"]admin|requireRole\s*\(\s*['"]admin|role\s*===?\s*['"]admin|isSuperAdmin|superAdminOnly|admin_required|requires_admin)\b/;
+const ADMIN_SIGNAL = /\b(requireAdmin|adminOnly|isAdmin|checkAdmin|ensureAdmin|adminGuard|adminProcedure|hasRole\s*\(\s*['"]admin|requireRole\s*\(\s*['"]admin|role\s*===?\s*['"]admin|isSuperAdmin|superAdminOnly|admin_required|requires_admin)\b/;
 const OWNER_SIGNAL = /\b(requireOwner|ownerOnly|assertOwner|checkOwnership|ensureOwner|verifyOwnership|isOwner)\b|ownerId\s*!==?\s*(req|request|ctx|context)\b|(req|request|ctx|context)\.[a-zA-Z.]*user\.?i?d?\s*!==?\s*[a-zA-Z.]*owner/i;
 const INTERNAL_SIGNAL = /\b(internalOnly|requireInternal|serviceToken|requireServiceAuth|machineOnly|localhostOnly|cronSecret|verifyCronSecret|internalAuth)\b|x-internal-(token|secret)/i;
-const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth|requireUserSession|login_required|requires_auth|jwt_required|token_required|auth_required)\b/;
+const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth|requireUserSession|protectedProcedure|authedProcedure|authenticatedProcedure|login_required|requires_auth|jwt_required|token_required|auth_required)\b/;
 const PUBLIC_SIGNAL = /\b(publicRoute|noAuth|allowAnonymous|anonymousOnly|skipAuth|isPublic)\b|@Public\s*\(/;
 const SIGNATURE_SIGNAL = /\b(constructEvent|verifySignature|verifyWebhook|validateSignature|timingSafeEqual|verifySignatureOrThrow|verifyWebhookOrThrow|verifyOrThrow|assertValidSignature|requireValidSignature)\b|createHmac\s*\([^)]*\)\s*\.update/;
 // A gate name assigned a falsy value is not a gate:
@@ -94,8 +94,8 @@ function namedSignal(chunk, regex, names) {
   return regex.test(stripped);
 }
 const ADMIN_NAMES = ['requireAdmin', 'adminOnly', 'isAdmin', 'checkAdmin',
-  'ensureAdmin', 'adminGuard', 'isSuperAdmin', 'superAdminOnly',
-  'admin_required', 'requires_admin'];
+  'ensureAdmin', 'adminGuard', 'adminProcedure', 'isSuperAdmin',
+  'superAdminOnly', 'admin_required', 'requires_admin'];
 const OWNER_NAMES = ['requireOwner', 'ownerOnly', 'assertOwner',
   'checkOwnership', 'ensureOwner', 'verifyOwnership', 'isOwner'];
 const INTERNAL_NAMES = ['internalOnly', 'requireInternal', 'serviceToken',
@@ -106,8 +106,9 @@ const AUTH_NAMES = ['requireAuth', 'authenticate', 'isAuthenticated',
   'ensureLoggedIn', 'authGuard', 'AuthGuard', 'UseGuards',
   'requireSession', 'sessionAuth', 'bearerAuth', 'requireScope',
   'checkScope', 'hasScope', 'verifyAccessToken', 'clerkMiddleware',
-  'withAuth', 'requireUserSession', 'login_required', 'requires_auth', 'jwt_required',
-  'token_required', 'auth_required'];
+  'withAuth', 'requireUserSession', 'protectedProcedure',
+  'authedProcedure', 'authenticatedProcedure', 'login_required',
+  'requires_auth', 'jwt_required', 'token_required', 'auth_required'];
 const ALL_GATE_NAMES = [...ADMIN_NAMES, ...OWNER_NAMES,
   ...INTERNAL_NAMES, ...AUTH_NAMES];
 
@@ -199,8 +200,10 @@ function stripConditionalBodies(chunk) {
 // counts only when its else branch blocks. Anything else
 // blanks the predicate names in the condition (the body is
 // blanked later by stripConditionalBodies either way).
+const BOOLEAN_SIGNATURE_NAMES = ['verifySignature', 'verifyWebhook',
+  'validateSignature', 'timingSafeEqual'];
 const PREDICATE_SIGNAL_NAMES = [...ALL_GATE_NAMES, 'hasRole',
-  'requireRole', 'ownerId', 'role'];
+  'requireRole', 'ownerId', 'role', ...BOOLEAN_SIGNATURE_NAMES];
 function blankSignalNames(text) {
   return text.replace(new RegExp(
     '\\b(?:' + PREDICATE_SIGNAL_NAMES.join('|') + ')\\b', 'g'),
@@ -211,6 +214,8 @@ function conditionHasSignal(condition) {
     OWNER_SIGNAL.test(condition) ||
     INTERNAL_SIGNAL.test(condition) ||
     AUTH_SIGNAL.test(condition) ||
+    new RegExp('\\b(?:' + BOOLEAN_SIGNATURE_NAMES.join('|') +
+      ')\\b').test(condition) ||
     new RegExp('\\b(?:' + ALL_GATE_NAMES.join('|') + ')\\b')
       .test(condition);
 }
@@ -342,18 +347,426 @@ function stripIgnoredPredicates(chunk, isPython) {
   return chars.join('');
 }
 
+
+// Ignored gate/predicate results never authenticate: a result
+// assigned and never checked, a loop/switch that breaks past
+// the check, a try/catch that swallows the gate's throw, an
+// optional call that may not exist, a || fallback that runs
+// the mutation when the gate is falsy, a log-only &&/ternary,
+// and a gate that runs only after the mutation. Checked and
+// blocking forms (if (!ok) return 403, ok ? pay : 403,
+// try/catch that rethrows or returns, gate before mutation)
+// still classify.
+const BOOLEAN_GATE_NAMES = new Set(['isAdmin', 'isSuperAdmin',
+  'isOwner', 'isAuthenticated', 'verifySignature',
+  'verifyWebhook', 'validateSignature', 'timingSafeEqual',
+  'hasRole', 'hasScope', 'checkScope', 'checkAdmin',
+  'checkOwnership']);
+function branchMutatesOrBlocks(text) {
+  return /\b(?:throw|return)\b/.test(text) ||
+    /\bnext\s*\(\s*[^)\s]/.test(text) ||
+    /\b(?:abort|exit)\s*\(/.test(text) ||
+    inlineFnMutates(text, null);
+}
+function branchBlocksHard(text) {
+  // Throw/abort/exit actually stop the fallthrough mutation;
+  // a sent response or next(err) alone does not.
+  return /\bthrow\b/.test(text) ||
+    /\bprocess\s*\.\s*exit\s*\(/.test(text) ||
+    /\babort\s*\(/.test(text);
+}
+function conditionNegated(condition) {
+  const trimmed = condition.trim();
+  return trimmed.startsWith('!') || /!==?/.test(condition) ||
+    /===?\s*(?:false|null|undefined)\b/.test(condition) ||
+    /\bnot\b/.test(condition);
+}
+function stripLoopSwitchIgnored(chunk) {
+  const chars = [...chunk];
+  const blankRange = (from, to) => {
+    const blanked = blankSignalNames(chunk.slice(from, to));
+    for (let i = 0; i < blanked.length; i += 1) {
+      chars[from + i] = blanked[i];
+    }
+  };
+  let match;
+  const loopPattern = /\b(?:while|for)\s*\(/g;
+  while ((match = loopPattern.exec(chunk)) !== null) {
+    const condOpen = match.index + match[0].length - 1;
+    const condClose = matchingClose(chunk, condOpen, '(', ')');
+    const condition = chunk.slice(condOpen + 1, condClose);
+    if (!conditionHasSignal(condition)) continue;
+    const branch = jsBranchBody(chunk, condClose + 1);
+    const keeps = conditionNegated(condition) &&
+      bodyBlocks(branch.body, branch.isBlock);
+    if (!keeps) blankRange(condOpen + 1, condClose);
+  }
+  const switchPattern = /\bswitch\s*\(/g;
+  while ((match = switchPattern.exec(chunk)) !== null) {
+    const condOpen = match.index + match[0].length - 1;
+    const condClose = matchingClose(chunk, condOpen, '(', ')');
+    let bodyOpen = condClose + 1;
+    while (bodyOpen < chunk.length && /\s/.test(chunk[bodyOpen])) {
+      bodyOpen += 1;
+    }
+    if (chunk[bodyOpen] !== '{') continue;
+    const bodyClose = matchingClose(chunk, bodyOpen, '{', '}');
+    const condition = chunk.slice(condOpen + 1, condClose);
+    const body = chunk.slice(bodyOpen + 1, bodyClose);
+    const caseLabels = [...body.matchAll(/\bcase\b[^:]*:/g)];
+    const signalInCase = caseLabels.some((label) =>
+      conditionHasSignal(label[0]));
+    if (!conditionHasSignal(condition) && !signalInCase) continue;
+    if (bodyBlocks(body, true)) continue;
+    blankRange(condOpen + 1, condClose);
+    for (const label of caseLabels) {
+      blankRange(bodyOpen + 1 + label.index,
+        bodyOpen + 1 + label.index + label[0].length);
+    }
+  }
+  return chars.join('');
+}
+function stripSwallowedTryCatch(chunk) {
+  const chars = [...chunk];
+  const pattern = /\btry\s*\{/g;
+  let match;
+  while ((match = pattern.exec(chunk)) !== null) {
+    const bodyOpen = match.index + match[0].length - 1;
+    const bodyClose = matchingClose(chunk, bodyOpen, '{', '}');
+    const rest = chunk.slice(bodyClose + 1);
+    const catchMatch = /^\s*catch\s*(?:\([^)]*\))?\s*\{/.exec(rest);
+    if (!catchMatch) continue;
+    const catchOpen = bodyClose + 1 + catchMatch[0].length - 1;
+    const catchClose = matchingClose(chunk, catchOpen, '{', '}');
+    const catchBody = chunk.slice(catchOpen + 1, catchClose);
+    if (bodyBlocks(catchBody, true)) continue;
+    const blanked = blankGateSignal(
+      chunk.slice(bodyOpen + 1, bodyClose));
+    for (let i = 0; i < blanked.length; i += 1) {
+      chars[bodyOpen + 1 + i] = blanked[i];
+    }
+  }
+  return chars.join('');
+}
+function assignedResultChecked(rest, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const use = new RegExp('(?<![\\w$])' + escaped + '(?![\\w$])');
+  if (!use.test(rest)) return false;
+  // A check that runs only after a mutation checked too late:
+  // const ok = isAdmin(req); doPay(); if (!ok) return 403;
+  const mutatedBefore = (offset) => {
+    const before = rest.slice(0, offset);
+    const calls = [...before.matchAll(
+      /([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.)?\s*\(/g)];
+    return calls.some((call) => {
+      const segments = call[1].replace(/\s+/g, '')
+        .replace(/\?\./g, '.').split('.');
+      return !segments.some((segment) =>
+        ALL_GATE_NAMES.includes(segment)) &&
+        callMutates(segments);
+    });
+  };
+  // return/throw/assert of the result is a check.
+  const directUse = new RegExp(
+    '\\b(?:return|throw|assert|expect)\\b[^;]*' +
+    '(?<![\\w$])' + escaped + '(?![\\w$])').exec(rest);
+  if (directUse) return !mutatedBefore(directUse.index);
+  let match;
+  const ifPattern = /\b(?:if|else\s+if)\s*\(/g;
+  while ((match = ifPattern.exec(rest)) !== null) {
+    const condOpen = match.index + match[0].length - 1;
+    const condClose = matchingClose(rest, condOpen, '(', ')');
+    const condition = rest.slice(condOpen + 1, condClose);
+    if (!use.test(condition)) continue;
+    const branch = jsBranchBody(rest, condClose + 1);
+    let elseBody = null;
+    const elseMatch = /^\s*else\b(?!\s+if\b)/
+      .exec(rest.slice(branch.after));
+    if (elseMatch) {
+      elseBody = jsBranchBody(rest,
+        branch.after + elseMatch[0].length);
+    }
+    const keeps = conditionNegated(condition)
+      ? bodyBlocks(branch.body, branch.isBlock)
+      : elseBody !== null &&
+        bodyBlocks(elseBody.body, elseBody.isBlock);
+    if (keeps) return !mutatedBefore(match.index);
+  }
+  // Ternary / && / || uses judged like direct gate expressions.
+  const exprPattern = new RegExp(
+    '(!\\s*)?(?<![\\w$])' + escaped +
+    '(?![\\w$])\\s*(\\?\\s*(?![?.])|&&|\\|\\|)', 'g');
+  while ((match = exprPattern.exec(rest)) !== null) {
+    const negated = Boolean(match[1]);
+    const operator = match[2].trim();
+    const rhsStart = match.index + match[0].length;
+    const rhsEnd = expressionEnd(rest, rhsStart);
+    const rhs = rest.slice(rhsStart, rhsEnd);
+    if (operator === '&&') {
+      if (negated ? branchBlocksHard(rhs)
+        : branchMutatesOrBlocks(rhs)) {
+        return !mutatedBefore(match.index);
+      }
+    } else if (operator === '||') {
+      if (branchBlocksHard(rhs)) {
+        return !mutatedBefore(match.index);
+      }
+    } else {
+      let depth = 0;
+      let colon = -1;
+      for (let i = 0; i < rhs.length; i += 1) {
+        if ('([{'.includes(rhs[i])) depth += 1;
+        else if (')]}'.includes(rhs[i])) depth -= 1;
+        else if (rhs[i] === ':' && depth === 0) { colon = i; break; }
+      }
+      if (colon === -1) continue;
+      const a = rhs.slice(0, colon);
+      const b = rhs.slice(colon + 1);
+      const keeps = negated
+        ? bodyBlocks(a, false) ||
+          (branchMutatesOrBlocks(b) && !branchMutatesOrBlocks(a))
+        : (branchMutatesOrBlocks(a) && !branchMutatesOrBlocks(b)) ||
+          bodyBlocks(b, false);
+      if (keeps) return !mutatedBefore(match.index);
+    }
+  }
+  return false;
+}
+function stripAssignedIgnored(chunk, isPython) {
+  if (isPython) {
+    const lines = chunk.split('\n');
+    const indentOf = (line) =>
+      /^[ \t]*/.exec(line)[0].replace(/\t/g, '    ').length;
+    lines.forEach((line, index) => {
+      const match = new RegExp(
+        '^(\\s*)([A-Za-z_]\\w*)\\s*=\\s*(?:await\\s+)?(?:[\\w.]+\\.)?(' +
+        [...BOOLEAN_GATE_NAMES].join('|') + ')\\s*\\(').exec(line);
+      if (!match) return;
+      const name = match[2];
+      let checked = false;
+      for (let i = index + 1; i < lines.length && !checked; i += 1) {
+        const ifMatch = /^([ \t]*)(?:if|elif)\s+(.+):\s*$/
+          .exec(lines[i]);
+        if (!ifMatch ||
+            !new RegExp('(?<![\\w$])' + name + '(?![\\w$])')
+              .test(ifMatch[2])) continue;
+        const indent = indentOf(lines[i]);
+        const body = [];
+        let elseBody = null;
+        for (let j = i + 1; j < lines.length; j += 1) {
+          if (!lines[j].trim()) continue;
+          if (indentOf(lines[j]) === indent &&
+              /^\s*else\s*:\s*$/.test(lines[j])) {
+            elseBody = [];
+            continue;
+          }
+          if (indentOf(lines[j]) <= indent) break;
+          (elseBody || body).push(lines[j]);
+        }
+        const blocks = (candidate) => candidate &&
+          candidate.length &&
+          candidate.some((entry) =>
+            /^\s*(?:return|raise)\b/.test(entry) ||
+            /\babort\s*\(/.test(entry));
+        checked = conditionNegated(ifMatch[2])
+          ? blocks(body) : blocks(elseBody);
+      }
+      if (!checked) lines[index] = blankSignalNames(line);
+    });
+    return lines.join('\n');
+  }
+  const chars = [...chunk];
+  const pattern = new RegExp(
+    '(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))' +
+    '([A-Za-z_$][\\w$]*)\\s*=(?![=>])\\s*(?:await\\s+)?' +
+    '(?:[A-Za-z_$][\\w$]*\\s*(?:\\?\\.)?\\s*\\.\\s*)?(' +
+    [...BOOLEAN_GATE_NAMES].join('|') + ')\\b', 'g');
+  let match;
+  while ((match = pattern.exec(chunk)) !== null) {
+    const name = match[1];
+    const gateAt = match.index + match[0].length - match[2].length;
+    const call = gateCallAt(chunk, gateAt + match[2].length);
+    if (!call) continue;
+    const rest = chunk.slice(call.closeIndex + 1);
+    if (assignedResultChecked(rest, name)) continue;
+    for (let i = 0; i < match[2].length; i += 1) {
+      chars[gateAt + i] = ' ';
+    }
+  }
+  return chars.join('');
+}
+const MUTATION_CALL_TOKENS = new Set(['pay', 'create', 'update',
+  'delete', 'remove', 'destroy', 'insert', 'upsert', 'edit',
+  'modify', 'save', 'purge', 'export', 'transfer', 'charge',
+  'refund', 'withdraw', 'send', 'submit', 'approve', 'reject',
+  'cancel', 'revoke', 'grant', 'mint', 'void', 'archive',
+  'restore', 'deploy', 'publish', 'execute', 'exec',
+  'impersonate', 'escalate', 'claim', 'redeem', 'reset',
+  'invoke', 'dispatch', 'trigger', 'payment', 'payout',
+  'credit', 'debit', 'deposit', 'write', 'store', 'persist',
+  'post', 'set', 'add', 'increment', 'decrement', 'upload',
+  'import', 'sync', 'migrate', 'run']);
+function callMutates(segments) {
+  const last = segments[segments.length - 1];
+  if (RESPONSE_CALLS.has(last) &&
+      (segments.length === 1 ||
+       ['res', 'response', 'reply'].includes(segments[0]))) {
+    return true;
+  }
+  if (['req', 'res', 'request', 'response', 'ctx', 'context',
+      'console', 'logger'].includes(segments[0])) return false;
+  const tokens = segments.flatMap((segment) =>
+    nameTokens(segment).map(singularToken));
+  // A strong verb mutates even behind a safe prefix
+  // (validateAndPay); a weak/noun token (payment, credit, set)
+  // behind a read prefix (getPayment, checkCredit) does not.
+  if (tokens.some((token) => HANDLER_VERB_TOKENS.has(token))) {
+    return true;
+  }
+  return tokens.some((token) => MUTATION_CALL_TOKENS.has(token)) &&
+    !tokens.some((token) => SAFE_CALL_TOKENS.has(token));
+}
+function stripGatesAfterMutation(chunk, isPython) {
+  const gateNames = [...ALL_GATE_NAMES, ...BOOLEAN_SIGNATURE_NAMES];
+  if (isPython) {
+    const lines = chunk.split('\n');
+    let seenMutation = false;
+    return lines.map((line) => {
+      // Route decorators (@app.post) register, they do not mutate.
+      if (/^\s*@/.test(line)) return line;
+      const calls = [...line.matchAll(
+        /([A-Za-z_][\w]*(?:\s*\.\s*[A-Za-z_][\w]*)*)\s*\(/g)];
+      const hasGate = new RegExp(
+        '\\b(?:' + gateNames.join('|') + ')\\b').test(line);
+      const out = seenMutation && hasGate
+        ? blankSignalNames(line) : line;
+      if (calls.some((call) => callMutates(
+          call[1].replace(/\s+/g, '').split('.')))) {
+        seenMutation = true;
+      }
+      return out;
+    }).join('\n');
+  }
+  const ranges = jsFunctionRanges(chunk);
+  if (!ranges.length) return chunk;
+  const chars = [...chunk];
+  const pattern = new RegExp(
+    '\\b(?:' + gateNames.join('|') + ')\\b', 'g');
+  let match;
+  while ((match = pattern.exec(chunk)) !== null) {
+    const containing = ranges.filter((range) =>
+      range.bodyStart < match.index && match.index < range.bodyEnd);
+    if (!containing.length) continue;
+    const innermost = containing.sort((a, b) =>
+      (a.bodyEnd - a.bodyStart) - (b.bodyEnd - b.bodyStart))[0];
+    const before = chunk.slice(innermost.bodyStart, match.index);
+    const callPattern =
+      /([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.)?\s*\(/g;
+    let callMatch;
+    let mutated = false;
+    while ((callMatch = callPattern.exec(before)) !== null) {
+      const at = innermost.bodyStart + callMatch.index;
+      // Mutations inside a nested function defined before the
+      // gate do not run before it on this path.
+      const nested = ranges.some((range) => range !== innermost &&
+        range.bodyStart < at && at < range.bodyEnd &&
+        innermost.bodyStart < range.exprStart);
+      if (nested) continue;
+      const segments = callMatch[1].replace(/\s+/g, '')
+        .replace(/\?\./g, '.').split('.');
+      if (segments.some((segment) =>
+          ALL_GATE_NAMES.includes(segment))) continue;
+      if (callMutates(segments)) { mutated = true; break; }
+    }
+    if (mutated) {
+      for (let i = 0; i < match[0].length; i += 1) {
+        chars[match.index + i] = ' ';
+      }
+    }
+  }
+  return chars.join('');
+}
+
 // Argument order matters: app.post('/transfer', handler,
 // requireAdmin) runs the handler first; a gate registered
 // after a terminating handler never gates it. Known middleware
 // (cors, validate*, upload.*, ...) before a gate is fine; an
 // unknown function argument before a gate is treated as the
 // handler (conservative: review-required, never assumed safe).
-const MIDDLEWAREISH =
-  /(middleware|guard|validate|validator|sanitize|parse|upload|limit|logger|logging|cors|helmet|session|cookie|passport|csrf|cache|compress|morgan|trace|metrics|audit|auth)/i;
-const KNOWN_MIDDLEWARE_NAMES = new Set(['cors', 'helmet', 'morgan',
+// One shared known-middleware base for both sites that judge
+// "is this argument pure middleware" (gate-after-handler order
+// below and mount-handler detection in scanFile), plus each
+// site's own additions — the two sets used to diverge silently.
+const KNOWN_MIDDLEWARE_BASE = new Set(['cors', 'helmet', 'morgan',
   'compression', 'cookieParser', 'session', 'json', 'urlencoded',
-  'static', 'single', 'array', 'fields', 'any', 'none', 'multer',
-  'rateLimit', 'limiter', 'bodyParser', 'express', 'next']);
+  'static', 'express', 'next']);
+const KNOWN_MIDDLEWARE_NAMES = new Set([...KNOWN_MIDDLEWARE_BASE,
+  'single', 'array', 'fields', 'any', 'none', 'multer',
+  'rateLimit', 'limiter', 'bodyParser']);
+const KNOWN_MOUNT_MIDDLEWARE_NAMES = new Set([
+  ...KNOWN_MIDDLEWARE_BASE,
+  // passport.initialize() idents, plus non-handler idents that
+  // ride along in mount arguments.
+  'passport', 'initialize', 'require', 'req', 'res', 'request',
+  'response']);
+// CamelCase/snake token matching, never substring: authorCreate
+// is [author, create], not auth middleware; validateAndPay,
+// sessionPay, cachePurge, auditExport, parseAndSave and
+// uploadAvatar carry a mutation verb and are handlers even
+// though a middleware-ish substring rides along. A verb token
+// (suffixed or not) makes the argument a handler; known pure
+// middleware (validateBody, csrfProtection, auditLogger,
+// upload.single, session()) still counts before a gate.
+function nameTokens(name) {
+  return String(name)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^a-zA-Z0-9]+/)
+    .filter(Boolean)
+    .map((token) => token.toLowerCase());
+}
+const MIDDLEWARE_TOKENS = new Set(['middleware', 'guard',
+  'validate', 'validator', 'validation', 'sanitize', 'sanitizer',
+  'parse', 'parser', 'limit', 'limiter', 'logger', 'logging',
+  'log', 'cors', 'helmet', 'session', 'cookie', 'cookies',
+  'passport', 'csrf', 'cache', 'caching', 'compress',
+  'compression', 'morgan', 'trace', 'tracing', 'metrics',
+  'audit', 'auth', 'authentication', 'authorization',
+  'authenticator', 'authorizer', 'protection', 'security',
+  'headers', 'body', 'json', 'urlencoded', 'static', 'multer',
+  'rate', 'throttle', 'timeout', 'request', 'context', 'tenant']);
+const HANDLER_VERB_TOKENS = new Set(['pay', 'create', 'update',
+  'delete', 'remove', 'destroy', 'insert', 'upsert', 'edit',
+  'modify', 'save', 'purge', 'export', 'transfer', 'charge',
+  'refund', 'withdraw', 'send', 'submit', 'approve', 'reject',
+  'cancel', 'revoke', 'grant', 'mint', 'void', 'archive',
+  'restore', 'deploy', 'publish', 'execute', 'exec',
+  'impersonate', 'escalate', 'claim', 'redeem', 'reset',
+  'invoke', 'dispatch', 'trigger']);
+const WEAK_ACTION_TOKENS = new Set(['upload', 'download',
+  'import', 'sync', 'run', 'process', 'handle']);
+const HANDLER_MARKER_TOKENS = new Set(['handler', 'controller',
+  'action', 'endpoint']);
+function singularToken(token) {
+  return token.endsWith('s') ? token.slice(0, -1) : token;
+}
+function isMiddlewareName(name) {
+  if (KNOWN_MIDDLEWARE_NAMES.has(name)) return true;
+  const tokens = nameTokens(name).map(singularToken);
+  if (tokens.some((token) => HANDLER_MARKER_TOKENS.has(token))) {
+    return false;
+  }
+  if (tokens.some((token) => HANDLER_VERB_TOKENS.has(token))) {
+    return false;
+  }
+  const hasMiddlewareToken = tokens.some((token) =>
+    MIDDLEWARE_TOKENS.has(token));
+  if (tokens.some((token) => WEAK_ACTION_TOKENS.has(token)) &&
+      !tokens.includes('middleware') && !tokens.includes('guard')) {
+    return false;
+  }
+  return hasMiddlewareToken;
+}
 function splitTopLevelArgs(text, start, end) {
   const args = [];
   let paren = 0;
@@ -381,16 +794,84 @@ function flattenArgs(text, args) {
   for (const arg of args) {
     const trimmed = text.slice(arg.start, arg.end).trim();
     const lead = text.slice(arg.start, arg.end).indexOf(trimmed);
-    if (trimmed.startsWith('[') &&
-        matchingClose(text, arg.start + lead, '[', ']') ===
+    // Array and spread-of-array arguments flatten in order:
+    // ...[payHandler, requireAdmin] and [...[payHandler],
+    // requireAdmin] run the handler before the gate exactly
+    // like the unspread argument list.
+    const spreadArray = trimmed.startsWith('...[')
+      ? lead + 3 : trimmed.startsWith('[') ? lead : -1;
+    if (spreadArray !== -1 &&
+        matchingClose(text, arg.start + spreadArray, '[', ']') ===
           arg.start + lead + trimmed.length - 1) {
       flat.push(...flattenArgs(text, splitTopLevelArgs(text,
-        arg.start + lead + 1, arg.start + lead + trimmed.length - 1)));
+        arg.start + spreadArray + 1,
+        arg.start + lead + trimmed.length - 1)));
     } else {
       flat.push(arg);
     }
   }
   return flat;
+}
+// An inline next-calling function is middleware only when its
+// calls are recognisably pure/read-only (validate, parse, log,
+// get/load/find, gate names, next itself). A mutating or
+// unknown call — doPay(); next(); — makes it the handler, and
+// a gate after it never gated that mutation. Response-sending
+// calls (res.json/send/end) are terminating handler behaviour.
+const SAFE_CALL_TOKENS = new Set(['validate', 'validator',
+  'parse', 'parser', 'sanitize', 'check', 'verify', 'log',
+  'logger', 'trace', 'metrics', 'audit', 'is', 'has', 'can',
+  'get', 'load', 'fetch', 'find', 'read', 'list', 'lookup',
+  'resolve', 'now', 'random', 'uuid', 'generate', 'stringify',
+  'session', 'cookie', 'csrf', 'cors', 'helmet', 'cache']);
+const RESPONSE_CALLS = new Set(['json', 'send', 'end',
+  'sendStatus', 'redirect', 'render', 'download']);
+function inlineFnMutates(text, nextName) {
+  const callPattern =
+    /([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.)?\s*\(/g;
+  let match;
+  while ((match = callPattern.exec(text)) !== null) {
+    const before = text.slice(Math.max(0, match.index - 12),
+      match.index);
+    if (/\bnew\s*$/.test(before) ||
+        /\bfunction\s*\*?\s*$/.test(before)) continue;
+    const segments = match[1].replace(/\s+/g, '')
+      .replace(/\?\./g, '.').split('.');
+    const last = segments[segments.length - 1];
+    if (['if', 'for', 'while', 'switch', 'catch', 'return',
+      'function', 'typeof', 'await', 'async'].includes(last)) {
+      continue;
+    }
+    // Arrow parameter list, not a call: (req, res, next) => ...
+    const openAt = match.index + match[0].length - 1;
+    const closeAt = matchingClose(text, openAt, '(', ')');
+    if (/^\s*=>/.test(text.slice(closeAt + 1))) continue;
+    if (nextName && segments.length === 1 && last === nextName) {
+      continue;
+    }
+    if (RESPONSE_CALLS.has(last) &&
+        (segments.length === 1 ||
+         ['res', 'response', 'reply'].includes(segments[0]))) {
+      return true;
+    }
+    if (segments.some((segment) =>
+        ALL_GATE_NAMES.includes(segment))) continue;
+    if (['console', 'logger', 'log'].includes(segments[0])) continue;
+    if (['req', 'request', 'ctx', 'context'].includes(segments[0])) {
+      continue;
+    }
+    if (segments[0] === 'res' || segments[0] === 'response') {
+      continue;
+    }
+    const tokens = segments.flatMap((segment) =>
+      nameTokens(segment).map(singularToken));
+    if (tokens.some((token) => SAFE_CALL_TOKENS.has(token)) &&
+        !tokens.some((token) => HANDLER_VERB_TOKENS.has(token))) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 function argHasGateSignal(argText) {
   return ADMIN_SIGNAL.test(argText) || OWNER_SIGNAL.test(argText) ||
@@ -445,7 +926,11 @@ function stripLateGatesInArgs(text, argsStart, argsEnd) {
       const callsNext = nextName && new RegExp(
         '(?<![\\w$.])' + nextName + '\\s*\\(').test(trimmed);
       if (seenHandler) blankArg(arg);
-      if (!callsNext) seenHandler = true;
+      // Mutating first and calling next() afterwards does not
+      // make a handler into middleware.
+      if (!callsNext || inlineFnMutates(trimmed, nextName)) {
+        seenHandler = true;
+      }
       continue;
     }
     if (argHasGateSignal(argText) || PUBLIC_SIGNAL.test(argText)) {
@@ -461,10 +946,12 @@ function stripLateGatesInArgs(text, argsStart, argsEnd) {
     if (!callee) continue;
     const segments = callee[1].replace(/\s+/g, '')
       .replace(/\?\./g, '.').split('.');
-    const last = segments[segments.length - 1] || '';
-    if (KNOWN_MIDDLEWARE_NAMES.has(last) ||
-        segments.some((segment) => MIDDLEWAREISH.test(segment) &&
-          !/handler|controller/i.test(segment))) {
+    const segmentBad = segments.some((segment) =>
+      nameTokens(segment).map(singularToken).some((token) =>
+        HANDLER_MARKER_TOKENS.has(token) ||
+        HANDLER_VERB_TOKENS.has(token)));
+    if (!segmentBad &&
+        segments.some((segment) => isMiddlewareName(segment))) {
       continue;
     }
     seenHandler = true;
@@ -524,6 +1011,27 @@ function stripGateNames(chunk, names) {
     new RegExp('\\b(?:' + [...names].join('|') + ')\\b', 'g'), ' ');
 }
 const SENSITIVE = /(balance|export|admin|invoice|ledger|account|download|statement|transaction|profile|settings|token|secret|credential|billing|payment|wallet|user-data|personal|report|users|customers|orders|employees|sessions?)/i;
+// Sensitive singular/other reads judged on the route/tool NAME
+// tokens (not the chunk, where req.user rides along on plain
+// reads): /user/:id, /customer, /salary, /ssn, /kyc and kin are
+// inventoried sensitive reads beside any clean route.
+const SENSITIVE_NAME_TOKENS = new Set(['user', 'users',
+  'customer', 'customers', 'order', 'orders', 'employee',
+  'employees', 'patient', 'patients', 'salary', 'salaries',
+  'payroll', 'medical', 'bank', 'banking', 'tax', 'ssn',
+  'passport', 'passports', 'message', 'messages', 'email',
+  'emails', 'contact', 'contacts', 'password', 'passwords',
+  'child', 'children', 'location', 'locations', 'kyc',
+  'balance', 'invoice', 'ledger', 'account', 'statement',
+  'transaction', 'profile', 'settings', 'token', 'secret',
+  'credential', 'credentials', 'billing', 'payment', 'wallet',
+  'personal', 'report', 'session', 'sessions', 'admin',
+  'export', 'download']);
+function sensitiveName(name) {
+  return nameTokens(name).map(singularToken).some((token) =>
+    SENSITIVE_NAME_TOKENS.has(token) ||
+    SENSITIVE_NAME_TOKENS.has(token + 's'));
+}
 const WRITE_WORDS = new Set([
   'create', 'update', 'delete', 'remove', 'add', 'set', 'write', 'purge',
   'transfer', 'pay', 'charge', 'refund', 'upsert', 'insert', 'modify',
@@ -535,6 +1043,13 @@ const WRITE_WORDS = new Set([
   // address_lookup stay reads.
   'execute', 'run', 'deploy', 'eval', 'publish', 'import', 'sync',
   'migrate', 'archive', 'restore', 'void', 'mint',
+  // Impersonation / dispatch / execution / value-claim verbs:
+  // impersonate_user, reset_password, invoke_function,
+  // dispatch_job, trigger_workflow, upload_file,
+  // escalate_privilege, shell_exec, sql_query, claim_reward
+  // and redeem_points change state or authority.
+  'impersonate', 'reset', 'invoke', 'dispatch', 'trigger',
+  'upload', 'escalate', 'exec', 'sql', 'claim', 'redeem',
 ]);
 // Token match, not substring: settings_get and address_lookup are reads.
 function isWriteName(name) {
@@ -1269,6 +1784,102 @@ function stripNonExecutingGates(chunk, isPython) {
       const containing = ranges.filter((range) =>
         range.bodyStart < offset && offset < range.bodyEnd);
       const insideFunction = containing.length > 0;
+      if (!isPython) {
+        // Optional call may not exist: req.requireAdmin?.(),
+        // requireAdmin?.(req), req?.requireAdmin(req).
+        if (/^\s*\?\.\s*\(/.test(after) ||
+            (isCall && /\?\.\s*$/.test(before))) {
+          return ' '.repeat(name.length);
+        }
+        // Swallowed rejection: await requireAdmin(req)
+        // .catch(() => {}) — only a handler that throws/aborts
+        // keeps the gate; log/return/response handlers fall
+        // through to the mutation.
+        const catchAt = call ? call.closeIndex + 1 : end;
+        const catchMatch = /^\s*(?:\?\.)?\s*\.\s*catch\s*\(/
+          .exec(chunk.slice(catchAt));
+        if (catchMatch && (call || insideFunction)) {
+          const catchOpen = catchAt + catchMatch[0].length - 1;
+          const catchClose = matchingClose(chunk, catchOpen,
+            '(', ')');
+          const handler = chunk.slice(catchOpen + 1, catchClose);
+          if (!branchBlocksHard(handler)) {
+            return ' '.repeat(name.length);
+          }
+        }
+        // Operator forms: gate || mutation runs the mutation
+        // when the gate is falsy; boolean gate && log-only and
+        // log-only ternaries check nothing; a gate on the right
+        // of || runs only when the left side already failed.
+        const exprEnd = call ? call.closeIndex + 1 : end;
+        const segment = before.split(/[;{}]/).pop();
+        let negated = /!(?!=)/.test(segment);
+        const operatorMatch =
+          /^\s*(?:(===?|!==?)\s*(true|false)\s*)?(\|\||&&|\?(?![?.]))/
+            .exec(chunk.slice(exprEnd));
+        if (/(?:\|\||&&)\s*$/.test(before)) {
+          return ' '.repeat(name.length);
+        }
+        if (operatorMatch && (call || BOOLEAN_GATE_NAMES.has(name) ||
+            PREDICATE_NAMES.has(name))) {
+          const comparison = operatorMatch[1];
+          if (comparison &&
+              ((comparison.startsWith('!') &&
+                operatorMatch[2] === 'true') ||
+               (!comparison.startsWith('!') &&
+                operatorMatch[2] === 'false'))) {
+            negated = !negated;
+          }
+          const operator = operatorMatch[3];
+          const rhsStart = exprEnd + operatorMatch[0].length;
+          const rhs = chunk.slice(rhsStart,
+            expressionEnd(chunk, rhsStart));
+          const booleanGate = BOOLEAN_GATE_NAMES.has(name) ||
+            DISCARDED_RESULT_NAMES.has(name);
+          if (operator === '||') {
+            const keeps = branchBlocksHard(rhs) ||
+              (/\breturn\b/.test(segment) &&
+               branchMutatesOrBlocks(rhs) &&
+               /\b(?:res|response|reply)\b/.test(rhs));
+            if (!keeps) return ' '.repeat(name.length);
+          } else if (operator === '&&') {
+            if (call && !insideFunction) {
+              return ' '.repeat(name.length);
+            }
+            if (negated) {
+              if (!branchBlocksHard(rhs)) {
+                return ' '.repeat(name.length);
+              }
+            } else if (booleanGate &&
+                !branchMutatesOrBlocks(rhs)) {
+              return ' '.repeat(name.length);
+            }
+          } else if (booleanGate) {
+            let depth = 0;
+            let colon = -1;
+            for (let i = 0; i < rhs.length; i += 1) {
+              if ('([{'.includes(rhs[i])) depth += 1;
+              else if (')]}'.includes(rhs[i])) depth -= 1;
+              else if (rhs[i] === ':' && depth === 0) {
+                colon = i;
+                break;
+              }
+            }
+            if (colon !== -1) {
+              const a = rhs.slice(0, colon);
+              const b = rhs.slice(colon + 1);
+              const keeps = negated
+                ? bodyBlocks(a, false) ||
+                  (branchMutatesOrBlocks(b) &&
+                   !branchMutatesOrBlocks(a))
+                : (branchMutatesOrBlocks(a) &&
+                   !branchMutatesOrBlocks(b)) ||
+                  bodyBlocks(b, false);
+              if (!keeps) return ' '.repeat(name.length);
+            }
+          }
+        }
+      }
       if (!isCall && (/^\s*(?:\|\||&&)/.test(after) ||
           /(?:\|\||&&)\s*$/.test(before))) {
         return ' '.repeat(name.length);
@@ -1298,17 +1909,19 @@ function stripNonExecutingGates(chunk, isPython) {
 }
 
 function prepareGateChunk(chunk, negatedNames, isPython) {
-  return stripGatesAfterHandler(
-    stripNonExecutingGates(
-      stripConditionalGateOccurrences(
-        blankAfterReturns(
-          stripGateNames(
-            stripConditionalBodies(
-              stripIgnoredPredicates(chunk, isPython)),
-            negatedNames),
-          isPython)),
-      isPython),
-    isPython);
+  let prepared = stripIgnoredPredicates(chunk, isPython);
+  prepared = stripAssignedIgnored(prepared, isPython);
+  if (!isPython) {
+    prepared = stripLoopSwitchIgnored(prepared);
+    prepared = stripSwallowedTryCatch(prepared);
+  }
+  prepared = stripGateNames(
+    stripConditionalBodies(prepared), negatedNames);
+  prepared = blankAfterReturns(prepared, isPython);
+  prepared = stripConditionalGateOccurrences(prepared);
+  prepared = stripNonExecutingGates(prepared, isPython);
+  prepared = stripGatesAfterMutation(prepared, isPython);
+  return stripGatesAfterHandler(prepared, isPython);
 }
 
 function classify(chunk, context) {
@@ -1332,6 +1945,19 @@ function classify(chunk, context) {
   if (hasDiscardedGateCall(chunk)) {
     evidence.push('discarded verification/predicate result ' +
       'ignored (checked forms still count)');
+  }
+  const ignoredForms = stripGatesAfterMutation(
+    stripNonExecutingGates(
+      stripSwallowedTryCatch(stripLoopSwitchIgnored(
+        stripAssignedIgnored(chunk,
+          Boolean(context.isPython)))),
+      Boolean(context.isPython)),
+    Boolean(context.isPython));
+  if (!context.isPython && ignoredForms !== chunk) {
+    evidence.push('ignored/swallowed/optional/late gate form ' +
+      'ignored (assigned-unchecked, || fallback, log-only ' +
+      '&&/ternary, loop/switch break, try/catch or .catch ' +
+      'swallow, optional call, gate after mutation)');
   }
   const admin = namedSignal(prepared, ADMIN_SIGNAL, ADMIN_NAMES);
   const owner = namedSignal(prepared, OWNER_SIGNAL, OWNER_NAMES);
@@ -1640,6 +2266,235 @@ function componentServerText(relative, text) {
   return chars.join('');
 }
 
+
+// Framework surfaces beside a clean Express route used to exit
+// 0 uninventoried: Remix action/loader, Lambda handler, tRPC
+// procedures, WebSocket connection, queue consumers,
+// Cloudflare/Bun/Deno fetch/serve, Vercel api/*.js default
+// exports, Firebase onRequest, TanStack createServerFn, and
+// GraphQL Mutation/Query/Subscription resolvers. Each is
+// inventoried and classified like a route (ungated is
+// review-required; queue consumers are jobs/internal), never
+// silent. Heuristic limits are named in the report limits:
+// dynamic/generated registration, SDL type definitions, and
+// handlers assembled through variables can still be missed.
+function frameworkRegistrations(relative, lines) {
+  const text = lines.join('\n');
+  const starts = [0];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\n') starts.push(i + 1);
+  }
+  const locate = (offset) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (starts[mid] <= offset) lo = mid; else hi = mid - 1;
+    }
+    return { index: lo, column: offset - starts[lo] };
+  };
+  // Template-literal ranges (GraphQL SDL, code samples) are not
+  // registrations.
+  const templateRanges = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '`') continue;
+    let j = i + 1;
+    while (j < text.length) {
+      if (text[j] === '\\') { j += 2; continue; }
+      if (text[j] === '$' && text[j + 1] === '{') {
+        let depth = 1;
+        j += 2;
+        while (j < text.length && depth > 0) {
+          if (text[j] === '{') depth += 1;
+          else if (text[j] === '}') depth -= 1;
+          j += 1;
+        }
+        continue;
+      }
+      if (text[j] === '`') break;
+      j += 1;
+    }
+    templateRanges.push([i, Math.min(j + 1, text.length)]);
+    i = j;
+  }
+  const inTemplate = (offset) => templateRanges.some(
+    ([from, to]) => from < offset && offset < to);
+  const registrations = [];
+  const add = (offset, kind, method, name, dedupeKey) => {
+    if (offset < 0 || inTemplate(offset)) return;
+    registrations.push({ ...locate(offset), kind, method, name,
+      receiver: null, ...(dedupeKey ? { dedupeKey } : {}) });
+  };
+  const fileHandlerKey = (method) =>
+    'file-handler|' + method + '|' + relative;
+  let match;
+
+  // Remix route modules: action mutates, loader reads.
+  if (/(^|\/)routes\//.test(relative) &&
+      /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i.test(relative)) {
+    const remix =
+      /\bexport\s+(?:async\s+function|const|let|var)\s+(action|loader)\b/g;
+    while ((match = remix.exec(text)) !== null) {
+      add(match.index, 'http-route',
+        match[1] === 'action' ? 'POST' : 'GET', relative,
+        fileHandlerKey(match[1] === 'action' ? 'POST' : 'GET'));
+    }
+  }
+  // Lambda handlers.
+  const lambdaPatterns = [
+    /\bexports\s*\.\s*handler\s*=/g,
+    /\bmodule\s*\.\s*exports\s*\.\s*handler\s*=/g,
+    /\bexport\s+(?:async\s+function|const|let|var)\s+handler\b/g,
+    /\bmodule\s*\.\s*exports\s*=\s*\{[^}]*\bhandler\b/g,
+  ];
+  for (const pattern of lambdaPatterns) {
+    while ((match = pattern.exec(text)) !== null) {
+      add(match.index, 'http-route', 'ALL', relative,
+        fileHandlerKey('ALL'));
+    }
+  }
+  // tRPC procedures: publicProcedure.mutation is ungated until a
+  // gate inside proves otherwise; protected/admin procedures
+  // classify by their procedure signal in the chunk.
+  const trpc =
+    /\b(public|protected|admin|authed|authenticated|private)Procedure\b/g;
+  while ((match = trpc.exec(text)) !== null) {
+    const lookahead = text.slice(match.index, match.index + 600);
+    const call = /\.\s*(mutation|query)\s*\(/.exec(lookahead);
+    if (!call) continue;
+    // A semicolon before .mutation means this procedure value
+    // was stored, not chained into a resolver here.
+    if (lookahead.slice(0, call.index).includes(';')) continue;
+    const before = text.slice(Math.max(0, match.index - 100),
+      match.index);
+    const key = /([A-Za-z_$][\w$]*)\s*:\s*$/.exec(before);
+    add(match.index, 'http-route',
+      call[1] === 'mutation' ? 'POST' : 'GET',
+      key ? key[1] : match[1] + 'Procedure.' + call[1]);
+  }
+  // WebSocket connection/upgrade handlers.
+  const websocket =
+    /([A-Za-z_$][\w$]*)\s*\.\s*on\s*\(\s*(['"`])(connection|upgrade)\2/g;
+  while ((match = websocket.exec(text)) !== null) {
+    if (!/(ws|socket|websocket|io|server)/i.test(match[1])) {
+      continue;
+    }
+    add(match.index, 'http-route', 'ALL',
+      'websocket:' + match[3]);
+  }
+  // Queue consumers are background jobs (internal), inventoried
+  // like cron/queue.process rather than silent.
+  const queue =
+    /\b([A-Za-z_$][\w$]*)\s*\.\s*consume\s*\(\s*(?:(['"`])([^'"`]+)\2|([A-Za-z_$][\w$]*))/g;
+  while ((match = queue.exec(text)) !== null) {
+    if (!/(channel|queue|consumer|broker|amqp|mq)/i
+        .test(match[1])) continue;
+    add(match.index, 'job', undefined,
+      match[3] || match[4] || 'queue consumer');
+  }
+  // Cloudflare/Bun/Deno fetch and serve handlers.
+  const fetchExport = /\bexport\s+default\s*\{/g;
+  while ((match = fetchExport.exec(text)) !== null) {
+    const lookahead = text.slice(match.index, match.index + 400);
+    if (/\bfetch\s*(?:\(|:|,|\})/.test(lookahead)) {
+      add(match.index, 'http-route', 'ALL', relative,
+        fileHandlerKey('ALL'));
+    }
+  }
+  const serve = /\b(?:Bun|Deno)\s*\.\s*serve\s*\(/g;
+  while ((match = serve.exec(text)) !== null) {
+    add(match.index, 'http-route', 'ALL', relative,
+      fileHandlerKey('ALL'));
+  }
+  const fetchListener =
+    /\baddEventListener\s*\(\s*(['"`])fetch\1\s*,/g;
+  while ((match = fetchListener.exec(text)) !== null) {
+    add(match.index, 'http-route', 'ALL', relative,
+      fileHandlerKey('ALL'));
+  }
+  // Vercel api/*.js default-export handlers (pages/api and
+  // app/api shapes dedupe against this by file-handler key).
+  if (/(^|\/)api\/[^/]+\.[^.]+$/.test(relative)) {
+    const vercel =
+      /\bexport\s+default\s+(?:async\s+function|function|\(|[A-Za-z_$][\w$]*\s*(?:;|$))/gm;
+    while ((match = vercel.exec(text)) !== null) {
+      add(match.index, 'http-route', 'ALL', relative,
+        fileHandlerKey('ALL'));
+    }
+  }
+  // Firebase onRequest (v1 functions.https.onRequest and v2
+  // bare onRequest from firebase-functions).
+  const firebase =
+    /(?:\bfunctions\s*\.\s*https\s*\.\s*)?\bonRequest\s*\(/g;
+  while ((match = firebase.exec(text)) !== null) {
+    const before = text.slice(Math.max(0, match.index - 100),
+      match.index);
+    const named = /(?:exports\s*\.\s*|(?:const|let|var)\s+)([A-Za-z_$][\w$]*)\s*=\s*$/
+      .exec(before);
+    add(match.index, 'http-route', 'ALL',
+      named ? named[1] : relative);
+  }
+  // TanStack Start server functions.
+  const serverFn = /\bcreateServerFn\s*\(/g;
+  while ((match = serverFn.exec(text)) !== null) {
+    const lookahead = text.slice(match.index, match.index + 300);
+    const methodMatch =
+      /\bmethod\s*:\s*(['"`])(GET|POST|PUT|PATCH|DELETE)\1/i
+        .exec(lookahead);
+    const before = text.slice(Math.max(0, match.index - 100),
+      match.index);
+    const named = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*$/
+      .exec(before);
+    add(match.index, 'http-route',
+      methodMatch ? methodMatch[2].toUpperCase() : 'ALL',
+      named ? named[1] : relative);
+  }
+  // GraphQL resolver maps: Mutation/Query/Subscription blocks
+  // with function-valued top-level keys. SDL inside template
+  // literals is skipped above.
+  const graphqlBlocks = [
+    /\b(Mutation|Query|Subscription)\s*:\s*\{/g,
+    /\b(?:const|let|var)\s+(Mutation|Query|Subscription)\s*(?::[^=]+)?=\s*\{/g,
+  ];
+  for (const pattern of graphqlBlocks) {
+    while ((match = pattern.exec(text)) !== null) {
+      if (inTemplate(match.index)) continue;
+      const bodyOpen = match.index + match[0].length - 1;
+      const bodyClose = matchingClose(text, bodyOpen, '{', '}');
+      const body = text.slice(bodyOpen + 1, bodyClose);
+      const depths = new Array(body.length).fill(0);
+      let depth = 0;
+      for (let i = 0; i < body.length; i += 1) {
+        depths[i] = depth;
+        if ('([{'.includes(body[i])) depth += 1;
+        else if (')]}'.includes(body[i])) depth -= 1;
+      }
+      const keyPattern =
+        /([A-Za-z_$][\w$]*)\s*(\(|:)/g;
+      let keyMatch;
+      while ((keyMatch = keyPattern.exec(body)) !== null) {
+        if (depths[keyMatch.index] !== 0) continue;
+        const key = keyMatch[1];
+        if (['async', 'function', 'return', 'if', 'for', 'while']
+            .includes(key)) continue;
+        const after = body.slice(
+          keyMatch.index + keyMatch[0].length);
+        const isResolver = keyMatch[2] === '('
+          ? /^\s*\((?:[^()]|\([^()]*\))*\)\s*\{/.test(
+              body.slice(keyMatch.index + keyMatch[0].length - 1))
+          : /^\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>|[a-z_$][\w$]*\s*(?:,|\}|$))/
+              .test(after);
+        if (!isResolver) continue;
+        add(bodyOpen + 1 + keyMatch.index, 'http-route',
+          match[1] === 'Mutation' ? 'POST'
+            : match[1] === 'Query' ? 'GET' : 'ALL',
+          match[1] + '.' + key);
+      }
+    }
+  }
+  return registrations;
+}
+
 function scanFile(relative, text) {
   const isPython = /\.py$/i.test(relative);
   const isComponent = /\.(astro|svelte|vue)$/i.test(relative);
@@ -1790,13 +2645,10 @@ function scanFile(relative, text) {
       const argsText = match[5] || '';
       const argIdents = [...argsText.matchAll(
         /([A-Za-z_$][\w$]*)/g)].map((m) => m[1]);
-      const KNOWN_MIDDLEWARE = new Set(['cors', 'helmet', 'morgan',
-        'compression', 'cookieParser', 'session', 'passport',
-        'express', 'static', 'json', 'urlencoded', 'require',
-        'next', 'req', 'res', 'request', 'response']);
       const handlerish = argIdents.some((name) =>
         !ALL_GATE_NAMES.includes(name) &&
-        !KNOWN_MIDDLEWARE.has(name) &&
+        !KNOWN_MOUNT_MIDDLEWARE_NAMES.has(name) &&
+        !isMiddlewareName(name) &&
         !/router$/i.test(name) &&
         !PUBLIC_SIGNAL.test(name)) ||
         /(?:async\s*)?(?:function\s*\(|\([^)]*\)\s*=>)/.test(argsText);
@@ -1939,6 +2791,9 @@ function scanFile(relative, text) {
         name: 'setInterval in ' + relative, receiver: null });
     }
   });
+  if (!isPython) {
+    registrations.push(...frameworkRegistrations(relative, lines));
+  }
   // MCP tools declared as manifest objects ({ name: 'x', inputSchema })
   // only count in files that look like MCP servers, to avoid matching
   // every named config object in the repo.
@@ -1960,9 +2815,20 @@ function scanFile(relative, text) {
   const deduped = [];
   const seenRegistrations = new Set();
   for (const reg of registrations) {
-    const key = [reg.index, reg.column || 0, reg.kind,
-      reg.method || '', reg.name].join('|');
+    const key = reg.dedupeKey || [reg.index, reg.column || 0,
+      reg.kind, reg.method || '', reg.name].join('|');
     if (seenRegistrations.has(key)) continue;
+    // A file-handler surface (Lambda/Vercel/fetch/Remix) and an
+    // existing file-handler registration (Next pages/api, Nuxt
+    // server/api) for the same method+file are one surface.
+    const signature = [reg.kind, reg.method || '', reg.name]
+      .join('|');
+    if (reg.dedupeKey && deduped.some((kept) =>
+        [kept.kind, kept.method || '', kept.name].join('|') ===
+          signature)) continue;
+    if (!reg.dedupeKey && deduped.some((kept) => kept.dedupeKey &&
+        [kept.kind, kept.method || '', kept.name].join('|') ===
+          signature)) continue;
     seenRegistrations.add(key);
     deduped.push(reg);
   }
@@ -1983,7 +2849,9 @@ function scanFile(relative, text) {
     let sensitiveRead = false;
     if (kind === 'http-route' || kind === 'webhook') {
       stateChanging = !['GET', 'HEAD', 'OPTIONS'].includes(reg.method);
-      sensitiveRead = !stateChanging && SENSITIVE.test(reg.name + ' ' + chunk);
+      sensitiveRead = !stateChanging &&
+        (SENSITIVE.test(reg.name + ' ' + chunk) ||
+         sensitiveName(reg.name));
       if (!stateChanging && !sensitiveRead) continue; // plain reads: out of scope
     } else if (kind === 'mcp-tool') {
       // A write-named tool cannot hide behind its own
@@ -1993,7 +2861,9 @@ function scanFile(relative, text) {
       stateChanging = isWriteName(reg.name) ||
         /destructiveHint\s*:\s*true/.test(chunk) ||
         /readOnlyHint\s*:\s*false/.test(chunk);
-      sensitiveRead = !stateChanging && SENSITIVE.test(reg.name + ' ' + chunk);
+      sensitiveRead = !stateChanging &&
+        (SENSITIVE.test(reg.name + ' ' + chunk) ||
+         sensitiveName(reg.name));
       if (!stateChanging && !sensitiveRead) continue;
     } else if (kind === 'job') {
       stateChanging = true; // jobs exist to change state; assume so
@@ -2107,6 +2977,9 @@ function inventoryEntryPoints(root) {
       'A file-level gate counts only on the same receiver as the route (or the app-like receiver conventionally mounting its router), unconditionally, with a literal scope covering the route; a gate on a differently-named router does not classify the route, and mounting itself is not traced.',
       'Negated ({requireLogin: false}), dead (if (false) {...}), and conditional (if (env) app.use(...)) gates never classify a route as gated; gate enforcement inside handler helpers in another file is not visible.',
       'A gate registered after the handler (app.post(path, handler, requireAdmin)), a predicate whose branch does not block (if (!isAdmin(req)) { console.log(...) } doPay()), and a discarded verification result (verifySignature(req); doCredit()) never classify an entry point as gated; checked forms (gate before handler, blocking branch, if (!verifySignature(req)) return 401, await verifyOrThrow) do.',
+      'Ignored gate forms never classify as gated: assigned-then-unchecked results (const ok = isAdmin(req); doPay()), if (verifySignature(req)) {} with no blocking else, verifySignature(req) || doCredit(), requireAdmin(req) || doPay(), log-only ternary/&& checks, while/switch checks that break past the gate, try/catch and .catch(() => {}) that swallow the gate, optional calls (req.requireAdmin?.()), middleware-substring handler names (validateAndPay, sessionPay, authorCreate, uploadAvatar, cachePurge, auditExport, parseAndSave — camelCase tokens, verb token means handler), inline next-calling functions that mutate first, spread handler arrays (...[payHandler, requireAdmin]), and gates that run only after a recognisable mutation call (await doPay(); requireAdmin(req)). Mutation recognition is name-token based, so an opaquely named mutation before a gate can still be missed.',
+      'Sensitive reads match name tokens including singular/other forms (/user/:id, /customer, /order, /employee, /patients, /salary, /payroll, /medical, /bank, /tax, /ssn, /passport, /messages, /emails, /contacts, /password, /children, /location, /kyc); MCP write tools include impersonate/reset/invoke/dispatch/trigger/upload/escalate/exec/sql/claim/redeem verbs. Plain non-sensitive reads remain out of scope.',
+      'Framework surfaces are inventoried beside routes: Remix action/loader in routes/, Lambda exports.handler/export handler, tRPC public/protected/admin/authed/authenticated/privateProcedure mutation/query, WebSocket connection/upgrade handlers, queue channel/queue consume (job/internal), Cloudflare export-default fetch and addEventListener(fetch), Bun.serve/Deno.serve, Vercel api/*.js default exports, Firebase onRequest, TanStack createServerFn, and GraphQL Mutation/Query/Subscription resolver maps. Dynamic/generated registration, SDL type definitions, resolvers/procedures assembled through variables or spread, and framework wrappers with other names can still be missed — trace the surface by hand when a framework is present but no such entry point appears.',
       'Gate presence is not execution: optional-auth factories (authMiddleware({required:false}), requireAuth({optional:true})), key-only mentions ({requireAuth: true}), bare references inside a handler, or/and expressions (requireAuth || handler), gates in uncalled nested functions, and gates after an unconditional return never classify a route as gated.',
       'JS/TS, Python, Astro frontmatter, and Svelte/Vue <script> blocks are scanned (Flask/FastAPI decorators in Python; Nuxt/Nitro defineEventHandler and server/api|routes default exports, Next route/app-api and pages/api handlers, SvelteKit +server exports and +page.server load/actions, and Astro endpoint exports in JS/TS). Server-language files in other languages (Go, Ruby, PHP, Java, Rust, ...) are named gaps, not inventoried; Django/Rails/Spring-style routing in scanned languages can still be missed.',
     ],

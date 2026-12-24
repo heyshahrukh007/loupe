@@ -91,7 +91,10 @@ Rules the checker enforces or the review follows:
   `Review by:` date, and a scope (backticked paths and/or
   `category: <name>`) that matches the finding. Scope parsing
   respects negation with the same vocabulary as baseline
-  `outcomeScope`: "Scope: `src/b.js` only, explicitly not
+  `outcomeScope` — one shared negation/qualifier token set
+  (`QUALIFIER_NEGATIONS` in `scripts/lib.js`) consumed by
+  `scopeCovers`, `exclusionScope`, `isConfirmedText`, and
+  disposition suppression, so the vocabularies cannot drift: "Scope: `src/b.js` only, explicitly not
   `src/a.js`" scopes b, not a, "Not category: authz;
   category: injection" scopes injection, not authz, and
   "Scope: excludes/omit/skip/ignore/waive/drop/remove `src/a.js`",
@@ -101,7 +104,11 @@ Rules the checker enforces or the review follows:
   negation after a dash, "--", semicolon, or conjunction
   negates too ("`src/a.js` — excluded", "-- excluded",
   "— not covered", "and excluded", "; excluded",
-  "category: authz — excluded"), as does a long negation
+  "category: authz — excluded", and the same separators with
+  any revocation word — "`src/a.js` — revoked",
+  "category: authz and revoked", "`src/a.js` was covered",
+  "`src/a.js` formerly covered", "`src/a.js` covered?",
+  "`src/a.js` proposed"), as does a long negation
   phrase ("not in any way shape or form at all whatsoever
   under any circumstances covering `src/a.js`"); rationale
   prose after the separator ("— reports hold no member
@@ -127,47 +134,9 @@ Rules the checker enforces or the review follows:
   err wide: any negation/future/pending/modal/qualifier token
   within ten tokens of "confirmed" in the same sentence means
   not confirmed. The full qualifier token set is
-  not/no/never/nobody/none/pending/later/future/eventually/
-  shortly/must/should/will/shall/would/could/may/might/pre/semi/
-  ish/yet/soon/tomorrow/awaiting/unresolved/false/unconfirmed/
-  needs/need/required/requires/tbd/tba/tbc/once/after/when/next/
-  provisionally/tentatively/conditionally/partially/unverified/
-  incomplete/open/expected/planned/scheduled/forthcoming/draft/
-  placeholder/deferred/postponed/hold/upcoming/anticipated/
-  promised/delayed/blocked/maybe/probably/possibly/likely/
-  presumably/approval/backlog/provisional/upon/following/
-  someday/sorta/theory/paper/principle/contingent/depending/
-  barring/theoretically/hypothetically/nominally/allegedly/apparently/seemingly/ostensibly/
-  purportedly/reputedly/
-  supposedly/presumptively/pipeline/roadmap/hopefully/
-  perhaps/appears/seems/believed/assumed/wip/afaik/
-  outstanding/
-  waiting/if/unless/almost/nearly/
-  barely/mostly/temporarily/except/subject/non/half/partly/
-  largely/mainly/hardly/caveats/assuming/provided/excluding/
-  exceptions/exception/needed/awaited/unreviewed/tentative/
-  conditional/temporary/preliminary/without/effectively/
-  partial/temp/basically/technically/reportedly/until/revoked/
-  being/revocable/interim/expired/disputed/contested/
-  retracted/withdrawn/superseded/invalid/void/cancelled/
-  canceled/uncertain/unclear/ambiguous/questioned/
-  challenged/doubtful/falsely/mistakenly/un/moment plus contraction
-  stems isn/hasn/haven/wasn/weren/ain/don/won/couldn/shouldn/
-  wouldn, the phrases "in progress" / "under review" / "to
-  follow" / "subject to" / "in principle" / "except for" /
-  "in due course" / "at some point" / "to come" /
-  "post release" / "kind of" / "to be reviewed" /
-  "once reviewed" / "in name only" / "one day" /
-  "down the line" / "in the pipeline" / "on the roadmap" /
-  "sort of" / "as far as" /
-  "for now" / "in part" / "with exceptions" / "with caveats" /
-  "provided that", "review needed", "review required",
-  "signoff awaited", "sign off awaited",
-  "awaiting signoff", "awaiting review", "for the time being",
-  "until revoked", "time being", "in name", "in error",
-  "in dispute", "under dispute", "for the moment",
-  "is it confirmed", "is this confirmed",
-  "was it confirmed", a "?" in the same
+  absent/afaik/after/ain/allegedly/almost/ambiguous/anticipated/apart/apparently/appears/approval/aside/assumed/assuming/awaited/awaiting/backlog/barely/barred/barring/basically/being/believed/beyond/blocked/but/bypass/bypassed/cancel/canceled/cancelled/cancels/cannot/cant/carved/caveats/challenge/challenged/challenges/coming/conditional/conditionally/contested/contesting/contingent/could/couldn/deferred/delayed/delete/deleted/denied/denies/deny/depending/disallowed/dispute/disputed/disputes/disregard/disregarded/doesnt/don/dont/doubt/doubtful/doubts/draft/drop/dropped/dropping/drops/due/effectively/ended/eventually/except/excepted/excepting/exception/exceptions/exclude/excluded/excludes/excluding/exclusion/exempt/exempted/exempting/exemption/exemptions/expected/expire/expired/expires/expiring/fall/falls/false/falsely/follow/following/forbidden/former/formerly/forthcoming/future/gap/gone/hadnt/half/hardly/hasn/hasnt/haven/havent/historical/historically/hold/hopefully/however/hypothetically/if/ignore/ignored/ignores/ignoring/incomplete/ineligible/intend/intends/interim/intermittently/invalid/invalidated/ish/isn/isnt/kept/kind/lacking/lapse/lapsed/lapsing/largely/later/left/likely/looks/mainly/may/maybe/might/minus/missing/mistakenly/moment/mostly/must/nearly/need/needed/needs/neither/never/next/no/nobody/nominally/non/none/nor/not/occasionally/off/omit/omits/omitted/omitting/once/open/ostensibly/other/out/outside/outstanding/overdue/paper/partial/partially/partly/past/pause/paused/pauses/pending/perhaps/pipeline/placeholder/planned/possibly/postponed/pre/preliminary/presumably/presumptively/previous/previously/principle/probably/progress/promised/propose/proposed/proposes/provided/provisional/provisionally/purportedly/question/questioned/questions/reject/rejected/rejects/removal/remove/removed/removes/removing/reportedly/reputedly/required/requires/retract/retracted/retracts/review/revocable/revoke/revoked/revokes/revoking/roadmap/ruled/scheduled/seemingly/seems/semi/shall/shortly/should/shouldn/skip/skipped/skipping/skips/someday/sometimes/soon/sorta/subject/supersede/superseded/supersedes/supposedly/suspend/suspended/suspends/taken/tba/tbc/tbd/technically/temp/temporarily/temporary/tentative/tentatively/theoretically/theory/todo/tomorrow/un/unaudited/uncertain/uncertainty/unchecked/unclear/unconfirmed/uncovered/underway/unexamined/uninspected/unless/unresolved/unreviewed/unstarted/untested/until/untracked/unverified/upcoming/upon/void/voided/waiting/waive/waived/waiver/waives/waiving/wanted/was/wasn/wasnt/weren/werent/when/will/wip/withdrawing/withdrawn/without/won/would/wouldn/yet/zero,
+  the phrases "in progress" / "under review" / "to follow" / "subject to" / "in principle" / "except for" / "for now" / "in part" / "with exceptions" / "in due course" / "at some point" / "to come" / "post release" / "kind of" / "to be reviewed" / "once reviewed" / "in name only" / "one day" / "down the line" / "in the pipeline" / "sort of" / "as far as" / "on the roadmap" / "with caveats" / "provided that" / "review needed" / "review required" / "signoff awaited" / "sign off awaited" / "awaiting signoff" / "awaiting review" / "for the time being" / "in name" / "until revoked" / "time being" / "in error" / "in dispute" / "under dispute" / "for the moment" / "is it confirmed" / "is this confirmed" / "was it confirmed" / "no longer" / "in a week" / "in a month" / "in a day" / "by tomorrow",
+  a "?" in the same
   sentence, and
   be/being/get/gets
   immediately before it. Ordinary words are in the set on
@@ -187,6 +156,10 @@ Rules the checker enforces or the review follows:
   "provisionally confirmed", "almost confirmed", "confirmed
   subject to review", "confirmed in principle", "confirmed
   except for X", "confirmed temporarily", "confirmed for now",
+  "confirmed lapsed/suspended/denied/rejected",
+  "formerly/previously/was confirmed", "confirmed*" (footnoted),
+  "confirmed. disputed" (a revocation opening the next sentence
+  revokes it),
   "confirmed if the owner agrees", "nobody has confirmed",
   "must be confirmed", "pre-confirmed", "confirmed-ish",
   "confirmed (tentative)", "confirmed without review", and
@@ -194,23 +167,7 @@ Rules the checker enforces or the review follows:
   starting 2027", "confirmed on 2027-01-01" when that date is
   still ahead) never read as confirmed. An owner containing any placeholder token
   anywhere is no owner; the full placeholder token set is
-  none/tbd/tba/tbc/pending/awaiting/unassigned/unowned/nobody/
-  no/not/never/null/undefined/unknown/vacant/unclaimed/
-  ownerless/nil/yet/later/future/determined/decided/unresolved/
-  missing/empty/blank/anyone/someone/open/placeholder/
-  unconfirmed/provisional/dummy/example/inactive/departed/
-  former/confirmed/anybody/somebody/everyone/everybody/whoever/
-  undecided/unallocated/anonymous/na/named/appointed/left/
-  resigned/ex/noone/anon/whomever/any/chosen/selected/unfilled/
-  orphaned/gone/quit/retired/leave/away/maybe/tentative/
-  tentatively/probably/formerly/terminated/previous/temporary/
-  interim/administrator/automated/automation/superuser/
-  webmaster/postmaster/noreply/invalid/localhost/hiring/testing/
-  demo/sample/fake/unavailable/vacation/incoming/bot/guest/
-  default/generic/shared/users/account/service/test/temp/next/
-  system/admin/user/script/root/proposed/candidate/nominee/
-  suggested/confirm/fired/deceased/suspended/disabled/
-  unreachable/revoked/locked/banned, plus an assign*
+  absent/account/admin/administrator/anon/anonymous/any/anybody/anyone/appointed/automated/automation/awaiting/away/banned/blank/bot/candidate/chosen/confirm/confirmed/deceased/decided/default/demo/departed/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/fake/fired/former/formerly/future/generic/gone/guest/hiring/inactive/incoming/interim/invalid/later/leave/left/localhost/locked/maybe/missing/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/null/open/orphaned/ownerless/pending/placeholder/postmaster/previous/probably/proposed/provisional/quit/resigned/retired/revoked/root/sample/script/selected/service/shared/somebody/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/unallocated/unassigned/unavailable/unclaimed/unconfirmed/undecided/undefined/unfilled/unknown/unowned/unreachable/unresolved/user/users/vacant/vacation/webmaster/whoever/whomever/yet, plus an assign*
   form, a numeric-suffix stem
   (tbd/tba/tbc/pending/placeholder/dummy/example/unconfirmed/
   provisional/unknown/nobody/former/none followed by digits,

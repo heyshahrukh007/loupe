@@ -56,6 +56,7 @@ const {
   CONTROL_OR_BIDI, isRepoRelativePath, validCalendarDate,
   SECRET_NAME, SEVERITY_RANK, skipDirs, isPlainObject, inside,
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
+  REVOKED_QUALIFIERS, isPlaceholderText,
   cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
 } = require('./lib');
 
@@ -725,9 +726,14 @@ function validateBaseline(baseline, options = {}) {
             'outcomeReason', 'scope']) {
             if (typeof finding[field] !== 'string' || !finding[field].trim() ||
                 finding[field].length > 10000 ||
-                CONTROL_OR_BIDI.test(finding[field])) {
+                CONTROL_OR_BIDI.test(finding[field]) ||
+                (['refutation', 'outcomeReason'].includes(field) &&
+                 isPlaceholderText(finding[field]))) {
               errors.push(label + ': ' + field +
-                ' must be a non-empty bounded string');
+                ' must be a non-empty bounded string' +
+                (['refutation', 'outcomeReason'].includes(field)
+                  ? ' (a placeholder reason suppresses nothing)'
+                  : ''));
             }
           }
           if (typeof finding.expiresAt !== 'string' ||
@@ -804,7 +810,13 @@ function dispositionSuppresses(finding, now = new Date()) {
   if (typeof finding.outcomeReason !== 'string' ||
       !finding.outcomeReason.trim() ||
       finding.outcomeReason.length > 10000 ||
-      CONTROL_OR_BIDI.test(finding.outcomeReason)) return false;
+      CONTROL_OR_BIDI.test(finding.outcomeReason) ||
+      // A placeholder reason (TODO/tbd) suppresses nothing,
+      // however valid the rest of the disposition looks.
+      isPlaceholderText(finding.outcomeReason)) return false;
+  if (finding.verdictReason !== undefined &&
+      (typeof finding.verdictReason !== 'string' ||
+       isPlaceholderText(finding.verdictReason))) return false;
   const today = now.toISOString().slice(0, 10);
   if (typeof finding.outcomeExpiresAt !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}$/.test(finding.outcomeExpiresAt) ||
@@ -1121,6 +1133,49 @@ function compareBaseline(root, baseline, doc, options = {}) {
       reasons.push('PoC marker/artifact changed since ' +
         'baselining; the refutation judges different proof');
     }
+    // Same material-change discipline for the remaining claim
+    // fields a confirmed re-filing un-knows on: entry point,
+    // invariants, evidence level, spec verdict, variant family,
+    // or trace changed-or-dropped since baselining pends closure
+    // (the refutation judges a different claim). Fields absent
+    // from an old baseline are annotation when first added.
+    if (prior.entryPoint !== undefined &&
+        finding.entryPoint !== prior.entryPoint) {
+      reasons.push('entryPoint changed or dropped since ' +
+        'baselining; the refutation judges a different surface');
+    }
+    if (prior.invariants !== undefined &&
+        JSON.stringify([...(finding.invariants || [])].sort()) !==
+          JSON.stringify([...prior.invariants].sort())) {
+      reasons.push('invariants citation changed or dropped since ' +
+        'baselining; the refutation judges a different claim');
+    }
+    if (prior.evidenceLevel !== undefined &&
+        finding.evidenceLevel !== prior.evidenceLevel) {
+      reasons.push('evidenceLevel changed or dropped since ' +
+        'baselining; the refutation rests on different evidence');
+    }
+    if (prior.specVerdict !== undefined &&
+        (!finding.specVerdict ||
+         finding.specVerdict.verdict !== prior.specVerdict.verdict ||
+         finding.specVerdict.requirement !==
+           prior.specVerdict.requirement ||
+         finding.specVerdict.source !== prior.specVerdict.source)) {
+      reasons.push('specVerdict changed or dropped since ' +
+        'baselining; the refutation re-judges the requirement');
+    }
+    if (prior.family !== undefined &&
+        (finding.family !== prior.family ||
+         finding.variantOf !== prior.variantOf)) {
+      reasons.push('variantOf/family changed or dropped since ' +
+        'baselining; the refutation judges a different variant');
+    }
+    if (prior.trace !== undefined &&
+        JSON.stringify(finding.trace || null) !==
+          JSON.stringify(prior.trace)) {
+      reasons.push('trace changed or dropped since baselining; ' +
+        'the refutation judges a different source->sink path');
+    }
     if (reasons.length) {
       const entry = { id, severity: prior.severity, reasons };
       result.refutedKnown.push(entry);
@@ -1350,7 +1405,8 @@ function scopeCovers(scope, file) {
     .flatMap((token) => {
       if (!/^[a-z'-]+(\/[a-z'-]+)+$/i.test(token)) return [token];
       const parts = token.split('/');
-      const isNegPart = (part) => part.toLowerCase().split('-')
+      const isNegPart = (part) => part.toLowerCase()
+        .replace(/'/g, '').split('-')
         .some((piece) => SCOPE_NEGATIONS.has(piece));
       return parts.some(isNegPart) ? parts : [token];
     });
@@ -1363,7 +1419,7 @@ function scopeCovers(scope, file) {
     if (token.includes('/')) return false;
     // Hyphenated prose negates (does-not-cover, non-covered);
     // a hyphenated path segment does not (no slash check above).
-    return token.toLowerCase().split('-')
+    return token.toLowerCase().replace(/'/g, '').split('-')
       .some((part) => SCOPE_NEGATIONS.has(part));
   };
   const covering = [];
@@ -1487,7 +1543,7 @@ function scopeCovers(scope, file) {
     const afterPhrase = tokens.slice(index + 1, index + 9).join(' ')
       .toLowerCase();
     const phraseNegated =
-      /\b(unreviewed|unexamined|unchecked|uninspected|unaudited|yet to be (reviewed|checked|inspected|audited|covered)|to be (reviewed|checked|inspected|audited|covered|confirmed)|hasn'?t been|haven'?t been|hadn'?t been|falls? outside|outside (the )?scope|outside coverage|entirely outside|by no means|in no way|never been (covered|reviewed|checked|inspected|audited)|to-do|to do|n\/a|not (yet )?(reviewed|checked|inspected|audited))\b/
+      /\b(unreviewed|unexamined|unchecked|uninspected|unaudited|yet to be (reviewed|checked|inspected|audited|covered)|to be (reviewed|checked|inspected|audited|covered|confirmed)|hasn'?t been|haven'?t been|hadn'?t been|falls? outside|outside (the )?scope|outside coverage|entirely outside|by no means|in no way|never been (covered|reviewed|checked|inspected|audited)|to-do|to do|n\/a|not (yet )?(reviewed|checked|inspected|audited)|in a (week|month|day)|by tomorrow|no longer)\b/
         .test(afterPhrase);
     const afterClause = tokens.slice(index + 1, index + 10)
       .join(' ').toLowerCase();
@@ -1497,8 +1553,40 @@ function scopeCovers(scope, file) {
       /\bkind\s+of\b/.test(afterClause) ||
       /\bnext\s+(?:sprint|week|release|month|quarter)\b/
         .test(afterClause);
+    // Clause revocation: "covered, excluded", "covered then
+    // excluded", "covered and revoked/void/withdrawn/contested/
+    // uncertain/lapsed/suspended", "covered unless disputed",
+    // "covered until revoked", "covered no longer", and a bare
+    // revocation after a separator/conjunction ("src/a.js /
+    // excluded", "however excluded") all revoke the mention.
+    // The scan stops at another path mention, so "src/a.js
+    // covered, src/b.js excluded" still covers a.js (the
+    // revocation binds to b.js), and a forward-binding negation
+    // governing the next path ("src/ excluding src/a.js") is
+    // not a revocation of this prefix.
+    const clauseParts = [];
+    for (const token of tokens.slice(index + 1, index + 13)) {
+      if (token.includes('/') && token !== '/' &&
+          token.toLowerCase() !== 'n/a') break;
+      clauseParts.push(...token.toLowerCase().replace(/'/g, '')
+        .split('-').filter(Boolean));
+    }
+    const coveredAt = clauseParts.findIndex((part) =>
+      ['covered', 'included', 'coverage'].includes(part));
+    const clauseNegated = !bindsForward && (
+      (coveredAt !== -1 && clauseParts.slice(coveredAt + 1)
+        .some((part) => REVOKED_QUALIFIERS.has(part))) ||
+      (() => {
+        const meaningful = clauseParts.filter((part) =>
+          !['/', '-', '—', '–', 'then', 'and', 'but', 'also', 'now',
+            'currently'].includes(part));
+        return meaningful.length > 0 &&
+          REVOKED_QUALIFIERS.has(meaningful[0]) &&
+          clauseParts.some((part) =>
+            ['/', 'then', 'and', 'but'].includes(part));
+      })());
     const negatedAfter = uncertain || coveredLater || phraseNegated ||
-      conjunctionNegated ||
+      conjunctionNegated || clauseNegated ||
       (/^(is|are|does|do)$/i.test(tokens[0] || '') && index > 0 &&
        tokens.slice(index + 1).some((token) =>
          /^covered\??$/i.test(token))) ||

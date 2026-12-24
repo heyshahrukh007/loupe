@@ -152,7 +152,12 @@ boundaries are the ones the security model names (tenant, owner,
 admin, internal, …). Unit ids are stable slugs derived from the
 triple (`unitId()` in `scripts/coverage.js`) — the same unit keeps its
 id across runs; never renumber, and a duplicate id or duplicate triple
-is rejected.
+is rejected (the triple key is a JSON tuple, so a `|` in a surface
+cannot collide with another triple; Unicode/CJK surfaces keep a
+slug-shaped id with a stable hash suffix instead of colliding).
+Placeholder identity is invalid: `surface`/`trust_boundary` of
+`TODO`/`tbd` and `reviewed_paths` like `TODO`/`tbd.js` name no
+real unit or reviewed file.
 
 Statuses: `planned`, `in_progress`, `blocked`, `covered`,
 `candidate`, `deferred`, `out_of_scope`, `not_applicable`.
@@ -167,7 +172,10 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   one check naming `invariant`, `method`, and `result`
   (`no_issue_found` | `finding_raised` | `inconclusive`). An
   inconclusive check cannot support `covered`, and a
-  placeholder invariant/method (`TODO`, `tbd`, …) is invalid
+  placeholder invariant/method (`TODO`, `tbd`, `pending review`,
+  `unknown`, `not checked`, `will check`, `unreviewed`,
+  `unchecked`, `not reviewed`, `no check`, `skip`/`skipped`,
+  `deferred`, `wip`, `assumed`, `none`, `xxx`, `n/a`) is invalid
   evidence, not a check. The validator enforces
   all of this — "looked at it, seemed fine" is not coverage.
   `coverage.js validate|summary --root <repo>` additionally
@@ -181,8 +189,13 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   detection normalizes case and whitespace.
 - **Decisions carry reasons.** `blocked`, `deferred`, `out_of_scope`,
   and `not_applicable` require a real `reason`; a placeholder
-  (`tbd`, `TODO`, …) is invalid and reads as partial in
-  summaries, never as a decision.
+  (`tbd`, `TODO`, `unknown`, `n/a - TBD`, `will decide`,
+  `not yet`, `none`, `xxx`) is invalid and reads as partial in
+  summaries, never as a decision. Terse `n/a` and `later` stay
+  valid only as decided-away reasons, never as check evidence.
+  An empty or otherwise invalid ledger summarizes as
+  partial/invalid (`invalid_coverage_ledger`), never complete:
+  the summary mirrors validation.
 - **`not_inspected` is for coverage that did not happen** outside the
   unit grid: a missing/failed scanner, an unreadable surface, evidence
   that could not be obtained. A missing scanner is not a clean result.

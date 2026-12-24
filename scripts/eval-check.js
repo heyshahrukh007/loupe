@@ -600,6 +600,12 @@ function ablation(root, withFile, withoutFile) {
     // (e.g. trigger-only) earns nothing. A ceiling axis (100%
     // with and without, Δ=0) is neutral.
     earnsContext: (() => {
+      // Missing results on either side: the delta compares
+      // different case sets, so it cannot earn context however
+      // positive it looks.
+      if (withSkill.missing.length || withoutSkill.missing.length) {
+        return false;
+      }
       const effectiveness = [
         delta(withSkill.effectiveness.detectionRate,
           withoutSkill.effectiveness.detectionRate),

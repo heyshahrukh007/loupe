@@ -124,19 +124,27 @@ joining two lines, or a multiline `example`) can never fire:
 it is rejected as invalid input (exit 64) with guidance to
 rewrite it as a single-line pattern with a single-line
 example, instead of satisfying derived-stack coverage while
-matching nothing. A malformed derived file is
+matching nothing. A generic literal does not satisfy it
+either (`abcd`, `test`, `password`, `a+b+c+d+`, `[a][b][c][d]`):
+a derived pattern must be stack-shaped — a config-key, env-key
+(`JWT_SECRET`), assignment, call, or dotted-path shape, or a
+longer specific literal (12+ contiguous characters, or an 8+
+identifier with camel/underscore/digit structure). A malformed
+derived file is
 invalid input (exit 64); an unreadable or drifted corpus aborts
 the scan with zero candidates (exit 10) rather than sweeping
 from memory. The scan covers JS/TS plus Python, Ruby, Go, Java,
 PHP, shell, ini/cfg/conf, XML, Terraform, SQL, properties, and
 named files such as `Dockerfile`, `Makefile`, and `Jenkinsfile`
 (with the usual file/byte caps); code-like files outside that
-set (including `.html`, `.jsonc`, `.mdx`) are named gaps, never
-silently unscanned. Skipped `vendor/`, `dist/`, and `build/`
-trees — which can carry shipped first-party defaults — are named
-gaps too, as are declaration files (`.d.ts`); `.git/`,
-`node_modules/`, `.loupe/`, and cache trees are excluded by
-design. Zero inspected files, symlinks, unreadable files, and
+set (including `.html`, `.jsonc`, `.mdx`, `.hcl`, `.json5`,
+`.plist`, `web.config`, `*.yaml.bak`, `*.js.map`) are named
+gaps, never silently unscanned. Skipped `vendor/`, `dist/`,
+`build/`, `out/`, `.next/`, `coverage/`, `.turbo/`, and
+`.cache/` trees — which can carry shipped first-party
+defaults — are named gaps too, as are declaration files
+(`.d.ts`); only `.git/`, `node_modules/`, and `.loupe/` are
+excluded by design. Zero inspected files, symlinks, unreadable files, and
 scan caps are gaps, as with the other Loupe checkers.
 Secret-named files (`.env*`, key material) are never read, and
 the skip is named as a gap. Corpus and `--derived` reads are

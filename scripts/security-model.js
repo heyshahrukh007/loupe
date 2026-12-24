@@ -25,11 +25,16 @@ const path = require('node:path');
 const {
   CONTROL_OR_BIDI, validCalendarDate, SECRET_NAME, skipDirs, relPosix,
   inside, expiryWithinHorizon, cliGate, assertNotBackdated,
+  QUALIFIER_NEGATIONS, REVOKED_QUALIFIERS, QUALIFIER_PHRASES,
 } = require('./lib');
 const {
-  SCOPE_NEGATIONS, PLACEHOLDER_OWNER_TOKENS,
+  PLACEHOLDER_OWNER_TOKENS,
   PLACEHOLDER_NUMERIC_STEMS, validOwner,
 } = require('./findings');
+// One shared negation/qualifier vocabulary (lib.js): exclusion
+// scope and confirmation consume the same set baseline
+// scopeCovers and disposition suppression use.
+const SCOPE_NEGATIONS = QUALIFIER_NEGATIONS;
 
 const MODEL_NAME = 'SECURITY_MODEL.md';
 const SKIP_DIRS = skipDirs('vendor');
@@ -499,7 +504,7 @@ function exclusionScope(entry) {
   // model checker separately flags hidden characters.
   const text = String(entry.text || '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '');
-  const isNegToken = (token) => token.split('-')
+  const isNegToken = (token) => token.replace(/'/g, '').split('-')
     .some((part) => SCOPE_NEGATIONS.has(part));
   const clauseTokens = (chunk) => chunk.toLowerCase()
     .replace(/[‘’]/g, "'").split(/[^a-z']+/).filter(Boolean);
@@ -563,9 +568,25 @@ function exclusionScope(entry) {
     // the separator must not strip it. Rationale prose after
     // the separator ("— reports hold no member data") does not
     // start with a bare negation and stays positive.
-    if (/^\s*(?:(?:is|are|was|were)\s+)?(?:covered|included)\s+(?:and|but)\s+(?:also\s+|now\s+)?(?:excluded|uncovered|omitted|waived|exempt(?:ed)?|disputed|expired|not\s+(?:covered|included))\b/i
+    // The bare-negation vocabulary is the shared revocation
+    // set (revoked/lapsed/suspended/denied/rejected/paused/
+    // proposed/formerly/previously/was covered/covered? all
+    // negate after a separator, like excluded always did).
+    const revokedAlt = [...REVOKED_QUALIFIERS]
+      .sort((a, b) => b.length - a.length).join('|');
+    if (new RegExp('^\\s*(?:(?:is|are|was|were)\\s+)?' +
+          '(?:covered|included)\\s+(?:and|but|then)\\s+' +
+          '(?:also\\s+|now\\s+)?(?:' + revokedAlt +
+          '|not\\s+(?:covered|included))\\b', 'i')
         .test(afterRaw) ||
-        /^\s*(?:[—–-]{1,2}|;|,)?\s*(?:(?:and|but)\s+)?(?:also\s+|now\s+|currently\s+)?(?:excluded|uncovered|omitted|waived|exempt(?:ed)?|disputed|expired|retracted|invalid|not\s+(?:covered|included)|outside(?:\s+(?:coverage|scope))?)\b/i
+        new RegExp('^\\s*(?:[—–-]{1,2}|;|,|/)?\\s*' +
+          '(?:(?:and|but|then|however)\\s+)?' +
+          '(?:also\\s+|now\\s+|currently\\s+)?(?:' + revokedAlt +
+          '|not\\s+(?:covered|included)|' +
+          'outside(?:\\s+(?:coverage|scope))?|' +
+          '(?:covered|included|coverage)\\?)\\b', 'i')
+          .test(afterRaw) ||
+        /^\s*(?:[—–-]{1,2}|;|,)?\s*(?:covered|included|coverage)\?/i
           .test(afterRaw)) return true;
     let after = afterRaw.split(/[.;\n]/)[0];
     // A dash starts the rationale ("category: authz — reports
@@ -679,73 +700,12 @@ function exclusionScope(entry) {
 // exception is "no issues/problems/findings/concerns" after it
 // ("confirmed — no issues found" is a confirmation). The full
 // token set is listed in docs/security-model.md.
-const CONFIRMATION_QUALIFIERS = new Set([
-  'not', 'no', 'never', 'nobody', 'none', 'pending', 'later',
-  'future', 'eventually', 'shortly', 'must', 'should', 'will',
-  'shall', 'would', 'could', 'may', 'might', 'pre', 'semi', 'ish',
-  'yet', 'soon', 'tomorrow', 'awaiting', 'unresolved', 'false',
-  'unconfirmed', 'needs', 'need', 'required', 'requires', 'tbd',
-  'tba', 'tbc', 'once', 'after', 'when', 'next',
-  'provisionally', 'tentatively', 'conditionally', 'partially',
-  'unverified', 'incomplete', 'open', 'expected', 'planned',
-  'scheduled', 'forthcoming', 'draft', 'placeholder',
-  'deferred', 'postponed', 'hold', 'upcoming', 'anticipated',
-  'promised', 'delayed', 'blocked', 'maybe', 'probably',
-  'possibly', 'likely', 'presumably', 'approval', 'backlog',
-  'provisional', 'upon', 'someday', 'sorta', 'theory',
-  'paper', 'principle', 'contingent', 'depending', 'barring',
-  'theoretically', 'hypothetically', 'nominally', 'allegedly', 'apparently', 'seemingly', 'ostensibly',
-  'purportedly', 'reputedly',
-  'supposedly', 'presumptively', 'pipeline', 'roadmap',
-  'hopefully', 'perhaps', 'appears', 'seems', 'believed',
-  'assumed', 'wip', 'afaik',
-  'outstanding', 'waiting', 'if', 'unless',
-  'almost', 'nearly', 'barely', 'mostly', 'temporarily',
-  'except', 'subject', 'non', 'half', 'partly', 'largely',
-  'mainly', 'hardly', 'caveats', 'assuming', 'provided',
-  'excluding', 'exceptions', 'exception',
-  'needed', 'awaited', 'unreviewed', 'tentative', 'conditional',
-  'temporary', 'preliminary', 'without', 'effectively',
-  // Contraction stems (isn't -> isn + t after tokenizing).
-  'isn', 'hasn', 'haven', 'wasn', 'weren', 'ain', 'don',
-  'won', 'couldn', 'shouldn', 'wouldn',
-  // "confirmed partial/temp/basically/technically/reportedly",
-  // "confirmed until revoked" are qualified confirmations.
-  'partial', 'temp', 'basically', 'technically', 'reportedly',
-  'until', 'revoked', 'being', 'revocable', 'interim',
-  // A confirmation that expired / is disputed / was retracted
-  // or made falsely is not a confirmation; "following" was
-  // documented but missing here ("confirmed following review"
-  // read as confirmed). "un" covers un-confirmed / un confirmed.
-  'expired', 'disputed', 'contested', 'retracted', 'withdrawn',
-  'superseded', 'invalid', 'void', 'cancelled', 'canceled',
-  'uncertain', 'unclear', 'ambiguous', 'questioned',
-  'challenged', 'doubtful', 'falsely', 'mistakenly', 'following',
-  'un', 'moment',
-]);
-const CONFIRMATION_QUALIFIER_PHRASES = [
-  ['in', 'progress'], ['under', 'review'], ['to', 'follow'],
-  ['subject', 'to'], ['in', 'principle'], ['except', 'for'],
-  ['for', 'now'], ['in', 'part'], ['with', 'exceptions'],
-  ['in', 'due', 'course'], ['at', 'some', 'point'],
-  ['to', 'come'], ['post', 'release'], ['kind', 'of'],
-  ['to', 'be', 'reviewed'], ['once', 'reviewed'],
-  ['in', 'name', 'only'], ['one', 'day'],
-  ['down', 'the', 'line'], ['in', 'the', 'pipeline'],
-  ['sort', 'of'], ['as', 'far', 'as'],
-  ['on', 'the', 'roadmap'],
-  ['with', 'caveats'], ['provided', 'that'],
-  ['review', 'needed'], ['review', 'required'],
-  ['signoff', 'awaited'], ['sign', 'off', 'awaited'],
-  ['awaiting', 'signoff'], ['awaiting', 'review'],
-  ['for', 'the', 'time', 'being'], ['in', 'name'],
-  ['until', 'revoked'], ['time', 'being'],
-  ['in', 'error'], ['in', 'dispute'], ['under', 'dispute'],
-  ['for', 'the', 'moment'],
-  // A question without its "?" is still a question.
-  ['is', 'it', 'confirmed'], ['is', 'this', 'confirmed'],
-  ['was', 'it', 'confirmed'],
-];
+// The qualifier set is the shared QUALIFIER_NEGATIONS (lib.js)
+// — the same set scopeCovers/exclusionScope/disposition use —
+// and the phrases are the shared QUALIFIER_PHRASES. Historical
+// export names alias them for the doc-token tests.
+const CONFIRMATION_QUALIFIERS = QUALIFIER_NEGATIONS;
+const CONFIRMATION_QUALIFIER_PHRASES = QUALIFIER_PHRASES;
 // A period after one of these (or a single-letter initial, or
 // between digits in a date/decimal) is not a sentence boundary.
 const SENTENCE_ABBREVIATIONS = new Set([
@@ -757,9 +717,19 @@ const SENTENCE_ABBREVIATIONS = new Set([
 ]);
 
 function isConfirmedText(text, today) {
+  // "confirmed*" is a footnoted/qualified confirmation, not a
+  // plain one (markdown bold **confirmed** still confirms).
+  if (/(?<!\*)\bconfirmed\*(?!\*)/i.test(String(text))) return false;
   const cleaned = String(text)
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,
-      'noissues');
+      'noissues')
+    // A Review-by date field is policy metadata, not a
+    // qualifier: "Review by: 2027-06-30. Status: confirmed"
+    // confirms ("review" is in the shared set for scope text
+    // like "src/a.js review", so the field spelling is
+    // neutralized here, and only here).
+    .replace(/\breview[-\s]by\s*:\s*\d{4}-\d{2}-\d{2}/gi,
+      'reviewbydate');
   // Tokens carry a sentence id: [.!?] and newlines end a
   // sentence, so a qualifier in the next sentence ("confirmed.
   // Owner: May Chen") does not void this one. A semicolon does
@@ -806,6 +776,18 @@ function isConfirmedText(text, today) {
     if (window.some((token) => token === '?' ||
         CONFIRMATION_QUALIFIERS.has(token) ||
         /^q[1-4]$/.test(token))) return false;
+    // A revocation opening the next sentence revokes this
+    // confirmation ("confirmed. disputed", "confirmed.
+    // Revoked by the owner"): the sentence boundary resets
+    // ordinary qualifiers ("confirmed. Owner: May Chen",
+    // "confirmed. Next review: June" confirm), never a
+    // revocation of the confirmation itself.
+    const nextSentence = tokens.slice(index + 1, index + 6)
+      .filter((entry) =>
+        entry.sentence === tokens[index].sentence + 1)
+      .map((entry) => entry.token);
+    if (nextSentence.slice(0, 3).some((token) =>
+      REVOKED_QUALIFIERS.has(token))) return false;
     // Future-dated confirmation is not confirmed: "confirmed
     // effective/for/during/starting 2027", "confirmed on
     // 2027-01-01" (after today) take effect later, not now.
@@ -904,26 +886,47 @@ function exclusionSuppresses(entry, finding, today) {
 }
 
 function isSuspectedInvariantBreak(entry) {
+  const text = String((entry && entry.text) || '');
   const breakWords =
-    /suspected|break|broken|breach|violat|bypass|compromis|defeated|circumvent|not enforced|unenforced|not holding|does not hold|failure observed|observed failure/i;
-  if ((/\bINV-[1-9]\d*\b/.test(entry.text) ||
-       /\binvariant\b/i.test(entry.text)) && breakWords.test(entry.text)) {
+    /suspected|break|broken|breach|violat|bypass|compromis|defeated|circumvent|not enforced|unenforced|not holding|does not hold|failure observed|observed failure|failing|failed|leak|exposure|exposed/i;
+  if ((/\bINV-[1-9]\d*\b/.test(text) ||
+       /\binvariant\b/i.test(text)) && breakWords.test(text)) {
     return true;
   }
-  // The same break stated without the word "invariant":
-  // "tenant isolation is broken", "authz compromised on the
-  // admin route", a guard "ignored/skipped on admin route",
-  // or a "failure observed" against a named control surface.
-  if (/\b(tenant isolation|isolation|authz|authorization|authentication|access control|owner check|permission check|tenant boundary|trust boundary)\b[^.;]*\b(broken|compromised|defeated|circumvented|bypassed|violated|breached|not enforced|unenforced|ignored|skipped|failure observed)\b/i
-      .test(entry.text)) return true;
+  // The same break stated without the word "invariant": a
+  // named control surface (auth/authz/authorization/access
+  // control/owner or permission check/guard/isolation/
+  // boundary/owner-only) with a break predicate (failing,
+  // failed, leak, exposure, bypassed, missing, absent,
+  // ignored, skipped, broken, failure) on either side of it —
+  // "auth failing", "authz check missing", "guard missing",
+  // "access control failing", "authorization missing",
+  // "isolation leak", "failure in authz", "boundary broken",
+  // "owner-only broken", "cross-tenant possible".
+  const subject = '(?:tenant isolation|isolation|authz|auth|' +
+    'authorization|authentication|access control|owner check|' +
+    'permission check|tenant boundary|trust boundary|boundary|' +
+    'owner-only|guard)';
+  const predicate = '(?:broken|breaks?|breached?|violated?|' +
+    'bypassed?|compromised|defeated|circumvented|failing|failed|' +
+    'failure|leaks?|leaking|exposure|exposed|missing|absent|' +
+    'ignored|skipped|not enforced|unenforced)';
+  if (new RegExp('\\b' + subject + '\\b[^.;]{0,60}\\b' +
+        predicate + '\\b', 'i').test(text) ||
+      new RegExp('\\b' + predicate + '\\b[^.;]{0,40}\\b' +
+        subject + '\\b', 'i').test(text)) return true;
+  if (/\bcross[- ]tenant\b[^.;]*\b(possible|access|leak|exposure|broken|bypass)/i
+        .test(text) ||
+      /\b(possible|suspected)\b[^.;]*\bcross[- ]tenant\b/i
+        .test(text)) return true;
   if (/\b(ignored|skipped)\b[^.;]*\b(admin|route|path|endpoint)\b/i
-        .test(entry.text) ||
+        .test(text) ||
       /\b(admin|route|path|endpoint)\b[^.;]*\b(ignored|skipped)\b/i
-        .test(entry.text)) return true;
+        .test(text)) return true;
   if (/\bfailure observed\b|\bobserved failure\b/i
-      .test(entry.text)) return true;
+      .test(text)) return true;
   return /\b(might|may|could|suspected|possibly|already)\b[^.;]*\b(broken|violated|breached|bypassed|compromised|defeated|circumvented)\b/i
-    .test(entry.text);
+    .test(text);
 }
 
 // Full check. Returns a report object; `exitCode` follows the contract.

@@ -67,16 +67,33 @@ const PRECISION = { CONFIRMED: 'high', LIKELY: 'medium', POSSIBLE: 'low' };
 // title/attackPath quoting "password hunter2" or an Authorization
 // header must not ride verbatim into code scanning.
 const clean = (value, max = 10000) =>
-  sanitizeText(typeof value === 'string' ? value : String(value ?? ''), max);
+  sanitizeText(typeof value === 'string' ? value : '', max);
+// Deep-clean nested records: only expected primitive types
+// export. A non-string nested field (scannerEvidence.tool as
+// an object, trace.source as an object, control.name as an
+// object, gaps.id as an object) is dropped, never copied
+// verbatim into code scanning; strings are secret-redacted,
+// finite numbers and booleans keep their type.
 const cleanFields = (object, fields) => {
   const picked = pickFields(object, fields);
   for (const field of fields) {
     if (typeof picked[field] === 'string') {
       picked[field] = clean(picked[field]);
+    } else if (typeof picked[field] === 'number') {
+      if (!Number.isFinite(picked[field])) delete picked[field];
+    } else if (typeof picked[field] !== 'boolean') {
+      delete picked[field];
     }
   }
   return picked;
 };
+// A secret-path location exports as a redaction marker, never
+// the path itself (finding file, design location,
+// scannerEvidence.file, control, regression test).
+const cleanPath = (file) => (typeof file === 'string' &&
+  file && !isSecretCitationPath(file)
+  ? clean(file, 500).split('/').map(encodeURIComponent).join('/')
+  : '[redacted-path]');
 
 // Allowlist helpers for unvalidated documents: identifier-shaped
 // fields export only when they match the identifier grammar —
@@ -138,6 +155,10 @@ function cleanStandards(standards) {
   if (isPlainObject(standards.cvss)) {
     const cvss = cleanFields(standards.cvss,
       ['version', 'vector', 'baseScore', 'justification']);
+    if (cvss.version !== '4.0') delete cvss.version;
+    if (typeof cvss.vector !== 'string' ||
+        !/^CVSS:4\.0\/[A-Z]{1,3}:[A-Z](\/[A-Z]{1,3}:[A-Z])*$/
+          .test(cvss.vector)) delete cvss.vector;
     if (typeof cvss.baseScore !== 'number') delete cvss.baseScore;
     if (Object.keys(cvss).length) out.cvss = cvss;
   }
@@ -259,17 +280,21 @@ function designRun(doc, version) {
       locations: [{
         physicalLocation: {
           artifactLocation: {
-            uri: clean(finding.location.file, 500).split('/')
-              .map(encodeURIComponent).join('/'),
+            uri: cleanPath(finding.location.file),
           },
-          region: {
-            startLine: Number.isInteger(finding.location.lineStart) &&
+          region: (() => {
+            const startLine =
+              Number.isInteger(finding.location.lineStart) &&
               finding.location.lineStart >= 1
-              ? finding.location.lineStart : 1,
-            ...(Number.isInteger(finding.location.lineEnd) &&
-                finding.location.lineEnd >= 1
-              ? { endLine: finding.location.lineEnd } : {}),
-          },
+                ? finding.location.lineStart : 1;
+            return {
+              startLine,
+              // endLine before startLine is malformed; drop it.
+              ...(Number.isInteger(finding.location.lineEnd) &&
+                  finding.location.lineEnd >= startLine
+                ? { endLine: finding.location.lineEnd } : {}),
+            };
+          })(),
         },
       }],
       partialFingerprints: { loupeDesignFindingId: designFingerprint(finding) },
@@ -334,7 +359,9 @@ function suppressionOf(finding, now = new Date()) {
         ? '[redacted-path]' : finding.control.file) + ':' +
       finding.control.lineStart
     : '',
-  finding.outcomeScope ? 'scope ' + finding.outcomeScope : '',
+  finding.outcomeScope
+    ? 'scope ' + (isSecretCitationPath(finding.outcomeScope)
+        ? '[redacted-path]' : finding.outcomeScope) : '',
   finding.outcomeExpiresAt ? 'expires ' + finding.outcomeExpiresAt : '']
     .filter(Boolean).join('; ');
   return [{ kind: 'external', status: 'accepted',
@@ -414,10 +441,32 @@ function toSarif(doc, version, options = {}) {
   const extraRun = designRun(doc, version);
   const runProperties = {};
   if (gapsOf(doc).length) {
-    runProperties.loupeCoverageGaps = gapsOf(doc).map((gap) =>
-      cleanFields(gap, ['scope', 'reason', 'id']));
+    runProperties.loupeCoverageGaps = gapsOf(doc).map((gap) => {
+      const cleaned = cleanFields(gap, ['scope', 'reason', 'id']);
+      if (typeof cleaned.scope === 'string' &&
+          isSecretCitationPath(cleaned.scope)) {
+        cleaned.scope = '[redacted-path]';
+      }
+      return cleaned;
+    });
   }
-  if (coverageOf(doc)) runProperties.loupeCoverage = summarizeCoverage(doc);
+  if (coverageOf(doc)) {
+    // The summary is deep-cleaned like every other export:
+    // not_inspected scopes and unit ids are redacted text,
+    // never verbatim ("password <secret>" as a scope).
+    const summary = summarizeCoverage(doc);
+    runProperties.loupeCoverage = {
+      ...summary,
+      header: clean(summary.header, 1000),
+      reasons: summary.reasons.filter((reason) =>
+        typeof reason === 'string'),
+      deferred: summary.deferred.map((id) => clean(id, 200)),
+      blocked: summary.blocked.map((id) => clean(id, 200)),
+      notInspected: summary.notInspected.map((scope) =>
+        isSecretCitationPath(scope)
+          ? '[redacted-path]' : clean(scope, 1000)),
+    };
+  }
   return {
     $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
     version: '2.1.0',
@@ -453,8 +502,7 @@ function toSarif(doc, version, options = {}) {
         locations: [{
           physicalLocation: {
             artifactLocation: {
-              uri: clean(finding.file, 500).split('/')
-                .map(encodeURIComponent).join('/'),
+              uri: cleanPath(finding.file),
             },
             region: {
               startLine: finding.lineStart,
@@ -474,7 +522,9 @@ function toSarif(doc, version, options = {}) {
             outcome: finding.outcome,
             outcomeReason: clean(finding.outcomeReason),
             ...(finding.outcomeScope
-              ? { outcomeScope: clean(finding.outcomeScope, 500) } : {}),
+              ? { outcomeScope: isSecretCitationPath(finding.outcomeScope)
+                  ? '[redacted-path]'
+                  : clean(finding.outcomeScope, 500) } : {}),
             ...(finding.outcomeOwner
               ? { outcomeOwner: clean(finding.outcomeOwner, 200) } : {}),
             ...(typeof finding.outcomeExpiresAt === 'string' &&
@@ -483,8 +533,15 @@ function toSarif(doc, version, options = {}) {
             ...(isPlainObject(finding.control) ? { control: (() => {
               const control = cleanFields(finding.control,
                 ['file', 'lineStart', 'lineEnd', 'name']);
-              if (isSecretCitationPath(finding.control.file)) {
+              if (typeof control.file !== 'string' ||
+                  isSecretCitationPath(control.file)) {
                 control.file = '[redacted-path]';
+              }
+              if (!Number.isInteger(control.lineStart) ||
+                  control.lineStart < 1) delete control.lineStart;
+              if (!Number.isInteger(control.lineEnd) ||
+                  control.lineEnd < (control.lineStart || 1)) {
+                delete control.lineEnd;
               }
               return control;
             })() } : {}),
@@ -502,8 +559,13 @@ function toSarif(doc, version, options = {}) {
                     .test(cleaned.leadId || '')) {
                     delete cleaned.leadId;
                   }
-                  if (!Number.isInteger(cleaned.lineStart)) {
+                  if (!Number.isInteger(cleaned.lineStart) ||
+                      cleaned.lineStart < 1) {
                     delete cleaned.lineStart;
+                  }
+                  if (typeof cleaned.file !== 'string' ||
+                      isSecretCitationPath(cleaned.file)) {
+                    cleaned.file = '[redacted-path]';
                   }
                   return cleaned;
                 }) }
@@ -540,9 +602,19 @@ function toSarif(doc, version, options = {}) {
                   : {}),
                 ...(isPlainObject(
                     finding.fixVerification.regressionTest)
-                  ? { regressionTest: cleanFields(
-                      finding.fixVerification.regressionTest,
-                      ['file', 'failsOnPreFix', 'name']) }
+                  ? { regressionTest: (() => {
+                      const test = cleanFields(
+                        finding.fixVerification.regressionTest,
+                        ['file', 'failsOnPreFix', 'name']);
+                      if (typeof test.failsOnPreFix !== 'boolean') {
+                        delete test.failsOnPreFix;
+                      }
+                      if (typeof test.file !== 'string' ||
+                          isSecretCitationPath(test.file)) {
+                        test.file = '[redacted-path]';
+                      }
+                      return test;
+                    })() }
                   : {}),
               } } : {}),
           ...(finding.condition ? { condition: clean(finding.condition) } : {}),
@@ -564,8 +636,14 @@ function toSarif(doc, version, options = {}) {
             return standards ? { standards } : {};
           })()),
           ...(isPlainObject(finding.specVerdict)
-            ? { specVerdict: cleanFields(finding.specVerdict,
-                ['verdict', 'requirement', 'source']) }
+            ? { specVerdict: (() => {
+                const spec = cleanFields(finding.specVerdict,
+                  ['verdict', 'requirement', 'source']);
+                if (!['implemented', 'partial', 'contradicted',
+                      'absent', 'stronger-than-spec', 'undecidable']
+                    .includes(spec.verdict)) delete spec.verdict;
+                return spec;
+              })() }
             : {}),
           attackPath: clean(finding.attackPath),
           fix: clean(finding.fix),

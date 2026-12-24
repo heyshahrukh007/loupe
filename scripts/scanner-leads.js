@@ -101,22 +101,27 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     'jsessionid|phpsessid|connect\\.sid|' +
     'secret|api[_-]?key|apikey|account[_-]?key|encryption[_-]?key|' +
     'signing[_-]?key|master[_-]?key|jwt[_-]?secret|' +
+    // dbPass=, passcode=, sid=, otp=, pin=, cvv=,
+    // clientId=/client_id=, private= are credential names too.
+    '[A-Za-z0-9_-]*?passcode[A-Za-z0-9_-]*|' +
+    '[A-Za-z][A-Za-z0-9_-]*?pass(?:word|code)?[A-Za-z0-9_-]*|' +
+    'client[_-]?id|sid|otp|pin|cvv|private|' +
     'credentials?|creds|pass|pwd|token)';
   const VALUE = '(?:(?!\\[redacted\\])(?:"[^"]*"|\'[^\']*\'|[^\\s,;}\\]]+))';
   text = text
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
       '[redacted-private-key]')
-    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[redacted-aws-key]')
+    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16,}\b/g, '[redacted-aws-key]')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
     .replace(/\b[rs]k_(?:live|test)_[A-Za-z0-9]{12,}\b/g, '[redacted-token]')
     .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g, '[redacted-token]')
     .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[redacted-token]')
-    .replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, '[redacted-token]')
+    .replace(/\bAIza[0-9A-Za-z_-]{35,}\b/g, '[redacted-token]')
     .replace(/\bpypi-[A-Za-z0-9_-]{10,}\b/g, '[redacted-token]')
     .replace(/\bdop_v1_[A-Za-z0-9]{16,}\b/g, '[redacted-token]')
     .replace(/\bhf_[A-Za-z0-9]{20,}\b/g, '[redacted-token]')
-    .replace(/\bshpat_[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]')
+    .replace(/\bshp(?:at|pa|ca|ss)_[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]')
     .replace(/\bxapp-1-[A-Za-z0-9-]{8,}\b/g, '[redacted-token]')
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
       '[redacted-jwt]')
@@ -154,7 +159,11 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       (match, value) => (/[0-9+/=]/.test(value) ||
         (value.match(/[A-Z]/g) || []).length >= 2
         ? 'Basic [redacted]' : match))
-    .replace(/\b((?:set-)?cookie\s*:?\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
+    // Cookie header, name=value pairs or a bare value
+    // ("set-cookie: <v>", "Cookie: <v>"): the whole value goes.
+    .replace(/\b((?:set-)?cookie\s*:\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+|[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
+      '$1[redacted]')
+    .replace(/\b((?:set-)?cookie\s+)(?:[A-Za-z0-9_-]+=[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
       '$1[redacted]')
     // A passphrase value is multi-word: redact to the end of
     // the sentence, not just the first word ("passphrase
@@ -406,12 +415,29 @@ function leadsFromSarif(doc, options = {}) {
         if (!Array.isArray(result.suppressions)) {
           drop({ reason: 'suppressions is not an array', ruleId });
         } else {
-          for (const suppression of result.suppressions) {
-            const status = isPlainObject(suppression)
-              ? suppression.status : undefined;
-            if (status === 'accepted' || status === 'underReview') {
-              suppressed = true;
-            } else if (status !== 'rejected') {
+          const statuses = result.suppressions.map((suppression) =>
+            isPlainObject(suppression) ? suppression.status : undefined);
+          const accepting = statuses.some((status) =>
+            status === 'accepted' || status === 'underReview');
+          const rejecting = statuses.includes('rejected');
+          const bogus = statuses.filter((status) =>
+            !['accepted', 'underReview', 'rejected'].includes(status));
+          // Contradictory suppressions (accepted + rejected, in
+          // either order) or an accepting status beside a bogus
+          // one are malformed evidence: untriaged + incomplete,
+          // never scanner-suppressed.
+          if (accepting && (rejecting || bogus.length)) {
+            drop({
+              reason: 'contradictory suppressions (' +
+                statuses.map((status) =>
+                  sanitizeText(String(status), 50)).join(', ') +
+                '); the lead is untriaged, not scanner-suppressed',
+              ruleId,
+            });
+          } else if (accepting) {
+            suppressed = true;
+          } else {
+            for (const status of bogus) {
               drop({
                 reason: 'suppression status "' +
                   sanitizeText(String(status), 50) +
@@ -437,8 +463,36 @@ function leadsFromSarif(doc, options = {}) {
       // ones dropped and counted, never silently lost.
       for (const location of locations.slice(0, 20)) {
         const physical = location && location.physicalLocation;
-        const uri = physical && physical.artifactLocation &&
-          physical.artifactLocation.uri;
+        const artifact = physical && physical.artifactLocation;
+        let uri = artifact && artifact.uri;
+        // uriBaseId names a base in run.originalUriBaseIds;
+        // ignoring it misattributes the lead to the wrong file.
+        // Resolve it when the base is the repo root ("." / "./"
+        // / a file:// URI at --root); anything else drops as
+        // incomplete rather than guessing.
+        if (artifact && artifact.uriBaseId !== undefined) {
+          const bases = isPlainObject(run.originalUriBaseIds)
+            ? run.originalUriBaseIds : {};
+          const base = isPlainObject(bases[artifact.uriBaseId])
+            ? bases[artifact.uriBaseId].uri : undefined;
+          const rootPosix = options.root
+            ? path.resolve(options.root).split(path.sep).join('/')
+            : null;
+          const baseIsRoot = base === '.' || base === './' ||
+            (typeof base === 'string' && rootPosix &&
+             base.replace(/\/$/, '') ===
+               'file://' + rootPosix);
+          if (!baseIsRoot || typeof uri !== 'string') {
+            drop({
+              reason: 'location uriBaseId "' +
+                sanitizeText(String(artifact.uriBaseId), 50) +
+                '" does not resolve to the repo root; the lead ' +
+                'would be misattributed, so it is dropped',
+              ruleId,
+            });
+            continue;
+          }
+        }
         const normalized = normalizeUri(uri, options.root);
         if (!normalized) {
           drop({
@@ -452,9 +506,21 @@ function leadsFromSarif(doc, options = {}) {
         const file = sanitizeText(normalized, 500);
         const region = isPlainObject(physical.region)
           ? physical.region : {};
-        const lineStart = Number.isInteger(region.startLine) &&
-          region.startLine >= 1 && region.startLine <= 10000000
-          ? region.startLine : 1;
+        // A bogus startLine (string, 0, negative, fractional)
+        // is malformed evidence, not line 1: drop + incomplete.
+        // A missing region/startLine keeps the line-1 default.
+        if (region.startLine !== undefined &&
+            (!Number.isInteger(region.startLine) ||
+             region.startLine < 1 || region.startLine > 10000000)) {
+          drop({
+            reason: 'location region.startLine is not a positive ' +
+              'integer; the lead is dropped, not coerced to line 1',
+            ruleId,
+          });
+          continue;
+        }
+        const lineStart = region.startLine === undefined
+          ? 1 : region.startLine;
         leads.push({
           tool,
           ruleId,
@@ -583,12 +649,14 @@ const CONFIG_FILES = [
 ];
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
-  { kind: 'exclusion', re: /^\s*["']?(?:[A-Za-z0-9_-]+\.)*(paths|exclude|excluded-paths|exclude[_-]paths|paths-ignore|ignore|ignored|ignored[_-]paths|skip|skip-path|skip-check|skip-framework|whitelist|allow|suppress(?:ions?)?)["']?\s*[:=]/i },
-  { kind: 'disabled-rule', re: /^\s*(disable|disabled)\s*[:=]\s*(true|yes|\[)/i },
-  // enabled:false / active:false / severity:off / mode:off
+  { kind: 'exclusion', re: /^\s*["']?(?:[A-Za-z0-9_-]+\.)*(paths|exclude|excludes|excluded|excluded-paths|excluded[_-]paths|exclude[_-]paths|paths-ignore|ignore|ignores|ignored|ignored[_-]paths|ignore[_-]paths|skip|skip-path|skip[_-]paths|skip-check|skip-framework|whitelist|allow|allow[_-]list|bypass|exceptions|overrides|disabled[_-]rules|suppress(?:ions?)?)["']?\s*[:=]/i },
+  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(disable|disabled|skipped)["']?\s*[:=]\s*["']?(true|yes|1|\[)/i },
+  // enabled:false/0 / active:false / severity:off|none /
+  // mode:off|disabled|none / level:off / status|state:disabled
   // silence a rule wholesale, like disable:true (broad).
-  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(enabled|active)["']?\s*[:=]\s*["']?(false|no|off)\b/i },
-  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(severity|mode)["']?\s*[:=]\s*["']?off\b/i },
+  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(enabled|active)["']?\s*[:=]\s*["']?(false|no|off|0|none|disabled)\b/i },
+  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(severity|mode|level)["']?\s*[:=]\s*["']?(off|none|disabled)\b/i },
+  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(status|state)["']?\s*[:=]\s*["']?(disabled|off|none|inactive)\b/i },
   { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*=\s*"(?:GHSA|CVE|PYSEC|RUSTSEC)-/i },
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
@@ -927,6 +995,15 @@ function isBroadPattern(token, depth = 0) {
   let value = String(token).trim()
     .replace(/^['"]|['"],?;?$/g, '').replace(/[,;]$/, '');
   if (!value) return false;
+  // src/{a,b}/** suppresses whole subtrees of a tree in one
+  // brace entry; ../** and ../.* escape the root. Both broad.
+  const braceTree = /^([A-Za-z0-9_-]+)\/\{[^}]+\}\/(?:\*\*|\*|\.\*)$/
+    .exec(value);
+  if (braceTree &&
+      TREE_NAMES.includes(braceTree[1].toLowerCase())) return true;
+  if (/^(?:\.\.\/)+(?:\*\*|\*|\.\*|\.+)$/.test(value)) {
+    return true;
+  }
   // Fast path for plain glob tokens (the common config entry):
   // segments are literals or exactly * / **. Judging these
   // through the full normalization chain made config-audit
@@ -952,12 +1029,19 @@ function isBroadPattern(token, depth = 0) {
     const wild = (segment) => segment === '*' || segment === '**';
     if (!segments.length) return true;
     if (segments.every(wild)) return true;
+    // ../** escapes the repo root and matches the parent tree.
+    if (segments[0] === '..' &&
+        segments.slice(1).some(wild)) return true;
     const treeAt = segments[0] === '**' ? 1 : 0;
-    if (TREE_NAMES.includes(segments[treeAt]) &&
+    // Tree names match case-insensitively (SRC/** is src/** on
+    // case-insensitive filesystems and in several glob engines).
+    const isTree = (segment) => segment !== undefined &&
+      TREE_NAMES.includes(segment.toLowerCase());
+    if (isTree(segments[treeAt]) &&
         segments.slice(treeAt + 1).every(wild)) return true;
     const starAt = segments.indexOf('**');
     if ((starAt === 0 ||
-          (starAt === 1 && TREE_NAMES.includes(segments[0]))) &&
+          (starAt === 1 && isTree(segments[0]))) &&
         segments.length > starAt + 1 &&
         segments.slice(starAt + 1).every((segment) =>
           wild(segment) || /^\*\.[A-Za-z0-9]+$/.test(segment))) {
@@ -1346,11 +1430,15 @@ function auditScannerConfigs(root) {
     // the entry line carries no keyword.
     const exclusionStack = [];
     const EXCLUSION_KEYS = new Set([
-      'exclude', 'excluded-paths', 'exclude_paths', 'exclude-paths',
-      'paths-ignore', 'ignore', 'ignored', 'ignored_paths',
-      'ignored-paths', 'skip', 'skip-path', 'skip-check',
-      'skip-framework', 'allowlist', 'paths', 'whitelist',
-      'allow', 'suppress', 'suppression', 'suppressions',
+      'exclude', 'excludes', 'excluded', 'excluded-paths',
+      'excluded_paths', 'exclude_paths', 'exclude-paths',
+      'paths-ignore', 'ignore', 'ignores', 'ignored',
+      'ignored_paths', 'ignored-paths', 'ignore_paths',
+      'skip', 'skip-path', 'skip_paths', 'skip-check',
+      'skip-framework', 'allowlist', 'allow_list', 'paths',
+      'whitelist', 'allow', 'bypass', 'exceptions', 'overrides',
+      'disabled_rules', 'disabled-rules',
+      'suppress', 'suppression', 'suppressions',
     ]);
     const isIgnoreFile = /(?:ignore)$/.test(relative);
     // Simple YAML anchors/aliases: "x: &excl [\"**\"]" +
@@ -1693,11 +1781,43 @@ const GATE_SUPPRESSING_OUTCOMES = new Set([
   'false-positive', 'used-in-tests', 'mitigated', 'accepted-risk',
 ]);
 function gateFindings(doc, options = {}) {
+  // Malformed documents are a controlled error (CLI exit 64),
+  // never exit 0 and never a TypeError: a bogus verdict/severity,
+  // a null or string finding, or a missing findings array means
+  // the gate cannot judge, so it refuses.
+  if (!isPlainObject(doc) || !Array.isArray(doc.findings)) {
+    throw new Error('gateFindings: document must be an object ' +
+      'with a findings array (validate it with validateFindings first)');
+  }
+  if (options.minSeverity !== undefined &&
+      !SEVERITIES.has(options.minSeverity)) {
+    throw new Error('gateFindings: minSeverity must be one of ' +
+      [...SEVERITIES].join(', '));
+  }
   const floor = SEVERITY_RANK[options.minSeverity || 'MEDIUM'];
   const tripped = [];
   const unclear = [];
   const scopeMismatch = [];
+  const dispositionMismatch = [];
   for (const finding of doc.findings) {
+    if (!isPlainObject(finding)) {
+      throw new Error('gateFindings: findings entries must be ' +
+        'objects (validate the document with validateFindings first)');
+    }
+    if (finding.kind !== undefined &&
+        !['security', 'design'].includes(finding.kind)) {
+      throw new Error('gateFindings: finding kind must be ' +
+        '"security" or "design"');
+    }
+    if (finding.kind !== 'design' &&
+        (!SEVERITIES.has(finding.severity) ||
+         (finding.verdict !== undefined &&
+          !['confirmed', 'conditional', 'refuted', 'unclear',
+            'unchecked'].includes(finding.verdict)))) {
+      throw new Error('gateFindings: malformed finding (severity ' +
+        'and verdict must be known values; validate the document ' +
+        'with validateFindings first)');
+    }
     if (finding.kind === 'design') continue;
     const verdict = verdictOf(finding);
     // A disposition suppresses the gate only while unexpired and
@@ -1715,6 +1835,13 @@ function gateFindings(doc, options = {}) {
     // scope, owner, and control shape.
     const suppressed = dispositionSuppresses(finding,
       options.now || new Date());
+    // An invalid disposition on a refuted finding (placeholder
+    // reason, no control, ...) suppresses nothing and is
+    // incomplete, not clean.
+    if (GATE_SUPPRESSING_OUTCOMES.has(finding.outcome) &&
+        verdict === 'refuted' && !suppressed) {
+      dispositionMismatch.push(finding.id);
+    }
     if (['confirmed', 'conditional'].includes(verdict) &&
         SEVERITY_RANK[finding.severity] >= floor && !suppressed) {
       tripped.push(finding.id);
@@ -1724,11 +1851,12 @@ function gateFindings(doc, options = {}) {
     }
   }
   const incomplete = isIncomplete(doc) || unclear.length > 0 ||
-    scopeMismatch.length > 0;
+    scopeMismatch.length > 0 || dispositionMismatch.length > 0;
   let exitCode = 0;
   if (tripped.length || (options.failOnUnclear && unclear.length)) exitCode = 1;
   else if (incomplete && !options.allowIncomplete) exitCode = 10;
-  return { exitCode, tripped, unclear, scopeMismatch, incomplete };
+  return { exitCode, tripped, unclear, scopeMismatch,
+    dispositionMismatch, incomplete };
 }
 
 function ingest(root, sarifFiles) {

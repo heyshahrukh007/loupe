@@ -121,7 +121,9 @@ earns nothing). All-effectiveness-Δ≤0 means it is not earning
 its context on this case set (shrink it, fix it, or delete it —
 do not keep it on faith), and a ceiling axis (100% with and
 without, Δ=0) is neutral — it cannot improve and must not fail
-a genuine improvement elsewhere. Ablation is the
+a genuine improvement elsewhere. Missing results on either side
+force `earnsContext: false`: the delta would compare different
+case sets. Ablation is the
 honest answer to "is this skill text helping?" and the required
 evidence before claiming a skill change improved anything.
 

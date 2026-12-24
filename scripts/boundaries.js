@@ -4,7 +4,10 @@
 // Boundary / cycle checker: the deterministic half of system-design
 // review. Parses import / export-from / require / dynamic-import /
 // Worker / importScripts specifiers in JS/TS sources, Vue/Svelte
-// SFC <script> blocks, and Astro frontmatter/<script> blocks,
+// SFC <script> blocks and template expressions ({#await import()},
+// @click="import()"), Astro frontmatter/<script> blocks and
+// template expressions ({await import()}), MDX ESM statements and
+// <script> blocks, and HTML module/classic <script> blocks,
 // builds the module graph, detects import
 // cycles (strongly connected components), checks declared boundary
 // rules from .loupe/boundaries.json, and reports coupling metrics
@@ -98,9 +101,11 @@ const {
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
-const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|vue|svelte|astro)$/i;
+const SOURCE_EXT =
+  /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|vue|svelte|astro|mdx|html)$/i;
 const ASSET_EXT = /\.(json|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf|eot|md|txt|wasm|node)$/i;
-const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.svelte', '.astro'];
+const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx',
+  '.mjs', '.cjs', '.vue', '.svelte', '.astro', '.mdx', '.html'];
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -744,6 +749,207 @@ function astroText(text) {
     unclosed };
 }
 
+
+// Template dynamic imports are edges too: Svelte
+// {#await import('./x.js')}, Astro {await import('./x.js')},
+// Vue @click="import('./x.js')" / {{ import('./x.js') }} live
+// outside <script>/frontmatter, so blanking the template used
+// to drop them silently. Only expression regions count — brace
+// expressions (Svelte/Astro/MDX), Vue directive/binding
+// attribute values and mustaches, inline on* handler attributes
+// — never import-shaped prose text. A non-literal or
+// concatenated specifier is a named dynamic gap.
+function blankRanges(text, ranges) {
+  const chars = [...text];
+  for (const [from, to] of ranges) {
+    for (let i = from; i < to && i < chars.length; i += 1) {
+      if (chars[i] !== '\n') chars[i] = ' ';
+    }
+  }
+  return chars.join('');
+}
+function scriptRanges(text) {
+  const ranges = [];
+  const openPattern = /<script\b[^>]*>/gi;
+  let match;
+  while ((match = openPattern.exec(text)) !== null) {
+    const contentStart = match.index + match[0].length;
+    const close = /<\/script\s*>/i.exec(text.slice(contentStart));
+    const end = close ? contentStart + close.index + close[0].length
+      : text.length;
+    ranges.push([match.index, end]);
+    openPattern.lastIndex = end;
+    if (!close) break;
+  }
+  return ranges;
+}
+function templateText(text, relative) {
+  const ranges = scriptRanges(text);
+  if (/\.astro$/i.test(relative)) {
+    const open = /^---[^\S\n]*\r?\n/.exec(text);
+    if (open) {
+      const rest = text.slice(open[0].length);
+      const close = /^---[^\S\n]*\r?$/m.exec(rest);
+      ranges.push([0, close
+        ? open[0].length + close.index + close[0].length
+        : text.length]);
+    }
+  }
+  if (/\.mdx$/i.test(relative)) {
+    // Fenced code and frontmatter are documentation, not edges.
+    let fence = null;
+    let offset = 0;
+    for (const line of text.split('\n')) {
+      const fenceMatch = /^\s*(```+|~~~+)/.exec(line);
+      if (fenceMatch && !fence) fence = fenceMatch[1][0];
+      else if (fenceMatch && fenceMatch[1][0] === fence) fence = null;
+      else if (fence) ranges.push([offset, offset + line.length]);
+      offset += line.length + 1;
+    }
+    const open = /^---[^\S\n]*\r?\n/.exec(text);
+    if (open) {
+      const rest = text.slice(open[0].length);
+      const close = /^---[^\S\n]*\r?$/m.exec(rest);
+      if (close) {
+        ranges.push([0, open[0].length + close.index +
+          close[0].length]);
+      }
+    }
+  }
+  return blankRanges(text, ranges);
+}
+function braceExpressionRanges(text) {
+  const ranges = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '{') { i += 1; continue; }
+    let depth = 0;
+    let quote = null;
+    let j = i;
+    for (; j < text.length; j += 1) {
+      const char = text[j];
+      if (quote) {
+        if (char === '\\') j += 1;
+        else if (char === quote) quote = null;
+        continue;
+      }
+      if (char === "'" || char === '"' || char === '`') quote = char;
+      else if (char === '{') depth += 1;
+      else if (char === '}') {
+        depth -= 1;
+        if (depth === 0) { j += 1; break; }
+      }
+    }
+    ranges.push([i, j]);
+    i = j;
+  }
+  return ranges;
+}
+function templateDynamicImports(text, relative) {
+  const template = templateText(text, relative);
+  const isVue = /\.vue$/i.test(relative);
+  const regions = [];
+  if (isVue) {
+    // Mustaches and directive/binding/event attribute values are
+    // expressions; plain attribute text is not.
+    let match;
+    const mustache = /\{\{[\s\S]*?\}\}/g;
+    while ((match = mustache.exec(template)) !== null) {
+      regions.push([match.index, match.index + match[0].length]);
+    }
+    const attr = /(?:^|[\s<])((?:@|:|v-)[\w:.-]*)\s*=\s*(['"])([\s\S]*?)\2/g;
+    while ((match = attr.exec(template)) !== null) {
+      const valueAt = match.index + match[0].indexOf(match[2]) + 1;
+      regions.push([valueAt, valueAt + match[3].length]);
+    }
+  } else {
+    regions.push(...braceExpressionRanges(template));
+    // Inline event-handler attributes: onclick="import('./x')".
+    let match;
+    const attr = /(?:^|[\s<])on\w+\s*=\s*(['"])([\s\S]*?)\1/gi;
+    while ((match = attr.exec(template)) !== null) {
+      const valueAt = match.index + match[0].indexOf(match[1]) + 1;
+      regions.push([valueAt, valueAt + match[2].length]);
+    }
+  }
+  const specifiers = [];
+  const dynamic = [];
+  const lineAt = makeLineAt(template);
+  for (const [from, to] of regions) {
+    const region = template.slice(from, to);
+    const pattern = /\bimport\s*\(/g;
+    let match;
+    while ((match = pattern.exec(region)) !== null) {
+      const at = from + match.index;
+      const line = lineAt(at);
+      let k = match.index + match[0].length;
+      while (k < region.length && /\s/.test(region[k])) k += 1;
+      const quote = region[k];
+      if (quote !== "'" && quote !== '"' && quote !== '`') {
+        dynamic.push({ kind: 'dynamic-import', line });
+        continue;
+      }
+      let j = k + 1;
+      let value = '';
+      let interpolated = false;
+      while (j < region.length && region[j] !== quote) {
+        if (region[j] === '\\' && j + 1 < region.length) {
+          value += region[j + 1];
+          j += 2;
+          continue;
+        }
+        if (quote === '`' && region[j] === '$' &&
+            region[j + 1] === '{') interpolated = true;
+        value += region[j];
+        j += 1;
+      }
+      let after = j + 1;
+      while (after < region.length && /\s/.test(region[after])) {
+        after += 1;
+      }
+      if (interpolated || region[after] === '+' || j >= region.length) {
+        dynamic.push({ kind: 'dynamic-import', line });
+      } else {
+        specifiers.push({ specifier: value, kind: 'dynamic-import',
+          line, typeOnly: false });
+      }
+    }
+  }
+  return { specifiers, dynamic };
+}
+
+// MDX carries ESM import/export statements in the document flow
+// plus optional <script> blocks. Keep those (and only those):
+// prose, JSX text, and fenced examples are blanked, line-true.
+function mdxText(text) {
+  const script = sfcScriptText(text, 'mdx');
+  const chars = [...script.text];
+  const template = templateText(text, 'page.mdx');
+  const lines = template.split('\n');
+  let offset = 0;
+  let inStatement = false;
+  for (const line of lines) {
+    const starts = /^\s*(?:import|export)\b/.test(line) &&
+      !/^\s*import\s*\(/.test(line);
+    if (starts || inStatement) {
+      for (let i = 0; i < line.length; i += 1) {
+        chars[offset + i] = line[i];
+      }
+      inStatement = !/;\s*$/.test(line) &&
+        !/\bfrom\s*(['"])[^'"]*\1\s*$/.test(line) &&
+        !/^\s*(?:import|export)\s*(['"])[^'"]*\1\s*$/.test(line);
+      if (/^\s*export\s+(?:const|let|var|function|class|default)\b/
+          .test(line) && !/\bfrom\s*(['"])/.test(line)) {
+        inStatement = false;
+      }
+    }
+    offset += line.length + 1;
+  }
+  return { text: chars.join(''),
+    srcSpecifiers: script.srcSpecifiers,
+    unclosed: script.unclosed ? ['mdx-script'] : [] };
+}
+
 // Returns { specifiers: [{specifier, kind, line, typeOnly}],
 //           dynamic: [{kind, line}] } — non-literal dynamic specifiers
 // are reported, never silently dropped.
@@ -751,14 +957,30 @@ function parseSpecifiers(text, relative = '') {
   let extraSrc = [];
   let unclosedKinds = [];
   const sfc = /\.(vue|svelte)$/i.exec(relative);
+  let templateImports = { specifiers: [], dynamic: [] };
   if (sfc) {
     const label = sfc[1].toLowerCase();
+    templateImports = templateDynamicImports(text, relative);
     const extracted = sfcScriptText(text, label);
     text = extracted.text;
     extraSrc = extracted.srcSpecifiers;
     if (extracted.unclosed) unclosedKinds = [label + '-script'];
   } else if (/\.astro$/i.test(relative)) {
+    templateImports = templateDynamicImports(text, relative);
     const extracted = astroText(text);
+    text = extracted.text;
+    extraSrc = extracted.srcSpecifiers;
+    unclosedKinds = extracted.unclosed;
+  } else if (/\.html$/i.test(relative)) {
+    // HTML module/classic scripts are scanned like SFC scripts:
+    // inline imports and <script src> are edges, markup is not.
+    const extracted = sfcScriptText(text, 'html');
+    text = extracted.text;
+    extraSrc = extracted.srcSpecifiers;
+    if (extracted.unclosed) unclosedKinds = ['html-script'];
+  } else if (/\.mdx$/i.test(relative)) {
+    templateImports = templateDynamicImports(text, relative);
+    const extracted = mdxText(text);
     text = extracted.text;
     extraSrc = extracted.srcSpecifiers;
     unclosedKinds = extracted.unclosed;
@@ -1006,6 +1228,15 @@ function parseSpecifiers(text, relative = '') {
         spec.line === entry.line)) {
       specifiers.push(entry);
     }
+  }
+  for (const entry of templateImports.specifiers) {
+    if (!specifiers.some((spec) => spec.specifier === entry.specifier &&
+        spec.line === entry.line)) {
+      specifiers.push(entry);
+    }
+  }
+  for (const entry of templateImports.dynamic) {
+    pushDynamic(entry.kind, entry.line);
   }
   for (const kind of unclosedKinds) pushDynamic(kind, 1);
   specifiers.sort((a, b) => a.line - b.line);
@@ -1295,14 +1526,25 @@ function makeResolver(root, fileSet, tsConfig) {
   };
   const resolveImportsTarget = (target, pkgDir, captured) => {
     if (Array.isArray(target)) {
-      let last = { kind: 'unresolved',
-        reason: 'package.json imports target array is empty' };
-      for (const entry of target) {
-        const resolved = resolveImportsTarget(entry, pkgDir, captured);
-        if (resolved.kind !== 'unresolved') return resolved;
-        last = resolved;
+      if (!target.length) {
+        return { kind: 'unresolved',
+          reason: 'package.json imports target array is empty' };
       }
-      return last;
+      // Fallback array: a missing earlier target is a gap, not a
+      // safe re-edge to a later fallback. The first target names
+      // where the import is meant to land; silently resolving to
+      // the fallback can move an edge across a boundary (or hide
+      // that the intended target vanished). Only the first entry
+      // is judged; later entries are named in the gap reason.
+      const first = resolveImportsTarget(target[0], pkgDir, captured);
+      if (first.kind === 'unresolved' && target.length > 1) {
+        return { kind: 'unresolved',
+          reason: 'package.json imports array fallback: first ' +
+            'target unresolved (' + first.reason + '); later ' +
+            'fallback target(s) are not trusted as a safe ' +
+            're-edge — fix the first target or remove it' };
+      }
+      return first;
     }
     if (isPlainObject(target)) {
       const order = ['node', 'import', 'require', 'default',
@@ -2102,13 +2344,18 @@ function checkBoundaries(root, options = {}) {
         'concatenated specifiers are non-literal gaps. ' +
         'Include/exclude narrowing that removes source files is ' +
         'itself a gap: cycles in removed files are not checked.',
-      'Vue/Svelte SFC <script> blocks (including <script src>), ' +
-        'Astro frontmatter and <script> imports, and Worker ' +
+      'Vue/Svelte SFC <script> blocks (including <script src>) ' +
+        'and template-expression dynamic imports ' +
+        '({#await import()}, @click="import()"), Astro ' +
+        'frontmatter/<script> imports and template-expression ' +
+        'dynamic imports ({await import()}), MDX ESM statements ' +
+        'and <script> blocks, HTML <script> blocks, and Worker ' +
         'importScripts literal arguments are edges like imports; ' +
-        'template/style blocks and non-literal importScripts ' +
-        'arguments are not checked (the latter are named gaps, as ' +
-        'are unclosed script/frontmatter blocks). Backslash ' +
-        'specifiers normalize to slashes before resolution.',
+        'import-shaped prose, style blocks, and non-literal ' +
+        'template/importScripts specifiers are not edges (the ' +
+        'latter are named gaps, as are unclosed script/frontmatter ' +
+        'blocks). Backslash specifiers normalize to slashes ' +
+        'before resolution.',
       'Relative asset imports (json/css/native .node/wasm and ' +
         'similar leaves) are boundary edges checked against ' +
         'rules, but are leaves for cycle/coupling purposes; ' +

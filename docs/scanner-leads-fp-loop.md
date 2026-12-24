@@ -54,7 +54,15 @@ suppression with `status: "rejected"` suppresses nothing;
 only `accepted`/`underReview` mark a lead
 `scanner-suppressed`, and a status outside
 `accepted|underReview|rejected` (or a missing status) leaves
-the lead `untriaged` and ingest incomplete. A `file://host/…`
+the lead `untriaged` and ingest incomplete. Contradictory
+suppressions (`accepted` + `rejected` in either order, or
+`accepted` beside a bogus status) are likewise
+`untriaged` + incomplete, never scanner-suppressed. A
+location `uriBaseId` that does not resolve through
+`run.originalUriBaseIds` to the repo root drops as incomplete
+(ignoring it would misattribute the lead), and a bogus
+`region.startLine` (string, 0, negative, fractional) drops
+instead of coercing to line 1. A `file://host/…`
 URI is never silently stripped into a repo lead, and a
 query/fragment (`src/a.js?x=1`) is not a canonical file.
 Dropped, malformed, or truncated evidence (non-SARIF input, empty
@@ -67,7 +75,11 @@ clean zero. Redaction covers bare/quoted key assignments
 `credentials=`/`encryption_key=`/`signing_key=`/
 `aws_secret_access_key=`), compound names (`dbPassword=`,
 `passwordValue=`, `secretAnswer=`, `DB_PASS=`, `MYSQL_PWD=`,
-`pass:`, `creds:`), bare credential names (`client_secret
+`pass:`, `creds:`, `dbPass=`, `passcode=`, `sid=`, `otp=`,
+`pin=`, `cvv=`, `clientId=`/`client_id=`, `private=`), bare
+cookie values (`set-cookie: <v>`, `Cookie: <v>`), longer
+token shapes (`AKIA…`/`AIza…` past their canonical length,
+`shppa_…`), bare credential names (`client_secret
 <v>`, `privateKey <v>`, `encryption_key <v>`, `masterKey
 <v>`, `jwtSecret <v>`, `JSESSIONID`/`PHPSESSID`/`connect.sid`
 values), `Authorization Basic …` and bare `Basic <base64>`,
@@ -128,11 +140,18 @@ config names) as text and flags every
 allowlist/exclusion/ignored-vuln/stopword/inline-suppression entry
 at file:line — including multiline YAML blocks (`paths:` /
 `exclude:` / `- "**"`, `paths-ignore:`, `skip-path:` lists) and
-rule-disabling entries (`disable: true`, `enabled: false`,
-`active: false`, `severity: off`, `mode: off` are broad:
+rule-disabling entries (`disable: true`, `disabled: "true"`,
+`skipped: true`, `enabled: false`, `enabled: 0`,
+`active: false`, `severity: off`, `severity: none`,
+`mode: off`, `mode: disabled`, `mode: none`, `level: off`,
+`status: disabled`, `state: disabled` are broad:
 they silence a rule wholesale), including broad lists under
-`exclude_paths` / `ignored_paths` / `whitelist` / `allow` /
-`suppress` keys. Quoted and dotted keys (`"exclude":`,
+`exclude_paths` / `excludes` / `excluded_paths` /
+`ignored_paths` / `ignores` / `whitelist` / `allow` /
+`allow_list` / `skip_paths` / `bypass` / `exceptions` /
+`overrides` / `disabled_rules` / `suppress` keys.
+Whole-tree spellings include `apps/**`, `src/{a,b}/**`,
+case-insensitive `SRC/**`, and root-escaping `../**`. Quoted and dotted keys (`"exclude":`,
 `'exclude':`, `"paths-ignore":`, `paths.exclude:`) are the same
 exclusion key as the bare spelling, and simple YAML anchors/
 aliases are resolved (`x: &excl ["**"]` + `exclude: *excl` is
@@ -172,7 +191,7 @@ to judge. Rules that follow from this:
   `[s]rc/**` / `src[/].*`, grouped/brace tree segments
   `(?:src)/.*` / `{src,lib}/.*` — and whole-tree globs for
   the shared `TREE_NAMES`
-  list in `scripts/lib.js` (src, app, lib, packages, services,
+  list in `scripts/lib.js` (src, app, apps, lib, packages, services,
   scripts, tests, hooks, server, backend, source, code,
   internal, pkg, web, api, client, frontend — so `scripts/**`,
   `web/**`, `server/**`, `api/**` are broad), the same list

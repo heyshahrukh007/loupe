@@ -49,7 +49,7 @@ const MAX_PACKAGES = 50000;
 const MAX_META = 5000;
 const MAX_SOURCE_FILES = 20000;
 const SKIP_DIRS = skipDirs('vendor', 'fixtures', '__mocks__');
-const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|svelte|vue|mdx)$/i;
 const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall'];
 
 class Invalid extends Error {}
@@ -399,9 +399,15 @@ function normalizeVersion(version) {
   const match = /^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
     .exec(String(version || '').trim());
   if (!match) return null;
+  // Numeric prerelease identifiers normalize too: alpha.01 is
+  // alpha.1 on both sides (OSV list and lockfile alike), or the
+  // same version spelled two ways reads as two versions.
+  const prerelease = match[4] ? match[4].split('.').map((part) =>
+    /^\d+$/.test(part) ? part.replace(/^0+(?=\d)/, '') : part)
+    .join('.') : null;
   return [match[1], match[2] || '0', match[3] || '0']
-    .map((part) => String(Number(part))).join('.') +
-    (match[4] ? '-' + match[4] : '');
+    .map((part) => part.replace(/^0+(?=\d)/, '')).join('.') +
+    (prerelease ? '-' + prerelease : '');
 }
 
 function semverParts(version) {
@@ -437,7 +443,15 @@ function semverCompare(a, b) {
     if (xa === xb) continue;
     const na = /^\d+$/.test(xa);
     const nb = /^\d+$/.test(xb);
-    if (na && nb) return Number(xa) < Number(xb) ? -1 : 1;
+    if (na && nb) {
+      // Equal numeric value spelled differently (01 vs 1) is
+      // equal, not greater in both directions (antisymmetry).
+      const va = xa.replace(/^0+(?=\d)/, '');
+      const vb = xb.replace(/^0+(?=\d)/, '');
+      if (va.length !== vb.length) return va.length < vb.length ? -1 : 1;
+      if (va !== vb) return va < vb ? -1 : 1;
+      continue;
+    }
     if (na !== nb) return na ? -1 : 1;
     return xa < xb ? -1 : 1;
   }
@@ -631,7 +645,9 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
   let depthHit = 0;
   let oversized = 0;
   let unreadable = 0;
-  const examples = { oversized: [], unreadable: [], depth: [] };
+  const examples = { oversized: [], unreadable: [], depth: [],
+    symlinked: [] };
+  let symlinked = 0;
   const note = (kind, absolute) => {
     if (examples[kind].length < 3) {
       examples[kind].push(cleanText(path.relative(root, absolute)));
@@ -651,7 +667,26 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
       return;
     }
     for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
+      if (entry.isSymbolicLink()) {
+        // A symlinked source file/dir is not followed (it can
+        // point outside the tree), but silently skipping it
+        // reads as "nothing imports the flagged package" when
+        // the only import lives behind the link: named gap.
+        // Links into skipped trees (node_modules & friends) and
+        // to non-source files carry no import surface here.
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) {
+          let targetIsDir = false;
+          try {
+            targetIsDir = fs.statSync(path.join(dir, entry.name))
+              .isDirectory();
+          } catch (_) { /* dangling: still a named gap below */ }
+          if (targetIsDir || SOURCE_EXT.test(entry.name)) {
+            symlinked += 1;
+            note('symlinked', path.join(dir, entry.name));
+          }
+        }
+        continue;
+      }
       const absolute = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name.toLowerCase())) {
@@ -674,8 +709,11 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
           note('unreadable', absolute);
           continue;
         }
+        // Bare side-effect imports (import 'evil-pkg';) count
+        // like from/require/dynamic imports: they load the
+        // package exactly as surely.
         const specifiers = text.matchAll(
-          /(?:from\s+|import\s*\(|require\s*\()\s*['"]([^'"]+)['"]/g);
+          /(?:from\s+|import\s*\(|import\s+|require\s*\()\s*['"]([^'"]+)['"]/g);
         for (const match of specifiers) {
           const spec = match[1];
           if (spec.startsWith('.') || spec.startsWith('/') ||
@@ -706,6 +744,13 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
     gaps.push({ scope: 'import-reachability', reason:
       oversized + ' source file(s) over 1048576 bytes not read ' +
       'for imports (e.g. ' + examples.oversized.join(', ') + ')' });
+  }
+  if (symlinked) {
+    gaps.push({ scope: 'import-reachability', reason:
+      symlinked + ' symlinked source file(s)/director' +
+      (symlinked === 1 ? 'y' : 'ies') +
+      ' not followed and not inspected for imports (e.g. ' +
+      examples.symlinked.join(', ') + '); reachability is partial' });
   }
   if (unreadable) {
     gaps.push({ scope: 'import-reachability', reason:
@@ -1445,5 +1490,6 @@ if (require.main === module) {
 module.exports = {
   scanSupplyChain, parsePackageLock, parsePnpmLock, parseOsv,
   importedPackages,
-  osvMatches, normalizeVersion, redactUrl, selfTest, Invalid, main,
+  osvMatches, normalizeVersion, semverCompare, redactUrl,
+  selfTest, Invalid, main,
 };

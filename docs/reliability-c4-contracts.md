@@ -138,7 +138,8 @@ perspective:
 | tool/schema/field removed or renamed (identical-schema rename detected) | tool/schema added |
 | newly required input (added or optional → required) | optional input added, input requirement relaxed |
 | narrowed input enum/type/constraints (`additionalProperties` closed, format/pattern/bounds tightened) | widened input enum/type, loosened input constraints |
-| widened output enum/type, output field removed or guarantee weakened, output schema removed | output field added, output guarantee strengthened |
+| widened output enum/type, output field removed or guarantee weakened (including required-but-undeclared → declared-optional, which drops the always-present guarantee), output schema removed | output field added, output guarantee strengthened |
+| narrowing via declaration: declaring a property whose schema breaks clients the explicit `additionalProperties`/`patternProperties` governing schema allowed (or widening output against it) | declaring compatibly with the governing schema; removing a declaration still governed compatibly by `additionalProperties`/`patternProperties` (not false-breaking — removal into a disjoint or closed (`additionalProperties: false`) governing schema still breaks) |
 | changed/added/removed default | description wording (verify semantics) |
 | changed error contract, changed auth scope, any annotation-hint flip (readOnly/destructive/idempotent/openWorld), `$id`/`$schema` identity change | schema `deprecated` marking, description added/removed/changed |
 | `$ref`/composition/`propertyNames` change (compatibility unprovable from the snapshot) | |
@@ -155,15 +156,22 @@ Semantic no-ops are not changes: for `additionalProperties`,
 "anything allowed", so absent → `true` diffs clean in either
 direction and `{type: string}` → `true` is an ordinary widening
 (compatible on input, breaking on output), while `false` stays
-distinct. Malformed shapes (`type: 123`, `enum: "a"`, a non-schema property
+distinct. `integer` beside `number` is redundant
+(`["number", "integer"]` accepts exactly what `["number"]`
+accepts), so dropping or adding it is not a type change;
+`number` → `integer` alone still narrows. Malformed shapes (`type: 123`, `enum: "a"`, a non-schema property
 value, `{tools: "broken"}`, malformed `errors`/`scopes`/`auth`)
 and duplicate JSON keys are invalid (64), never compatible
 widenings or last-wins; a document carrying both `tools` and
 `result.tools` is invalid (64), since one surface would be
 silently dropped; unknown top-level surfaces beside the
 measured one (`prompts`, `resources`, `result.prompts`,
-`components.responses`, ...) are breaking until classified when
-they appear, disappear, empty, or change — the JSON-RPC envelope
+`components.responses`, `__proto__`, ...) are breaking until
+classified when they appear, disappear, empty, or change —
+surface keys are segment-encoded, so a literal `"result.prompts"`
+top-level key never collides with nested `result.prompts` (the
+report quotes the literal dotted key), and a `__proto__` surface
+is stored in a null-prototype map, never swallowed — the JSON-RPC envelope
 (`jsonrpc`, `id`) and MCP list pagination (`result.nextCursor`)
 are not contract surfaces, so a captured `tools/list` response
 diffs as just its tools; every declared alias surface is diffed

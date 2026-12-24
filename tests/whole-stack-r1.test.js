@@ -406,6 +406,7 @@ describe('whole-stack r1: pre-check, baseline, structural, coverage', () => {
   it('structural identity includes file; gaps validated (SS6)', () => {
     const snap = (file, classification) => ({
       version: 1, kind: 'structural-baseline',
+      generatedAt: '2026-12-24T00:00:00.000Z',
       filesInspected: { entryPoints: 1, boundaries: 1 },
       entryPoints: [{ label: 'POST /x', kind: 'route',
         classification, file }],
@@ -427,7 +428,7 @@ describe('whole-stack r1: pre-check, baseline, structural, coverage', () => {
     const doc = { version: 1, findings: [], coverage: { units: [
       { id: 'a/b/a01-2025', surface: 'a', trust_boundary: 'b',
         attack_class: 'A01:2025', status: 'not_applicable',
-        reason: 'none' },
+        reason: 'no such surface in this service' },
     ] } };
     const summary = summarizeCoverage(doc);
     assert.equal(summary.partial, true);

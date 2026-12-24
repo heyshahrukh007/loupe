@@ -31,6 +31,9 @@ function readJsonObject(file, missingValue, description) {
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(description + ' must be a regular file: ' + file);
     }
+    if (stat.size > 1024 * 1024) {
+      throw new Error(description + ' exceeds 1048576 bytes: ' + file);
+    }
     raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
   } catch (error) {
     if (error.code === 'ENOENT') return missingValue;
@@ -87,6 +90,21 @@ function normalizeInstallState(state, statePath) {
       !Array.isArray(state.scopes) ||
       state.scopes.some((scope) => !isValidInstallScope(scope))) {
     throw new Error('Loupe install state has an unsupported format: ' + statePath);
+  }
+  // Inconsistent baseline is rejected, never "restored": a
+  // present-flag without the recorded value used to restore
+  // undefined, report success, and delete the state (the
+  // original value lost with no trace). The mirror shape
+  // (value recorded, flag false) is equally inconsistent.
+  // Throwing here leaves config and state untouched.
+  const hasPrevious = Object.prototype.hasOwnProperty.call(
+    state, 'previousDefaultMode');
+  if (state.previousDefaultModePresent !== hasPrevious) {
+    throw new Error('Loupe install state is inconsistent ' +
+      '(previousDefaultModePresent=' +
+      state.previousDefaultModePresent + ' but previousDefaultMode ' +
+      (hasPrevious ? 'is recorded' : 'is missing') +
+      '); refusing to restore or discard it: ' + statePath);
   }
   if (state.restoreOnFinalUninstall === undefined) state.restoreOnFinalUninstall = true;
   state.scopes = [...new Set(state.scopes)];

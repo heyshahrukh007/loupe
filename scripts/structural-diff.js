@@ -123,6 +123,23 @@ function validateSnapshot(doc, label) {
   if (doc.kind !== 'structural-baseline') {
     errors.push(label + ': kind must be "structural-baseline"');
   }
+  // generatedAt is part of the snapshot contract: a missing,
+  // non-string, or impossible date (2026-02-30) is invalid
+  // input, not a snapshot of unknown provenance diffed clean.
+  const generated = typeof doc.generatedAt === 'string' &&
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
+      .exec(doc.generatedAt);
+  const generatedValid = generated &&
+    !Number.isNaN(Date.parse(doc.generatedAt)) &&
+    new Date(Date.UTC(+generated[1], +generated[2] - 1,
+      +generated[3])).toISOString().slice(0, 10) ===
+      doc.generatedAt.slice(0, 10) &&
+    +generated[4] <= 23 && +generated[5] <= 59 &&
+    +generated[6] <= 60;
+  if (!generatedValid) {
+    errors.push(label + ': generatedAt must be a valid ISO ' +
+      'timestamp');
+  }
   // filesInspected must name positive inspection counts: {} (or a
   // missing/non-integer count) used to defeat the zero-inspected
   // check and read as a clean diff of nothing.
@@ -152,11 +169,12 @@ function validateSnapshot(doc, label) {
   }
   if (Array.isArray(doc.boundaryFindings) &&
       doc.boundaryFindings.some((f) => f &&
-        (typeof f.ruleId !== 'string' ||
-         typeof f.component !== 'string' ||
-         typeof f.invariant !== 'string'))) {
-    errors.push(label + ': boundaryFindings need ruleId/component/' +
-      'invariant strings');
+        (typeof f.ruleId !== 'string' || !f.ruleId.trim() ||
+         typeof f.component !== 'string' || !f.component.trim() ||
+         typeof f.invariant !== 'string' ||
+         !f.invariant.trim()))) {
+    errors.push(label + ': boundaryFindings need non-empty ' +
+      'ruleId/component/invariant strings');
   }
   if (Array.isArray(doc.entryPoints)) {
     for (const entry of doc.entryPoints) {
@@ -188,11 +206,15 @@ function validateSnapshot(doc, label) {
     !isPlainObject(mod) ||
     unknownKeyErrors(mod, ['module', 'ca', 'ce', 'instability'],
       label + ' module').length ||
-    typeof mod.module !== 'string' ||
-    ![mod.ca, mod.ce, mod.instability]
-      .every((n) => typeof n === 'number' && Number.isFinite(n)))) {
-    errors.push(label + ': modules need module + numeric ' +
-      'ca/ce/instability, no unknown fields');
+    typeof mod.module !== 'string' || !mod.module.trim() ||
+    !Number.isInteger(mod.ca) || mod.ca < 0 ||
+    !Number.isInteger(mod.ce) || mod.ce < 0 ||
+    typeof mod.instability !== 'number' ||
+    !Number.isFinite(mod.instability) ||
+    mod.instability < 0 || mod.instability > 1)) {
+    errors.push(label + ': modules need a non-empty module name, ' +
+      'non-negative integer ca/ce, and instability in [0,1], ' +
+      'no unknown fields');
   }
   if (Array.isArray(doc.boundaryFindings) &&
       doc.boundaryFindings.some((f) => isPlainObject(f) &&

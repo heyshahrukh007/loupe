@@ -23,12 +23,13 @@
 // with no coverage ledger at all — absence of a ledger is not proof of
 // coverage), 64 invalid usage/input.
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { isAttackClass } = require('./standards');
 const {
   isPlainObject, CONTROL_OR_BIDI, isRepoRelativePath, unknownKeyErrors,
-  SECRET_NAME,
+  isPlaceholderText, isSecretCitationPath,
 } = require('./lib');
 
 const COVERAGE_STATUSES = new Set([
@@ -46,30 +47,14 @@ const MAX_UNITS = 5000;
 const MAX_NOT_INSPECTED = 1000;
 const UNIT_ID = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
 
-// Placeholder evidence text: "TODO" as an invariant/method, or
-// "tbd" as a decided-away reason, is not evidence and not a
-// decision. A placeholder token alone, or leading the text
-// ("TODO: check owner"), fails closed.
-// Deliberately narrow: "n/a" as a not_applicable reason and
-// "later" as a deferred reason are terse but real decisions
-// existing ledgers rely on; only undecided-marker spellings
-// (todo/tbd class) are placeholders.
-const PLACEHOLDER_TEXT = new Set([
-  'todo', 'tbd', 'tba', 'tbc', 'pending',
-  'placeholder', 'example', 'dummy', 'undecided',
-]);
-function isPlaceholderText(value) {
-  if (typeof value !== 'string') return false;
-  const compact = value.toLowerCase().replace(/[^a-z0-9]+/g, '');
-  if (['tbd', 'todo', 'tobedetermined', 'tobedecided']
-    .includes(compact)) return true;
-  const tokens = value.toLowerCase().split(/[^a-z0-9]+/)
-    .filter(Boolean);
-  if (!tokens.length) return true;
-  if (tokens.length === 1) return PLACEHOLDER_TEXT.has(tokens[0]);
-  return ['todo', 'tbd', 'tba', 'tbc', 'placeholder']
-    .includes(tokens[0]);
-}
+// Placeholder evidence/reason text is the shared
+// isPlaceholderText in lib.js (same definition disposition
+// reasons use): TODO/tbd anywhere, undecided markers alone
+// (unknown/none/xxx/wip/unreviewed/n/a as check evidence), and
+// leading not-yet-checked phrases (pending review, not
+// checked, will check/decide, no check, not yet) are invalid.
+// "n/a" and "later" stay valid only as decided-away reasons
+// (terseReason), never as check evidence.
 
 function checkString(errors, value, label, max = 10000) {
   if (typeof value !== 'string' || !value.trim()) {
@@ -95,6 +80,13 @@ function validateUnit(unit, index) {
   }
   checkString(errors, unit.surface, label + ': surface', 500);
   checkString(errors, unit.trust_boundary, label + ': trust_boundary', 500);
+  for (const field of ['surface', 'trust_boundary']) {
+    if (isPlaceholderText(unit[field])) {
+      errors.push(label + ': ' + field + ' is a placeholder ("' +
+        String(unit[field]).trim() + '"); a coverage unit names ' +
+        'a real surface and trust boundary, not a TODO');
+    }
+  }
   if (!isAttackClass(unit.attack_class)) {
     errors.push(label + ': attack_class must be an edition-pinned OWASP id ' +
       '(A01:2025, API1:2023, or LLM01:2025 style; bare ids are ambiguous)');
@@ -104,7 +96,7 @@ function validateUnit(unit, index) {
   }
   if (REASON_REQUIRED.has(unit.status) || unit.reason !== undefined) {
     checkString(errors, unit.reason, label + ': reason');
-    if (isPlaceholderText(unit.reason)) {
+    if (isPlaceholderText(unit.reason, { terseReason: true })) {
       errors.push(label + ': reason is a placeholder ("' +
         String(unit.reason).trim() + '"); a decided-away / ' +
         'deferred / blocked unit needs a real reason a reviewer ' +
@@ -121,19 +113,25 @@ function validateUnit(unit, index) {
       // A private/secret path is not reviewed source: claiming
       // coverage over .loupe/, .env, or a credentials file would
       // mint a 100% ledger out of files nobody may inspect.
+      // Shared isSecretCitationPath (lib.js), plus .loupe/.git.
       const segments = file.split('/');
-      const base = segments[segments.length - 1];
       return segments.some((segment) =>
-        ['.loupe', '.git', '.aws', '.ssh', '.gnupg', '.kube',
-          '.docker', '.azure',
-          'secrets', 'credentials'].includes(segment.toLowerCase())) ||
-        SECRET_NAME.test(base) ||
-        /access[-_]?tokens?/i.test(base) ||
-        /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/i.test(base);
+        ['.loupe', '.git'].includes(segment.toLowerCase())) ||
+        isSecretCitationPath(file);
     })) {
       errors.push(label + ': reviewed_paths must not name private or ' +
         'secret paths (.loupe/, .git/, .env, credentials/secrets, key ' +
         'files); coverage over uninspectable files is not coverage');
+    } else if (unit.reviewed_paths.some((file) => {
+      // A placeholder path ("TODO", "tbd.js", "src/todo.js")
+      // names no reviewed file.
+      const base = file.split('/').pop() || '';
+      const stem = base.replace(/\.[^.]*$/, '');
+      return isPlaceholderText(file) || isPlaceholderText(stem);
+    })) {
+      errors.push(label + ': reviewed_paths must not name ' +
+        'placeholder paths (TODO, tbd.js); coverage over a ' +
+        'placeholder is not coverage');
     }
   }
   if (unit.checks !== undefined) {
@@ -231,8 +229,10 @@ function validateCoverage(coverage) {
       // or a ledger can double-count one unit as two.
       const norm = (value) => String(value || '').trim()
         .replace(/\s+/g, ' ').toLowerCase();
-      const triple = [norm(unit.surface), norm(unit.trust_boundary),
-        norm(unit.attack_class)].join('|');
+      // JSON tuple, not a delimiter join: a surface containing
+      // "|" must not collide with a different triple.
+      const triple = JSON.stringify([norm(unit.surface),
+        norm(unit.trust_boundary), norm(unit.attack_class)]);
       if (seenTriples.has(triple)) {
         errors.push('coverage.units[' + index + ']: duplicate unit (same surface, ' +
           'trust_boundary, and attack_class as an earlier unit)');
@@ -312,9 +312,17 @@ function partialReasons(doc, options = {}) {
     reasons.push('placeholder_coverage_check');
   }
   if (units.some((unit) => unit &&
-      ['not_applicable', 'out_of_scope'].includes(unit.status) &&
-      isPlaceholderText(unit.reason))) {
+      ['not_applicable', 'out_of_scope', 'blocked', 'deferred']
+        .includes(unit.status) &&
+      isPlaceholderText(unit.reason, { terseReason: true }))) {
     reasons.push('placeholder_decided_away_reason');
+  }
+  // Mirror validation: an empty or otherwise invalid ledger is
+  // partial/invalid, never complete — summarizeCoverage must
+  // not call complete what validateCoverage rejects.
+  if (doc && doc.coverage !== undefined &&
+      validateCoverage(doc.coverage).length) {
+    reasons.push('invalid_coverage_ledger');
   }
   // Denominator honesty: a ledger that decided most units away
   // (not_applicable/out_of_scope) and covered a sliver is not
@@ -349,7 +357,8 @@ function summarizeCoverage(doc, options = {}) {
     if (unit && Object.hasOwn(counts, unit.status)) counts[unit.status] += 1;
   }
   const idsWith = (status) => units
-    .filter((unit) => unit && unit.status === status).map((unit) => unit.id);
+    .filter((unit) => unit && unit.status === status &&
+      typeof unit.id === 'string').map((unit) => unit.id);
   const denominator = units.length - counts.not_applicable - counts.out_of_scope;
   const reasons = partialReasons(doc, {
     requireLedger: options.requireLedger !== false,
@@ -378,7 +387,9 @@ function summarizeCoverage(doc, options = {}) {
       ? Math.round((counts.covered / units.length) * 1000) / 10 : null,
     deferred: idsWith('deferred'),
     blocked: idsWith('blocked'),
-    notInspected: notInspectedOf(doc).map((entry) => entry.scope),
+    notInspected: notInspectedOf(doc)
+      .map((entry) => (entry && typeof entry.scope === 'string'
+        ? entry.scope : '[invalid scope]')),
     gaps: doc && Array.isArray(doc.gaps) ? doc.gaps.length : 0,
   };
 }
@@ -386,8 +397,20 @@ function summarizeCoverage(doc, options = {}) {
 // Stable unit id derivation: slug of surface + boundary + class, so the
 // same unit keeps its id across runs without a registry.
 function unitId(surface, trustBoundary, attackClass) {
-  const slug = (value) => String(value || '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const slug = (value) => {
+    const text = String(value || '');
+    const ascii = text.toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    // Unicode letters (CJK surfaces/boundaries) slug away to
+    // nothing and distinct units would collide: keep the id
+    // slug-shaped with a stable hash suffix for the lost text.
+    if (/[^\x00-\x7f]/.test(text) && /\p{L}|\p{N}/u.test(text)) {
+      const hash = crypto.createHash('sha256').update(text)
+        .digest('hex').slice(0, 8);
+      return ascii ? ascii + '-' + hash : 'u-' + hash;
+    }
+    return ascii;
+  };
   return [slug(surface), slug(trustBoundary), slug(attackClass)]
     .filter(Boolean).join('/');
 }

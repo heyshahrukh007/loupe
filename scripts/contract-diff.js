@@ -12,7 +12,13 @@
 // behaviour without opting in: removed/renamed tool or field, newly
 // required input, narrowed input enum/type/constraints, widened
 // output enum/type, changed default, changed error contract, changed
-// auth scope. A document carrying both tools and result.tools is
+// auth scope. A declared property that replaces an explicit
+// additionalProperties/patternProperties governing schema is judged
+// against that governing schema (narrowing via declaration breaks;
+// removal still governed by it is not false-breaking), an output
+// guarantee dropped by declaring the field optional breaks, and
+// integer beside number is redundant, not a type change. A document
+// carrying both tools and result.tools is
 // invalid (64): one surface would be silently dropped. Unknown
 // top-level surfaces beside the measured one (prompts, resources,
 // result.prompts, components.responses, ...) are breaking until
@@ -90,9 +96,13 @@ function normalize(doc, label) {
   const tools = new Map();
   const schemas = new Map();
   // Unclassified top-level surfaces, kept for diffing (never
-  // dropped): key -> raw value, compared canonically, values
-  // never echoed.
-  const surfaces = {};
+  // dropped): encoded key -> raw value, compared canonically,
+  // values never echoed. Null-prototype so a "__proto__" surface
+  // is stored, not swallowed by the prototype setter, and keys
+  // are JSON-encoded path segments so a literal "result.prompts"
+  // top-level key never collides with result.prompts nested.
+  const surfaces = Object.create(null);
+  const surfaceKey = (segments) => JSON.stringify(segments);
   let kind = null;
   const addTool = (tool, index) => {
     if (!isPlainObject(tool) || typeof tool.name !== 'string' ||
@@ -165,19 +175,22 @@ function normalize(doc, label) {
     const handledTop = new Set(['tools', 'schemas', 'definitions',
       '$defs', 'components', 'result', 'jsonrpc', 'id']);
     for (const key of Object.keys(doc)) {
-      if (!handledTop.has(key)) surfaces[key] = doc[key];
+      if (!handledTop.has(key)) {
+        surfaces[surfaceKey([key])] = doc[key];
+      }
     }
     if (isPlainObject(doc.result)) {
       for (const key of Object.keys(doc.result)) {
         if (key === 'nextCursor') continue;
         if (manifest === doc.result && key === 'tools') continue;
-        surfaces['result.' + key] = doc.result[key];
+        surfaces[surfaceKey(['result', key])] = doc.result[key];
       }
     }
     if (isPlainObject(doc.components)) {
       for (const key of Object.keys(doc.components)) {
         if (key !== 'schemas') {
-          surfaces['components.' + key] = doc.components[key];
+          surfaces[surfaceKey(['components', key])] =
+            doc.components[key];
         }
       }
     }
@@ -203,8 +216,8 @@ function normalize(doc, label) {
         // do not double-report them as unknown surfaces. Any
         // result/components surface beside it stays collected.
         for (const key of Object.keys(surfaces)) {
-          if (!key.startsWith('result.') &&
-              !key.startsWith('components.')) delete surfaces[key];
+          const segments = JSON.parse(key);
+          if (segments.length === 1) delete surfaces[key];
         }
       }
     }
@@ -256,7 +269,12 @@ function widenedBreaks(direction) { return direction === 'output'; }
 function typeSet(schema) {
   if (schema.type === undefined) return null;
   const types = Array.isArray(schema.type) ? schema.type : [schema.type];
-  return new Set(types.filter((t) => typeof t === 'string'));
+  const set = new Set(types.filter((t) => typeof t === 'string'));
+  // integer is a subset of number: ["number","integer"] accepts
+  // exactly what ["number"] accepts, so dropping or adding the
+  // redundant integer is not a narrowing/widening.
+  if (set.has('number')) set.delete('integer');
+  return set;
 }
 
 function enumValues(schema) {
@@ -769,23 +787,142 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
         'existing clients still send/read the old name');
     }
   }
+  // Explicit governing schema for an undeclared property:
+  // matching patternProperties win over additionalProperties
+  // (JSON Schema semantics). Absent additionalProperties keeps
+  // the plain field-added/field-removed conventions below —
+  // only an explicit governing schema is judged, so adding an
+  // optional field to an open schema is not mass-breaking.
+  const governingFor = (schema, name) => {
+    if (isPlainObject(schema.patternProperties)) {
+      const matches = [];
+      for (const [pattern, sub] of
+          Object.entries(schema.patternProperties)) {
+        let regex;
+        try {
+          regex = new RegExp(pattern);
+        } catch (_) {
+          return { via: 'patternProperties', invalid: true,
+            schemas: [] };
+        }
+        if (regex.test(name)) matches.push(sub);
+      }
+      if (matches.length) {
+        return { via: 'patternProperties', schemas: matches };
+      }
+    }
+    if ('additionalProperties' in schema) {
+      return { via: 'additionalProperties',
+        schemas: [schema.additionalProperties],
+        closed: schema.additionalProperties === false };
+    }
+    return null;
+  };
+  const judgeGoverned = (fromSchemas, toSchema, name) => {
+    const judged = [];
+    for (const from of fromSchemas) {
+      diffSchema(from, toSchema, path + '.' + name, direction,
+        judged, depth + 1);
+    }
+    return judged;
+  };
+  const governedKinds = (judged) =>
+    [...new Set(judged.map((change) => change.kind))].join(', ');
   for (const removed of removedProps) {
     if (renamedFrom.has(removed)) continue;
-    push(changes, 'breaking', 'field-removed', path + '.' + removed,
-      direction === 'output'
-        ? 'output field removed; clients reading it break'
-        : 'input field removed; clients sending it break or are silently ignored');
+    const governed = governingFor(newObj, removed);
+    if (direction === 'output' && oldRequired.has(removed) &&
+        !newRequired.has(removed)) {
+      push(changes, 'breaking', 'field-removed', path + '.' + removed,
+        'output field removed and its required guarantee dropped; ' +
+        'clients assuming it break');
+    } else if (governed && governed.invalid) {
+      push(changes, 'breaking', 'field-removed', path + '.' + removed,
+        'field declaration removed beside an invalid ' +
+        'patternProperties pattern; compatibility cannot be proven');
+    } else if (governed && governed.closed) {
+      push(changes, 'breaking', 'field-removed', path + '.' + removed,
+        'field declaration removed and additionalProperties is ' +
+        'false; the field is now forbidden');
+    } else if (governed) {
+      // Removal still governed by additionalProperties /
+      // patternProperties is judged against that schema, not
+      // false-breaking: identical governing schema is a no-op,
+      // a governing schema that rejects what the declaration
+      // allowed (or widens output) breaks.
+      const judged = judgeGoverned([oldProps[removed]],
+        governed.schemas[0], removed);
+      const extra = governed.schemas.slice(1).flatMap((schema) =>
+        judgeGoverned([oldProps[removed]], schema, removed));
+      const all = [...judged, ...extra];
+      if (all.some((change) => change.classification === 'breaking')) {
+        push(changes, 'breaking', 'field-removed',
+          path + '.' + removed,
+          'field declaration removed; the ' + governed.via +
+          ' schema now governing it breaks existing clients (' +
+          governedKinds(all) + ')');
+      } else {
+        push(changes, 'compatible', 'field-removed-governed',
+          path + '.' + removed,
+          'field declaration removed but the field is still ' +
+          'governed compatibly by ' + governed.via);
+      }
+    } else {
+      push(changes, 'breaking', 'field-removed', path + '.' + removed,
+        direction === 'output'
+          ? 'output field removed; clients reading it break'
+          : 'input field removed; clients sending it break or are silently ignored');
+    }
   }
   for (const added of addedProps) {
     if (renamedTo.has(added)) continue;
-    if (direction !== 'output' && newRequired.has(added)) {
+    if (direction === 'output' && oldRequired.has(added) &&
+        !newRequired.has(added)) {
+      // Required-but-undeclared -> optional-declared drops the
+      // always-present guarantee even though a field "appears".
+      push(changes, 'breaking', 'output-guarantee-weakened',
+        path + '.' + added,
+        'output field was required (undeclared) and is now ' +
+        'declared optional; it may now be absent and clients ' +
+        'assuming it break');
+    } else if (direction !== 'output' && newRequired.has(added) &&
+        !oldRequired.has(added)) {
       push(changes, 'breaking', 'newly-required-input', path + '.' + added,
         'new required input field; existing clients do not send it');
     } else {
-      push(changes, 'compatible', 'field-added', path + '.' + added,
-        direction === 'output'
-          ? 'output field added; tolerant readers are unaffected'
-          : 'optional input field added');
+      const governed = governingFor(oldObj, added);
+      if (governed && governed.invalid) {
+        push(changes, 'breaking', 'declared-property-governed',
+          path + '.' + added,
+          'field declared beside an invalid patternProperties ' +
+          'pattern; compatibility cannot be proven');
+      } else if (governed && !governed.closed) {
+        // Narrowing via declaration: the field was already
+        // governed by additionalProperties/patternProperties,
+        // so declaring a narrower (or disjoint) schema for it
+        // breaks clients the governing schema allowed.
+        const judged = governed.schemas.flatMap((schema) =>
+          judgeGoverned([schema], newProps[added], added));
+        if (judged.some((change) =>
+            change.classification === 'breaking')) {
+          push(changes, 'breaking',
+            'declared-property-narrows-governed',
+            path + '.' + added,
+            'field declared with a schema that breaks clients ' +
+            'the previous ' + governed.via + ' governing schema ' +
+            'allowed (' + governedKinds(judged) + ')');
+        } else {
+          push(changes, 'compatible', 'field-added',
+            path + '.' + added,
+            'field declared compatibly with the previous ' +
+            governed.via + ' governing schema');
+        }
+      } else {
+        push(changes, 'compatible', 'field-added', path + '.' + added,
+          direction === 'output'
+            ? 'output field added; tolerant readers are unaffected'
+            : 'optional input field added');
+      }
     }
   }
   for (const name of Object.keys(oldProps)) {
@@ -1234,17 +1371,33 @@ function diffContracts(oldDoc, newDoc, options = {}) {
     }
   }
 
-  const oldSurfaces = oldSnap.surfaces || {};
-  const newSurfaces = newSnap.surfaces || {};
+  const oldSurfaces = oldSnap.surfaces || Object.create(null);
+  const newSurfaces = newSnap.surfaces || Object.create(null);
+  // Encoded segment keys: a literal dotted top-level key displays
+  // quoted ("result.prompts") so it cannot be confused with the
+  // nested result.prompts surface in the report either.
+  const surfaceLabel = (key) => {
+    let segments;
+    try {
+      segments = JSON.parse(key);
+    } catch (_) {
+      return key;
+    }
+    if (!Array.isArray(segments)) return key;
+    return segments.map((segment) =>
+      /^[A-Za-z0-9_$-]+$/.test(segment)
+        ? segment : JSON.stringify(segment)).join('.');
+  };
   for (const key of [...new Set([...Object.keys(oldSurfaces),
       ...Object.keys(newSurfaces)])].sort()) {
     if (canonical(oldSurfaces[key]) !== canonical(newSurfaces[key])) {
       const count = (value) => Array.isArray(value)
         ? value.length + ' item(s)'
         : value === undefined ? 'absent' : 'present';
+      const label = surfaceLabel(key);
       push(changes, 'breaking', 'unhandled-surface-change',
-        'surface:' + key,
-        'top-level surface "' + key + '" changed (' +
+        'surface:' + label,
+        'top-level surface "' + label + '" changed (' +
         count(oldSurfaces[key]) + ' to ' + count(newSurfaces[key]) +
         ', values redacted) and this differ cannot prove it ' +
         'compatible; classify the surface or snapshot it ' +

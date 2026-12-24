@@ -717,14 +717,62 @@ function ledgerIsTracked(root, file) {
 // records pr.baseRef "main" but checks --base HEAD diffs the
 // head against itself, empties the scope, and converges over
 // changes nobody scoped. The base must name the recorded base
-// ref (origin/main for main) or resolve to the same commit;
+// ref (origin/main for main, or the remote recorded in
+// pr.baseRef itself) or resolve to the same commit.
+// refs/remotes/<anyone-else>/main never name-matches "main":
+// stripping any remote let a foreign remote's branch pose as
+// the recorded base without even a commit check.
 // the latest recorded round headSha must be HEAD, or the
 // ledger describes a different head than the one being checked.
-function normalizeRefName(ref) {
-  return String(ref)
-    .replace(/^refs\/heads\//, '')
-    .replace(/^refs\/remotes\/[^/]+\//, '')
-    .replace(/^origin\//, '');
+function parseRefName(ref) {
+  const text = String(ref).trim();
+  let match = /^refs\/heads\/(.+)$/.exec(text);
+  if (match) return { remote: null, branch: match[1], explicit: false };
+  match = /^refs\/remotes\/([^/]+)\/(.+)$/.exec(text);
+  if (match) {
+    return { remote: match[1], branch: match[2], explicit: true };
+  }
+  match = /^origin\/(.+)$/.exec(text);
+  if (match) return { remote: 'origin', branch: match[1], explicit: false };
+  return { remote: null, branch: text, explicit: false };
+}
+// Only origin — or the remote recorded in pr.baseRef — may be
+// stripped to the bare branch name. Any other remote stays in
+// the normalized form, so it cannot equal the bare baseRef.
+function normalizeRefName(ref, recordedRemote) {
+  const parsed = parseRefName(ref);
+  if (parsed.remote === null) return parsed.branch;
+  if (parsed.remote === 'origin' ||
+      (recordedRemote && parsed.remote === recordedRemote)) {
+    return parsed.branch;
+  }
+  return 'refs/remotes/' + parsed.remote + '/' + parsed.branch;
+}
+function recordedRemoteOf(baseRef) {
+  const parsed = parseRefName(baseRef);
+  if (parsed.remote) return parsed.remote;
+  // Recorded in short form ("upstream/main"): the first segment
+  // is the recorded remote for refs/remotes/upstream/main.
+  const slash = parsed.branch.indexOf('/');
+  return slash > 0 ? parsed.branch.slice(0, slash) : null;
+}
+function refNameMatches(base, baseRef) {
+  const a = parseRefName(base);
+  const b = parseRefName(baseRef);
+  if (a.branch === b.branch) {
+    if (a.remote === b.remote) return true;
+    // Bare branch <-> origin branch is the canonical equivalence.
+    if ((a.remote === null && b.remote === 'origin') ||
+        (b.remote === null && a.remote === 'origin')) return true;
+    return false;
+  }
+  // Short recorded form: baseRef "upstream/main" names
+  // refs/remotes/upstream/main (and vice versa).
+  if (a.remote && b.remote === null &&
+      b.branch === a.remote + '/' + a.branch) return true;
+  if (b.remote && a.remote === null &&
+      a.branch === b.remote + '/' + b.branch) return true;
+  return false;
 }
 function resolveCommit(root, ref) {
   try {
@@ -737,12 +785,22 @@ function resolveCommit(root, ref) {
 function validateBaseAgainstLedger(root, base, doc) {
   const baseRef = doc.pr && doc.pr.baseRef;
   if (baseRef) {
-    const nameMatches =
-      normalizeRefName(base) === normalizeRefName(baseRef);
+    const recordedRemote = recordedRemoteOf(baseRef);
+    const nameMatches = refNameMatches(base, baseRef);
+    // An explicit foreign remote (refs/remotes/evil/main against
+    // a recorded "main") does not match even by commit equality:
+    // provenance is the point of the cross-check, and only
+    // origin or the recorded remote may stand in for baseRef.
+    const parsedBase = parseRefName(base);
+    const foreignRemote = parsedBase.explicit &&
+      parsedBase.remote !== 'origin' &&
+      parsedBase.remote !== recordedRemote;
     if (!nameMatches) {
-      const baseCommit = resolveCommit(root, base);
+      const baseCommit = foreignRemote
+        ? null : resolveCommit(root, base);
       const refCommit = resolveCommit(root, baseRef) ||
-        resolveCommit(root, 'origin/' + normalizeRefName(baseRef));
+        resolveCommit(root,
+          'origin/' + normalizeRefName(baseRef, recordedRemote));
       if (!baseCommit || !refCommit || baseCommit !== refCommit) {
         throw new Error('--base ' + base + ' does not match the ' +
           'ledger pr.baseRef ' + baseRef + '; checking against a ' +
@@ -923,6 +981,7 @@ module.exports = {
   loadLedger,
   changedFilesSince,
   validateBaseAgainstLedger,
+  normalizeRefName,
   scopeState,
   hiddenIndexFiles,
   assertRepoToplevel,

@@ -273,6 +273,7 @@ describe('structural diff + coupling trend (P3-4)', () => {
   it('diff triggers on new surface, not on coupling drift alone', () => {
     const base = {
       version: 1, kind: 'structural-baseline',
+      generatedAt: '2026-12-24T00:00:00.000Z',
       filesInspected: { entryPoints: 3, boundaries: 3 },
       entryPoints: [{ label: 'POST /transfer', kind: 'route',
         classification: 'authenticated', file: 'src/routes.js' }],
@@ -297,6 +298,7 @@ describe('structural diff + coupling trend (P3-4)', () => {
   it('gaps in either snapshot make the diff incomplete', () => {
     const doc = {
       version: 1, kind: 'structural-baseline',
+      generatedAt: '2026-12-24T00:00:00.000Z',
       filesInspected: { entryPoints: 1, boundaries: 1 },
       entryPoints: [], boundaryFindings: [], modules: [],
       gaps: [{ scope: 'boundaries', reason: 'unresolved specifier' }],

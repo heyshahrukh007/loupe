@@ -61,7 +61,13 @@ const BUILTINS = new Set(builtinModules.flatMap((name) =>
 // destructured or renamed) that is not an immediate factory
 // call whose result is immediately called with a captured
 // specifier — the variable a loader lands in is never tracked,
-// so write plain require('node:...') instead.
+// so write plain require('node:...') instead. Loader reaches
+// beyond require/import are captured the same way: new
+// Worker('...')/SharedWorker, importScripts(...), global/
+// globalThis.require (and .Worker/.importScripts), and
+// import.meta.resolve('...') — a package specifier there is a
+// dependency, a non-literal one is NON_LITERAL. Write a literal
+// relative worker path instead of new Worker(new URL(...)).
 // Specifiers are captured from the same scan.
 const REGEX_ALLOWED_AFTER = new Set([
   'return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void',
@@ -928,6 +934,14 @@ function scanSpecifiers(text) {
               specs.push(NON_LITERAL_SPECIFIER);
             }
             if (member && !member.nonLiteral &&
+                ['require', 'Worker', 'SharedWorker',
+                  'importScripts'].includes(member.name)) {
+              // (globalThis).require('evil'): loader behind parens.
+              const end = scanCall(member.end,
+                member.name === 'require');
+              if (end === null) specs.push(NON_LITERAL_SPECIFIER);
+            }
+            if (member && !member.nonLiteral &&
                 member.name === 'process') {
               chain.push('process');
               cursor = member.end;
@@ -945,7 +959,17 @@ function scanSpecifiers(text) {
           }
           let baseName = name;
           if (name === 'globalThis' || name === 'global') {
-            if (['eval', 'Function'].includes(chain[0]) ||
+            if (['require', 'Worker', 'SharedWorker',
+                  'importScripts'].includes(chain[0])) {
+              // globalThis.require('evil') is a loader call, not
+              // a benign global read: capture its specifier
+              // (bare reference is NON_LITERAL).
+              const end = scanCall(cursor, chain[0] === 'require');
+              if (end === null) specs.push(NON_LITERAL_SPECIFIER);
+              chain.length = 0;
+              nonLiteralAt = null;
+              baseName = null;
+            } else if (['eval', 'Function'].includes(chain[0]) ||
                 (chain[0] === 'Reflect' &&
                  ['get', 'apply', 'construct'].includes(chain[1])) ||
                 // global['ev' + 'al'] / global[foo]: a computed
@@ -1353,6 +1377,43 @@ function scanSpecifiers(text) {
             }
           }
         }
+        // Worker/importScripts load code outside require/import:
+        // new Worker('evil-pkg') and importScripts('evil') are
+        // dependency reaches. Capture literal specifiers (every
+        // importScripts argument); a non-literal argument is
+        // NON_LITERAL via scanCall.
+        if ((name === 'Worker' || name === 'SharedWorker') &&
+            /\bnew\s+(?:[A-Za-z_$][\w$]*\s*(?:\?\.)?\.\s*)?$/
+              .test(text.slice(Math.max(0, i - 128), i))) {
+          const end = scanCall(after, false);
+          if (end === null) specs.push(NON_LITERAL_SPECIFIER);
+        }
+        if (name === 'importScripts') {
+          let j = skipWsComments(after);
+          if (text[j] === '?' && text[j + 1] === '.') {
+            j = skipWsComments(j + 2);
+          }
+          if (text[j] === '(') {
+            // Capture each literal argument; any non-literal
+            // argument is a loader reach this scan cannot read.
+            let argAt = skipWsComments(j + 1);
+            while (argAt < text.length && text[argAt] !== ')') {
+              if (text[argAt] === "'" || text[argAt] === '"' ||
+                  text[argAt] === '`') {
+                argAt = captureAt(argAt);
+              } else {
+                specs.push(NON_LITERAL_SPECIFIER);
+                break;
+              }
+              argAt = skipWsComments(argAt);
+              if (text[argAt] === ',') {
+                argAt = skipWsComments(argAt + 1);
+              } else break;
+            }
+          } else {
+            specs.push(NON_LITERAL_SPECIFIER);
+          }
+        }
         // eval / Function compile code this scan cannot see
         // (eval("require('evil')"), Function('return require')()):
         // presence in a script defeats the zero-dependency proof,
@@ -1573,6 +1634,25 @@ function scanSpecifiers(text) {
             }
           }
           if (name === 'import') {
+            // import.meta.resolve('evil-pkg') resolves a package
+            // without importing it: capture the specifier.
+            // import.meta.url stays a clean read; a non-literal
+            // member on import.meta could spell resolve.
+            const meta = readMember(after);
+            if (meta && !meta.nonLiteral && meta.name === 'meta') {
+              const follow = readMember(meta.end);
+              if (follow && (follow.nonLiteral ||
+                  follow.name === 'resolve')) {
+                if (follow.nonLiteral) {
+                  specs.push(NON_LITERAL_SPECIFIER);
+                } else {
+                  const end = scanCall(follow.end, false);
+                  if (end === null) {
+                    specs.push(NON_LITERAL_SPECIFIER);
+                  }
+                }
+              }
+            }
             // Side-effect import: import /*c*/ 'spec'
             const quoteAt = skipWsComments(after);
             if (text[quoteAt] === "'" || text[quoteAt] === '"' ||

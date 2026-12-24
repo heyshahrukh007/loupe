@@ -31,13 +31,14 @@ input can change state or read sensitive data:
 | `http-route` | Mutating routes (`POST`/`PUT`/`PATCH`/`DELETE`/`ALL`) in Express/Fastify-style calls on **any receiver** (`r.delete(...)`, `expressApp.post(...)`, `v1.post(...)` — renamed routers included; obvious HTTP clients/caches excluded by name), array paths (`app.get(['/a', '/admin'])` inventories each), every route on a line, `router.route()` chains (every chained method), mount handlers (`app.use('/transfer', handler)`), Flask/FastAPI decorators in Python files (`@app.route('/admin', methods=['POST'])` — Python files run only the Python parser, so `@app.post` is inventoried once), Nest `@Post()`-style decorators, Next.js `route.ts`/`app/api` and `pages/api` default-export handlers, Nuxt/Nitro `defineEventHandler` and `server/api|routes` default-export handlers, SvelteKit `+server.ts` method exports and `+page.server.ts` `load`/`actions`, Astro endpoint exports (`export async function POST`, `export const POST: APIRoute = ...`) in `.astro` frontmatter and under `pages/`; `.svelte`/`.vue` `<script>` blocks and `.astro` frontmatter are inspected (template text blanked), never silently skipped |
 | `webhook` | Routes whose path or handler says webhook |
 | `mcp-tool` | `server.tool()` / `registerTool()` / `addTool()` registrations — including the FastMCP object form `addTool({ name: 'delete_user', parameters, execute })` — and MCP manifest objects, when the name or annotations say write (write verbs include `save`/`destroy`/`withdraw` and the execution/lifecycle verbs `execute`/`run`/`deploy`/`eval`/`publish`/`import`/`sync`/`migrate`/`archive`/`restore`/`void`/`mint` — token-matched, so `runbook_get` stays a read), or the read is sensitive |
-| `job` | `cron.schedule`, `scheduleJob`, `CronJob`, `@Cron`, queue `process`/`Worker`, `agenda.define`, `setInterval` in job/worker files |
+| `job` | `cron.schedule`, `scheduleJob`, `CronJob`, `@Cron`, queue `process`/`Worker`, queue `channel.consume`/`queue.consume`, `agenda.define`, `setInterval` in job/worker files |
+| framework surfaces | Remix `action`/`loader` in `routes/`, Lambda `exports.handler`/`export handler`, tRPC `public`/`protected`/`admin`/`authed`/`authenticated`/`privateProcedure` `.mutation`/`.query`, WebSocket `connection`/`upgrade` handlers, Cloudflare `export default { fetch }` and `addEventListener('fetch')`, `Bun.serve`/`Deno.serve`, Vercel `api/*.js` default exports, Firebase `onRequest`, TanStack `createServerFn`, and GraphQL `Mutation`/`Query`/`Subscription` resolver maps — inventoried beside clean routes, never silent (ungated is `review-required`; queue consumers are `job`/`internal`) |
 
 Plain non-sensitive reads are out of scope. **Sensitive reads** are in
 scope: `GET` routes and MCP read tools whose path/name/handler matches
 balance, export, admin, invoice, ledger, account, download, statement,
 transaction, profile, settings, token, secret, billing, payment,
-wallet, credential, report, users, customers, orders, employees, or session keywords. A gate name assigned a
+wallet, credential, report, users, customers, orders, employees, or session keywords — including singular/other name-token forms (`/user/:id`, `/customer`, `/order`, `/employee`, `/patients`, `/salary`, `/payroll`, `/medical`, `/bank`, `/tax`, `/ssn`, `/passport`, `/messages`, `/emails`, `/contacts`, `/password`, `/children`, `/location`, `/kyc`). MCP write verbs also include `impersonate`/`reset`/`invoke`/`dispatch`/`trigger`/`upload`/`escalate`/`exec`/`sql`/`claim`/`redeem` (`impersonate_user`, `shell_exec`, `sql_query`, `claim_reward`, …). A gate name assigned a
 falsy value (`{requireLogin: false}`, `{withAuth: false}`,
 `{requireAdmin: null}`, `{requireAdmin: 'false'}`) is not a gate
 for any auth-ish name; neither is a dead (`if (false) {
@@ -75,7 +76,25 @@ verification result (`verifySignature(req); doCredit()`,
 including `await`ed and `timingSafeEqual` forms) likewise does
 not authenticate a webhook; checked forms
 (`if (!verifySignature(req)) return 401`, `await
-verifyOrThrow(req)`, assigned `constructEvent`) do.
+verifyOrThrow(req)`, assigned `constructEvent`) do. Ignored
+gate forms never authenticate either: an assigned-then-unchecked
+result (`const ok = isAdmin(req); doPay()`), `if
+(verifySignature(req)) {}` with no blocking `else`,
+`verifySignature(req) || doCredit()`, `requireAdmin(req) ||
+doPay()`, log-only ternary/`&&` checks, `while`/`switch` checks
+that break past the gate, `try`/`catch` and `.catch(() => {})`
+that swallow the gate, optional calls (`req.requireAdmin?.()`),
+middleware-substring handler names (`validateAndPay`,
+`sessionPay`, `authorCreate`, `uploadAvatar`, `cachePurge`,
+`auditExport`, `parseAndSave` — camelCase-token matching, a
+mutation-verb token means handler, while known pure middleware
+such as `validateBody`/`csrfProtection`/`upload.single` before a
+gate still counts), inline next-calling functions that mutate
+first (`async (req, res, next) => { doPay(); next(); }`), spread
+handler arrays (`...[payHandler, requireAdmin]`), and a gate that
+runs only after a recognisable mutation (`await doPay();
+requireAdmin(req)`). Checked/blocking forms of each still
+classify.
 
 Each entry point is classified by the auth signal visible at the
 registration site (including a file-level gate registered before it,
@@ -130,7 +149,15 @@ server-language files in other languages (Go
 JS are **named gaps** (exit 10), never a clean pass — trace
 those handlers manually. Treat the inventory as the starting map
 for tracing, and record anything it could not see as a coverage
-gap — missing is not clean.
+gap — missing is not clean. Framework detection is likewise
+name/shape based: dynamic or generated registration, GraphQL SDL
+type definitions (not resolvers), and resolvers/procedures
+assembled through variables, spread, or differently named
+framework wrappers can be missed — when a framework is present
+but no framework entry point appears, trace that surface by hand
+and record it as a coverage gap. Mutation-before-gate recognition
+is name-token based, so an opaquely named mutation before a gate
+can still be missed.
 
 ## 2. Audit-context dossier (hard gate before hunting)
 

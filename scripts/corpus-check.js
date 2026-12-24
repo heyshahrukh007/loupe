@@ -33,8 +33,11 @@
 // carry first-party defaults (vendor/, dist/, build/), secret-named
 // files, declaration files, and code-like files outside the scan
 // extension set (.html/.jsonc/.mdx and friends) are named gaps, not
-// silently unscanned; .git/node_modules/.loupe and cache trees are
-// excluded by design. Corpus and --derived reads are bounded and
+// silently unscanned; shipped-code and cache trees that can carry
+// first-party defaults (out/, .next/, coverage/, .turbo/, .cache/)
+// are named gaps too — only .git/node_modules/.loupe (VCS,
+// dependencies, Loupe's own state) are excluded by design. Corpus
+// and --derived reads are bounded and
 // refuse symlinks, like the other checkers' loaders.
 //
 // Exit codes (shared Loupe checker contract):
@@ -67,12 +70,18 @@ const SCAN_NAMED_FILES = /^(Dockerfile(\..+)?|Makefile|Jenkinsfile|Gemfile|Rakef
 // Code-like files outside the scan set are a named gap, never
 // silently unscanned (a secret default in config.py or a
 // Dockerfile must not read clean because of its extension).
-const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd)$/i;
-// Skipped trees named as gaps (see header): vendor/dist/build can
-// carry shipped first-party defaults. Other SKIP_DIRS trees
-// (.git, node_modules, .loupe, coverage, .next, .turbo, out,
-// .cache) are VCS/dependency/cache trees excluded by design.
-const NAMED_SKIP_DIRS = new Set(['vendor', 'dist', 'build']);
+const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd|hcl|json5|plist|bak|map)$/i;
+// Config files whose name, not extension, marks them: web.config
+// carries ASP.NET defaults and has no scan-set extension.
+const CODE_LIKE_NAME = /^web\.config$/i;
+// Skipped trees named as gaps (see header): vendor/dist/build
+// and the shipped-code/cache trees out/.next/coverage/.turbo/
+// .cache can all carry first-party defaults baked into what
+// ships (a Next.js export in out/, server config under .next/),
+// so skipping them silently read clean. Only .git,
+// node_modules, and .loupe are excluded by design.
+const NAMED_SKIP_DIRS = new Set(['vendor', 'dist', 'build', 'out',
+  '.next', 'coverage', '.turbo', '.cache']);
 const TEST_OR_EXAMPLE = /(^|\/)(__tests__|__mocks__|tests?|spec|fixtures?|examples?|samples?|docs?)(\/|$)|\.(test|spec)\.[^.]+$/i;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_FILES = 20000;
@@ -1073,7 +1082,12 @@ function validateCorpus(skillDir) {
 // synthesized from the pattern itself. An `example` is checked
 // too (it must match), but it never waives the trivial/literal/
 // witness checks: regex "a" with example "aaaa" is still trivial
-// and cannot satisfy derived-stack coverage.
+// and cannot satisfy derived-stack coverage. Four-plus generic
+// literals are not stack evidence either ("abcd", "test",
+// "password", "a+b+c+d+", "[a][b][c][d]" all passed the old
+// literal-count bar): a derived pattern must be stack-shaped —
+// a config-key/env/assignment/call/dotted-path shape, or a
+// longer specific literal (see derivedStackShaped).
 function derivedLiteralCount(regex) {
   let count = 0;
   for (let i = 0; i < regex.length; i += 1) {
@@ -1224,6 +1238,59 @@ function regexNamesNewline(regex) {
   return false;
 }
 
+// The stack-shape bar for derived patterns. Passes when the
+// regex carries any of:
+//   - assignment/config shape: a literal key then : or =
+//     (allowAnyOrigin\\s*:\\s*true, PASSWORD\\s*=\\s*"?hunter2,
+//     also [:=] spelled as a class);
+//   - call shape: a literal callee then ( (requiredEnv\\s*\\();
+//   - env-key shape: SCREAMING_SNAKE with an underscore segment
+//     (JWT_SECRET, DATABASE_URL) — a lone generic word in caps
+//     (PASSWORD) is not an env key shape;
+//   - dotted config path (process.env.X, config.auth.enabled);
+//   - a longer specific literal: a contiguous literal run of
+//     12+ characters, or an 8+ identifier with internal
+//     structure (camel hump, underscore, or digit: jwtSecret,
+//     api_key_v2) that is not a generic word.
+// Bare generic literals ("abcd", "test", "password",
+// "a+b+c+d+", "[a][b][c][d]") carry none of these and are
+// rejected: they match everywhere and prove nothing about the
+// target stack's own config shapes.
+const GENERIC_DERIVED_WORDS = new Set([
+  'abcd', 'test', 'tests', 'password', 'passwd', 'secret',
+  'token', 'admin', 'default', 'example', 'changeme', 'letmein',
+  'username', 'login', 'auth', 'config', 'value', 'true',
+  'false', 'null', 'undefined', 'string', 'number',
+]);
+function derivedStackShaped(regex) {
+  const source = String(regex);
+  // Literal skeleton: drop escapes and character classes so
+  // shape checks see only literal text ([a][b] leaves nothing).
+  const literal = source
+    .replace(/\[(?:\\.|[^\]\\])*\]/g, ' ')
+    .replace(/\\./g, ' ');
+  if (/[A-Za-z0-9_$"']\s*(?:\\s[*+])?\s*[:=]/.test(source) ||
+      /[A-Za-z0-9_$]\s*(?:\\s[*+])?\s*\[:=\]/.test(source)) {
+    return true; // assignment / config-key shape
+  }
+  if (/[A-Za-z_$][\w$]{2,}\s*(?:\\s[*+])?\s*\\?\(/.test(source) &&
+      !/^\(\?/.test(source.trim())) {
+    return true; // call shape with a literal callee
+  }
+  if (/[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+/.test(literal)) return true;
+  if (/[A-Za-z_$][\w$]*(?:\\?\.[A-Za-z_$][\w$]*)+/.test(source)) {
+    return true; // dotted config path
+  }
+  for (const run of literal.match(/[A-Za-z0-9_-]+/g) || []) {
+    if (GENERIC_DERIVED_WORDS.has(run.toLowerCase())) continue;
+    if (run.length >= 12) return true;
+    if (run.length >= 8 &&
+        (/[a-z][A-Z]/.test(run) || run.includes('_') ||
+         /[A-Za-z]\d|\d[A-Za-z]/.test(run))) return true;
+  }
+  return false;
+}
+
 function derivedPatternProblem(entry, compiled) {
   if (regexNamesNewline(entry.regex) ||
       (typeof entry.example === 'string' &&
@@ -1263,6 +1330,13 @@ function derivedPatternProblem(entry, compiled) {
   if (derivedLiteralCount(entry.regex) < 4) {
     return 'derived pattern is trivial (fewer than four literal ' +
       'characters); derive a pattern from the target stack shape';
+  }
+  if (!derivedStackShaped(entry.regex)) {
+    return 'derived pattern is not stack-shaped (a generic ' +
+      'literal like "abcd"/"test"/"password" proves nothing ' +
+      'about this stack); derive a config-key/env/assignment/' +
+      'call shape or a longer specific literal from the target ' +
+      'stack (e.g. allowAnyOrigin\\s*:\\s*true, JWT_SECRET\\s*=)';
   }
   const witness = synthesizeWitness(entry.regex);
   if (witness === null || !compiled.test(witness)) {
@@ -1393,7 +1467,8 @@ function collectFiles(root, excludeAbsolute) {
       } else if (SOURCE_EXT.test(entry.name) ||
           SCAN_NAMED_FILES.test(entry.name)) {
         files.push(relative);
-      } else if (CODE_LIKE_EXT.test(entry.name)) {
+      } else if (CODE_LIKE_EXT.test(entry.name) ||
+          CODE_LIKE_NAME.test(entry.name)) {
         gaps.push({
           scope: relative,
           reason: 'code-like file outside the scan extension set; ' +
@@ -1800,7 +1875,8 @@ function main(argv) {
 if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
-  validateCorpus, scanDefaults, parseDerived, fencedBlockAfter,
+  validateCorpus, scanDefaults, parseDerived, derivedStackShaped,
+  fencedBlockAfter,
   hasNestedQuantifier, collectFiles, readText, DEFAULT_SKILL_DIR,
   main,
 };

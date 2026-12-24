@@ -7,8 +7,10 @@
 //   node scripts/stack-classify.js --root <dir> [--json]
 //   node scripts/stack-classify.js --self-test
 //
-// Signals come from file names, directory names, and dependency names
-// in manifests — never from secret-bearing files (.env is noted by
+// Signals come from file names, directory names, dependency names
+// in manifests, and one bounded content signal (MCP server/tool
+// registration in source, which path names alone miss) — never
+// from secret-bearing files (.env is noted by
 // presence only, never read) and never from executing anything.
 // Absence of a signal is not absence of a surface: packs with no
 // signal are listed as not selected with that caveat, and a tree with
@@ -30,6 +32,8 @@ const MAX_ENTRIES = 20000;
 const MAX_GAPS = 50;
 const MAX_DEPTH = 10;
 const MAX_MANIFEST_BYTES = 512 * 1024;
+const MAX_SOURCE_BYTES = 1024 * 1024;
+const MAX_SOURCE_TOTAL_BYTES = 64 * 1024 * 1024;
 const SKIP_DIRS = skipDirs('vendor');
 
 function cleanText(value) {
@@ -393,6 +397,50 @@ function classify(root) {
         addSignal('compose', 'container/compose definition',
           ['review-supply-config', 'review-insecure-defaults'], file);
       }
+    }
+  }
+
+  // MCP content signal: an MCP server in src/index.ts (no mcp in
+  // the path, SDK vendored or hand-rolled so no dependency
+  // signal) used to route nowhere. Bounded source reads,
+  // secret-named files never read, evidence is the file only —
+  // matched content is never echoed.
+  const MCP_CONTENT =
+    /\bMcpServer\b|\bFastMCP\b|\bserver\s*\.\s*(?:tool|registerTool)\s*\(|\bregisterTool\s*\(/;
+  const SOURCE_EXT =
+    /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|py|go|rs|java|kt|rb|php|cs)$/;
+  let sourceBytes = 0;
+  let sourceBoundHit = false;
+  for (const file of files) {
+    const lower = file.toLowerCase();
+    if (!SOURCE_EXT.test(lower)) continue;
+    if (SECRET_NAME.test(path.posix.basename(lower))) continue;
+    if (sourceBoundHit) break;
+    let text;
+    try {
+      const abs = path.join(root, file);
+      const size = fs.statSync(abs).size;
+      if (size > MAX_SOURCE_BYTES) {
+        gaps.push('source exceeds content-scan bound, MCP ' +
+          'content signal not routed: ' + cleanText(file));
+        continue;
+      }
+      sourceBytes += size;
+      if (sourceBytes > MAX_SOURCE_TOTAL_BYTES) {
+        sourceBoundHit = true;
+        gaps.push('source content-scan total bound reached; ' +
+          'MCP content routing is partial');
+        break;
+      }
+      text = fs.readFileSync(abs, 'utf8');
+    } catch (_) {
+      gaps.push('source unreadable, MCP content signal not ' +
+        'routed: ' + cleanText(file));
+      continue;
+    }
+    if (MCP_CONTENT.test(text)) {
+      addSignal('mcp-content', 'MCP server/tool registration ' +
+        'in source', ['review-integrations', 'review-authz'], file);
     }
   }
 
