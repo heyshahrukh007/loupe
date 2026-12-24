@@ -207,6 +207,37 @@ function validateCoverage(coverage) {
         new Set(['scope', 'reason', 'id']), label));
       checkString(errors, entry.scope, label + ': scope', 1000);
       checkString(errors, entry.reason, label + ': reason');
+      // The scope names the uninspected surface: a
+      // placeholder scope ("tbd", "awaiting review") names
+      // nothing, and a secret/private path scope (".env",
+      // "src/credentials.json", "gh/hosts.yaml",
+      // "docker/config.json") must not ride into the ledger
+      // or its exports — same shared definitions as
+      // reviewed_paths. A path-like token inside a surface
+      // phrase ("config/.env handling") trips too; ordinary
+      // surface words ("token refresh flow", "GET /y") do
+      // not.
+      if (typeof entry.scope === 'string' && entry.scope.trim()) {
+        if (isPlaceholderText(entry.scope)) {
+          errors.push(label + ': scope is a placeholder ("' +
+            entry.scope.trim() + '"); a not_inspected entry ' +
+            'names the real surface that was not inspected');
+        }
+        const scopeTokens = entry.scope.split(/\s+/)
+          .map((token) => token.replace(/^[`'"([{<]+|[`'")\]}>.,;:]+$/g, ''))
+          .filter(Boolean);
+        const secretScope = scopeTokens.some((token) =>
+          (scopeTokens.length === 1 || token.includes('/') ||
+           token.startsWith('.') || /\.[A-Za-z0-9]+$/.test(token)) &&
+          isSecretCitationPath(token));
+        if (secretScope) {
+          errors.push(label + ': scope must not name a secret ' +
+            'or private path (.env, credentials/secrets, key ' +
+            'files, gh/hosts.yaml, docker/config.json); a ' +
+            'private file is not an inspectable surface and ' +
+            'its path must not ride into exports');
+        }
+      }
       // A not_inspected reason is evidence text like any
       // other: a placeholder ("awaiting review", "review
       // pending", "tbd") explains nothing about why the

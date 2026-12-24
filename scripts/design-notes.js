@@ -279,8 +279,14 @@ function hasEvidenceOrUncertainty(line) {
   const evidence = line.match(/\bevidence\s*:\s*(\S.*)$/i);
   if (evidence && isCitedEvidence(evidence[1])) return true;
   const uncertain = line.match(/\buncertain\s*:\s*(\S.*)$/i);
-  return Boolean(uncertain) && uncertain[1].trim().length >= 8 &&
-    !isPlaceholderValue(uncertain[1].trim());
+  // An uncertain rationale explicitly declares unfinished
+  // knowledge ("contract not inspected yet" is the point), so
+  // only bare placeholder tokens reject it, not unfinished
+  // phrases.
+  const why = uncertain && uncertain[1].trim();
+  return Boolean(why) && why.length >= 8 &&
+    !/^(todo|tbd|tba|tbc|unknown|pending|wip|later|n\/a)[.!]?$/i
+      .test(why);
 }
 
 // A response measure is measurable only with a number plus a

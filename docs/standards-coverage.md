@@ -207,7 +207,12 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   that could not be obtained. A missing scanner is not a clean result.
   Its `reason` is placeholder-checked like every other evidence
   field (`awaiting review` / `review pending` / `tbd` explains
-  nothing). It complements the older top-level `gaps` list;
+  nothing), and its `scope` is placeholder- and secret-checked
+  too: a placeholder scope names no surface, and a
+  secret/private path scope (`.env`, `src/credentials.json`,
+  `gh/hosts.yaml`, `docker/config.json`) is invalid and must
+  not ride into exports (ordinary surfaces like `GET /y` or
+  `token refresh flow` stay valid). It complements the older top-level `gaps` list;
   both mean partial.
 - **Partial is a header, not a footnote.** Any `planned` /
   `in_progress` / `candidate` / `blocked` / `deferred` unit, any

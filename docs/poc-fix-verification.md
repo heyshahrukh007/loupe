@@ -153,12 +153,15 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   secret-named assignments of long mixed literals (including
   `dbPass`, `passcode`, `passwd`, `pwd`), `Authorization:
   Basic` credentials (short user:password pairs included),
-  bare `Bearer <long token>` values, Azure `AccountKey=…`
-  connection strings, URL credentials
+  bare `Bearer <long token>` values (lowercase `bearer`
+  included), Azure `AccountKey=…` connection strings and
+  `SharedAccessSignature=…&sig=…` SAS signatures, Twilio
+  `AC…` account SIDs, URL credentials
   (`postgres://user:pass@host`, `https://user:pass@host`,
   empty-user `redis://:pass@host`), and secret-assembly
-  leads (array-join, `parts.join('')` and base64/hex-decode
-  construction under a secret name). Placeholder-shaped values and env lookups are not live
+  leads (array-join, `parts.join('')`, concatenation,
+  template interpolation and `atob`/`Buffer.from`
+  base64/hex-decode construction under a secret name). Placeholder-shaped values and env lookups are not live
   keys. Reports carry **file/line/kind only — never the value, never
   the line text** — so the report is safe to paste anywhere. Loupe
   never live-verifies a flagged key.
@@ -168,11 +171,13 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   `pickle.loads`, unsafe `yaml.load`, `os.system`, `shell=True`,
   `dangerouslySetInnerHTML`, Vue `v-html`, Svelte `{@html}`,
   `document.write`, `outerHTML` assignment,
-  `insertAdjacentHTML`, bare `exec(`, `spawn(…, {shell:
-  true})`, SQL string concatenation/template interpolation,
+  `insertAdjacentHTML`, bare `exec(`, `execSync(`,
+  `spawn(…, {shell: true})`, string `setTimeout('…')`,
+  SQL string concatenation/template interpolation,
   `subprocess` `shell=<flag>`, Python `exec`, `mark_safe`,
   `autoescape=False`, PHP `unserialize`, Ruby
-  `Marshal.load`, CORS wildcard-plus-credentials, JWT
+  `Marshal.load`, CORS wildcard/reflect-`origin: true`/
+  regex-origin-plus-credentials, JWT
   `alg: 'none'`, `DEBUG=True`/`debug: true`, `shelve.open`)
   in code files only. A hit is a lead with file/line/kind, not a finding.
 - **Inclusion/exclusion taxonomy** (`classifyPath`): `included` may be
@@ -181,7 +186,8 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   `google-services.json`, vault/otp/keychain/truststore/
   password-store stores, any secret segment such as
   `config/.env/prod` or `a/id_rsa/b`) plus data dumps
-  (`backup.sql`, `dump.sql`, `prod.db`) — is
+  (`backup.sql`, `dump.sql`, `prod.db`, `data.db3`,
+  `db.bak`) — is
   **never sent to a model** but is
   still key-scanned locally — excluded from the model must not mean
   excluded from checking; `excluded` (vendored, generated, binary,

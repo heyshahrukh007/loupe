@@ -464,3 +464,20 @@ installed packages with no `package.json`, nested
 patched/only-built plus `trustedDependencies` build trust.
 Structural diff names an instability jump of 0.5 or more (and
 duplicate modules) as a gap, never a clean diff.
+
+Round-27 honesty additions: supply-chain also measures Deno
+`scopes` and workspace-member import maps, HTML import-map
+`scopes`, `.yarnrc.yml` `npmAuthIdent` (redacted), `catalog:`
+dependencies (clean only when the pnpm-workspace catalog range
+is what the lockfile measures), root `prepack`, nested
+`.pnpm/` store install scripts, `resolutions` `npm:` alias
+redirects (with or without a version), `bunfig.toml` registry
+redirects, and HTML video/source/audio/embed/object/form/
+meta-refresh/base CDN loads plus inline `<style>` `@import`.
+`check-deps` scans root vite/webpack/babel tool configs for
+bare imports, names `bunfig.toml`/`.yarnrc.yml`/`.yarnrc` and
+tsconfig/jsconfig `paths`/`extends` carriers as gaps, and
+captures `window.requirejs` / `importShim` loader specifiers.
+Stack routing adds content signals for bcrypt, Stripe.js,
+OpenAI, Anthropic, Supabase, Firebase, KafkaJS, Redis,
+GraphQL execution, Twilio and SendGrid.

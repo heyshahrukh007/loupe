@@ -74,6 +74,29 @@ function normalizeLanguages(languages) {
 }
 const SEVERITIES = new Set(['ERROR', 'WARNING', 'INFO']);
 const RULE_ID = /^[a-z][a-z0-9-]{2,80}$/;
+// Known finding categories: the review-pack domains plus the
+// insecure-defaults corpus categories. An unknown category can
+// never match recurring findings, so a tripwire for it would
+// generate a rule no recurrence evidence supports — invalid,
+// never silently generated. Extra input fields are likewise
+// invalid: a smuggled metadata/pattern key must not ride into
+// the generated YAML unexamined.
+const CATEGORIES = new Set([
+  'authz', 'injection', 'transport', 'dos', 'business-logic',
+  'api-surface', 'frontend', 'supply-config',
+  'insecure-defaults', 'integrations', 'privacy-ops',
+  'assurance', 'advanced', 'reliability', 'other',
+  'auth-open-by-default', 'cookie-session-defaults',
+  'cors-wildcard', 'debug-and-dev-bypass',
+  'env-fallback-secrets', 'hardcoded-default-secrets',
+  'mongo-mcp-permissive-defaults', 'network-bind-exposure',
+  'registration-privilege-defaults',
+  'security-controls-disabled', 'tls-verification-off',
+]);
+const INPUT_FIELDS = new Set([
+  'id', 'category', 'pattern', 'message', 'languages',
+  'severity', 'cwe', 'positive', 'negative', 'findingIds',
+]);
 
 // Double-quoted JSON strings are valid YAML scalars; quoting every
 // free-text value this way makes YAML injection through a hostile
@@ -97,17 +120,26 @@ function fixtureHasCode(text) {
 
 function validateTripwireInput(input) {
   const errors = [];
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return ['tripwire input must be an object'];
+  }
+  for (const key of Object.keys(input)) {
+    if (!INPUT_FIELDS.has(key)) {
+      errors.push('unknown field "' + key + '"; tripwire input ' +
+        'fields are ' + [...INPUT_FIELDS].join(', '));
+    }
+  }
   if (!RULE_ID.test(input.id || '')) {
     errors.push('--id must be a lowercase slug (a-z, 0-9, -)');
   }
   // Category is echoed into YAML metadata and matched against
-  // findings: bounded, no control/bidi (findings cap it at 200).
-  if (input.category !== undefined &&
-      (typeof input.category !== 'string' ||
-       !input.category.trim() || input.category.length > 200 ||
-       CONTROL_OR_BIDI.test(input.category))) {
-    errors.push('--category must be a non-empty string <=200 chars ' +
-      'without control/bidi characters');
+  // findings: it must be a known category (an unknown one can
+  // never recur), bounded, no control/bidi.
+  if (typeof input.category !== 'string' ||
+      !CATEGORIES.has(input.category)) {
+    errors.push('--category must be a known category (' +
+      [...CATEGORIES].join(', ') + '); unknown categories ' +
+      'cannot match recurring findings');
   }
   for (const field of ['pattern', 'message', 'positive', 'negative']) {
     const value = input[field];
@@ -174,10 +206,20 @@ function validateTripwireInput(input) {
 }
 
 function generateTripwire(input) {
-  const languages = normalizeLanguages(input.languages);
+  const languages = normalizeLanguages(input && input.languages);
   if (!languages) {
     throw new Error('invalid languages: must be values from ' +
       [...LANGUAGES].join(', '));
+  }
+  // Category/extra-field shape is enforced here too (the CLI
+  // runs full validation first): generating for an unknown
+  // category or with smuggled fields is never valid, while
+  // free-text quoting stays generate's own guarantee.
+  const shapeErrors = validateTripwireInput(input)
+    .filter((error) => /unknown field|--category/.test(error));
+  if (shapeErrors.length) {
+    throw new Error('invalid tripwire input: ' +
+      shapeErrors.join('; '));
   }
   const severity = input.severity || 'WARNING';
   const lines = [

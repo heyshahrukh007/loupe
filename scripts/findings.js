@@ -209,16 +209,43 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'revoked', 'locked', 'banned',
   // "Alice absent" / "Alice contract ended" is no owner either.
   'absent', 'ended',
-  // A role, team, or rotation is not a named owner (Security/
-  // AppSec team, On-call rotation, Oncall, Duty officer,
-  // Engineering, Management, Stakeholders, Team, Committee),
-  // and a person in transition is not accountable either
+  // A person in transition is not accountable either
   // (Alice acting / on sabbatical / in her notice period /
-  // handover / unverified).
-  'security', 'appsec', 'team', 'rotation', 'oncall',
-  'duty', 'officer', 'engineering', 'management',
-  'stakeholder', 'stakeholders', 'committee', 'acting',
-  'sabbatical', 'notice', 'handover', 'unverified',
+  // handover / unverified / transferred / reassigned /
+  // rotating): these tokens reject wherever they sit.
+  'acting', 'sabbatical', 'notice', 'handover', 'unverified',
+  'transferred', 'reassigned', 'rotating', 'transfer',
+  'reassign', 'handoff',
+]);
+// Bare role/team/org owners: an owner made ONLY of role
+// words (Platform, InfoSec, SRE, Backend, Frontend, QA,
+// DevOps, IT, Ops, Operations, Support, Helpdesk, Admins,
+// Sysadmin, Owner, Maintainer, Reviewer, Approver, Lead,
+// Tech Lead, Manager, Director, VP, CTO, CISO, CEO,
+// Founder, Staff, Personnel, Department, Division, Group,
+// Squad, Pod, Council, Board, Working Group, Task Force,
+// Incident commander, Security team, AppSec team, Duty
+// officer, Engineering, Management, Stakeholders, Team,
+// Committee, On-call rotation) names nobody accountable.
+// A NAMED person with an affiliation is a real owner
+// ("Alice (Engineering)", "Alice - Security team lead"):
+// role words beside a name are affiliation, not absence.
+const ROLE_OWNER_TOKENS = new Set([
+  'security', 'appsec', 'team', 'teams', 'rotation',
+  'oncall', 'duty', 'officer', 'officers', 'engineering',
+  'management', 'stakeholder', 'stakeholders', 'committee',
+  'committees', 'platform', 'infosec', 'sre', 'backend',
+  'frontend', 'qa', 'devops', 'it', 'ops', 'operations',
+  'support', 'helpdesk', 'admins', 'sysadmin', 'sysadmins',
+  'owner', 'owners', 'maintainer', 'maintainers',
+  'reviewer', 'reviewers', 'approver', 'approvers', 'lead',
+  'leads', 'tech', 'manager', 'managers', 'director',
+  'directors', 'vp', 'cto', 'ciso', 'ceo', 'founder',
+  'founders', 'staff', 'personnel', 'department',
+  'departments', 'division', 'divisions', 'group', 'groups',
+  'squad', 'squads', 'pod', 'pods', 'council', 'councils',
+  'board', 'boards', 'working', 'task', 'force', 'incident',
+  'commander', 'commanders',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -251,6 +278,12 @@ function validOwner(owner) {
   if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
   const tokens = ownerTokens(owner);
   if (!tokens.length) return false;
+  // Bare role/team/org: every token is a role word, so no
+  // person is named. A name beside role words is a named
+  // owner with an affiliation and stays valid.
+  if (tokens.every((token) => ROLE_OWNER_TOKENS.has(token))) {
+    return false;
+  }
   // "On-call" tokenizes to on+call: a rotation, not a person.
   if (tokens.some((token, at) =>
       token === 'on' && tokens[at + 1] === 'call')) return false;
@@ -1237,6 +1270,7 @@ module.exports = {
   SCOPE_NEGATIONS,
   QUALIFIER_NEGATIONS,
   PLACEHOLDER_OWNER_TOKENS,
+  ROLE_OWNER_TOKENS,
   PLACEHOLDER_NUMERIC_STEMS,
   validOwner,
   isSecretCitationPath,

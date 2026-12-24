@@ -80,6 +80,117 @@ function ensureVendor(root = ROOT) {
       throw error;
     }
   }
+  // The hook scripts the template actually executes must
+  // exist, and so must everything they transitively require
+  // by relative path (ponytail-config, band/ledger, ...): a
+  // missing executed script installs a hook that cannot run,
+  // and a symlinked transitive component (band/ itself or
+  // band/ledger.js) supplies code from outside the checkout
+  // exactly like a symlinked entry point.
+  const vendorRoot = path.join(root, 'vendor', 'ponytail');
+  const refuse = (message) => {
+    const error = new Error(message);
+    error.exitCode = 1;
+    throw error;
+  };
+  let template;
+  try {
+    template = JSON.parse(fs.readFileSync(
+      path.join(hooksDir, 'cursor-hooks.json'), 'utf8')
+      .replace(/^\uFEFF/, ''));
+  } catch (_) {
+    refuse('vendor/ponytail/hooks/cursor-hooks.json does not ' +
+      'parse; refusing to install hooks from it');
+  }
+  const executed = [];
+  const hooks = template && template.hooks &&
+    typeof template.hooks === 'object' ? template.hooks : {};
+  for (const entries of Object.values(hooks)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const match = entry && typeof entry.command === 'string' &&
+        /PONYTAIL_DIR\/(hooks\/[A-Za-z0-9][A-Za-z0-9._/-]*\.js)/
+          .exec(entry.command);
+      if (match) executed.push(match[1]);
+    }
+  }
+  if (!executed.length) {
+    refuse('vendor/ponytail/hooks/cursor-hooks.json executes ' +
+      'no hook script; refusing to install an empty template');
+  }
+  const checkComponent = (absolute, label) => {
+    // Every component below vendor/ponytail must be real: a
+    // symlinked band/ directory redirects band/ledger.js
+    // outside the checkout even when the file looks regular.
+    const rel = path.relative(vendorRoot, absolute);
+    let current = vendorRoot;
+    for (const part of rel.split(path.sep).filter(Boolean)) {
+      current = path.join(current, part);
+      let stat;
+      try {
+        stat = fs.lstatSync(current);
+      } catch (_) {
+        refuse('vendor/ponytail/' +
+          rel.split(path.sep).join('/') + ' is missing (' +
+          label + '); the executed hook cannot run. Restore ' +
+          'the real submodule checkout and re-run.');
+      }
+      if (stat.isSymbolicLink()) {
+        refuse('vendor/ponytail/' +
+          path.relative(vendorRoot, current)
+            .split(path.sep).join('/') +
+          ' is a symlink; refusing to install hook code ' +
+          'through it. Replace it with the real submodule ' +
+          'checkout and re-run.');
+      }
+    }
+    const stat = fs.lstatSync(absolute);
+    if (!stat.isFile()) {
+      refuse('vendor/ponytail/' + rel.split(path.sep).join('/') +
+        ' is not a regular file (' + label + '); refusing to ' +
+        'install hook code through it.');
+    }
+  };
+  const seen = new Set();
+  const queue = executed.map((rel) => ({
+    absolute: path.join(vendorRoot, ...rel.split('/')),
+    label: 'executed hook script',
+  }));
+  while (queue.length && seen.size < 500) {
+    const { absolute, label } = queue.shift();
+    const resolved = path.resolve(absolute);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    if (resolved !== vendorRoot &&
+        !resolved.startsWith(vendorRoot + path.sep)) {
+      refuse('vendored hook requires a path outside ' +
+        'vendor/ponytail (' + label + '); refusing to ' +
+        'install hook code from outside the checkout.');
+    }
+    checkComponent(resolved, label);
+    const text = fs.readFileSync(resolved, 'utf8');
+    for (const match of text.matchAll(
+        /require\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+      const spec = match[1];
+      const base = path.resolve(path.dirname(resolved), spec);
+      const candidates = /\.(js|mjs|cjs|json)$/.test(spec)
+        ? [base]
+        : [base + '.js', base + '.json',
+          path.join(base, 'index.js')];
+      const found = candidates.find((candidate) => {
+        try {
+          return fs.lstatSync(candidate).isFile() ||
+            fs.lstatSync(candidate).isSymbolicLink();
+        } catch (_) { return false; }
+      });
+      queue.push({
+        absolute: found || candidates[0],
+        label: 'required by ' +
+          path.relative(vendorRoot, resolved)
+            .split(path.sep).join('/'),
+      });
+    }
+  }
   return true;
 }
 

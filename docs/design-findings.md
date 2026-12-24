@@ -218,8 +218,13 @@ How we will know the decision still holds (a check, a metric, a test).
 Rules the validator enforces: filename `NNNN-short-title.md` matching
 the `ADR-NNNN` heading; `Status` one of
 `proposed|accepted|rejected|deprecated|superseded`; ISO `Date`;
-non-empty Context/Decision/Consequences; accepted ADRs need a
-non-empty Confirmation and a `Revisit-when` trigger; supersession
+non-empty Context/Decision/Consequences (deferral-only text —
+"See discussion", "Coming soon", "In discussion", "Draft",
+"See ticket" — is placeholder, and sections collapsed inside
+`<details>` are not content); accepted ADRs need a
+non-empty Confirmation and a real `Revisit-when` trigger
+("when needed", "someday", "eventually", "if required",
+"as needed", "when appropriate" are invalid); supersession
 links resolve and are reciprocal; `Findings:` lists related finding
 ids/fingerprints. An `accepted-tradeoff` finding must link an ADR
 that exists and is `accepted` — checked on baseline create/check —

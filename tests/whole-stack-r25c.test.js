@@ -712,6 +712,7 @@ test('r25c S7 ensureVendor + cursor template symlinks refused', () => {
   const root = tmp();
   const vendorTree = (base) => {
     write(base, 'vendor/ponytail/scripts/cursor-hooks.js', '// x\n');
+    write(base, 'vendor/ponytail/hooks/ponytail-activate.js', '// x\n');
     write(base, 'vendor/ponytail/hooks/cursor-hooks.json',
       JSON.stringify({ hooks: { sessionStart: [{
         command: 'node "PONYTAIL_DIR/hooks/ponytail-activate.js"',

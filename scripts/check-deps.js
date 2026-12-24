@@ -956,8 +956,9 @@ function scanSpecifiers(text) {
               specs.push(NON_LITERAL_SPECIFIER);
             }
             if (member && !member.nonLiteral &&
-                ['require', 'Worker', 'SharedWorker',
-                  'importScripts'].includes(member.name)) {
+                ['require', 'requirejs', 'importShim', 'Worker',
+                  'SharedWorker', 'importScripts']
+                  .includes(member.name)) {
               // (globalThis).require('evil'): loader behind parens.
               const end = scanCall(member.end,
                 member.name === 'require');
@@ -982,9 +983,13 @@ function scanSpecifiers(text) {
           let baseName = name;
           if (name === 'globalThis' || name === 'global' ||
               name === 'window' || name === 'self') {
-            if (['require', 'Worker', 'SharedWorker',
-                  'importScripts'].includes(chain[0])) {
+            if (['require', 'requirejs', 'importShim', 'Worker',
+                  'SharedWorker', 'importScripts']
+                  .includes(chain[0])) {
               // globalThis.require('evil') is a loader call, not
+              // window.requirejs(['evil'], cb) and
+              // window.importShim('evil') likewise: AMD and
+              // es-module-shims loaders under the global object.
               // a benign global read: capture its specifier
               // (bare reference is NON_LITERAL).
               const end = scanCall(cursor, chain[0] === 'require');
@@ -1463,6 +1468,20 @@ function scanSpecifiers(text) {
         if (!memberAccess && name === 'requirejs') {
           const member = readMember(after);
           if (member) {
+            specs.push(NON_LITERAL_SPECIFIER);
+          } else {
+            const end = scanCall(after, false);
+            if (end === null) specs.push(NON_LITERAL_SPECIFIER);
+          }
+        }
+        // importShim('evil') (es-module-shims) is a dynamic
+        // import under another name; importShim.resolve too.
+        if (!memberAccess && name === 'importShim') {
+          const member = readMember(after);
+          if (member && member.name === 'resolve') {
+            const end = scanCall(member.end, false);
+            if (end === null) specs.push(NON_LITERAL_SPECIFIER);
+          } else if (member) {
             specs.push(NON_LITERAL_SPECIFIER);
           } else {
             const end = scanCall(after, false);
@@ -2062,16 +2081,107 @@ function checkDeps(root) {
   }
   // Workspace/import-map carriers beside package.json pull in
   // packages/specifier redirects this scan does not inspect.
+  // bunfig.toml (preload/plugins/registry) and .yarnrc.yml /
+  // .yarnrc (plugins, yarnPath, registry) are the same shape.
   for (const carrier of ['pnpm-workspace.yaml',
       'pnpm-workspace.yml', 'lerna.json', 'deno.json',
       'deno.jsonc', 'import_map.json', 'importmap.json',
-      'import-map.json']) {
+      'import-map.json', 'bunfig.toml', '.yarnrc.yml',
+      '.yarnrc']) {
     try {
       fs.lstatSync(path.join(resolvedRoot, carrier));
       gaps.push(carrier + ' declares workspace packages or ' +
         'specifier redirects this scan does not inspect; ' +
         'zero dependencies is not proven for it');
     } catch (_) { /* absent is ordinary */ }
+  }
+  // tsconfig/jsconfig paths (and an extends chain that may
+  // carry them) redirect bare specifiers to unscanned trees:
+  // a named gap. A config with neither is ordinary.
+  for (const carrier of ['tsconfig.json', 'jsconfig.json']) {
+    const carrierPath = path.join(resolvedRoot, carrier);
+    let stat = null;
+    try { stat = fs.lstatSync(carrierPath); } catch (_) {
+      continue; /* absent is ordinary */
+    }
+    let doc = null;
+    try {
+      if (stat.isSymbolicLink() || !stat.isFile() ||
+          stat.size > MAX_PKG_BYTES) throw new Error('unbounded');
+      doc = JSON.parse(fs.readFileSync(carrierPath, 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+        .replace(/^\s*\/\/.*$/gm, ' ')
+        .replace(/,(\s*[}\]])/g, '$1'));
+    } catch (_) { doc = null; }
+    const options = doc && typeof doc === 'object' &&
+      doc.compilerOptions && typeof doc.compilerOptions ===
+        'object' ? doc.compilerOptions : {};
+    if (!doc || typeof doc !== 'object' ||
+        (options.paths && typeof options.paths === 'object' &&
+         Object.keys(options.paths).length) ||
+        doc.extends !== undefined) {
+      gaps.push(carrier + ' declares compilerOptions.paths or ' +
+        'an extends chain (or does not parse); specifier ' +
+        'redirects this scan does not inspect, zero ' +
+        'dependencies is not proven for it');
+    }
+  }
+  // Tool configs at the root (vite/webpack/babel) execute at
+  // build time and import packages exactly like scripts: a
+  // bare import there is a dependency, a relative import
+  // outside scripts//hooks is unscanned code.
+  for (const configName of [
+      'vite.config.js', 'vite.config.mjs', 'vite.config.cjs',
+      'vite.config.ts', 'vite.config.mts', 'vite.config.cts',
+      'webpack.config.js', 'webpack.config.mjs',
+      'webpack.config.cjs', 'webpack.config.ts',
+      'babel.config.js', 'babel.config.mjs',
+      'babel.config.cjs', 'babel.config.ts', '.babelrc.js',
+      '.babelrc.cjs', '.babelrc.mjs',
+  ]) {
+    const configPath = path.join(resolvedRoot, configName);
+    let stat = null;
+    try { stat = fs.lstatSync(configPath); } catch (_) {
+      continue; /* absent is ordinary */
+    }
+    if (stat.isSymbolicLink() || !stat.isFile() ||
+        stat.size > MAX_PKG_BYTES) {
+      gaps.push(configName + ' is not a bounded regular file; ' +
+        'its imports were not inspected');
+      continue;
+    }
+    let text;
+    try {
+      text = fs.readFileSync(configPath, 'utf8');
+    } catch (_) {
+      gaps.push(configName + ' unreadable; its imports were ' +
+        'not inspected');
+      continue;
+    }
+    for (const spec of scanSpecifiers(text)) {
+      if (spec === NON_LITERAL_SPECIFIER) {
+        problems.push(configName + ' uses a non-literal loader ' +
+          'specifier; zero dependencies is not proven for it');
+      } else if (BUILTINS.has(spec)) {
+        continue;
+      } else if (spec.startsWith('./') || spec.startsWith('../')) {
+        const target = path.resolve(resolvedRoot, spec);
+        const rel = path.relative(resolvedRoot, target)
+          .split(path.sep).join('/');
+        if (!(rel.startsWith('scripts/') ||
+              rel.startsWith('hooks/')) ||
+            !/\.(js|mjs|cjs|ts|mts|cts|jsx|tsx|json)$/i
+              .test(rel)) {
+          gaps.push(configName + ' imports unscanned code (' +
+            spec + '); only scripts/ and hooks/ code is ' +
+            'inspected by this check');
+        }
+      } else {
+        problems.push(configName + ' imports "' + spec +
+          '"; a tool-config import is a dependency this ' +
+          'zero-dependency check does not allow');
+      }
+    }
   }
   if (pkg.bin !== undefined) {
     if (typeof pkg.bin === 'string') {

@@ -57,7 +57,8 @@ const {
   SEVERITY_RANK, skipDirs, isPlainObject, inside,
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
   QUALIFIER_NEGATIONS, FORWARD_NEGATIONS, foldConfusables,
-  isPlaceholderText, controlNameOnCodeLine,
+  isPlaceholderText, controlNameAt, stripBenignClauses,
+  benignClauseLength,
   cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
 } = require('./lib');
 
@@ -281,12 +282,16 @@ function controlHash(root, control) {
       ' is past end of file (' + lines.length + ' lines)');
   }
   const cited = lines.slice(control.lineStart - 1, end);
-  // A named control must actually be at the cited lines (docs:
-  // name is verified at the citation, on a code line — a
-  // comment mention is not the guard); a hash of unrelated
-  // lines proves nothing about the named guard.
+  // A named control must actually be DEFINED at the cited
+  // lines (docs: name is verified at the citation — a
+  // comment/string/property/call/import/register/dead-code/
+  // substring mention is not the guard, and a citation into
+  // a block comment's middle is stale here exactly as in
+  // the registry check, which scans from the file start the
+  // same way); a hash of unrelated lines proves nothing
+  // about the named guard.
   if (typeof control.name === 'string' && control.name.trim() &&
-      !controlNameOnCodeLine(cited, control.name)) {
+      !controlNameAt(lines, control.lineStart, end, control.name)) {
     throw new Error('control citation ' + control.file + ':' +
       control.lineStart + ' does not name "' + control.name +
       '" at the cited lines; the citation is stale or fabricated');
@@ -1490,7 +1495,7 @@ function scopeCovers(scope, file) {
         /^a$/i.test(tokens[after + 2] || '') &&
         /^(week|month|day)$/i.test(tokens[after + 3] || '')) ||
        /^except$/i.test(tokens[after + 1] || '') ||
-       /^(partially|mostly|largely|pending|tbd|tbc|planned|todo|after|upon|when|once|eventually|someday|theory|paper|principle|subject|contingent|depending|assuming|provided|barring|tentatively|provisionally|theoretically|hypothetically|nominally|allegedly|apparently|seemingly|ostensibly|purportedly|reputedly|supposedly|reportedly|pipeline|roadmap|following|not|if|with|presumably|draft|wip|temporarily|unverified|assumed|believed|half|afaik|post-)/i
+       /^(?:partially|mostly|largely|pending|tbd|tbc|planned|todo|after|upon|when|once|eventually|someday|theory|paper|principle|subject|contingent|depending|assuming|provided|barring|tentatively|provisionally|theoretically|hypothetically|nominally|allegedly|apparently|seemingly|ostensibly|purportedly|reputedly|supposedly|reportedly|pipeline|roadmap|following|not|if|with|presumably|draft|wip|temporarily|unverified|assumed|believed|half|afaik)(?![a-z])|^post-/i
          .test(tokens[after + 1] || '') ||
        (/^by$/i.test(tokens[after + 1] || '') &&
         /^\d{4}$/.test(tokens[after + 2] || '')) ||
@@ -1577,13 +1582,20 @@ function scopeCovers(scope, file) {
     // revocation binds to b.js), and a forward-binding negation
     // governing the next path ("src/ excluding src/a.js") is
     // not a revocation of this prefix.
-    const clauseParts = [];
+    const rawClauseParts = [];
     for (const token of tokens.slice(index + 1, index + 13)) {
       if (token.includes('/') && token !== '/' &&
           token.toLowerCase() !== 'n/a') break;
-      clauseParts.push(...token.toLowerCase().replace(/'/g, '')
+      rawClauseParts.push(...token.toLowerCase().replace(/'/g, '')
         .split('-').filter(Boolean));
     }
+    // Predicate-position binding: a benign trailing clause
+    // ("covered, deprecated API removed", "stale cache
+    // checked", "expiry handling verified", "denial paths
+    // tested") is a fact about the API/cache/handling/paths,
+    // not a revocation of this coverage; strip it before
+    // judging. "covered, deprecated" still revokes.
+    const clauseParts = stripBenignClauses(rawClauseParts);
     const coveredAt = clauseParts.findIndex((part) =>
       ['covered', 'included', 'coverage'].includes(part));
     // Clause revocation uses the FULL shared qualifier set,
@@ -1613,6 +1625,10 @@ function scopeCovers(scope, file) {
           clauseParts.some((part) =>
             ['/', 'then', 'and', 'but'].includes(part));
       })());
+    const afterParts = tokens.slice(after, after + 5)
+      .flatMap((token) => token.toLowerCase().replace(/'/g, '')
+        .split('-').filter(Boolean));
+    const benignAfter = benignClauseLength(afterParts, 0) > 0;
     const negatedAfter = uncertain || coveredLater || phraseNegated ||
       conjunctionNegated || clauseNegated ||
       (/^(is|are|does|do)$/i.test(tokens[0] || '') && index > 0 &&
@@ -1624,7 +1640,7 @@ function scopeCovers(scope, file) {
         .test(tokens.slice(0, index).join(' ')) ||
       /-ish$/i.test(tokens[after] || '') ||
       windowNegated ||
-      (isNegation(tokens[after]) && !bindsForward);
+      (isNegation(tokens[after]) && !bindsForward && !benignAfter);
     // A later explicit inclusion resets earlier negations:
     // "excluded lib/b.js, included src/a.js" covers src/a.js.
     const beforeTokens = tokens.slice(0, index);
@@ -1637,8 +1653,15 @@ function scopeCovers(scope, file) {
         lastInclusion = at;
       }
     });
-    const negatedBefore = beforeTokens
-        .slice(lastInclusion + 1).some(isNegation) ||
+    const beforeParts = stripBenignClauses(beforeTokens
+      .slice(lastInclusion + 1)
+      .flatMap((token) => token.includes('/')
+        ? [token.toLowerCase()]
+        : token.toLowerCase().replace(/'/g, '')
+          .split('-').filter(Boolean)));
+    const negatedBefore = beforeParts
+        .some((part) => SCOPE_NEGATIONS.has(part) ||
+          part === 'n/a') ||
       /\b(to be (covered|reviewed|checked|inspected|audited|confirmed)|will cover|intend to cover)\b/i
         .test(beforeTokens.join(' ')) ||
       /\b(by|before)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|next)\b/i

@@ -110,7 +110,10 @@ gap, never tier 0), quoted frontmatter keys (`"hooks":`),
 in any JSON config (e.g. `.claude/settings.local.json`,
 `mcp-servers.json`), `.mts`/`.cts`/`.jsx`/`.tsx` scripts, and
 extensionless executable/shebang script content, hidden
-zero-width/bidi characters, bundled scripts, executable bits,
+zero-width/bidi characters, hidden-element
+(`display:none`/`visibility:hidden`/`hidden`) instructions,
+instruction-shaped frontmatter `description` text, `file://`
+link destinations, bundled scripts, executable bits,
 process spawning, network calls, environment access, broad tool
 allowlists, script and event-handler attributes (`onload=`,
 `javascript:` hrefs — including entity-encoded spellings like

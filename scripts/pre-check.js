@@ -66,8 +66,11 @@ function classifyPath(relative) {
       // Data dumps are secret whatever their directory:
       // backup.sql, dump.sql and prod.db carry the rows, not
       // the schema (schema.sql / migrations stay included).
+      // A .db3 database file (data.db3) and a .bak backup
+      // (db.bak) carry the rows whatever their stem says.
       /(backup|dump|prod|production|live)[^/]*\.(sql|db|sqlite3?|dump|rdb)$/
         .test(name) ||
+      /\.(db3|bak)$/.test(name) ||
       /(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|secrets|credentials)\//
         .test(lowerRel)) {
     return 'secret';
@@ -106,6 +109,8 @@ const KEY_PATTERNS = [
   ['pypi-token', /\bpypi-[A-Za-z0-9_-]{20,}\b/g],
   ['docker-pat', /\bdckr_pat_[A-Za-z0-9_-]{16,}\b/g],
   ['twilio-api-key', /\bSK[0-9a-fA-F]{32}\b/g],
+  // Twilio account SID: AC + 32 hex, the SK key's pair.
+  ['twilio-account-sid', /\bAC[0-9a-fA-F]{32}\b/g],
   ['age-secret-key', /\bAGE-SECRET-KEY-1[0-9A-Z]{58}\b/g],
   ['shopify-access-token', /\bshppa_[A-Za-z0-9]{16,}\b/g],
   ['digitalocean-token', /\bdop_v1_[A-Za-z0-9]{16,}\b/g],
@@ -281,10 +286,11 @@ function genericSecretFindings(file, lineNo, text) {
   }
   // Bare Bearer <48-char token> with no Authorization: prefix
   // (a header value copied into code/config) is the same live
-  // credential; a short/prose Bearer mention is not.
-  const bareBearer = /\bBearer\s+([A-Za-z0-9._~+/=-]{32,})/g;
+  // credential, lowercase bearer included (auth schemes are
+  // case-insensitive); a short/prose bearer mention is not.
+  const bareBearer = /\bBearer\s+([A-Za-z0-9._~+/=-]{32,})/gi;
   while ((match = bareBearer.exec(text)) !== null) {
-    if (/Authorization["']?\s*:\s*["']?$/
+    if (/Authorization["']?\s*:\s*["']?$/i
         .test(text.slice(Math.max(0, match.index - 24),
           match.index))) continue;
     if (!isPlaceholder(match[1])) {
@@ -299,6 +305,16 @@ function genericSecretFindings(file, lineNo, text) {
     if (!isPlaceholder(match[1])) {
       findings.push({ file, line: lineNo,
         kind: 'azure-account-key', check: 'live-key' });
+    }
+  }
+  // Azure SAS: SharedAccessSignature=sr=...&sig=<signature>
+  // is a signed credential riding in a connection string;
+  // the sig value is the secret, sr/se alone are not.
+  const azureSas = /\bSharedAccessSignature\s*=\s*[^"'\s;]*?\bsig=([A-Za-z0-9%+/=_-]{16,})/g;
+  while ((match = azureSas.exec(text)) !== null) {
+    if (!isPlaceholder(match[1])) {
+      findings.push({ file, line: lineNo,
+        kind: 'azure-sas-signature', check: 'live-key' });
     }
   }
   // Authorization: Basic <base64 user:password> — the bearer
@@ -337,8 +353,11 @@ function genericSecretFindings(file, lineNo, text) {
       kind: 'url-credentials', check: 'live-key' });
   }
   // Assembly leads: a secret-named value built from pieces
-  // (array-join, base64/hex decode, char codes, reversed
-  // string) evades literal shapes; name it as a lead.
+  // (array-join, concatenation, template interpolation,
+  // base64/hex decode via atob/Buffer.from with a literal
+  // or variable payload, char codes, reversed string)
+  // evades literal shapes; name it as a lead. The same
+  // construction under a non-secret name stays clean.
   const assembly = [
     ['secret-array-join-assembly',
       /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:\[[^\]]*\]|Array\.of\([^)]*\))\s*\.\s*join\s*\(/g],
@@ -346,8 +365,16 @@ function genericSecretFindings(file, lineNo, text) {
     // so no literal array rides on the assignment line.
     ['secret-parts-join-assembly',
       /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?\s*\.\s*join\s*\(/g],
+    // Concatenation: 'sk-' + part, part + 'x', or named
+    // pieces (prefix + suffix) under a secret name.
+    ['secret-concat-assembly',
+      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:['"`][^'"`]*['"`]\s*\+|[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?\s*\+\s*['"`]|(?=[\w$]*(?:part|prefix|suffix|segment|chunk|piece|half))[A-Za-z_$][\w$]*\s*\+\s*[A-Za-z_$][\w$]*)/gi],
+    // Template interpolation with static text or two
+    // interpolated pieces: `sk-${part}`, `${a}${b}`.
+    ['secret-template-assembly',
+      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*`(?:[^`$]{2,}\$\{[^}]+\}[^`]*|\$\{[^}]+\}\$\{[^}]+\}[^`]*)`/g],
     ['secret-base64-assembly',
-      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:Buffer\.from\s*\(\s*['"`][^'"`]{8,}['"`]\s*,\s*['"`](?:base64|hex)['"`]\s*\)|atob\s*\(\s*['"`][^'"`]{8,}['"`]\s*\))/g],
+      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:Buffer\.from\s*\(\s*(?:['"`][^'"`]+['"`]|[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*|`[^`]*`)\s*,\s*['"`](?:base64|hex)['"`]\s*\)|atob\s*\(\s*(?:['"`][^'"`]+['"`]|[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*|`[^`]*`)\s*\))/g],
     ['secret-charcode-assembly',
       /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:String\.fromCharCode\s*\(|Buffer\.from\s*\(\s*\[[\d,\s]+\]\s*\))/g],
     ['secret-reverse-assembly',
@@ -402,6 +429,14 @@ const DANGER_PATTERNS = [
   // Bare exec(): child_process destructured in JS, the
   // builtin in Python. Member calls (regex.exec) stay clean.
   ['exec-call', /(?<![\w$.])(?<!function\s)exec\s*\(/],
+  // execSync is the synchronous shell sink, bare or as a
+  // child_process member (cp.execSync); the name is
+  // distinctive enough that member forms count too.
+  ['exec-sync-call', /(?<!function\s)\bexecSync\s*\(/],
+  // String timers are eval: setTimeout('doPay()', 100).
+  // A function/arrow reference stays clean.
+  ['set-timeout-string', /\bsetTimeout\s*\(\s*['"`]/],
+  ['set-interval-string', /\bsetInterval\s*\(\s*['"`]/],
   ['shell-true', /\bshell\s*:\s*true\b/],
   ['shell-true',
     /\b(?:subprocess\s*\.\s*\w+|Popen|check_output|check_call)\s*\([^)]*\bshell\s*=\s*(?!False\b|0\b|None\b)(?:[A-Za-z_][\w.]*|1\b)/],
@@ -413,6 +448,12 @@ const DANGER_PATTERNS = [
   ['ruby-marshal-load', /\bMarshal\s*\.\s*(?:load|restore)\s*\(/],
   ['cors-wildcard-credentials',
     /origin\s*:\s*['"]\*['"][^}]*credentials\s*:\s*true|credentials\s*:\s*true[^}]*origin\s*:\s*['"]\*['"]|Access-Control-Allow-Origin["']?\s*[:=]\s*["']\*["'][^\n]*Access-Control-Allow-Credentials["']?\s*[:=]\s*["']?true|Access-Control-Allow-Credentials["']?\s*[:=]\s*["']?true[^\n]*Access-Control-Allow-Origin["']?\s*[:=]\s*["']\*["']/i],
+  // Reflecting any origin (origin: true) or a regex origin
+  // with credentials is the wildcard shape with a
+  // credentialed response; a fixed string origin or
+  // credentials: false stays clean.
+  ['cors-wildcard-credentials',
+    /origin\s*:\s*(?:true\b|\/[^/\n]+\/[a-z]*)[^}]*credentials\s*:\s*true|credentials\s*:\s*true[^}]*origin\s*:\s*(?:true\b|\/[^/\n]+\/[a-z]*)/i],
   ['jwt-none-alg',
     /\b(?:alg|algorithm|algorithms)["']?\s*[:=]\s*\[?\s*['"]none['"]/i],
   ['debug-enabled', /\bDEBUG\s*=\s*True\b|\bdebug\s*[:=]\s*(?:True|true)\b/],

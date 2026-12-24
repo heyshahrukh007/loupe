@@ -28,9 +28,10 @@ const {
   QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
   REVOKED_QUALIFIERS,
   foldConfusables, isSecretCitationPath, isWholeTreePattern,
+  stripBenignClauses, benignClauseLength,
 } = require('./lib');
 const {
-  PLACEHOLDER_OWNER_TOKENS,
+  PLACEHOLDER_OWNER_TOKENS, ROLE_OWNER_TOKENS,
   PLACEHOLDER_NUMERIC_STEMS, validOwner,
 } = require('./findings');
 // One shared negation/qualifier vocabulary (lib.js): exclusion
@@ -594,8 +595,8 @@ function exclusionScope(entry) {
     // negation fourteen tokens out; a 12-token window let the
     // long phrase escape. Bounded to the clause's last 2000
     // chars so a huge entry stays linear.
-    if (clauseTokens(before.slice(-2000)).slice(-32)
-      .some(isNegToken)) return true;
+    if (stripBenignClauses(clauseTokens(before.slice(-2000))
+        .slice(-32)).some(isNegToken)) return true;
     const nextStart = index + 1 < mentions.length
       ? mentions[index + 1].start : text.length;
     const afterRaw = text.slice(mention.end, nextStart);
@@ -618,10 +619,22 @@ function exclusionScope(entry) {
     // excluded always did. The regexes are hoisted module
     // scope (SEPARATOR_REVOCATION_RES), not recompiled per
     // mention.
-    if (SEPARATOR_REVOCATION_RES.some((pattern) =>
+    // Predicate-position binding: a benign trailing clause
+    // after the mention ("`src/a.js` — deprecated API
+    // removed", "covered, stale cache checked", "expiry
+    // handling verified", "denial paths tested") does not
+    // negate the mention; the separator word modifies an
+    // unrelated noun, not the scope.
+    const afterWords = clauseTokens(afterRaw)
+      .filter((word) => !['covered', 'included', 'coverage',
+        'and', 'but', 'then', 'also', 'now', 'currently']
+        .includes(word));
+    const benignAfter = benignClauseLength(afterWords, 0) > 0 &&
+      stripBenignClauses(afterWords).length === 0;
+    if (!benignAfter && (SEPARATOR_REVOCATION_RES.some((pattern) =>
           pattern.test(afterRaw)) ||
         /^\s*(?:[—–-]{1,2}|;|,)?\s*(?:covered|included|coverage)\?/i
-          .test(afterRaw)) return true;
+          .test(afterRaw))) return true;
     let after = afterRaw.split(/[.;\n]/)[0];
     // A dash starts the rationale ("category: authz — reports
     // hold no member data"); negation there describes the
@@ -634,13 +647,16 @@ function exclusionScope(entry) {
     const afterTokens = clauseTokens(after).slice(0, 16);
     const andAt = afterTokens.indexOf('and');
     if (andAt !== -1) afterTokens.length = andAt;
+    // Strip benign trailing clauses before judging the
+    // tokens after the mention (see separator rule above).
+    const judgedAfter = stripBenignClauses(afterTokens);
     // A trailing forward-binding negation governs the NEXT
     // mention ("`src/b.js` only, explicitly not `src/a.js`"),
     // not this one: strip it before judging. A predicate
     // negation ("`src/a.js` excluded, `src/b.js` covered")
     // is not forward-binding and still negates this mention.
     if (index + 1 < mentions.length) {
-      const stripped = [...afterTokens];
+      const stripped = [...judgedAfter];
       let sawForward = false;
       while (stripped.length) {
         const last = stripped[stripped.length - 1];
@@ -653,7 +669,7 @@ function exclusionScope(entry) {
         return stripped.some(isNegToken);
       }
     }
-    return afterTokens.some(isNegToken);
+    return judgedAfter.some(isNegToken);
   };
   const positivePaths = new Set();
   const negatedPaths = new Set();
@@ -820,50 +836,115 @@ function isConfirmedText(text, today) {
     tokens.push({ token, sentence });
     if (token === '?') sentence += 1;
   }
-  // A revocation sentence anywhere in the entry revokes the
-  // confirmation, whatever its position: between scope and
-  // status ("Scope: `src/a.js`. This exclusion was revoked.
-  // Status: confirmed"), as a third sentence after field
-  // sentences ("confirmed. Owner: Alice Chen. Revoked by the
-  // owner."), or as a Note:/owner sentence ("Note: this
-  // exclusion is revoked", "The owner revoked this
-  // exclusion"). Strong revocation tokens only (the shared
-  // REVOKED_QUALIFIERS minus weak prose words like was/
-  // however/formerly), and a sentence that mentions a path
-  // or category is scope prose judged by exclusionScope
-  // ("`src/b.js` but `src/a.js` excluded" still scopes b),
-  // not a revocation of the confirmation itself. Field
-  // sentences ("Owner: May Chen", "Next review: June") are
-  // metadata, never revocations.
+  // Predicate-position binding, both ways. A revocation
+  // sentence revokes wherever it sits — between scope and
+  // status, as a third sentence, as a Note:/owner sentence,
+  // and in path/category/field-mention form: "category
+  // exclusion revoked", "Next review: revoked/cancelled/
+  // withdrawn", "Path/File/`src/a.js` exclusion revoked",
+  // "covering src revoked", "Do not rely/use this
+  // exclusion", "Entered in error", "Owner: Alice revoked
+  // it" (consistent with "Owner Alice revoked this") all
+  // revoke. A benign trailing clause does not: "deprecated
+  // API removed", "stale cache checked", "expiry handling
+  // verified", "denial/withdrawal paths tested" modify an
+  // unrelated noun, and "the guard denies cross-tenant
+  // reads" predicates denial of the guard, not of this
+  // confirmation. Scope prose that merely negates another
+  // mention ("`src/b.js` but `src/a.js` excluded") still
+  // scopes b: excluded/omitted/waived beside a path is
+  // exclusionScope's judgement, not a revocation verb.
+  // Field sentences with no revocation ("Owner: May Chen",
+  // "Next review: June") are metadata and confirm.
   const STRONG_REVOCATION = new Set([...REVOKED_QUALIFIERS]
     .filter((token) => !['was', 'sometimes', 'however',
       'unless', 'until', 'formerly', 'previously',
       'proposed', 'paused', 'uncertain', 'unclear',
       'ambiguous', 'doubtful', 'inconclusive',
       'undetermined'].includes(token)));
-  if (tokens.some(({ token }) => STRONG_REVOCATION.has(token))) {
-    for (const sentenceText of cleaned.toLowerCase()
-        .split(/(?<=[.!?])\s+|\n+/)) {
-      if (sentenceText.includes('`') ||
-          sentenceText.includes('/') ||
-          /\bcategor/.test(sentenceText) ||
-          /^\s*(owner|next\s+review)\s*:/.test(sentenceText)) {
-        continue;
-      }
-      const words = sentenceText.match(/[a-z0-9]+/g) || [];
-      if (words.some((word) => STRONG_REVOCATION.has(word))) {
-        return false;
-      }
+  const CLAIM_WORDS = new Set([
+    'exclusion', 'coverage', 'covering', 'covered',
+    'confirmation', 'scope', 'status', 'decision',
+    'approval', 'category', 'path', 'file', 'claim',
+    'finding', 'risk', 'acceptance', 'disposition',
+  ]);
+  const SCOPE_ONLY = new Set([
+    'excluded', 'uncovered', 'omitted', 'waived', 'exempt',
+    'exempted', 'disputed', 'incomplete',
+  ]);
+  const sentenceRevokes = (sentenceText) => {
+    const words = stripBenignClauses(
+      sentenceText.match(/[a-z0-9]+/g) || []);
+    const joined = ' ' + words.join(' ') + ' ';
+    const hasStrong = words.some((word) =>
+      STRONG_REVOCATION.has(word));
+    const hasClaim = words.some((word) => CLAIM_WORDS.has(word));
+    // Revocation phrases bound to the claim (or bare).
+    if (/\bdo not (rely|use|trust)\b/.test(joined) &&
+        (hasClaim || words.includes('this') ||
+         words.includes('it') || words.length <= 4)) {
+      return true;
     }
+    if (joined.includes(' entered in error ') ||
+        joined.includes(' dead letter ') ||
+        joined.includes(' struck down ') ||
+        joined.includes(' rolled back ') ||
+        joined.includes(' shut down ') ||
+        /\bno longer (valid|applies|in effect)\b/.test(joined)) {
+      return true;
+    }
+    if (!hasStrong) return false;
+    // Field-mention revocation: "Next review: revoked",
+    // "Owner: Alice revoked it", "Status: cancelled".
+    if (/^\s*(next\s+review|review|status|owner|scope|path|file|category|exclusion|coverage|confirmation|decision|approval)\b[^:]*:/.test(sentenceText)) {
+      return true;
+    }
+    // Claim subject/object: "category exclusion revoked",
+    // "path exclusion revoked", "covering src revoked".
+    if (hasClaim) return true;
+    // Path mention + revocation verb (not scope-only words).
+    if ((sentenceText.includes('`') ||
+         sentenceText.includes('/')) &&
+        words.some((word) => STRONG_REVOCATION.has(word) &&
+          !SCOPE_ONLY.has(word))) {
+      return true;
+    }
+    // Agent + revocation of this/it: "Owner Alice revoked
+    // this", "Alice revoked it".
+    if (words.some((word, at) =>
+        STRONG_REVOCATION.has(word) &&
+        (words[at + 1] === 'this' || words[at + 1] === 'it' ||
+         words.slice(0, at).includes('owner')))) {
+      return true;
+    }
+    // Bare / predicate position: sentence opener, subject
+    // it/this/that + optional copula, copula opener, or a
+    // short revocation sentence ("Note: revoked").
+    if (STRONG_REVOCATION.has(words[0])) return true;
+    if (['it', 'this', 'that'].includes(words[0])) {
+      const at = ['is', 'was', 'has', 'have', 'been', 'are',
+        'were'].includes(words[1]) ? 2 : 1;
+      if (STRONG_REVOCATION.has(words[at]) ||
+          STRONG_REVOCATION.has(words[1])) return true;
+    }
+    if (['is', 'was', 'has', 'have', 'been', 'are', 'were']
+        .includes(words[0]) &&
+        STRONG_REVOCATION.has(words[1])) return true;
+    if (words.length <= 4) return true;
+    return false;
+  };
+  for (const sentenceText of cleaned.toLowerCase()
+      .split(/(?<=[.!?])\s+|\n+/)) {
+    if (sentenceRevokes(sentenceText)) return false;
   }
   let found = false;
   for (let index = 0; index < tokens.length; index += 1) {
     if (tokens[index].token !== 'confirmed') continue;
     found = true;
-    const window = tokens
+    const window = stripBenignClauses(tokens
       .slice(Math.max(0, index - 32), index + 33)
       .filter((entry) => entry.sentence === tokens[index].sentence)
-      .map((entry) => entry.token);
+      .map((entry) => entry.token));
     if (window.some((token) => token === '?' ||
         CONFIRMATION_QUALIFIERS.has(token) ||
         /^q[1-4]$/.test(token))) return false;
@@ -880,10 +961,11 @@ function isConfirmedText(text, today) {
     // after a copula, or anywhere in a short revocation
     // sentence — so a name/date field sentence ("Owner: May
     // Chen", where May is a name) still confirms.
-    const nextSentence = tokens.slice(index + 1, index + 13)
-      .filter((entry) =>
-        entry.sentence === tokens[index].sentence + 1)
-      .map((entry) => entry.token);
+    const nextSentence = stripBenignClauses(
+      tokens.slice(index + 1, index + 13)
+        .filter((entry) =>
+          entry.sentence === tokens[index].sentence + 1)
+        .map((entry) => entry.token));
     const fieldSentence =
       nextSentence[0] === 'owner' ||
       (nextSentence[0] === 'next' && nextSentence[1] === 'review');
@@ -1484,6 +1566,7 @@ module.exports = {
   validOwner,
   isConfirmedText,
   PLACEHOLDER_OWNER_TOKENS,
+  ROLE_OWNER_TOKENS,
   PLACEHOLDER_NUMERIC_STEMS,
   CONFIRMATION_QUALIFIERS,
   CONFIRMATION_QUALIFIER_PHRASES,

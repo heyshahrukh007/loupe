@@ -40,21 +40,31 @@ balance, export, admin, invoice, ledger, account, download, statement,
 transaction, profile, settings, token, secret, billing, payment,
 wallet, credential, report, users, customers, orders, employees, or session keywords — including singular/other name-token forms (`/user/:id`, `/customer`, `/order`, `/employee`, `/patients`, `/salary`, `/payroll`, `/medical`, `/bank`, `/tax`, `/ssn`, `/passport`, `/messages`, `/emails`, `/contacts`, `/password`, `/children`, `/location`, `/kyc`, `/debug`, `/.env`, `/keys`,
 `/audit-log`, `/internal/metrics`, `/shell`, `/exec`,
-`/swagger`, `/phpinfo`, `/graphql`). MCP `fetch_url`/`read_file`
-and `http_get`/`query_db`/`search_web`/`browse`/`read`
-tools inventory as sensitive (SSRF/file-read surfaces), and a
+`/swagger`, `/phpinfo`, `/graphql`, `/terminal`, `/cmd`,
+`/run`, `/eval`, `/api-docs`, `/graphiql`, `/playground`,
+`/dump`, and percent-encoded forms such as `/%73hell`).
+MCP `fetch_url`/`read_file`,
+`http_get`/`query_db`/`search_web`/`browse`/`read` and
+`curl`/`wget`/`db_query`/`query`/`search`/`command`/
+`terminal`/`fs_read`/`request`/`api_call`
+tools inventory as sensitive (SSRF/file-read surfaces;
+`search_products`/`query_products` stay plain reads), and a
 recognisable body mutation (`db.delete()`) makes a
 neutral-named tool — or a `GET` route — state-changing.
 Django `views.py` view functions taking `request` inventory
 even without a decorator (routing lives in `urls.py`);
 route registrations in `.mdx`/`.html`/`.coffee` files are
 named gaps beside clean routes. Dynamic registration beside
-a clean route is never silent: `app[m]('/pay', …)`, spread
-route args (`app.post(...args)`), `server.tool(name, …)` and
-`eval`/`Function` registration are named gaps, while
-recoverable literal forms — `app["po"+"st"]('/pay', …)`,
-`(app.post)('/pay', …)`, a destructured/aliased `post`,
-`app.post.bind/call/apply` and `Reflect.apply(app.post, …)`
+a clean route is never silent: `app.post(path, …)` with a
+non-literal path, `app[m](p, …)`, registration inside
+`routes.forEach(…)`, a `require('./routes')(app)` registrar
+invocation, spread route args (`app.post(...args)`),
+`server.tool(name, …)` and `eval`/`Function` registration
+are named gaps, while recoverable literal forms —
+`app["po"+"st"]('/pay', …)`, `(app.post)('/pay', …)`,
+`(0, app.post)('/pay', …)`, a destructured/aliased `post`,
+`app.post.bind/call/apply`, `Reflect.apply(app.post, …)`
+and `Reflect.get(app, 'post')('/pay', …)`
 with a literal path — inventory and classify like direct
 calls. Secret paths (`secrets/`, `.ssh/`, the shared
 `isSecretCitationPath`) are never read; a handler under one

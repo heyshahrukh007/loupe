@@ -28,10 +28,14 @@ function hookScriptPath(entry) {
   if (!/(^|\/)node(\.exe)?$/.test(exe)) return null;
   const script = match[4] || match[5] || match[6] || '';
   const rest = entry.command.slice(match[0].length).trim();
-  // A trailing ';' suffix still recognises our own hook; an
-  // '&&'/'||'/'|' chain is a compound command whose other half
-  // is not ours to strip — foreign, it survives.
-  if (/^(?:&&|\|\||\|)/.test(rest)) return null;
+  // A trailing ';' suffix still recognises our own hook; every
+  // other rest — an '&&'/'||'/'|' chain, a $(...) substitution,
+  // an extra argument, a newline compound — is a compound
+  // command whose other half is not ours to strip: foreign, it
+  // survives. A substitution inside the script path itself
+  // ($(evil)/loupe/hooks/...) is likewise not a moved checkout.
+  if (rest && !rest.startsWith(';')) return null;
+  if (/[$`;&|<>\n\r]/.test(script)) return null;
   // Relative traversal (../loupe/...) is not a moved checkout:
   // ownership needs an absolute script path.
   const normalized = script.replace(/\\/g, '/');

@@ -39,7 +39,9 @@
 // dependencies, Loupe's own state) are excluded by design;
 // nested copies, template/config/text extensions (.ejs/.hbs/
 // .pug/.jinja/.erb/.jsp/.asp/.coffee/.inc/.php5/.pyi/.rbw/
-// .psm1/.psd1/.txt/.md, extensionless config, app.config) are
+// .psm1/.psd1/.txt/.md, extensionless config, app.config,
+// schema.prisma/.nix/.bzl/.star and key material
+// (.agekey/.asc/.gpg)) are
 // named gaps beside a clean file, never silently skipped. Corpus
 // and --derived reads are bounded and
 // refuse symlinks, like the other checkers' loaders.
@@ -75,7 +77,7 @@ const SCAN_NAMED_FILES = /^(Dockerfile(\..+)?|Makefile|Jenkinsfile|Gemfile|Rakef
 // Code-like files outside the scan set are a named gap, never
 // silently unscanned (a secret default in config.py or a
 // Dockerfile must not read clean because of its extension).
-const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd|hcl|json5|plist|bak|map|ejs|hbs|handlebars|pug|jinja|jinja2|twig|erb|jsp|asp|aspx|coffee|litcoffee|inc|php5|pyi|rbw|psm1|psd1|txt|md|markdown|config|dockerfile|mk|cmake|sbt|cr|wat|pyw|ipynb|lock|sum|mod|orig)$/i;
+const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd|hcl|json5|plist|bak|map|ejs|hbs|handlebars|pug|jinja|jinja2|twig|erb|jsp|asp|aspx|coffee|litcoffee|inc|php5|pyi|rbw|psm1|psd1|txt|md|markdown|config|dockerfile|mk|cmake|sbt|cr|wat|pyw|ipynb|lock|sum|mod|orig|prisma|nix|bzl|star|agekey|asc|gpg)$/i;
 // Editor backup of a source file (app.js~) is code outside the
 // scan set, exactly like app.js.orig.
 const BACKUP_EXT = /\.[A-Za-z0-9]+~$/;

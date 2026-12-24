@@ -235,21 +235,30 @@ carried in every report:
   script/frontmatter blocks are named gaps. CSS
   `@import`/`@use`/`@forward` and `url(…)` asset references
   (in `.css`/`.scss` files and `<style>` blocks), `.md` ESM
-  imports and Markdown link/image/reference targets (pure
-  `#anchor` links are leaves), and HTML `<link href="…">`
-  are edges like code imports (fenced examples are not);
+  imports, Markdown link/image/reference targets and inline
+  HTML `<a href="…">` (pure `#anchor` links are leaves), and
+  HTML `<link href="…">`, `<img src/srcset>`, `<iframe src>`,
+  `<form action>`, `<a href>`, `<object data>` and SVG
+  `<use href>`/`xlink:href` are edges like code imports
+  (fenced examples are not; backslash and percent-encoded
+  specifiers decode before resolution);
   triple-slash `/// <reference path="…">` (and path-shaped
   `lib="…"`, while `lib="dom"` is a builtin leaf) and JSDoc
   `{import('…')}` type imports are edges, not comments;
   `child_process.fork` (non-literal target is a gap),
-  literal `spawn`/`execFile` node targets and literal
-  `fs.readFileSync` targets are edges; `eval`/`Function`/`vm.runInNewContext`
+  literal `spawn`/`execFile` node targets,
+  `exec`/`spawn` shell-string node targets
+  (`exec('node ../infra/worker.js')`; a non-literal shell
+  string is a gap) and literal `fs.readFileSync` targets
+  are edges; `eval`/`Function`/`vm.runInNewContext`
   are dynamic-code gaps, and literal
   `process.dlopen` / `serviceWorker.register` /
   `import.meta.resolve` targets are edges with non-literal
-  targets as gaps. CoffeeScript `require` and Python
-  `from … import` beside clean JS are named gaps; a JSON
-  `$ref` to another file is an edge (internal `#/…` anchors
+  targets as gaps. CoffeeScript `require` (including
+  `.litcoffee`/`.coffee.md`) and Python `from … import`
+  (including `.pyi`) beside clean JS are named gaps; a JSON
+  `$ref`/`$dynamicRef`/`$recursiveRef` or YAML `$ref` to
+  another file is an edge (internal `#/…` anchors
   are leaves).
 - An edge to a target that exists but was not inspected (a skip
   directory such as `fixtures/`, include/exclude narrowing, a

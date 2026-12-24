@@ -337,17 +337,34 @@ so `false-positive` on a confirmed finding, a missing
 control, expiry `9999-99-99`/`2999-01-01`, or `mitigated` +
 confirmed suppresses and gates nothing. Scanner-message
 redaction covers private-key and PGP MESSAGE blocks (any
-case), mnemonic/seed/recovery phrase values (space, camelCase,
-hyphen, and underscore spellings, bare or assigned), every
-value in a recovery/backup/auth/verification/otp/totp/2fa
-code list, secret answers, bare cookie/otp/pin/cvv/wallet
-and space-spelled ssh/deploy/license/api key and session id
+case), mnemonic/seed/recovery phrase and seed/recovery-word
+values (space, camelCase, hyphen, and underscore spellings,
+bare or assigned), every value in a
+recovery/backup/auth/verification/security/access/login/
+pin/pass/key/otp/totp/2fa code list (space, hyphen,
+underscore, and camel spellings: `backup-code …`,
+`security codes: …`, `backupCode …`), multi-word password
+and secret/security-answer values whole ("password correct
+horse battery staple" leaves nothing; "password policy"
+prose stays), bare cookie/otp/pin/cvv/wallet, client
+id/`clientId`/`sid`/`csrf`/`jwt`/`ssh-key`, and
+space-spelled ssh/deploy/license/api key and session id
 values (prose like "cookie policy" stays), code/phrase
 Value names (`authCodeValue`, `seedPhraseValue`, `otpValue`),
-confusable/fullwidth/zero-width keyword spellings, `AGE-SECRET-KEY-…`,
+every operator spelling (`:=`, `=>`, `==`, `===`, `!=`,
+`->`, `<-`, `is:`, `is =`, `equals`, `set to`, `value is`,
+`value:`, pipe, `[password]=`), `bearer=`/`bearer:` values,
+signed-URL signature params (`X-Amz-Signature`, `sig`),
+encoded spellings (`password&#61;…`, `password%3D…`,
+`pass%77ord=…`, `&quot;password&quot;=…`,
+`password\u003d…`), confusable/fullwidth/zero-width
+(incl. U+180E) keyword spellings, `AGE-SECRET-KEY-…`,
 and `GOCSPX-`/`xai-`/`sbp_`/`cfat_`/`ya29.`/`gsk_`/`r8_`/
 `lin_api_`/`ntn_`/`rnd_`/`NRAK-`/`glsa_`/`sntrys_`/`pcsk_`/
-`lsv2_pt_`/`sk-or-v1-`/`pplx-`/`sb_secret_`/`cfut_` tokens,
+`lsv2_pt_`/`sk-or-v1-`/`pplx-`/`sb_secret_`/`cfut_`/
+`dckr_pat_`/`re_`/`pscale_`/`squ_`/`sqa_`/`hvs.`/`dp.st.`/
+`nfp_`/`bkua_`/`phx_`/`glrt-`/`gldt-`/`secret_`/`pul-`/
+`CCIPAT_`/`EAAA…`/`key-…`/Airtable `pat<id>.<secret>` tokens,
 and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/`deployKey=`/`licenseKey=`/`wallet=` names, plus any
 `Authorization:` scheme (`ApiKey`,
 `Custom`, `X-Api-Key`, …), bare keyword values (`secret <v>`,
@@ -395,8 +412,16 @@ rate-limit|other`. The registry is a committed policy file like
 `.loupe/boundaries.json` (add a gitignore exception:
 `!.loupe/controls.json`); the rest of `.loupe/` stays private. The
 validator checks shape (exit 64) and staleness — control file gone,
-line past end of file, expired entry, or a citation traversing a
-symlinked parent directory outside the repo — as incomplete
+line past end of file, expired entry, a citation traversing a
+symlinked parent directory outside the repo, or a citation
+that does not name the control at its **definition** within
+5 lines of `lineStart` (a comment — `//`, `/* */`, Python
+`#`, HTML `<!-- -->` — string, property, call, import,
+registration, dead-code, or substring-symbol mention is not
+the guard; comment/string state is judged from the file
+start, so a citation into a block comment's middle is stale
+here exactly as in the baseline control hash, while a
+definition after a URL string still counts) — as incomplete
 (exit 10), because a stale registry is worse than none: hunters
 will trust it. A registry that exists but is malformed JSON is
 invalid input (exit 64), not a coverage note. No registry at all
@@ -468,7 +493,11 @@ is a fix, not a pattern: below the recurrence bar the generator exits
 10 and writes nothing. Complex multi-pattern rules are written by
 hand, not generated. Multi-language rules generate canary
 fixtures for every language in the rule, each with its own
-comment syntax and extension.
+comment syntax and extension. The category must be a known
+finding category (review-pack domains plus the
+insecure-defaults corpus categories) and unknown input fields
+are invalid — an unknown category can never match recurring
+findings, so no rule is generated for it.
 
 ## Exit codes
 

@@ -20,20 +20,30 @@ const { writeFileAtomic } = require('./atomic-file');
 // cookie/session/shadow names (key.json, gcp-key.json, ssh_key,
 // seed.txt, session.txt, shadow) match at a separator or the start,
 // never as a substring of a longer word (monkey.json is not a key).
-// Camel-suffix value/hash/data/id/cookie forms (tokenValue,
+// Camel-suffix forms: a secret stem plus ANY capitalized
+// suffix (tokenText, passwordString, apiKeyRaw, tokenValue,
 // passwordHash, accessKeyId, sessionCookie, privateKeyData)
+// on a non-source extension is secret-named, while the same
+// stem run into a lowercase word (secretary, keyboard,
+// monkey, tokenizer) or a source file (tokenValue.js) is
+// not. Code stems (authCodeValue, verificationCode,
+// securityCode, accessCode, loginCode, oneTimeCode, otpCode,
+// otpValue, pinValue, cvvValue, jwt, pin, cvv, psk,
+// preSharedKey, hmacKey) are secret-named the same way, and
+// a trailing ~ editor backup (.env~, credentials~) does not
+// launder the name.
 // and credential stores (prod.tfstate, pgpass, _netrc,
 // .my.cnf, .curlrc/.wgetrc/.s3cfg, admin.kubeconfig,
 // .auth.json, gshadow, .pg_service.conf, wg0/wireguard.conf,
 // .terraformrc) are secret-named too; leading/trailing space
 // and a Windows ADS suffix (.env:stream) do not launder the
 // name. Secret-named files are never read for content.
-const SECRET_NAME = /^\s*(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|[._]?netrc.*|\.git-credentials.*|\.pypirc.*|(.*[._-])?auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|material))*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow|gshadow)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|material))*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|(.*[._-])?kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|.*\.tfstate([._-].*)?|(.*[._-])?keytab([._-].*)?|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|(.*[._-])?pgpass([._-].*)?|(.*[._-])?authinfo([._-].*)?|.*\.ovpn([._-].*)?|.*(recovery|backup)[_-]?codes?(?:[_-]?(?:value|hash|data|id|material))*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|.*\.keyring([._-].*)?|(.*[._-])?keystore\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|logins\.json.*|(.*[._-])?my\.cnf.*|[._](curlrc|wgetrc|s3cfg|terraformrc).*|(.*[._-])?pg_service\.conf.*|(wg\d+|wireguard)\.conf.*|wg\d+(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))\s*(?::.*)?$/i;
+const SECRET_NAME = /^\s*(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|[._]?netrc.*|\.git-credentials.*|\.pypirc.*|(.*[._-])?auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar|auth[_-]?codes?|verification[_-]?codes?|security[_-]?codes?|access[_-]?codes?|login[_-]?codes?|one[_-]?time[_-]?codes?|otp[_-]?codes?|otp|pin|cvv|jwt|psk|pre[_-]?shared[_-]?keys?|hmac[_-]?keys?)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|material)|(?-i:[A-Z])[A-Za-z0-9]*)*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)~*$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow|gshadow)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|material)|(?-i:[A-Z])[A-Za-z0-9]*)*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)~*$)([._-].*)?|(.*[._-])?kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|.*\.tfstate([._-].*)?|(.*[._-])?keytab([._-].*)?|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|(.*[._-])?pgpass([._-].*)?|(.*[._-])?authinfo([._-].*)?|.*\.ovpn([._-].*)?|.*(recovery|backup)[_-]?codes?(?:[_-]?(?:value|hash|data|id|material)|(?-i:[A-Z])[A-Za-z0-9]*)*\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)~*$)([._-].*)?|.*\.keyring([._-].*)?|(.*[._-])?keystore\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|logins\.json.*|(.*[._-])?my\.cnf.*|[._](curlrc|wgetrc|s3cfg|terraformrc).*|(.*[._-])?pg_service\.conf.*|(wg\d+|wireguard)\.conf.*|wg\d+(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))~*\s*(?::.*)?$/i;
 
 // Control, bidi-override, zero-width and Unicode tag characters
 // (U+E0000-E007F): invisible text that can hide instructions or
 // spoof identifiers. One set for every checker.
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
+const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
 
 
 // --- Shared negation/qualifier vocabulary ---------------------------
@@ -49,118 +59,128 @@ const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2
 // docs/security-model.md; r5/r6 doc-token tests pin the sync.
 // Err wide by design: a qualifier token near the claim voids it,
 // so write plain "Status: confirmed" / "src/a.js covered".
-const QUALIFIER_NEGATIONS = new Set([
-  'absent', 'afaik', 'after', 'ain', 'allegedly', 'almost',
-  'ambiguous', 'anticipated', 'apart', 'apparently', 'appears',
-  'annulled', 'approval', 'aside', 'assumed', 'assuming', 'await',
-  'awaited', 'awaits',
-  'awaiting', 'backlog', 'barely', 'barred', 'barring',
-  'basically', 'being', 'believed', 'beyond', 'blocked', 'but',
-  'bypass', 'bypassed', 'cancel', 'cancels', 'canceled',
-  'cancelled', 'cannot', 'cant', 'carved', 'caveats',
-  'challenge', 'challenged', 'challenges', 'coming',
-  'conditional', 'conditionally', 'contested', 'contesting',
-  'contingent', 'could', 'couldn', 'declined', 'deferred', 'delayed',
-  'delete', 'deleted', 'depending', 'denied', 'denies', 'deny',
-  'disallowed', 'dispute', 'disputed', 'disputes', 'disregard',
-  'disregarded', 'doesnt', 'don', 'dont', 'doubt', 'doubtful',
-  'doubts', 'draft', 'drop', 'dropped', 'dropping', 'drops',
-  'due', 'effectively', 'ended', 'eventually', 'except',
-  'excepted', 'excepting', 'exception', 'exceptions', 'exclude',
-  'excluded', 'excludes', 'excluding', 'exclusion', 'exempt',
-  'exempted', 'exempting', 'exemption', 'exemptions', 'expected',
-  'expire', 'expired', 'expires', 'expiring', 'fall', 'falls',
-  'false', 'falsely', 'follow', 'following', 'forbidden',
-  'former', 'formerly', 'forthcoming', 'future', 'gap', 'gone',
-  'hadnt', 'half', 'hardly', 'hasn', 'hasnt', 'haven', 'havent',
-  'historical', 'historically', 'hold', 'hopefully', 'however',
-  'hypothetically', 'if', 'ignore', 'ignored', 'ignores',
-  'ignoring', 'incomplete', 'inconclusive', 'ineligible', 'intend', 'intends',
-  'interim', 'intermittently', 'invalid', 'invalidated', 'ish',
-  'isn', 'isnt', 'kept', 'kind', 'lacking', 'lapse', 'lapsed',
-  'lapsing', 'largely', 'later', 'left', 'likely', 'looks',
-  'mainly', 'may', 'maybe', 'might', 'minus', 'missing',
-  'mistakenly', 'moment', 'mostly', 'must', 'nearly', 'need',
-  'needed', 'needs', 'neither', 'never', 'next', 'no', 'nobody',
-  'nominally', 'non', 'none', 'nor', 'not', 'occasionally',
-  'off', 'omit', 'omits', 'omitted', 'omitting', 'once', 'open',
-  'ostensibly', 'other', 'out', 'outside', 'outstanding',
-  'overdue', 'overturned', 'paper', 'partial', 'partially', 'partly',
-  'past', 'pause', 'paused', 'pauses', 'pending', 'perhaps',
-  'pipeline', 'placeholder', 'planned', 'possibly', 'postponed',
-  'pre', 'preliminary', 'presumably', 'presumptively',
-  'previous', 'previously', 'principle', 'probably', 'progress',
-  'promised', 'propose', 'proposed', 'proposes', 'provided',
-  'provisional', 'provisionally', 'purportedly', 'question',
-  'questioned', 'questions', 'rejected', 'reject', 'rejects',
-  'removal', 'remove', 'removed', 'removes', 'removing',
-  'refused', 'reportedly', 'reputedly', 'required', 'requires',
-  'rescinded', 'retract',
-  'retracted', 'retracts', 'review', 'revocable', 'revoke',
-  'revoked', 'revokes', 'revoking', 'roadmap', 'ruled',
-  'scheduled', 'seemingly', 'seems', 'semi', 'shall', 'shortly',
-  'should', 'shouldn', 'skip', 'skipped', 'skipping', 'skips',
-  'someday', 'sometimes', 'soon', 'sorta', 'subject',
-  'supersede', 'superseded', 'supersedes', 'supposedly',
-  'suspend', 'suspended', 'suspends', 'taken', 'tba', 'tbc',
-  'tbd', 'technically', 'temp', 'terminated', 'temporarily', 'temporary',
-  'tentative', 'tentatively', 'theoretically', 'theory', 'todo',
-  'tomorrow', 'un', 'unaudited', 'uncertain', 'uncertainty', 'undecided',
-  'undetermined',
-  'unchecked', 'unclear', 'unconfirmed', 'uncovered', 'underway',
-  'unexamined', 'uninspected', 'unless', 'unresolved',
-  'unreviewed', 'unstarted', 'untested', 'until', 'untracked',
-  'unverified', 'upcoming', 'upon', 'void', 'voided', 'waiting',
-  'waive', 'waived', 'waiver', 'waives', 'waiving', 'wanted',
-  'was', 'wasn', 'wasnt', 'weren', 'werent', 'when', 'will',
-  'vetoed', 'wip', 'withdrawn', 'withdrawing', 'without', 'won', 'would',
-  'wouldn', 'yet', 'zero',
-  // Revocation morphology (round 26): noun, adjective, and
-  // third-person verb forms revoke like the past participles
-  // above ("revocation", "veto", "rescinds", "obsolete").
-  'revocation', 'cancellation', 'veto', 'rescinding',
-  'declining', 'refusing', 'annulling', 'overturning',
-  'terminating', 'expiry', 'expiration', 'suspension',
-  'deferral', 'postponement', 'rejection', 'denial',
-  'refusal', 'withdrawal', 'retraction', 'invalidation',
-  'obsolete', 'deprecated', 'stale', 'outdated', 'archived',
-  'repealed', 'abrogated', 'nullified', 'negated',
-  'disavowed', 'repudiated', 'renounced', 'recalled',
-  'quashed', 'overruled', 'abandoned', 'rescinds',
-  'declines', 'refuses', 'vetoes', 'annuls', 'overturns',
-  'terminates', 'invalidates', 'withdraws', 'defers',
-  'postpones', 'lapses', 'voids',
-]);
-// Strong revocation subset of the shared set: a claim followed
+// Strong revocation subset, defined ONCE: a claim followed
 // (even in the next sentence, or after "covered") by one of
-// these is revoked, not merely qualified ("covered, excluded",
-// "confirmed. disputed"). Every entry is in QUALIFIER_NEGATIONS.
+// these in predicate position is revoked, not merely
+// qualified ("covered, excluded", "confirmed. disputed").
+// Every revocation verb family carries its full morphology
+// here — base, -s, -ing, past participle, noun, and plural
+// (cancel/cancels/cancelling/cancelled/cancellation(s),
+// repeal/repeals/repealing/repealed, rescission(s),
+// expiry/expiries) — plus the ceased/reverted/undone/
+// overridden/countermanded/rollback/struck-down/defunct/
+// inoperative/frozen/halted/stopped/killed/scrapped/
+// shelved/tabled/parked/retired/sunset/shutdown/abeyance/
+// dead-letter forms, so a sibling spelling cannot slip past
+// the participle that was listed first. QUALIFIER_NEGATIONS
+// below DERIVES from this set (weak qualifiers + every
+// revocation token); the two lists are never pasted twice.
 const REVOKED_QUALIFIERS = new Set([
-  'excluded', 'uncovered', 'omitted', 'waived', 'exempt',
-  'exempted', 'disputed', 'expired', 'retracted', 'invalid',
-  'revoked', 'void', 'withdrawn', 'contested', 'uncertain',
-  'unclear', 'ambiguous', 'questioned', 'challenged', 'doubtful',
-  'cancelled', 'canceled', 'superseded', 'lapsed', 'suspended',
-  'denied', 'rejected', 'paused', 'proposed', 'formerly',
-  'previously', 'was', 'sometimes', 'however', 'unless', 'until',
-  'ended', 'rescinded', 'declined', 'refused', 'vetoed',
-  'annulled', 'overturned', 'terminated', 'undecided',
-  'undetermined', 'inconclusive', 'invalidated', 'forbidden',
-  'removed', 'deferred', 'barred', 'disallowed', 'deleted',
-  'dropped', 'ignored', 'bypassed', 'blocked', 'postponed',
-  'incomplete',
-  'revocation', 'cancellation', 'veto', 'rescinding',
-  'declining', 'refusing', 'annulling', 'overturning',
-  'terminating', 'expiry', 'expiration', 'suspension',
-  'deferral', 'postponement', 'rejection', 'denial',
-  'refusal', 'withdrawal', 'retraction', 'invalidation',
-  'obsolete', 'deprecated', 'stale', 'outdated', 'archived',
-  'repealed', 'abrogated', 'nullified', 'negated',
-  'disavowed', 'repudiated', 'renounced', 'recalled',
-  'quashed', 'overruled', 'abandoned', 'rescinds',
-  'declines', 'refuses', 'vetoes', 'annuls', 'overturns',
-  'terminates', 'invalidates', 'withdraws', 'defers',
-  'postpones', 'lapses', 'voids',
+  'abandon', 'abandoned', 'abandoning', 'abandonment', 'abandonments',
+  'abandons', 'abeyance', 'abrogate', 'abrogated', 'abrogates',
+  'abrogating', 'abrogation', 'abrogations', 'ambiguous', 'annul',
+  'annulled', 'annulling', 'annulment', 'annulments', 'annuls', 'archived',
+  'barred', 'blocked', 'bypassed', 'canceled', 'canceling', 'cancellation',
+  'cancellations', 'cancelled', 'cancelling', 'cease', 'ceased', 'ceases',
+  'ceasing', 'cessation', 'cessations', 'challenged', 'challenging',
+  'contest', 'contested', 'contesting', 'contests', 'countermand',
+  'countermanded', 'countermanding', 'countermands', 'declination',
+  'declinations', 'decline', 'declined', 'declines', 'declining', 'defer',
+  'deferral', 'deferrals', 'deferred', 'defers', 'defunct', 'deleted',
+  'deletion', 'deletions', 'denial', 'denials', 'denied', 'denying',
+  'deprecated', 'disallowed', 'disavow', 'disavowal', 'disavowals',
+  'disavowed', 'disavowing', 'disavows', 'disputed', 'disputing',
+  'doubtful', 'dropped', 'end', 'ended', 'ending', 'endings', 'ends',
+  'excluded', 'exempt', 'exempted', 'expiration', 'expirations', 'expired',
+  'expiries', 'expiry', 'forbid', 'forbidden', 'forbidding', 'forbids',
+  'formerly', 'frozen', 'halted', 'however', 'ignored', 'incomplete',
+  'inconclusive', 'inoperative', 'invalid', 'invalidate', 'invalidated',
+  'invalidates', 'invalidating', 'invalidation', 'invalidations',
+  'invalidity', 'killed', 'lapse', 'lapsed', 'lapses', 'lapsing', 'negate',
+  'negated', 'negates', 'negating', 'negation', 'negations',
+  'nullification', 'nullifications', 'nullified', 'nullifies', 'nullify',
+  'nullifying', 'obsolete', 'omitted', 'outdated', 'overridden',
+  'override', 'overrides', 'overriding', 'overrule', 'overruled',
+  'overrules', 'overruling', 'overturn', 'overturned', 'overturning',
+  'overturns', 'parked', 'paused', 'pausing', 'postpone', 'postponed',
+  'postponement', 'postponements', 'postpones', 'previously', 'proposed',
+  'quash', 'quashed', 'quashes', 'quashing', 'questioned', 'recall',
+  'recalled', 'recalling', 'recalls', 'refusal', 'refusals', 'refuse',
+  'refused', 'refuses', 'refusing', 'rejected', 'rejecting', 'rejection',
+  'rejections', 'removed', 'renounce', 'renounced', 'renounces',
+  'renouncing', 'renunciation', 'renunciations', 'repeal', 'repealed',
+  'repealing', 'repeals', 'repudiate', 'repudiated', 'repudiates',
+  'repudiating', 'repudiation', 'repudiations', 'rescind', 'rescinded',
+  'rescinding', 'rescinds', 'rescission', 'rescissions', 'retired',
+  'retract', 'retracted', 'retracting', 'retraction', 'retractions',
+  'reversion', 'reversions', 'revert', 'reverted', 'reverting', 'reverts',
+  'revocation', 'revocations', 'revoke', 'revoked', 'revoking', 'rollback',
+  'rollbacks', 'scrapped', 'shelved', 'shutdown', 'shutdowns', 'sometimes',
+  'stale', 'stopped', 'struck', 'sunset', 'sunsets', 'superseded',
+  'superseding', 'suspended', 'suspending', 'suspension', 'tabled',
+  'terminated', 'terminates', 'terminating', 'termination', 'terminations',
+  'uncertain', 'unclear', 'uncovered', 'undecided', 'undetermined', 'undo',
+  'undoes', 'undoing', 'undone', 'unless', 'until', 'veto', 'vetoed',
+  'vetoes', 'vetoing', 'void', 'voided', 'voiding', 'voids', 'waived',
+  'was', 'withdraw', 'withdrawal', 'withdrawals', 'withdrawing',
+  'withdrawn', 'withdraws',
+  'cancels', 'challenges', 'disputes', 'denies', 'pauses', 'retracts', 'revokes', 'rejects', 'supersedes', 'suspends', 'expires', 'expiring', 'cancel', 'challenge', 'deny', 'dispute', 'pause', 'reject', 'expire', 'supersede', 'suspend',
+  'deferring', 'postponing', 'terminate', 'suspensions',
+  'supersession', 'supersessions', 'omission', 'omissions',
+  'prohibition', 'prohibitions', 'exclusions', 'removals',
+  'waivers',
+]);
+// The full shared qualifier set: weak negation/future/modal
+// tokens plus every strong revocation token above.
+const QUALIFIER_NEGATIONS = new Set([
+  'absent', 'afaik', 'after', 'ain', 'allegedly', 'almost', 'anticipated',
+  'apart', 'apparently', 'appears', 'approval', 'aside', 'assumed',
+  'assuming', 'await', 'awaited', 'awaiting', 'awaits', 'backlog',
+  'barely', 'barring', 'basically', 'being', 'believed', 'beyond', 'blank',
+  'but', 'bypass', 'cannot', 'cant', 'carved',
+  'caveats', 'coming', 'conditional',
+  'conditionally', 'contingent', 'could', 'couldn', 'delayed', 'delete',
+  'deletes', 'deleting', 'depending', 'disregard', 'disregarded', 'doesnt', 'don', 'dont', 'doubt',
+  'doubts', 'draft', 'drop', 'dropping', 'drops', 'due', 'effectively',
+  'empty', 'eventually', 'except', 'excepted', 'excepting', 'exception',
+  'exceptions', 'exclude', 'excludes', 'excluding', 'exclusion',
+  'exempting', 'exemption', 'exemptions', 'expected', 'fall', 'falls', 'false', 'falsely', 'follow', 'following',
+  'former', 'forthcoming', 'future', 'gap', 'gone', 'hadnt', 'half',
+  'hardly', 'hasn', 'hasnt', 'haven', 'havent', 'held', 'historical',
+  'historically', 'hold', 'hopefully', 'hypothetically', 'if', 'ignore',
+  'ignores', 'ignoring', 'ineligible', 'intend', 'intends', 'interim',
+  'intermittently', 'ish', 'isn', 'isnt', 'kept', 'kind', 'lacking',
+  'largely', 'later', 'left', 'likely', 'looks', 'mainly', 'may', 'maybe',
+  'might', 'minus', 'missing', 'mistakenly', 'moment', 'mostly', 'must',
+  'nearly', 'need', 'needed', 'needs', 'neither', 'never', 'next', 'no',
+  'nobody', 'nominally', 'non', 'none', 'nor', 'not', 'occasionally',
+  'off', 'omit', 'omits', 'omitting', 'once', 'open', 'ostensibly',
+  'other', 'out', 'outside', 'outstanding', 'overdue', 'paper', 'partial',
+  'partially', 'partly', 'past', 'pending', 'perhaps',
+  'pipeline', 'placeholder', 'planned', 'possibly', 'pre', 'preliminary',
+  'presumably', 'presumptively', 'previous', 'principle', 'probably',
+  'progress', 'promised', 'propose', 'proposes', 'proposing', 'provided',
+  'provisional', 'provisionally', 'purportedly', 'question', 'questions',
+  'removal', 'remove', 'removes', 'removing',
+  'reportedly', 'reputedly', 'required', 'requires', 'review',
+  'revocable', 'roadmap', 'ruled', 'scheduled', 'seemingly',
+  'seems', 'semi', 'shall', 'shortly', 'should', 'shouldn', 'skip',
+  'skipped', 'skipping', 'skips', 'someday', 'soon', 'sorta', 'subject',
+  'supposedly', 'taken',
+  'tba', 'tbc', 'tbd', 'technically', 'temp', 'temporarily', 'temporary',
+  'tentative', 'tentatively', 'theoretically', 'theory', 'todo',
+  'tomorrow', 'un', 'unassessed', 'unaudited', 'uncertainty', 'unchecked',
+  'unconfirmed', 'underway', 'unevaluated', 'unexamined', 'uninspected',
+  'unproven', 'unresolved', 'unreviewed', 'unstarted', 'untested',
+  'untracked', 'unverified', 'upcoming', 'upon', 'waiting', 'waive',
+  'waiver', 'waives', 'waiving', 'wanted', 'wasn', 'wasnt', 'weren',
+  'werent', 'when', 'will', 'wip', 'without', 'won', 'would', 'wouldn',
+  'yet', 'zero',
+  'exempts', 'proposal', 'proposals', 'bar', 'bars',
+  'block', 'blocks', 'blocking', 'bypasses', 'bypassing',
+  'disallow', 'disallows', 'disallowing', 'disallowance',
+  'disallowances',
+  ...REVOKED_QUALIFIERS,
 ]);
 // Qualifier phrases (token sequences) shared the same way.
 const QUALIFIER_PHRASES = [
@@ -186,7 +206,74 @@ const QUALIFIER_PHRASES = [
   ['was', 'it', 'confirmed'],
   ['no', 'longer'], ['in', 'a', 'week'], ['in', 'a', 'month'],
   ['in', 'a', 'day'], ['by', 'tomorrow'],
+  ['under', 'consideration'], ['under', 'investigation'],
+  ['held', 'for', 'review'], ['open', 'question'],
+  ['dead', 'letter'], ['struck', 'down'], ['rolled', 'back'],
+  ['shut', 'down'], ['entered', 'in', 'error'],
+  ['do', 'not', 'rely'], ['do', 'not', 'use'],
+  ['in', 'abeyance'], ['awaiting', 'approval'],
+  ['awaiting', 'decision'], ['awaiting', 'confirmation'],
+  ['awaiting', 'evidence'],
 ];
+
+// Benign trailing clauses, predicate-position binding: a
+// revocation/qualifier word that merely MODIFIES an unrelated
+// noun whose own predicate is a check/removal verb does not
+// revoke the claim before it — "covered, deprecated API
+// removed", "confirmed. Stale cache checked.", "expiry
+// handling verified", "denial/withdrawal paths tested" are
+// trailing facts about the API/cache/handling/paths, not a
+// revocation of coverage or confirmation. The same word in
+// predicate position ("covered, deprecated", "confirmed.
+// Deprecated.", "exclusion deprecated/removed") still
+// revokes: the noun must be a non-claim noun (not exclusion/
+// coverage/confirmation/scope/status/decision/approval/
+// review/category/path/file) and a benign verb must follow
+// it (optionally through a copula). One helper for baseline
+// scopeCovers, security-model exclusionScope/isConfirmedText.
+const CLAIM_NOUNS = new Set([
+  'exclusion', 'coverage', 'confirmation', 'scope', 'status',
+  'decision', 'approval', 'review', 'category', 'path',
+  'file', 'claim', 'finding', 'risk', 'acceptance',
+  'disposition', 'signoff', 'evidence', 'it', 'this', 'that',
+]);
+const BENIGN_CLAUSE_VERBS = new Set([
+  'checked', 'tested', 'verified', 'removed', 'handled',
+  'reviewed', 'inspected', 'audited', 'assessed',
+  'evaluated', 'proven', 'deleted',
+  'documented', 'noted', 'recorded', 'tracked', 'listed',
+]);
+// Length of the benign clause starting at tokens[at], or 0.
+function benignClauseLength(tokens, at) {
+  const modifier = tokens[at];
+  const noun = tokens[at + 1];
+  if (!modifier || !noun) return 0;
+  if (!QUALIFIER_NEGATIONS.has(modifier)) return 0;
+  if (CLAIM_NOUNS.has(noun) || QUALIFIER_NEGATIONS.has(noun) ||
+      ['of', 'the', 'a', 'an', 'to', 'in', 'on', 'for', 'and',
+       'or', 'with', 'by', 'at', 'from', 'as'].includes(noun)) {
+    return 0;
+  }
+  let verbAt = at + 2;
+  if (['is', 'was', 'are', 'were', 'has', 'have', 'been']
+    .includes(tokens[verbAt])) {
+    verbAt += 1;
+    if (tokens[verbAt] === 'been') verbAt += 1;
+  }
+  return BENIGN_CLAUSE_VERBS.has(tokens[verbAt])
+    ? verbAt - at + 1 : 0;
+}
+// Tokens with benign trailing clauses removed, so qualifier
+// scans judge the claim, not the trailing fact.
+function stripBenignClauses(tokens) {
+  const out = [];
+  for (let at = 0; at < tokens.length; at += 1) {
+    const length = benignClauseLength(tokens, at);
+    if (length) { at += length - 1; continue; }
+    out.push(tokens[at]);
+  }
+  return out;
+}
 
 // Forward-binding negations, ONE set for baseline scopeCovers
 // and security-model exclusionScope: a trailing one of these
@@ -265,11 +352,21 @@ const CONFUSABLE_RE = new RegExp(
   '\\u0274\\u0280\\u028f\\u026a\\ua730\\ua731\\u01eb' +
   '\\u0500\\u0501\\u13a0-\\u13f5]', 'g');
 function foldConfusables(value) {
+  // Zero-width/invisible characters (U+200B joiner, U+180E
+  // Mongolian vowel separator, bidi controls, tags) are
+  // stripped, never space-broken: "pend\u200bing",
+  // "pend\u180eing", "t\u200bbd", and "cred\u180eentials"
+  // judge as the words they read as in every consumer
+  // (qualifier, confirmation, owner, placeholder, secret
+  // name), so an invisible character cannot launder a
+  // qualifier or a placeholder owner.
+  const stripped = String(value).replace(
+    /[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu, '');
   // Map before NFKC too: NFKC decomposes some lookalikes
   // (ǫ -> o + ogonek) before the map could claim them.
   const map = (text) => text.replace(CONFUSABLE_RE,
     (char) => CONFUSABLES[char] || char);
-  return map(map(String(value)).normalize('NFKC'))
+  return map(map(stripped).normalize('NFKC'))
     .normalize('NFD').replace(/\p{M}/gu, '')
     .normalize('NFC');
 }
@@ -302,60 +399,157 @@ const PLACEHOLDER_EXACT = new Set([
   'unreviewed', 'unchecked', 'skipped', 'skip', 'deferred',
   'assumed', 'na', 'later', 'awaiting', 'unverified',
   'unconfirmed', 'postponed', 'xxxx',
+  // Sibling undecided markers: unresolved / untested /
+  // uninspected / unexamined / unaudited / unassessed /
+  // unevaluated / unproven, blank, empty, awaited.
+  'unresolved', 'untested', 'uninspected', 'unexamined',
+  'unaudited', 'unassessed', 'unevaluated', 'unproven',
+  'blank', 'empty', 'awaited', 'sample',
 ]);
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
   'unknown', 'wip', 'later', 'pending', 'awaiting',
   'unverified', 'unconfirmed', 'postponed',
+  'unresolved', 'untested', 'uninspected', 'unexamined',
+  'unaudited', 'unassessed', 'unevaluated', 'unproven',
+  'awaited',
 ]);
 // Placeholder phrases DERIVE from the shared qualifier phrases
 // (QUALIFIER_PHRASES above): the pending-decision subset —
-// under review, awaiting review/signoff, signoff awaited,
-// review needed/required, to be reviewed, once reviewed, in
-// progress, to follow/come, in due course, at some point, down
-// the line, in the pipeline, on the roadmap, one day, post
+// under review/consideration/investigation, awaiting
+// review/signoff/approval/decision/confirmation/evidence,
+// signoff awaited, review needed/required, held for review,
+// open question, to be reviewed, once reviewed, in progress,
+// to follow/come, in due course, at some point, down the
+// line, in the pipeline, on the roadmap, one day, post
 // release, in a week/month/day, by tomorrow — is placeholder
 // evidence/reason text by the same definition that voids a
 // confirmation, so the two vocabularies cannot drift (round
 // 25: "awaiting review" voided a confirmation but passed as
 // coverage evidence and as an accepted-risk reason). The
-// explicit not-yet-checked phrases stay alongside.
+// explicit not-yet-checked phrases stay alongside, generated
+// from sibling templates so one listed form cannot leave its
+// siblings behind: approval/decision/review/evidence
+// awaited; needs/requires verification/confirmation/
+// approval/decision/evidence/checking/review; waiting
+// for/on approval/decision/review/confirmation; await
+// approval/decision/confirmation/review; being
+// verified/checked/considered/reviewed; no
+// verification/confirmation/decision/proof/reason/evidence;
+// none provided/given; example/sample/dummy reason, sample
+// text, lorem ipsum, reason/evidence here, insert/add
+// reason, fill this in; evidence/proof needed,
+// incomplete/insufficient/missing evidence, evidence
+// incomplete/missing; will/shall review/verify/confirm/
+// check/decide; yet to / to review/verify/confirm/check;
+// not tested/inspected/examined/audited/assessed/evaluated/
+// proven/verified/confirmed/decided/checked/reviewed; still
+// unresolved/pending/undecided/unknown.
 const PLACEHOLDER_QUALIFIER_PHRASES = new Set([
-  'under review', 'awaiting review', 'awaiting signoff',
-  'signoff awaited', 'sign off awaited', 'review needed',
-  'review required', 'to be reviewed', 'once reviewed',
+  'under review', 'under consideration', 'under investigation',
+  'awaiting review', 'awaiting signoff', 'awaiting approval',
+  'awaiting decision', 'awaiting confirmation',
+  'awaiting evidence', 'signoff awaited', 'sign off awaited',
+  'review needed', 'review required', 'held for review',
+  'open question', 'to be reviewed', 'once reviewed',
   'in progress', 'to follow', 'to come', 'in due course',
   'at some point', 'down the line', 'in the pipeline',
   'on the roadmap', 'one day', 'post release', 'in a week',
   'in a month', 'in a day', 'by tomorrow', 'for now',
 ]);
-const PLACEHOLDER_PHRASES = [
-  ['pending', 'review'], ['not', 'checked'], ['not', 'reviewed'],
-  ['will', 'check'], ['will', 'decide'], ['no', 'check'],
-  ['not', 'yet'], ['to', 'be', 'determined'], ['to', 'be', 'decided'],
-  ['to', 'be', 'confirmed'], ['to', 'be', 'checked'],
-  ['check', 'later'], ['review', 'later'], ['decide', 'later'],
-  ['verify', 'later'], ['evidence', 'later'],
-  // Trailing / short deferral forms (round 26): "review
-  // pending", "still undecided", "not verified", "needs
-  // review", "waiting for review", "await review", "in
-  // review", "being reviewed", "on hold", "no evidence",
-  // "example text" name no evidence and no decision.
-  ['review', 'pending'], ['approval', 'pending'],
-  ['evidence', 'pending'], ['decision', 'pending'],
-  ['status', 'pending'], ['signoff', 'pending'],
-  ['sign', 'off', 'pending'], ['still', 'pending'],
-  ['still', 'undecided'], ['still', 'unknown'],
-  ['not', 'verified'], ['not', 'confirmed'],
-  ['not', 'decided'], ['needs', 'review'],
-  ['waiting', 'for', 'review'], ['await', 'review'],
-  ['in', 'review'], ['being', 'reviewed'],
-  ['on', 'hold'], ['no', 'evidence'],
-  ['example', 'text'],
-  ...QUALIFIER_PHRASES.filter((phrase) =>
-    PLACEHOLDER_QUALIFIER_PHRASES.has(phrase.join(' '))),
-];
+const PLACEHOLDER_PHRASES = (() => {
+  const phrases = [
+    ['pending', 'review'], ['no', 'check'], ['not', 'yet'],
+    ['to', 'be', 'determined'], ['to', 'be', 'decided'],
+    ['to', 'be', 'confirmed'], ['to', 'be', 'checked'],
+    ['in', 'review'], ['on', 'hold'], ['example', 'text'],
+    ['sample', 'text'], ['lorem', 'ipsum'],
+    ['none', 'provided'], ['none', 'given'],
+    ['reason', 'here'], ['evidence', 'here'],
+    ['insert', 'reason'], ['add', 'reason'],
+    ['fill', 'this', 'in'], ['open', 'question'],
+    ...QUALIFIER_PHRASES.filter((phrase) =>
+      PLACEHOLDER_QUALIFIER_PHRASES.has(phrase.join(' '))),
+  ];
+  const add = (...words) => phrases.push(words);
+  for (const noun of ['approval', 'decision', 'review',
+    'evidence', 'confirmation', 'signoff', 'status']) {
+    add(noun, 'awaited'); add(noun, 'pending');
+    add('await', noun); add('awaiting', noun);
+    add('waiting', 'for', noun); add('waiting', 'on', noun);
+  }
+  for (const noun of ['verification', 'confirmation',
+    'approval', 'decision', 'evidence', 'checking', 'review']) {
+    add('needs', noun); add('requires', noun);
+    add('need', noun); add('require', noun);
+  }
+  for (const verb of ['verified', 'checked', 'considered',
+    'reviewed', 'confirmed', 'decided', 'tested',
+    'inspected', 'examined', 'audited', 'assessed',
+    'evaluated', 'proven']) {
+    add('being', verb); add('not', verb);
+    add('not', 'yet', verb);
+  }
+  for (const noun of ['verification', 'confirmation',
+    'decision', 'proof', 'reason', 'evidence', 'check']) {
+    add('no', noun);
+  }
+  for (const word of ['example', 'sample', 'dummy']) {
+    add(word, 'reason'); add(word, 'evidence');
+    add(word, 'text');
+  }
+  for (const noun of ['evidence', 'proof']) {
+    add(noun, 'needed'); add(noun, 'required');
+    add(noun, 'incomplete'); add(noun, 'missing');
+    add(noun, 'insufficient');
+    add(noun, 'is', 'missing'); add(noun, 'is', 'incomplete');
+    add(noun, 'is', 'needed');
+  }
+  for (const noun of ['verification', 'confirmation',
+    'approval', 'decision', 'evidence', 'review']) {
+    add('needs', 'more', noun); add('requires', 'more', noun);
+    add('waiting', 'for', 'the', noun);
+    add('waiting', 'on', 'the', noun);
+  }
+  for (const word of ['incomplete', 'insufficient',
+    'missing']) {
+    add(word, 'evidence'); add(word, 'proof');
+  }
+  for (const verb of ['review', 'verify', 'confirm',
+    'check', 'decide']) {
+    add('will', verb); add('shall', verb);
+    add('yet', 'to', verb); add('to', verb);
+    add(verb, 'later');
+  }
+  add('check', 'later'); add('evidence', 'later');
+  add('sign', 'off', 'pending'); add('sign', 'off', 'awaited');
+  for (const word of ['pending', 'undecided', 'unknown',
+    'unresolved', 'unverified', 'unconfirmed']) {
+    add('still', word);
+  }
+  // Dedupe template overlaps (awaiting review is both a
+  // qualifier phrase and a template product).
+  const seen = new Set();
+  return phrases.filter((phrase) => {
+    const key = phrase.join(' ');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+})();
+// Length bound (Ponytail): a placeholder phrase only voids
+// SHORT text. Long real evidence that merely opens with a
+// deferral-shaped phrase ("under review of the owner guard,
+// traced the handler and confirmed the cross-tenant read is
+// blocked before the record is returned", "to review the
+// guard, ...", "not checked before the query, the id flows
+// ...") is evidence, not a placeholder; the same phrase in
+// a short reason ("under review", "evidence: review
+// pending", "status awaiting approval") names no evidence.
+// TODO/tbd/wip/xxx anywhere stay placeholders at any length:
+// those markers never open real evidence.
+const PLACEHOLDER_MAX_TOKENS = 12;
 function isPlaceholderText(value, options = {}) {
   if (typeof value !== 'string') return false;
   const tokens = foldConfusables(value).toLowerCase()
@@ -374,6 +568,7 @@ function isPlaceholderText(value, options = {}) {
   if (tokens.some((token) => PLACEHOLDER_ANYWHERE.has(token) ||
       PLACEHOLDER_NUMERIC.test(token))) return true;
   if (tokens.length === 1) return PLACEHOLDER_EXACT.has(tokens[0]);
+  if (tokens.length > PLACEHOLDER_MAX_TOKENS) return false;
   if (PLACEHOLDER_LEADING.has(tokens[0])) return true;
   // Short deferrals are placeholders wherever the deferral sits
   // ("evidence later", "check unknown", "wip - later" via wip
@@ -383,16 +578,17 @@ function isPlaceholderText(value, options = {}) {
   if (tokens.length <= 4 &&
       tokens.some((token) => ['later', 'unknown', 'pending',
         'undecided', 'unverified', 'unconfirmed',
-        'postponed'].includes(token))) {
+        'postponed', 'unresolved', 'untested',
+        'awaited'].includes(token))) {
     return true;
   }
   if (options.terseReason &&
       ['unknown', 'none', 'xxx'].includes(tokens[0])) return true;
-  // Leading phrase always; a pending-decision phrase inside a
-  // short text ("evidence awaiting review", "status: under
-  // review") is placeholder too. Long prose that merely
-  // mentions a phrase ("input not checked before the query")
-  // is a real reason and stays valid.
+  // A pending-decision phrase leading a short text, or inside
+  // a short text ("evidence awaiting review", "status: under
+  // review"), is placeholder. Long prose that merely mentions
+  // a phrase ("input not checked before the query") is a real
+  // reason and stays valid (length bound above).
   return PLACEHOLDER_PHRASES.some((phrase) =>
     phrase.every((word, at) => tokens[at] === word) ||
     (tokens.length <= phrase.length + 2 &&
@@ -424,7 +620,7 @@ function isSecretSegment(segment) {
   // matching, so the citation, hash, and corpus definitions
   // cannot be laundered by spelling.
   segment = foldConfusables(String(segment)
-    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu, ''))
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu, ''))
     .trim().replace(/\s+$/, '');
   const lower = segment.toLowerCase();
   if (SECRET_DIRS.has(lower)) return true;
@@ -447,44 +643,250 @@ function isSecretSegment(segment) {
 function isSecretCitationPath(file) {
   if (typeof file !== 'string') return true;
   const segments = file.split(/[/\\]/);
-  // The GitHub CLI credential store: .config/gh/hosts.yml (any
-  // gh/hosts.yml tail is the same store).
+  // Credential-store path pairs whose parts are innocent
+  // alone: the GitHub CLI store .config/gh/hosts.yml (and
+  // the .yaml spelling, any gh/hosts.* tail), and the Docker
+  // client config docker/config.json / .docker/config.json
+  // (registry auths live there; a bare config.json elsewhere
+  // stays citable).
   const lower = segments.map((segment) =>
-    foldConfusables(segment).trim().toLowerCase());
+    foldConfusables(segment).trim().toLowerCase()
+      .replace(/~+$/, ''));
   for (let at = 0; at + 1 < lower.length; at += 1) {
-    if (lower[at] === 'gh' && lower[at + 1] === 'hosts.yml') {
+    if (lower[at] === 'gh' &&
+        ['hosts.yml', 'hosts.yaml'].includes(lower[at + 1])) {
+      return true;
+    }
+    if (['docker', '.docker'].includes(lower[at]) &&
+        lower[at + 1] === 'config.json') {
       return true;
     }
   }
   return segments.some(isSecretSegment);
 }
 
-// A control citation names its control on a code line, not
-// in a comment: "// sanitizeText runs per result" above an
-// unrelated constant is a mention, not the definition the
-// registry claims to cite. Comment-only lines (//, /*, *,
-// #, <!--) and the comment tail of a code line do not count.
-function controlNameOnCodeLine(lines, name) {
-  let inBlock = false;
-  return lines.some((line) => {
-    let text = String(line);
-    if (inBlock) {
-      const end = text.indexOf('*/');
-      if (end === -1) return false;
-      inBlock = false;
-      text = text.slice(end + 2);
+// A control citation names its control at its DEFINITION,
+// not at a mention: "// sanitizeText runs per result" above
+// an unrelated constant, a string literal "requireOwner", a
+// property read guard.requireOwner, a call requireOwner(req),
+// an import { requireOwner }, a registration
+// app.use(requireOwner), a dead-code definition inside
+// if (false) { ... }, and a substring symbol
+// (requireOwnerExtra / myRequireOwner) are all mentions, not
+// the guard the registry claims to cite. Comments (//,
+// /* */, Python #, HTML <!-- -->), string/template/regex
+// literals, and triple-quoted strings are blanked with
+// state carried across lines, so a definition after a URL
+// string (const u = "https://x"; function requireOwner()
+// {}) still counts — the // inside the string is not a
+// comment — while a citation into the middle of a block
+// comment counts for neither the baseline hash nor the
+// registry check (both scan from the file start via
+// controlNameAt, so they cannot disagree).
+function codeOnlyLines(lines) {
+  let state = null; // block | html | template | triple' | triple" | ' | "
+  return lines.map((rawLine) => {
+    const line = String(rawLine);
+    let out = '';
+    let at = 0;
+    const blank = (from, to) => { out += ' '.repeat(to - from); };
+    while (at < line.length) {
+      if (state === 'block' || state === 'html') {
+        const close = state === 'block' ? '*/' : '-->';
+        const end = line.indexOf(close, at);
+        if (end === -1) { blank(at, line.length); at = line.length; }
+        else {
+          blank(at, end + close.length);
+          at = end + close.length;
+          state = null;
+        }
+        continue;
+      }
+      if (state && state.startsWith('triple')) {
+        const quote = state.slice(6).repeat(3);
+        const end = line.indexOf(quote, at);
+        if (end === -1) { blank(at, line.length); at = line.length; }
+        else {
+          blank(at, end + 3);
+          at = end + 3;
+          state = null;
+        }
+        continue;
+      }
+      if (state === 'template' || state === "'" || state === '"') {
+        const quote = state === 'template' ? '`' : state;
+        let cursor = at;
+        let closed = false;
+        while (cursor < line.length) {
+          if (line[cursor] === '\\') { cursor += 2; continue; }
+          if (line[cursor] === quote) { closed = true; break; }
+          cursor += 1;
+        }
+        const stop = closed ? cursor + 1 : line.length;
+        blank(at, stop);
+        at = stop;
+        if (closed || quote !== '`') state = null;
+        continue;
+      }
+      const rest = line.slice(at);
+      if (rest.startsWith('/*')) {
+        state = 'block'; blank(at, at + 2); at += 2; continue;
+      }
+      if (rest.startsWith('<!--')) {
+        state = 'html'; blank(at, at + 4); at += 4; continue;
+      }
+      if (rest.startsWith('"""') || rest.startsWith("'''")) {
+        state = 'triple' + rest[0];
+        blank(at, at + 3); at += 3; continue;
+      }
+      if (rest.startsWith('//')) {
+        blank(at, line.length); at = line.length; continue;
+      }
+      const char = line[at];
+      if (char === '#' &&
+          !/^#[A-Za-z_$][\w$]*\s*[(=]/.test(rest) &&
+          !/^#define\s/.test(rest)) {
+        blank(at, line.length); at = line.length; continue;
+      }
+      if (char === "'" || char === '"' || char === '`') {
+        state = char === '`' ? 'template' : char;
+        blank(at, at + 1); at += 1; continue;
+      }
+      if (char === '/') {
+        // Regex literal (after an operator/keyword), blanked
+        // like a string; division keeps its operands.
+        const before = out.replace(/\s+$/, '');
+        const prev = before[before.length - 1] || '';
+        if (!prev || '(=,:[!&|?{};+-*%<>^~'.includes(prev) ||
+            /\b(return|typeof|case|in|of)$/.test(before)) {
+          let cursor = at + 1;
+          let inClass = false;
+          let closed = false;
+          while (cursor < line.length) {
+            if (line[cursor] === '\\') { cursor += 2; continue; }
+            if (line[cursor] === '[') inClass = true;
+            if (line[cursor] === ']') inClass = false;
+            if (line[cursor] === '/' && !inClass) {
+              closed = true; break;
+            }
+            cursor += 1;
+          }
+          if (closed) {
+            blank(at, cursor + 1);
+            at = cursor + 1;
+            continue;
+          }
+        }
+      }
+      out += char;
+      at += 1;
     }
-    const trimmed = text.trim();
-    if (/^(\/\/|#|<!--)/.test(trimmed)) return false;
-    if (trimmed.startsWith('/*')) {
-      const end = trimmed.indexOf('*/', 2);
-      if (end === -1) { inBlock = true; return false; }
-      text = trimmed.slice(end + 2);
-      if (!text.trim()) return false;
-    }
-    const code = text.split('//')[0];
-    return code.includes(name);
+    if (state === "'" || state === '"') state = null;
+    return out;
   });
+}
+function controlDefinitionAt(code, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
+    // A non-identifier control name: exact phrase on a code
+    // line (comments/strings already blanked) is the claim.
+    return new RegExp('(^|[^\\w$])' + escaped + '([^\\w$]|$)')
+      .test(code) ? 0 : -1;
+  }
+  const patterns = [
+    // function/func/def/fn NAME(, Go receiver method,
+    // C++ Class::NAME( ... ) {
+    new RegExp('\\b(?:function|func|def|fn)\\s+\\*?\\s*' +
+      escaped + '\\s*[(<]'),
+    new RegExp('\\bfunc\\s*\\([^)]*\\)\\s*' + escaped + '\\s*\\('),
+    new RegExp('::' + escaped +
+      '\\s*\\([^)]*\\)\\s*(?:const\\s*)?\\{'),
+    // const/let/var NAME [: Type] = (not an import alias)
+    new RegExp('\\b(?:const|let|var)\\s+' + escaped +
+      '\\b\\s*(?::[^=;]+)?=(?!\\s*(?:require\\s*\\(|import\\b))'),
+    // NAME = function/arrow/lambda/class, exports.NAME = ...,
+    // NAME: function/arrow (object property definition)
+    new RegExp('(?:^|[^\\w$.])' + escaped +
+      '\\s*=\\s*(?:async\\s+)?(?:function\\b|class\\b|lambda\\b|' +
+      '\\([^)]*\\)\\s*=>|[A-Za-z_$][\\w$]*\\s*=>)'),
+    new RegExp('\\b(?:exports|module\\.exports|prototype|this)\\.' +
+      escaped + '\\s*=(?!\\s*require\\s*\\()'),
+    new RegExp('(?:^|[{,;])\\s*' + escaped +
+      '\\s*:\\s*(?:async\\s+)?(?:function\\b|' +
+      '\\([^)]*\\)\\s*=>|[A-Za-z_$][\\w$]*\\s*=>)'),
+    // Method shorthand / typed method declaration:
+    //   async NAME(args) {   public boolean NAME(args) {
+    new RegExp('^\\s*(?:(?:public|private|protected|static|' +
+      'async|final|override|abstract|get|set|\\*)\\s+)*' +
+      escaped + '\\s*\\([^)]*\\)\\s*(?::[^{;]+)?\\{'),
+    new RegExp('^\\s*(?:[\\w<>\\[\\].]+\\s+){1,4}' + escaped +
+      '\\s*\\([^)]*\\)\\s*(?:throws\\s+[^{;]+)?[{;]'),
+    // class/interface/struct/enum/type NAME, #define NAME(
+    new RegExp('\\b(?:class|interface|struct|enum|trait|' +
+      'protocol|type)\\s+' + escaped + '\\b'),
+    new RegExp('^\\s*#define\\s+' + escaped + '\\s*\\('),
+    // Private member definition: #NAME(args) { / #NAME = ...
+    new RegExp('#' + escaped + '\\s*(?:\\([^)]*\\)\\s*\\{|=)'),
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(code);
+    if (!match) continue;
+    const nameAt = code.indexOf(name, match.index);
+    const before = code.slice(0, nameAt === -1
+      ? match.index : nameAt);
+    // Dead code: a definition guarded by if/while (false)
+    // or after a return/throw on the same line defines
+    // nothing that runs (a hoisted function declaration
+    // after return is the one exception). Dead is final:
+    // no sibling pattern may resurrect the same mention.
+    if (/\b(?:if|while)\s*\(\s*(?:false|0|null|undefined)\s*\)/
+        .test(before) || /\bfalse\s*&&/.test(before) ||
+        (/\b(?:return|throw)\b[^;]*;/.test(before) &&
+         !/\bfunction\s+\*?\s*$/.test(before))) {
+      return -1;
+    }
+    return match.index;
+  }
+  return -1;
+}
+function controlNameOnCodeLine(lines, name) {
+  if (typeof name !== 'string' || !name.trim()) return false;
+  return codeOnlyLines(lines).some((code) =>
+    controlDefinitionAt(code, name.trim()) !== -1);
+}
+// Range form: scan from the file start so block-comment /
+// HTML-comment / string state at the cited lines is known
+// (a citation into a comment's middle is stale for the
+// baseline hash and the registry check alike), and track
+// if (false) { ... } dead blocks across lines.
+function controlNameAt(lines, start, end, name) {
+  if (typeof name !== 'string' || !name.trim()) return false;
+  const code = codeOnlyLines(lines.slice(0, end));
+  let deadDepth = 0;
+  for (let at = 0; at < code.length; at += 1) {
+    const line = code[at];
+    const opensDead = /\b(?:if|while)\s*\(\s*(?:false|0|null|undefined)\s*\)\s*\{/
+      .test(line);
+    if (at + 1 >= start && at + 1 <= end && deadDepth === 0 &&
+        controlDefinitionAt(line, name.trim()) !== -1) {
+      return true;
+    }
+    if (opensDead && deadDepth === 0) {
+      const braceAt = line.indexOf('{', line.search(
+        /\b(?:if|while)\s*\(/));
+      const rest = line.slice(braceAt + 1);
+      const balance = (rest.match(/\{/g) || []).length -
+        (rest.match(/\}/g) || []).length;
+      deadDepth = Math.max(0, 1 + balance);
+      continue;
+    }
+    if (deadDepth > 0) {
+      deadDepth += (line.match(/\{/g) || []).length -
+        (line.match(/\}/g) || []).length;
+      if (deadDepth < 0) deadDepth = 0;
+    }
+  }
+  return false;
 }
 
 const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
@@ -551,7 +953,7 @@ function expiryWithinHorizon(ymd, from = new Date()) {
 // whitespace/invisible characters — one spelling per file.
 function isRepoRelativePath(value) {
   if (typeof value !== 'string' || !value || value.length > 1024) return false;
-  if (/[\0-\x20\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\\:%#?]/u.test(value)) return false;
+  if (/[\0-\x20\x7f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}\\:%#?]/u.test(value)) return false;
   if (value.startsWith('/') || value.endsWith('/')) return false;
   return value.split('/').every((part) => part && part !== '.' && part !== '..');
 }
@@ -1087,10 +1489,13 @@ module.exports = {
   QUALIFIER_PHRASES,
   FORWARD_NEGATIONS,
   foldConfusables,
+  benignClauseLength,
+  stripBenignClauses,
   PLACEHOLDER_PHRASES,
   isPlaceholderText,
   isSecretCitationPath,
   controlNameOnCodeLine,
+  controlNameAt,
   CONTROL_OR_BIDI,
   SEVERITY_RANK,
   SKIP_DIRS,

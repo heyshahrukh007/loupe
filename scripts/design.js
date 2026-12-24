@@ -315,6 +315,23 @@ function symlinkComponentError(root, target, label) {
 // stripCommentsAndFences is shared with design-notes: an
 // unclosed HTML comment swallows the rest of the file, so ADR
 // sections inside <!-- ... (never closed) are not content.
+// Sections collapsed inside <details> (closed or unclosed) are
+// likewise not content: a decision record states its sections
+// in the open, not behind a disclosure toggle.
+function stripDetailsHidden(text) {
+  let out = '';
+  let rest = String(text);
+  for (;;) {
+    const start = rest.search(/<details\b/i);
+    if (start === -1) return out + rest;
+    out += rest.slice(0, start);
+    const tail = rest.slice(start);
+    const end = tail.search(/<\/details\s*>/i);
+    if (end === -1) return out;
+    const closeEnd = tail.indexOf('>', end) + 1;
+    rest = tail.slice(closeEnd);
+  }
+}
 
 function parseAdr(fileName, text) {
   const errors = [];
@@ -329,7 +346,8 @@ function parseAdr(fileName, text) {
   }
   const number = Number(nameMatch[1]);
   const id = 'ADR-' + String(number).padStart(4, '0');
-  const lines = stripCommentsAndFences(text).split(/\r?\n/);
+  const lines = stripCommentsAndFences(stripDetailsHidden(text))
+    .split(/\r?\n/);
   const titleMatch = /^#\s+(ADR-\d{1,6}):\s+(.+)$/.exec(lines[0] || '');
   if (!titleMatch || Number(titleMatch[1].slice(4)) !== number ||
       !titleMatch[2].trim()) {
@@ -369,12 +387,34 @@ function parseAdr(fileName, text) {
   const isPlaceholder = (value) => {
     const lines = String(value || '').split('\n')
       .map((line) => line.trim()).filter(Boolean);
+    // Deferral phrases name no decision/trigger either: "See
+    // discussion", "Coming soon", "In discussion", "Draft",
+    // "See ticket" as a section, and "when needed", "someday",
+    // "eventually", "if required", "as needed", "when
+    // appropriate" as a revisit trigger. Bounded like the
+    // shared definition: long prose merely mentioning a draft
+    // or a discussion stays a real section.
+    const DEFERRALS = [
+      ['see', 'discussion'], ['see', 'the', 'discussion'],
+      ['coming', 'soon'], ['in', 'discussion'], ['draft'],
+      ['see', 'ticket'], ['see', 'the', 'ticket'],
+      ['when', 'needed'], ['someday'], ['eventually'],
+      ['if', 'required'], ['as', 'needed'],
+      ['when', 'appropriate'],
+    ];
     return lines.length > 0 && lines.every((line) => {
       if (isPlaceholderText(line)) return true;
       const tokens = foldConfusables(line).toLowerCase()
         .split(/[^a-z0-9]+/).filter(Boolean);
-      return (tokens[0] === 'lorem' && tokens[1] === 'ipsum') ||
-        (tokens.length === 1 && tokens[0] === 'never');
+      if ((tokens[0] === 'lorem' && tokens[1] === 'ipsum') ||
+          (tokens.length === 1 && tokens[0] === 'never')) {
+        return true;
+      }
+      return DEFERRALS.some((phrase) =>
+        tokens.length <= phrase.length + 2 &&
+        tokens.some((token, at) =>
+          phrase.every((word, offset) =>
+            tokens[at + offset] === word)));
     });
   };
   const status = (fields.status || '').toLowerCase();

@@ -44,7 +44,7 @@ function sanitizeInline(value, maxChars) {
 // would be published. Credential-bearing URLs are invalid usage
 // on the CLI path and redacted on the direct-build path.
 const CREDENTIAL_PARAM =
-  /^(access[-_]?token|api[-_]?key|api[-_]?secret|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|credential|credentials|id[-_]?token|jwt|key|otp|passwd|password|private|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|sid|sig|signature|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature)$/i;
+  /^(access[-_]?token|api[-_]?key|api[-_]?secret|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|code[-_]?verifier|credential|credentials|id[-_]?token|jwt|key|otp|otp[-_]?code|passwd|password|private|private[-_]?key|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|sid|sig|signature|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature)$/i;
 // Fragment credentials ride in several shapes:
 // #access_token=x, #/callback?access_token=x,
 // #access_token:x, and a bare JWT fragment.

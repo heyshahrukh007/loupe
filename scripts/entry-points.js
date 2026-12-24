@@ -1236,20 +1236,41 @@ const SENSITIVE_NAME_TOKENS = new Set(['user', 'users',
   'path',
   // Execution / docs / introspection surfaces: GET /shell,
   // /exec, /swagger, /phpinfo and /graphql beside a clean
-  // route are sensitive reads, not plain reads.
+  // route are sensitive reads, not plain reads. The same
+  // holds for /terminal, /cmd, /run, /eval, /graphiql,
+  // /playground and /dump (token match: /runner and
+  // /evaluation stay plain reads), and for MCP tools named
+  // curl/wget/command/terminal in any compound.
   'shell', 'exec', 'swagger', 'phpinfo', 'graphql', 'openapi',
-  'browse', 'browser']);
+  'browse', 'browser', 'terminal', 'cmd', 'run', 'eval',
+  'graphiql', 'playground', 'dump', 'curl', 'wget',
+  'command']);
 function sensitiveName(name) {
-  const tokens = nameTokens(name).map(singularToken);
+  // Percent-encoded route segments decode before tokenizing:
+  // /%73hell is /shell to any server that decodes the path.
+  const decoded = String(name).replace(/%([0-9a-fA-F]{2})/g,
+    (match, hex) => String.fromCharCode(parseInt(hex, 16)));
+  const tokens = nameTokens(decoded).map(singularToken);
   // Compound MCP read surfaces judged on the token pair, so
   // get_product stays a plain read while http_get, query_db
   // and search_web (SSRF / database / web egress) inventory;
   // a bare read/browse tool is the same surface unnamed.
-  if (tokens.length === 1 && tokens[0] === 'read') return true;
+  // Bare query/search/request and the db_query, fs_read and
+  // api_call pairs are the same egress/read surface, while
+  // search_products/query_products stay plain reads; the
+  // api_docs pair is the docs surface without flagging a
+  // plain /docs page.
+  if (tokens.length === 1 &&
+      ['read', 'query', 'search', 'request'].includes(tokens[0])) {
+    return true;
+  }
   for (let i = 0; i + 1 < tokens.length; i += 1) {
     const pair = tokens[i] + '_' + tokens[i + 1];
     if (['http_get', 'query_db', 'query_database',
-      'search_web', 'browse_web', 'read_file'].includes(pair)) {
+      'search_web', 'browse_web', 'read_file', 'db_query',
+      // Pairs are singularized like the tokens: fs_read
+      // tokenizes to f+read, api_docs to api+doc.
+      'f_read', 'api_call', 'api_doc'].includes(pair)) {
       return true;
     }
   }
@@ -3006,8 +3027,10 @@ function dynamicRegistrations(relative, lines) {
       .map((part) => part[1]).join('');
     addRoute(match.index, match[1], method, match[4]);
   }
-  // (app.post)('/pay', handler)
-  const parenthesized = new RegExp('\\(\\s*\\(?\\s*' + RECEIVER +
+  // (app.post)('/pay', handler) and the comma form
+  // (0, app.post)('/pay', handler)
+  const parenthesized = new RegExp(
+    '\\(\\s*(?:0\\s*,\\s*)?\\(?\\s*' + RECEIVER +
     '\\s*\\.\\s*(' + ROUTE_METHODS + ')\\s*\\)\\s*\\)?\\s*' +
     '\\(\\s*([\'"`])(\\/[^\\\'"`]*)\\3', 'gi');
   while ((match = parenthesized.exec(text)) !== null) {
@@ -3036,6 +3059,25 @@ function dynamicRegistrations(relative, lines) {
     '\\s*,\\s*[^,)]+,\\s*\\[\\s*([\'"`])(\\/[^\\\'"`]*)\\4', 'gi');
   while ((match = reflected.exec(text)) !== null) {
     addRoute(match.index, match[1], match[2] || match[3], match[5]);
+  }
+  // Reflect.get(app, 'post')('/pay', handler): the literal
+  // method name and path recover like a direct call. A
+  // non-literal method or path is a named gap below.
+  const reflectGet = new RegExp(
+    '\\bReflect\\s*\\.\\s*get\\s*\\(\\s*' + RECEIVER +
+    '\\s*,\\s*([\'"`])(' + ROUTE_METHODS + ')\\2\\s*\\)\\s*' +
+    '\\(\\s*([\'"`])(\\/[^\\\'"`]*)\\4', 'gi');
+  while ((match = reflectGet.exec(text)) !== null) {
+    addRoute(match.index, match[1], match[3], match[5]);
+  }
+  const reflectGetTool = new RegExp(
+    '\\bReflect\\s*\\.\\s*get\\s*\\(\\s*' +
+    '(server|mcp|mcpServer|fastmcp)\\s*,\\s*([\'"`])' +
+    '(?:tool|registerTool|addTool)\\2\\s*\\)\\s*' +
+    '\\(\\s*([\'"`])([^\\\'"`]+)\\3', 'g');
+  while ((match = reflectGetTool.exec(text)) !== null) {
+    registrations.push({ ...locate(match.index),
+      kind: 'mcp-tool', name: match[4], receiver: null });
   }
   // Destructured / aliased route methods:
   // const { post, get: fetchRoute } = app; post('/pay', h)
@@ -3092,17 +3134,160 @@ function dynamicRegistrations(relative, lines) {
     }
   }
   // app[m]('/pay', handler): computed method, not a literal.
+  // The loop form app[m](p, handler) is the same gap when
+  // the bracket or receiver names a route registration
+  // (a generic handlers[action](req) dispatch is not).
   const computed = new RegExp(RECEIVER +
-    '\\s*\\[\\s*([^\\]]+)\\]\\s*\\(\\s*([\'"`])\\/', 'g');
+    '\\s*\\[\\s*([^\\]]+)\\]\\s*\\(\\s*([\'"`]\\/|[^\\s)])', 'g');
   while ((match = computed.exec(text)) !== null) {
     const bracket = match[2].trim();
     if (/^['"`](?:get|post|put|patch|delete|all|head|options)['"`]$/i
         .test(bracket)) continue;
     if (/^(?:['"`][a-z]+['"`]\s*\+\s*)+['"`][a-z]+['"`]$/i
         .test(bracket)) continue;
-    if (isRouteReceiver(match[1])) {
+    const literalPath = /^['"`]\//.test(match[3]);
+    const routeShaped = literalPath ||
+      /^(m|method|verb|httpMethod)$/.test(bracket) ||
+      /^(app|router|server|expressApp|myApp)$/i
+        .test(normalizeReceiver(match[1]).split('.').pop());
+    if (routeShaped && isRouteReceiver(match[1])) {
       gap(match.index, 'computed route method ' +
         match[1] + '[' + bracket.slice(0, 40) + ']');
+    }
+  }
+  // app.post(path, handler): a mutating registration whose
+  // path is not a literal (variable, member, call,
+  // concatenation, interpolated template, mixed array)
+  // cannot be inventoried or classified — named gap, never
+  // silent beside a clean route. Literal paths, literal
+  // path arrays and spread args (gapped below) are not
+  // double-counted; known HTTP-client receivers stay out.
+  const mutatingCall = new RegExp(RECEIVER +
+    '\\s*(?:\\?\\.)?\\s*\\.\\s*(post|put|patch|delete|all)' +
+    '\\s*(?:\\?\\.)?\\s*\\(', 'gi');
+  while ((match = mutatingCall.exec(text)) !== null) {
+    if (!isRouteReceiver(match[1])) continue;
+    const rest = text.slice(match.index + match[0].length);
+    const first = rest.trimStart();
+    if (!first || first.startsWith(')') ||
+        first.startsWith('...')) continue;
+    let dynamicPath = false;
+    if (/^['"`]/.test(first)) {
+      const quote = first[0];
+      const end = first.indexOf(quote, 1);
+      const literal = end === -1 ? first : first.slice(0, end + 1);
+      dynamicPath = literal.includes('${') ||
+        /^\s*\+/.test(first.slice(literal.length));
+    } else if (first.startsWith('[')) {
+      const close = matchingClose(first, 0, '[', ']');
+      const inside = first.slice(1, close);
+      const residue = inside
+        .replace(/(['"`])\/[^'"`]*\1/g, '')
+        .replace(/[\s,]/g, '');
+      dynamicPath = Boolean(residue);
+    } else {
+      dynamicPath = true;
+    }
+    if (dynamicPath) {
+      gap(match.index, 'non-literal route path in ' +
+        normalizeReceiver(match[1]) + '.' +
+        match[2].toLowerCase() + '(...)');
+    }
+  }
+  // (0, app.post)(path, handler): comma form, dynamic path.
+  const commaDynamic = new RegExp(
+    '\\(\\s*0\\s*,\\s*' + RECEIVER + '\\s*\\.\\s*(?:' +
+    ROUTE_METHODS + ')\\s*\\)\\s*\\(\\s*(?![\'"`]\\/)', 'gi');
+  while ((match = commaDynamic.exec(text)) !== null) {
+    if (isRouteReceiver(match[1]) &&
+        !/^\s*\)/.test(text.slice(match.index + match[0].length))) {
+      gap(match.index, 'non-literal route path in ' +
+        '(0, ' + normalizeReceiver(match[1]) + '.*)(...)');
+    }
+  }
+  // Reflect.get(app, method)('/pay', ...) and
+  // Reflect.get(app, 'post')(path, ...): one half literal
+  // is not recoverable — named gap.
+  const reflectDynamic = new RegExp(
+    '\\bReflect\\s*\\.\\s*get\\s*\\(\\s*' + RECEIVER +
+    '\\s*,\\s*([^)]*)\\)\\s*\\(\\s*([^\\s)])', 'g');
+  while ((match = reflectDynamic.exec(text)) !== null) {
+    const methodArg = match[2].trim();
+    const literalMethod =
+      /^(['"`])(get|post|put|patch|delete|all|head|options|tool|registerTool|addTool)\1$/i
+        .exec(methodArg);
+    const literalArg = /^['"`]/.test(match[3]);
+    if (literalMethod && literalArg) continue;
+    const receiverName = normalizeReceiver(match[1])
+      .split('.').pop();
+    const routeShaped = Boolean(literalMethod) ||
+      /^(app|router|server|expressApp|myApp|mcp|mcpServer|fastmcp)$/i
+        .test(receiverName);
+    if (routeShaped && (isRouteReceiver(match[1]) ||
+        /^(server|mcp|mcpServer|fastmcp)$/
+          .test(normalizeReceiver(match[1])))) {
+      gap(match.index, 'Reflect.get registration with a ' +
+        'non-literal method or path');
+    }
+  }
+  // routes.forEach(r => app.post(r.path, handler)): a
+  // registration inside a forEach callback is data-driven
+  // (count, paths and gates come from the array), so it is
+  // a named gap even when one literal call is visible.
+  // A forEach that registers nothing stays clean.
+  const forEachCall = /\.forEach\s*(?:\?\.)?\s*\(/g;
+  while ((match = forEachCall.exec(code)) !== null) {
+    const open = match.index + match[0].length - 1;
+    const close = matchingClose(text, open, '(', ')');
+    const body = text.slice(open + 1, close);
+    if (new RegExp('[A-Za-z_$][\\w$]*\\s*(?:\\?\\.)?\\s*' +
+        '(?:\\.\\s*(?:' + ROUTE_METHODS +
+        '|use|tool|registerTool|addTool)\\s*(?:\\?\\.)?\\s*\\(' +
+        '|\\[[^\\]]+\\]\\s*\\()').test(body) ||
+        /\bReflect\s*\.\s*get\s*\(/.test(body)) {
+      gap(match.index, 'registration inside forEach loop');
+    }
+  }
+  // require('./routes')(app): a registrar module invoked
+  // with the app/router/server registers routes this file
+  // does not name (conditionally, from data, or in a file
+  // the scan may not reach) — named gap. A config/middleware
+  // factory (require('./config')(app)) and a bare
+  // require('./routes') are not registrar invocations.
+  const APP_ARG =
+    '(?:app|router|server|expressApp|myApp|mcp|mcpServer|fastmcp)';
+  const routeSpecifier =
+    /(?:route|router|tool|handler|endpoint)/i;
+  const registrarCall = new RegExp(
+    '(?<![\\w$.])require\\s*\\(\\s*([\'"`])([^\\\'"`]+)\\1\\s*\\)' +
+    '\\s*\\(\\s*' + APP_ARG + '\\b', 'g');
+  while ((match = registrarCall.exec(text)) !== null) {
+    if (routeSpecifier.test(match[2])) {
+      gap(match.index, 'registrar invocation require(\'' +
+        match[2].slice(0, 60) + '\')(app)');
+    }
+  }
+  const registrarNames = new Set();
+  const registrarAssign = new RegExp(
+    '(?<![\\w$.])([A-Za-z_$][\\w$]*)\\s*=\\s*require\\s*' +
+    '\\(\\s*([\'"`])([^\\\'"`]+)\\2\\s*\\)', 'g');
+  while ((match = registrarAssign.exec(text)) !== null) {
+    if (routeSpecifier.test(match[3])) {
+      registrarNames.add(match[1]);
+    }
+  }
+  const registrarImport =
+    /\bimport\s+([A-Za-z_$][\w$]*)\s+from\s+(['"`])([^'"`]+)\2/g;
+  while ((match = registrarImport.exec(text)) !== null) {
+    if (routeSpecifier.test(match[3])) {
+      registrarNames.add(match[1]);
+    }
+  }
+  for (const name of registrarNames) {
+    const call = new RegExp(
+      '(?<![\\w$.])' + name + '\\s*\\(\\s*' + APP_ARG + '\\b', 'g');
+    while ((match = call.exec(text)) !== null) {
+      gap(match.index, 'registrar invocation ' + name + '(app)');
     }
   }
   // Spread route/tool args: app.post(...args),
@@ -3702,7 +3887,7 @@ function inventoryEntryPoints(root) {
       'Sensitive reads match name tokens including singular/other forms (/user/:id, /customer, /order, /employee, /patients, /salary, /payroll, /medical, /bank, /tax, /ssn, /passport, /messages, /emails, /contacts, /password, /children, /location, /kyc, /debug, /.env, /keys, /audit-log, /internal/metrics); MCP write tools include impersonate/reset/invoke/dispatch/trigger/upload/escalate/exec/sql/claim/redeem verbs, fetch/read tools (fetch_url, read_file) inventory as sensitive, and a recognisable body mutation (db.delete()) makes a neutral-named tool or a GET route state-changing. Plain non-sensitive reads remain out of scope.',
       'Ignored/inverted gate forms never classify as gated: no-return res.sendStatus/json/next(err) fallthrough (including if/else sendStatus without return), destructured/member/object/array-assigned predicate results left unchecked, predicate .then/.finally, mutation in try-finally or catch (even with throw), .then(onOk, onErr) with a mutating error handler, .then().catch(mutate), Promise.allSettled/any/race and Promise.all().catch(swallow), a gate defined and never invoked, reassignment of the checked result (ok = true / ok = checkOther(req)), inverted assignments (const ok = !isAdmin(req) / === false checked as !ok), console.assert, and discarded console.log/!gate/gate === true/comma expressions. Predicate-scoped: throwing gates (requireAdmin) still count bare and through .then(success); checked controls (if (!ok) return 403) still classify.',
       'Django views.py view functions taking request inventory even without a decorator (routing lives in urls.py); route registrations in .mdx/.html/.coffee files are named gaps beside clean routes, never silent.',
-      'Sensitive reads include GET /shell, /exec, /swagger, /phpinfo and /graphql; MCP http_get/query_db/search_web/browse/read tools inventory as sensitive. Dynamic registration beside a clean route is never silent: app[m], spread route args, server.tool(name) and eval/Function registration are named gaps, while app["po"+"st"], (app.post)(), destructured/aliased post, and bind/call/Reflect.apply with a literal path inventory like direct calls. Secret paths (secrets/, .ssh/, shared isSecretCitationPath) are not read and are named gaps.',
+      'Sensitive reads include GET /shell, /exec, /swagger, /phpinfo, /graphql, /terminal, /cmd, /run, /eval, /api-docs, /graphiql, /playground, /dump and percent-encoded forms (/%73hell); MCP http_get/query_db/search_web/browse/read and curl/wget/db_query/query/search/command/terminal/fs_read/request/api_call tools inventory as sensitive (search_products/query_products stay plain reads). Dynamic registration beside a clean route is never silent: app.post(path, handler) with a non-literal path, app[m](p, handler), registration inside routes.forEach(...), require(\'./routes\')(app) registrar invocations, spread route args, server.tool(name) and eval/Function registration are named gaps, while app["po"+"st"], (app.post)(), (0, app.post)(), destructured/aliased post, and bind/call/Reflect.apply/Reflect.get(app, \'post\') with a literal path inventory like direct calls. Secret paths (secrets/, .ssh/, shared isSecretCitationPath) are not read and are named gaps.',
       'Framework surfaces are inventoried beside routes: Remix action/loader in routes/, Lambda exports.handler/export handler, tRPC public/protected/admin/authed/authenticated/privateProcedure mutation/query, WebSocket connection/upgrade handlers, queue channel/queue consume (job/internal), Cloudflare export-default fetch and addEventListener(fetch), Bun.serve/Deno.serve, Vercel api/*.js default exports, Firebase onRequest, TanStack createServerFn, and GraphQL Mutation/Query/Subscription resolver maps. Dynamic/generated registration, SDL type definitions, resolvers/procedures assembled through variables or spread, and framework wrappers with other names can still be missed — trace the surface by hand when a framework is present but no such entry point appears.',
       'Gate presence is not execution: optional-auth factories (authMiddleware({required:false}), requireAuth({optional:true})), key-only mentions ({requireAuth: true}), bare references inside a handler, or/and expressions (requireAuth || handler), gates in uncalled nested functions, and gates after an unconditional return never classify a route as gated.',
       'JS/TS, Python, Astro frontmatter, and Svelte/Vue <script> blocks are scanned (Flask/FastAPI decorators in Python; Nuxt/Nitro defineEventHandler and server/api|routes default exports, Next route/app-api and pages/api handlers, SvelteKit +server exports and +page.server load/actions, and Astro endpoint exports in JS/TS). Server-language files in other languages (Go, Ruby, PHP, Java, Rust, ...) are named gaps, not inventoried; Django/Rails/Spring-style routing in scanned languages can still be missed.',

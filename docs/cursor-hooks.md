@@ -25,7 +25,9 @@ passed as a later argument is not ours). A foreign
 foreign `vendor/ponytail/` tree are left alone; a trailing
 `;` shell suffix after our own hook still recognises it, while
 relative (`../loupe/...`), case-variant, and `&&`-chained
-commands are foreign and survive. Template commands must be
+commands are foreign and survive — as are a `$(...)`
+substitution in or after the script path, an extra argument,
+and a newline compound command. Template commands must be
 exactly `node "<TOKEN>/hooks/<name>.js"` — compound or
 smuggled template commands are refused, never installed.
 Symlinked hook templates (or `vendor/ponytail` components)

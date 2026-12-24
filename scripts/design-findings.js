@@ -24,7 +24,7 @@
 const crypto = require('node:crypto');
 const {
   CONTROL_OR_BIDI, isPlainObject, validCalendarDate,
-  expiryWithinHorizon, unknownKeyErrors,
+  expiryWithinHorizon, unknownKeyErrors, cliGate,
 } = require('./lib');
 
 const DESIGN_AXES = new Set([
@@ -340,6 +340,18 @@ function validateDesignFinding(finding, index, options = {}) {
     }
   }
   return errors;
+}
+
+// Library only: running it directly is invalid usage (64),
+// never a silent exit 0 that reads as a clean check.
+if (require.main === module) {
+  const usage = 'usage: design-findings.js is a library ' +
+    '(validateDesignFinding); run scripts/design.js or ' +
+    'scripts/validate-findings.js instead';
+  const gated = cliGate(process.argv.slice(2), {}, usage);
+  process.exitCode = gated.exitCode !== undefined
+    ? gated.exitCode : 64;
+  if (gated.exitCode === undefined) console.error(usage);
 }
 
 module.exports = {

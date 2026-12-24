@@ -58,6 +58,81 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 27 (review round 27)
+
+- Group A: secret stem + any camel suffix and code-stem
+  files are secret-named (trailing-`~` backups, U+180E,
+  `docker/config.json`, `gh/hosts.yaml` too; `secretary`/
+  `keyboard`/`monkey`/`tokenValue.js` stay citable);
+  placeholder sibling templates reject with a length bound
+  for long real evidence; revocation morphology (full
+  -ing/base/-s/noun/plural families plus
+  ceased/defunct/abeyance/dead-letter forms, derived
+  REVOKED→QUALIFIER with no duplicate paste) negates in
+  predicate position while benign trailing clauses
+  (deprecated API removed, stale cache checked, expiry
+  handling verified, denial/withdrawal paths tested) do
+  not; exclusion revocation in path/category/field-mention
+  sentences revokes; redaction covers operators
+  (`:=`/`=>`/`==`/`!=`/`->`/`<-`/`is:`/`equals`/`set to`/
+  `value is`), `bearer=`/`bearer:`, security/access/login/
+  pin/pass/key-code names and bare access/login code,
+  signed-URL signature params, bare client id/`clientId`/
+  `sid`/`csrf`/`jwt`/`ssh-key`, seed/recovery words,
+  backup/security code lists, multi-word password and
+  secret-answer values, more provider prefixes
+  (`dckr_pat_`/`re_`/`pscale_`/`squ_`/`sqa_`/`hvs.`/
+  `dp.st.`/`nfp_`/`bkua_`/`phx_`/`glrt-`/`gldt-`/`secret_`/
+  `pul-`/`CCIPAT_`/`EAAA`/`key-`/Airtable `pat`), and
+  encoded spellings (`&#61;`, `%3D`, `pass%77ord`, `&quot;`,
+  `\u003d`, `[password]=`, `password|`); bare role owners
+  reject while named affiliations (`Alice (Engineering)`)
+  stay valid; zero-width (incl. U+180E) folds in qualifier/
+  confirmation/owner; control citations must name the
+  definition (comment/string/property/call/import/register/
+  dead-code/substring mentions reject, hash and registry
+  check agree on block-comment middles); `not_inspected`
+  scopes are placeholder/secret-checked. Regression tests:
+  `tests/whole-stack-r27a.test.js`.
+
+- Entry-points: non-literal route paths, `routes.forEach`
+  registration and `require('./routes')(app)` registrar
+  invocations are named gaps; `Reflect.get(app, 'post')`
+  and `(0, app.post)` literal forms inventory; sensitive
+  `/terminal`/`/cmd`/`/run`/`/eval`/`/api-docs`/
+  `/graphiql`/`/playground`/`/dump`/`/%73hell` reads and
+  MCP `curl`/`wget`/`db_query`/`query`/`search`/`command`/
+  `terminal`/`fs_read`/`request`/`api_call` tools.
+  Boundaries: HTML `img`/`srcset`/`iframe`/`form`/`a`/
+  `object`/SVG `use` and Markdown inline-HTML edges, JSON
+  `$dynamicRef`/`$recursiveRef` and YAML `$ref` edges,
+  `.litcoffee`/`.coffee.md`/`.pyi` gaps, backslash and
+  percent-encoded specifier decoding, `exec`/`spawn`
+  shell-string node target edges and gaps. Pre-check:
+  lowercase `bearer`, `execSync`, CORS `origin: true`/regex
+  plus credentials, string `setTimeout`, concat/template/
+  `atob`/`Buffer` secret assembly, Azure SAS `sig`, Twilio
+  `AC` SID, `data.db3`/`db.bak` secret classification.
+  pr-status: `private_key`/`otp_code`/`code_verifier`
+  params rejected and redacted. Regression tests:
+  `tests/whole-stack-r27b.test.js`.
+
+- Groups B/C: dynamic/non-literal registration gaps and
+  recoverable forms, sensitive terminal/cmd/eval/docs/dump
+  reads, MCP curl/query/search/command tools; boundaries HTML/
+  Markdown/ref/language/encoded/shell-string edges; pre-check
+  lowercase bearer, execSync, CORS origin forms, string timers,
+  assembly, Azure SAS, Twilio SID, db backups secret; pr-status
+  credential params. Supply deno/importmap scopes, yarn auth,
+  catalog, prepack, nested pnpm, resolutions alias, bunfig,
+  HTML media CDN. Check-deps root config carriers and loaders.
+  Corpus prisma/nix/bzl/star/agekey/asc/gpg gaps. Skill hidden/
+  frontmatter/file-link instructions. Design deferral/details.
+  Cursor compound ownership. Stack content routing. Semgrep
+  category/field validation, library CLI guards. Install
+  executed-hook existence. Regression tests:
+  `tests/whole-stack-r27a.test.js`, `r27b`, `r27c`.
+
 ### Whole-stack hardening round 26 (review round 26)
 
 - Secret paths fold confusables/zero-width, camel-suffix and

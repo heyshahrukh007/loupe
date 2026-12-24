@@ -220,8 +220,9 @@ extension set (.ejs/.hbs/.handlebars/.pug/.jinja/.jinja2/.twig/
 .erb/.jsp/.asp/.aspx/.coffee/.litcoffee/.inc/.php5/.pyi/.rbw/
 .psm1/.psd1/.txt/.md, `.dockerfile`/`.mk`/`.cmake`/`.sbt`/
 `.cr`/`.wat`/`.pyw`/`.ipynb`/`.lock`/`.sum`/`.mod` (`go.mod`),
-editor backups (`a.js~`, `a.js.orig`), extensionless `config`,
-`app.config`, `a.sh.txt`), `third_party/`/`tmp/` trees, and
+editor backups (`a.js~`, `a.js.orig`), `schema.prisma`,
+`.nix`/`.bzl`/`.star`, key material (`.agekey`/`.asc`/`.gpg`),
+extensionless `config`, `app.config`, `a.sh.txt`), `third_party/`/`tmp/` trees, and
 nested `node_modules/`/`.git/`/`.loupe/` trees
 are named gaps beside a clean file — only the root copies of
 those trees are excluded by design.
