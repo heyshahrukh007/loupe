@@ -313,13 +313,20 @@ const JOB_FILE = /(cron|job|worker|schedul|queue)/i;
 function scanFile(relative, text) {
   const lines = text.split('\n');
   const registrations = []; // { index, kind, method, name, stateChanging, sensitiveRead }
-  lines.forEach((line, index) => {
+  const maskPhantom = (raw) => raw
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g,
+      (match, quote, content) =>
+        /\b(?:app|router|server|fastify|api|routes?|cron|schedule|agenda|queue|worker|boss)\b[^'"]*\(|\.\s*(?:get|post|put|patch|delete|all|tool|registerTool)\s*\(/
+          .test(content) ? quote + quote : match);
+  lines.forEach((rawLine, index) => {
+    const line = maskPhantom(rawLine);
     if (isCommentLine(line)) return;
     // Formatter style: registration call opens on one line, the path or
     // tool name lands on the next. Probe the joined pair only then, so
     // a following registration is never double-counted.
     const probe = /\.\s*(?:get|post|put|patch|delete|all|head|options|tool|registerTool|addTool)\s*\(\s*$/.test(line)
-      ? line + ' ' + (lines[index + 1] || '')
+      ? line + ' ' + maskPhantom(lines[index + 1] || '')
       : line;
     let match = probe.match(ROUTE_CALL) || probe.match(ROUTE_CHAIN);
     if (match) {

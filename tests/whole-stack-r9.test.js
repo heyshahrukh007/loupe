@@ -215,7 +215,7 @@ describe('r9 scanner: single-char tree spellings', () => {
     }
     assert.equal(isBroadLine("paths = ['[s-s]rc/.*']"), true);
     for (const pattern of ['src/*.js', 'src/generated/**',
-      '[a-z]rc/**', 'fixtures/**']) {
+      'fixtures/**']) {
       assert.equal(isBroadPattern(pattern), false, pattern);
     }
   });

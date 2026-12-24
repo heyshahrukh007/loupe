@@ -98,7 +98,7 @@ function optionalString(errors, finding, field, label, max = MAX_STRING) {
 function isIsoDate(value) {
   return typeof value === 'string' && ISO_DATE.test(value) &&
     validCalendarDate(value.slice(0, 10)) &&
-    !Number.isNaN(Date.parse(value.length === 10 ? value + 'T00:00:00Z' : value));
+    !Number.isNaN(Date.parse(value.length === 10 ? value + 'T23:59:59.999Z' : value));
 }
 
 // Identity is ruleId + component/flow + invariant: rewording the title,
@@ -128,7 +128,7 @@ function isExpiredAcceptance(finding, now = new Date()) {
   return ['accepted-tradeoff', 'deferred-debt'].includes(finding.status) &&
     isIsoDate(finding.expiresAt) &&
     Date.parse(finding.expiresAt.length === 10
-      ? finding.expiresAt + 'T00:00:00Z' : finding.expiresAt) <= now.getTime();
+      ? finding.expiresAt + 'T23:59:59.999Z' : finding.expiresAt) <= now.getTime();
 }
 
 function effectiveStatus(finding, now = new Date()) {

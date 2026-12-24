@@ -58,6 +58,28 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 17 (review round 17)
+
+- Secret-name pattern covers `.env.*`, `credentials*`,
+  `secrets*`, and key-material suffix variants everywhere.
+- Brace expansion over the cap is broad/undecidable, never a
+  silent clean (boundaries + scanner).
+- Supply-chain OSV caps refuse truncation (Invalid) and semver
+  parsing is fully anchored with prerelease/build grammar.
+- Entry-points no longer detects routes inside string/template
+  literals or block comments.
+- Static ESM `node:module` imports, `m.Module._load`,
+  Reflect.deleteProperty, constructor prototype/loader-method
+  tamper, compound loader-state assignment, and children
+  mutators flag. Boundaries aliased/optional/call/mainModule
+  require shapes yield edges.
+- Qualifier lists: presumably/probably/hopefully/perhaps,
+  covered with caveats, coverage under review, draft coverage.
+- Scanner POSIX word/print/graph, Unicode property, and
+  range/negated class tree spellings are broad.
+- Date-only expiry is valid through the named day in
+  design/boundaries, matching the other checkers.
+
 ### Whole-stack hardening round 16 (review round 16)
 
 - check-deps/boundaries: async function expressions and

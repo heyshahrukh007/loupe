@@ -956,6 +956,8 @@ const SCOPE_NEGATIONS = new Set([
   'tentatively', 'provisionally', 'theoretically',
   'hypothetically', 'nominally', 'allegedly', 'supposedly',
   'reportedly', 'pipeline', 'roadmap', 'following',
+  'presumably', 'probably', 'likely', 'maybe', 'hopefully',
+  'perhaps', 'caveats', 'exceptions', 'draft', 'review',
   'taken', 'kept', 'aside', 'off',
 ]);
 
@@ -994,7 +996,7 @@ function scopeCovers(scope, file) {
     let after = index + 1;
     const windowTokens = [];
     while (after < tokens.length &&
-        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|earmarked|queued|targeted|up|due|missing|needs|requires|lacks|awaits|coverage|inclusion|covering|needing|in|of|review|a|an|the|audit|on|needed|required|wanted|awaited|lacking|absent|outstanding|overdue|waiting|gap|none|to|going|became|become|becomes|—|–|-|:|=)$/i
+        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|earmarked|queued|targeted|up|due|missing|needs|requires|lacks|awaits|coverage|inclusion|covering|needing|in|of|review|a|an|the|audit|on|with|under|needed|required|wanted|awaited|lacking|absent|outstanding|overdue|waiting|gap|none|to|going|became|become|becomes|—|–|-|:|=)$/i
           .test(tokens[after]) ||
          /^[a-z]+ly$/i.test(tokens[after]))) {
       windowTokens.push(tokens[after].toLowerCase());
@@ -1045,7 +1047,7 @@ function scopeCovers(scope, file) {
         /^a$/i.test(tokens[after + 2] || '') &&
         /^(week|month|day)$/i.test(tokens[after + 3] || '')) ||
        /^except$/i.test(tokens[after + 1] || '') ||
-       /^(partially|mostly|largely|pending|tbd|planned|todo|after|upon|when|once|eventually|someday|theory|paper|principle|subject|contingent|depending|assuming|provided|barring|tentatively|provisionally|theoretically|hypothetically|nominally|allegedly|supposedly|reportedly|pipeline|roadmap|following|not|if|post-)/i
+       /^(partially|mostly|largely|pending|tbd|planned|todo|after|upon|when|once|eventually|someday|theory|paper|principle|subject|contingent|depending|assuming|provided|barring|tentatively|provisionally|theoretically|hypothetically|nominally|allegedly|supposedly|reportedly|pipeline|roadmap|following|not|if|with|post-)/i
          .test(tokens[after + 1] || '') ||
        (/^by$/i.test(tokens[after + 1] || '') &&
         /^\d{4}$/.test(tokens[after + 2] || '')) ||

@@ -107,7 +107,8 @@ Rules the checker enforces or the review follows:
   presumably/approval/backlog/provisional/upon/following/
   someday/sorta/theory/paper/principle/contingent/depending/
   barring/theoretically/hypothetically/nominally/allegedly/
-  supposedly/presumptively/pipeline/roadmap/outstanding/
+  supposedly/presumptively/pipeline/roadmap/hopefully/
+  perhaps/outstanding/
   waiting/if/unless/almost/nearly/
   barely/mostly/temporarily/except/subject/non/half/partly/
   largely/mainly/hardly/caveats/assuming/provided/excluding/

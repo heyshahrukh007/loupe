@@ -173,7 +173,7 @@ describe('r10 scanner: duplicate classes and quantifiers', () => {
       assert.equal(isBroadPattern(pattern), true, pattern);
     }
     for (const pattern of ['src/*.js', 'fixtures/**',
-      '[a-z]rc/**']) {
+      'src/a.js']) {
       assert.equal(isBroadPattern(pattern), false, pattern);
     }
   });

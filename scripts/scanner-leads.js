@@ -759,8 +759,13 @@ function isBroadPattern(token, depth = 0) {
   // essentially every realistic path.
   const alphabet = /^(?:\^|\\A)?(?:\[[^\]]+\][*+]\/)?\[([^\]]+)\](?:[*+]|\{\d+,\d*\})\$?$/
     .exec(value);
-  if (/\[\[:(alnum|alpha):\][^\]]*\][*+]/.test(value) &&
-      value.includes('/')) return true;
+  if (/\[\[:(alnum|alpha|word|print|graph):\][^\]]*\][*+]/
+      .test(value) &&
+      (value.includes('/') || /\[\[:(print|graph):\]\][*+]/
+        .test(value))) return true;
+  if (/\\p\{[LN]\}/.test(value) && value.includes('/')) {
+    return true;
+  }
   if (/^\[!([^\]]+)\][*+]$/.test(value)) return true;
   if (alphabet && alphabet[1].includes('/') &&
       (alphabet[1].includes('\\w') ||
@@ -787,6 +792,24 @@ function isBroadPattern(token, depth = 0) {
   if (['.', './', '/'].includes(value)) return true;
   // A simple multi-member class still matches each member:
   // [sS]rc/**, s[rc]c/** spell src/**.
+  const rangeClass = /\[([a-z])-([a-z])\]/.exec(value);
+  if (rangeClass && rangeClass.index <= 1 &&
+      /[A-Za-z]/.test(value[rangeClass.index +
+        rangeClass[0].length] || '') &&
+      rangeClass[1] <= 's' && 's' <= rangeClass[2] &&
+      isBroadPattern(value.slice(0, rangeClass.index) + 's' +
+        value.slice(rangeClass.index + rangeClass[0].length))) {
+    return true;
+  }
+  const negClass = /\[\^([^\]])\]/.exec(value);
+  if (negClass && negClass.index <= 1 &&
+      /[A-Za-z]/.test(value[negClass.index +
+        negClass[0].length] || '') &&
+      negClass[1] !== 's' && negClass[1] !== '/' &&
+      isBroadPattern(value.slice(0, negClass.index) + 's' +
+        value.slice(negClass.index + negClass[0].length))) {
+    return true;
+  }
   const classMatch = /\[([A-Za-z0-9]{2,})\]/.exec(value);
   if (classMatch && [...classMatch[1]].some((member) =>
       isBroadPattern(value.slice(0, classMatch.index) + member +
@@ -798,6 +821,7 @@ function isBroadPattern(token, depth = 0) {
   // expand to narrow spellings and the original value is still
   // judged below, so .{0,9999} keeps its broad verdict.
   const braceExpanded = expandBraces(value);
+  if (braceExpanded === null) return true;
   if (braceExpanded.length > 1 &&
       braceExpanded.some((expanded) => expanded !== value &&
         isBroadPattern(expanded))) return true;

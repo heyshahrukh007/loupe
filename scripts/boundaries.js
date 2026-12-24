@@ -699,18 +699,23 @@ function parseSpecifiers(text) {
     else dynamic.push({ kind: 'require', line: lineAt(match.index) });
   }
   const requireAlias =
-    /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*require(?![\w$.])/g;
+    /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:module\s*\.\s*)?require(?![\w$.])|\{\s*require\s*:\s*([A-Za-z_$][\w$]*)\s*\}\s*=\s*module\b/g;
   const aliasNames = new Set();
   while ((match = requireAlias.exec(masked)) !== null) {
-    aliasNames.add(match[1]);
+    aliasNames.add(match[1] || match[2]);
   }
   for (const aliasName of aliasNames) {
     const aliasCall = new RegExp(
       '(?<![\\w$.])' + aliasName +
-      '\\s*\\(\\s*\\u0001(\\d+)\\u0002', 'g');
+      '\\s*(?:\\?\\.)?\\s*\\(\\s*\\u0001(\\d+)\\u0002', 'g');
     while ((match = aliasCall.exec(masked)) !== null) {
       add(match[1], 'require', match.index, false);
     }
+  }
+  const requireCall =
+    /(?<![\w$.])require\s*\.\s*call\s*\([^,)]*,\s*\u0001(\d+)\u0002|(?<![\w$.])process\s*\.\s*mainModule\s*\.\s*require\s*\(\s*\u0001(\d+)\u0002/g;
+  while ((match = requireCall.exec(masked)) !== null) {
+    add(match[1] || match[2], 'require', match.index, false);
   }
   const dynamicLiteral = /\bimport\s*\(\s*\u0001(\d+)\u0002/g;
   while ((match = dynamicLiteral.exec(masked)) !== null) {
@@ -1123,7 +1128,7 @@ function checkBoundaries(root, options = {}) {
     ...entry,
     rule: entry.rule || '*',
     expired: Date.parse(entry.expires.length === 10
-      ? entry.expires + 'T00:00:00Z' : entry.expires) <= now.getTime(),
+      ? entry.expires + 'T23:59:59.999Z' : entry.expires) <= now.getTime(),
     matched: false,
   }));
   const cyclesEnabled = !config || config.cycles === undefined ||
@@ -1225,6 +1230,8 @@ function checkBoundaries(root, options = {}) {
     const isSpecificFile = (segs) => segs.length &&
       segs.every((seg) => !/[*?{}]/.test(seg)) &&
       /\.[A-Za-z0-9]+$/.test(segs[segs.length - 1]);
+    if (expandBraces(entryPattern) === null ||
+        expandBraces(rulePattern) === null) return true;
     const ruleLastSegs = expandBraces(rulePattern)
       .map((expanded) => segmentsOf(expanded).at(-1));
     const entrySegsList = expandBraces(entryPattern)
@@ -1901,7 +1908,7 @@ function main(argv) {
       console.error(error.message);
       return 64;
     }
-    now = new Date(args.now.length === 10 ? args.now + 'T00:00:00Z' : args.now);
+    now = new Date(args.now.length === 10 ? args.now + 'T23:59:59.999Z' : args.now);
   }
   let report;
   try {

@@ -267,6 +267,35 @@ function parseOsv(text) {
       '{results: [{vulns: [...]}]}');
   }
   if (vulns.length > 20000) throw new Invalid('OSV file has too many vulns');
+  for (const vuln of vulns) {
+    if (!vuln || typeof vuln !== 'object') continue;
+    const affected = Array.isArray(vuln.affected)
+      ? vuln.affected : [];
+    if (affected.length > 100) {
+      throw new Invalid('OSV advisory has too many affected ' +
+        'entries; refusing to truncate');
+    }
+    for (const entry of affected) {
+      if (entry && Array.isArray(entry.versions) &&
+          entry.versions.length > 1000) {
+        throw new Invalid('OSV advisory has too many versions; ' +
+          'refusing to truncate');
+      }
+      if (entry && Array.isArray(entry.ranges)) {
+        if (entry.ranges.length > 20) {
+          throw new Invalid('OSV advisory has too many ranges; ' +
+            'refusing to truncate');
+        }
+        for (const range of entry.ranges) {
+          if (range && Array.isArray(range.events) &&
+              range.events.length > 50) {
+            throw new Invalid('OSV range has too many events; ' +
+              'refusing to truncate');
+          }
+        }
+      }
+    }
+  }
   return vulns.filter((vuln) => vuln && typeof vuln === 'object')
     .map((vuln) => ({
       id: cleanText(vuln.id || 'unknown'),
@@ -293,7 +322,7 @@ function parseOsv(text) {
 }
 
 function semverParts(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
     .exec(String(version || ''));
   if (!match) return null;
   return {

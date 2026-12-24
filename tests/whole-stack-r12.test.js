@@ -91,7 +91,7 @@ describe('r12 scanner: ranges, nested groups, alternations', () => {
       assert.equal(isBroadPattern(pattern), true, pattern);
     }
     for (const pattern of ['SRC/**', 's{2}rc/**', 'src/*.js',
-      '[a-z]rc/**']) {
+      'src/a.js']) {
       assert.equal(isBroadPattern(pattern), false, pattern);
     }
     assert.equal(isBroadPattern('[\\s\\S]{0,9999}'), true);

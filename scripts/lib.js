@@ -13,7 +13,7 @@ const { writeFileAtomic } = require('./atomic-file');
 // credentials(.json), secrets(.json), service-account* as well as the
 // classic .env/key material names. Secret-named files are never read
 // for content by any checker.
-const SECRET_NAME = /^(\.env($|\.)|.*\.env$|\.envrc$|\.npmrc$|\.netrc$|\.git-credentials$|\.pypirc$|auth\.json$|id_(rsa|ed25519|ecdsa|dsa)|credentials(\..*)?|secrets?(\..*)?|service-account.*|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars))$/i;
+const SECRET_NAME = /^(\.env(\..*)?|.*\.env(\..*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa).*|credentials.*|secrets?.*|service-account.*|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)(\..*)?)$/i;
 
 // Control, bidi-override, zero-width and Unicode tag characters
 // (U+E0000-E007F): invisible text that can hide instructions or
@@ -361,10 +361,12 @@ function expandBraces(pattern, cap = 64) {
   parts.push(inner.slice(start));
   const out = [];
   for (const part of parts) {
-    for (const expanded of expandBraces(
-      value.slice(0, open) + part + value.slice(close + 1), cap)) {
+    const expansions = expandBraces(
+      value.slice(0, open) + part + value.slice(close + 1), cap);
+    if (expansions === null) return null;
+    for (const expanded of expansions) {
       out.push(expanded);
-      if (out.length >= cap) return out;
+      if (out.length > cap) return null;
     }
   }
   return out;
@@ -389,7 +391,9 @@ function isWildSegment(segment) {
 // everything under them. Any brace alternative being whole-tree
 // makes the pattern whole-tree (it suppresses that tree).
 function isWholeTreePattern(pattern) {
-  return expandBraces(String(pattern).trim()).some((expanded) => {
+  const expansions = expandBraces(String(pattern).trim());
+  if (expansions === null) return true;
+  return expansions.some((expanded) => {
     const segments = expanded.replace(/^\.\//, '')
       .split('/').filter((part) => part !== '');
     const check = (parts) => parts.length > 0 &&
@@ -404,7 +408,9 @@ function isWholeTreePattern(pattern) {
 // Matches-everything pattern: every segment wild (*, **, ?*, ...),
 // in any brace alternative.
 function isMatchAllPattern(pattern) {
-  return expandBraces(String(pattern).trim()).some((expanded) => {
+  const expansions = expandBraces(String(pattern).trim());
+  if (expansions === null) return true;
+  return expansions.some((expanded) => {
     const segments = expanded.replace(/^\.\//, '')
       .split('/').filter((part) => part !== '');
     return segments.length > 0 && segments.every(isWildSegment);

@@ -483,6 +483,7 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'paper', 'principle', 'contingent', 'depending', 'barring',
   'theoretically', 'hypothetically', 'nominally', 'allegedly',
   'supposedly', 'presumptively', 'pipeline', 'roadmap',
+  'hopefully', 'perhaps',
   'outstanding', 'waiting', 'if', 'unless',
   'almost', 'nearly', 'barely', 'mostly', 'temporarily',
   'except', 'subject', 'non', 'half', 'partly', 'largely',
