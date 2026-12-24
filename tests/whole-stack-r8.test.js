@@ -147,8 +147,12 @@ describe('r8 S1: scopeCovers modal window and attached synonyms', () => {
     }
   });
   it('positive scopes still cover', () => {
-    for (const scope of ['src/a.js will be covered',
-      'src/a.js must be covered', 'src/a.js is covered']) {
+    // Future coverage ('will be covered') covers nothing as of
+    // round 10; assertive scopes still cover.
+    assert.equal(scopeCovers('src/a.js will be covered',
+      'src/a.js'), false);
+    for (const scope of ['src/a.js must be covered',
+      'src/a.js is covered']) {
       assert.equal(scopeCovers(scope, 'src/a.js'), true, scope);
     }
   });

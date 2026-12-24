@@ -58,6 +58,25 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 10 (review round 10)
+
+check-deps: `??` aliases, `export default (module)`,
+parenthesized bases (`(module).parent`, `(globalThis).process`),
+children extraction (`module.children.at(0).require`, string
+index), spread copies (`{...module}`), and `class A extends
+module` flag; fragment factory identity continuations
+(`.substring(0)`, `.trim()`, `?? 'x'`, `[['createRequire'][0]]`)
+flag. Boundaries: dotted-directory prefix entries
+(`src/domain.v2`, `src/domain.js` as a directory) gap like other
+prefixes; specific files stay narrow. Baseline: future/uncertain
+coverage (`will/should be covered`, `is to be covered`,
+`pending coverage`, hedged adverbs) covers nothing, and
+window-verb negations (`seems excluded`, `slated for exclusion`)
+cover nothing. Scanner: duplicate-member classes (`[ss]rc/**`),
+same-char alternation, `{1,1}`/`{01}` quantifiers, and `s+`/`s?`
+tree letters normalize. Regression tests:
+`tests/whole-stack-r10.test.js`.
+
 ### Whole-stack hardening round 9 (review round 9)
 
 check-deps: loader-bearing member aliases flag

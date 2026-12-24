@@ -95,8 +95,9 @@ loader uses outside a recognized direct shape (a bare
 module/process base — `(module).require`,
 `((module))['require']`, `(process).mainModule.require`,
 `(module?.require)('x')`; only `require('...')`,
-`require.resolve('...')`, and `require.main` as a value are
-recognized; loader-bearing chains after it
+`require.resolve('...')`, and the `require.main === module`
+isMain comparison are recognized (aliased `require.main`
+flags); loader-bearing chains after it
 (`require.main.require`, `module.parent.require`,
 `module.constructor._load`), aliased module/process bases
 (`const m = module`), and computed-destructure factory keys

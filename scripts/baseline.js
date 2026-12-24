@@ -941,6 +941,7 @@ const SCOPE_NEGATIONS = new Set([
   'bypassed', 'bypass', 'excepting', 'exempting', 'minus',
   'apart', 'other', 'carved', 'left',
   'ineligible', 'forbidden', 'barred', 'disallowed', 'ruled',
+  'untested', 'gone',
   'taken', 'kept', 'aside', 'off',
 ]);
 
@@ -979,7 +980,7 @@ function scopeCovers(scope, file) {
     let after = index + 1;
     const windowTokens = [];
     while (after < tokens.length &&
-        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|to|going|became|become|becomes|—|–|-|:|=)$/i
+        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|to|going|became|become|becomes|—|–|-|:|=)$/i
           .test(tokens[after]) ||
          /^[a-z]+ly$/i.test(tokens[after]))) {
       windowTokens.push(tokens[after].toLowerCase());
@@ -988,10 +989,18 @@ function scopeCovers(scope, file) {
     // An uncertain scope covers nothing: "might be covered",
     // "possibly covered" suppress nothing, symmetric with
     // modal + excluded.
+    const assertiveAdverbs = ['fully', 'explicitly',
+      'effectively', 'basically', 'technically', 'currently',
+      'already', 'recently', 'presently'];
     const uncertain = windowTokens.some((token) =>
       ['might', 'could', 'would', 'may', 'maybe', 'perhaps',
-        'possibly', 'probably', 'tentatively'].includes(token)) &&
-      /^(covered|included)$/i.test(tokens[after] || '');
+        'should', 'ought', 'will', 'shall', 'going', 'slated',
+        'scheduled', 'intended', 'meant', 'planned', 'yet',
+        'pending', 'awaiting', 'seems', 'appears', 'likely', 'to',
+        'presumably'].includes(token) ||
+      (/^[a-z]+ly$/.test(token) &&
+       !assertiveAdverbs.includes(token))) &&
+      /^(covered|included|coverage)$/i.test(tokens[after] || '');
     // "src/ excluding src/a.js": the negation binds to the
     // following path, not to this broader prefix (unless it is
     // "excluded from ...", which negates this path).

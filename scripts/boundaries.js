@@ -1051,8 +1051,12 @@ function checkBoundaries(root, options = {}) {
     const isSpecificFile = (segs) => segs.length &&
       segs.every((seg) => !/[*?{}]/.test(seg)) &&
       /\.[A-Za-z0-9]+$/.test(segs[segs.length - 1]);
-    if (expandBraces(entryPattern)
-        .every((expanded) => isSpecificFile(segmentsOf(expanded)))) {
+    const ruleLastSegs = expandBraces(rulePattern)
+      .map((expanded) => segmentsOf(expanded).at(-1));
+    const entrySegsList = expandBraces(entryPattern)
+      .map((expanded) => segmentsOf(expanded));
+    if (entrySegsList.every((segs) => isSpecificFile(segs) &&
+        ruleLastSegs.includes(segs[segs.length - 1]))) {
       return false;
     }
     const entryExpansions = expandBraces(entryPattern)
@@ -1063,7 +1067,18 @@ function checkBoundaries(root, options = {}) {
         // pattern: src/domain, domain, src/dom* suppress the
         // whole branch, so model the appended /**.
         const last = segs[segs.length - 1];
-        return last && last !== '**' && !last.includes('.')
+        // Dotted directories (src/domain.v2, src/domain.js as a
+        // directory) still match under themselves; only a
+        // file-like last segment that the rule also names, a
+        // **-prefixed file glob, or a slash-free file stays
+        // un-appended.
+        const knownExt = /\.(js|ts|mjs|cjs|mts|cts|jsx|tsx|json|md)$/
+          .test(last || '');
+        const fileLike = (knownExt || /\.\*$/.test(last || '')) &&
+          (ruleLastSegs.includes(last) ||
+           ruleLastSegs.includes('**') || segs.includes('**') ||
+           !expanded.includes('/'));
+        return last && last !== '**' && !fileLike
           ? [...base, '**'] : base;
       });
     // Covering any one declared brace alternative wholesale

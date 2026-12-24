@@ -688,12 +688,18 @@ function isBroadPattern(token) {
       decodeClassChar(parseInt(hex, 16)) || match)
     .replace(/\\u([0-9a-fA-F]{4})/g, (match, hex) =>
       decodeClassChar(parseInt(hex, 16)) || match)
-    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (match, hex) =>
+    .replace(/\\[ux]\{([0-9a-fA-F]+)\}/g, (match, hex) =>
       decodeClassChar(parseInt(hex, 16)) || match)
+    .replace(/\\0([0-7]{2,3})/g, (match, oct) =>
+      decodeClassChar(parseInt('0' + oct, 8)) || match)
     .replace(/\\([0-7]{2,3})/g, (match, oct) =>
       decodeClassChar(parseInt(oct, 8)) || match)
     .replace(/\[([A-Za-z0-9_/-])-\1\]/g, '$1')
-    .replace(/([A-Za-z0-9_\]./-])\{1\}/g, '$1')
+    .replace(/\[([A-Za-z0-9_/-])\1+\]/g, '$1')
+    .replace(/\((?:\?:)?([A-Za-z0-9_.-])\|\1\)/g, '$1')
+    .replace(/([A-Za-z0-9_\])./-])\{0*1(?:,0*1)?\}/g, '$1')
+    .replace(/\/(?:\{0*1(?:,0*1)?\})/g, '/')
+    .replace(/([A-Za-z])[+?](?=[A-Za-z/])/g, '$1')
     .replace(/\\\//g, '/')
     .replace(/\[([A-Za-z0-9_/-])\]/g, '$1')
     .replace(/\[\\x([0-9a-fA-F]{2})\]/g, (match, hex) =>
