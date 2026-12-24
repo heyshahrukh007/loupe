@@ -39,3 +39,7 @@ XSS sinks → `review-injection`. CSRF/cookies → `review-api-surface`. OAuth r
 ## Checklist gate
 
 Open [`checklist.md`](checklist.md) if diff touches redirects, CSP, postMessage, client storage, or SPA auth guards.
+
+## References
+
+Indirect XSS carriers (URL schemes, Markdown, SVG, `postMessage`, embedded game/iframe content): load [`references/bypass-patterns.md`](references/bypass-patterns.md).

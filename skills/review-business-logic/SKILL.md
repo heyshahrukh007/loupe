@@ -44,3 +44,7 @@ Test: wrong state transition, expired token, already-used coupon, insufficient b
 ## Checklist gate
 
 Open [`checklist.md`](checklist.md) only if diff touches payment, refund, approval, balance, coupon, or state machine — and short checks aren't enough.
+
+## References
+
+Money/rate/time values (paise↔rupees, NAV×units, %/bps, ms/s): load [`references/dimensional-money-units.md`](references/dimensional-money-units.md) and run its propagation check; the planted-bug fixture must flag, the clean control must not.

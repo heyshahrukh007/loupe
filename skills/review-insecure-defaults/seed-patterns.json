@@ -1,0 +1,251 @@
+{
+  "categories": [
+    {
+      "cwe": "CWE-798",
+      "id": "env-fallback-secrets",
+      "patterns": [
+        {
+          "flags": "i",
+          "id": "env-secret-literal-fallback",
+          "note": "Secret-named env var falls back to a literal shipped in source; anyone with the code knows the production value whenever the var is unset.",
+          "regex": "process\\.env\\.[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL)[A-Z0-9_]*\\s*(\\|\\||\\?\\?)\\s*['\"`][^'\"`]+['\"`]"
+        },
+        {
+          "flags": "i",
+          "id": "env-secret-any-fallback",
+          "note": "Secret-shaped variable is assigned from env with any fallback expression; check what runs when the var is missing.",
+          "regex": "\\b\\w*(secret|token|password|apiKey|privateKey)\\w*\\s*=\\s*process\\.env\\.[^;\\n]*(\\|\\||\\?\\?)"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-798",
+      "id": "hardcoded-default-secrets",
+      "patterns": [
+        {
+          "flags": "i",
+          "id": "assigned-secret-literal",
+          "note": "Secret-shaped field is assigned a string literal in code or config; if it reaches a security decision it is a published credential.",
+          "regex": "\\b\\w*(password|passwd|secret|apiKey|api_key|accessToken|privateKey)\\w*\\s*[:=]\\s*['\"][^'\"]{4,}['\"]"
+        },
+        {
+          "id": "bearer-token-literal",
+          "note": "A bearer token is written literally where an Authorization header is built.",
+          "regex": "Authorization\\s*[:=]\\s*['\"]Bearer\\s+[A-Za-z0-9._-]{8,}"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-942",
+      "id": "cors-wildcard",
+      "patterns": [
+        {
+          "id": "cors-origin-star",
+          "note": "CORS origin is the wildcard; fatal with credentials, and a data-exposure question even without them.",
+          "regex": "origin\\s*:\\s*['\"]\\*['\"]"
+        },
+        {
+          "id": "cors-origin-reflect-any",
+          "note": "CORS origin reflects whatever Origin arrives, which is the wildcard with credentials attached.",
+          "regex": "origin\\s*:\\s*true\\b"
+        },
+        {
+          "id": "cors-header-star",
+          "note": "Wildcard CORS header set by hand, outside framework config.",
+          "regex": "Access-Control-Allow-Origin['\"]?\\s*[,:=]\\s*['\"]\\*['\"]"
+        },
+        {
+          "id": "cors-bare-default",
+          "note": "Bare cors() middleware takes the library default, which allows every origin.",
+          "regex": "\\bcors\\s*\\(\\s*\\)"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-1188",
+      "id": "auth-open-by-default",
+      "patterns": [
+        {
+          "flags": "i",
+          "id": "auth-disabled-flag",
+          "note": "An auth-shaped switch is set to false in code or config; check whether production can run with it off.",
+          "regex": "\\b(auth|authentication|requireAuth|verifyAuth)\\w*\\s*[:=]\\s*false\\b"
+        },
+        {
+          "flags": "i",
+          "id": "skip-auth-default-true",
+          "note": "Anonymous access or auth skipping is switched on by default.",
+          "regex": "\\b(skipAuth|allowAnonymous|anonymousAccess|publicByDefault|disableAuth)\\w*\\s*[:=]\\s*true\\b"
+        },
+        {
+          "flags": "i",
+          "id": "default-role-privileged",
+          "note": "The fallback role for a new or unknown principal is a privileged one.",
+          "regex": "defaultRole\\s*[:=]\\s*['\"](admin|superadmin|owner)['\"]"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-489",
+      "id": "debug-and-dev-bypass",
+      "patterns": [
+        {
+          "flags": "i",
+          "id": "debug-true",
+          "note": "Debug mode is hardcoded on; check what it exposes (stacks, queries, bypasses) in production.",
+          "regex": "\\bdebug\\s*[:=]\\s*true\\b"
+        },
+        {
+          "flags": "i",
+          "id": "dev-bypass-flag-true",
+          "note": "A development bypass or mock-auth switch is on by default.",
+          "regex": "\\b(devBypass|bypassAuth|mockAuth|testMode|devMode)\\w*\\s*[:=]\\s*true\\b"
+        },
+        {
+          "id": "not-production-gate",
+          "note": "Behaviour branches on NODE_ENV not being exactly 'production'; an unset or misspelled env value takes the development branch in production.",
+          "regex": "process\\.env\\.NODE_ENV\\s*!==?\\s*['\"]production['\"]"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-295",
+      "id": "tls-verification-off",
+      "patterns": [
+        {
+          "id": "reject-unauthorized-false",
+          "note": "Node TLS certificate verification is disabled for this connection.",
+          "regex": "rejectUnauthorized\\s*[:=]\\s*false\\b"
+        },
+        {
+          "id": "node-tls-env-zero",
+          "note": "The process-wide TLS verification kill switch is set in code or config.",
+          "regex": "NODE_TLS_REJECT_UNAUTHORIZED\\s*[:=]\\s*['\"]?0\\b"
+        },
+        {
+          "id": "strict-ssl-false",
+          "note": "A client library's TLS verification option is set to the insecure value.",
+          "regex": "\\b(strictSSL|insecureSkipVerify)\\s*[:=]\\s*(false|true)\\b"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-614",
+      "id": "cookie-session-defaults",
+      "patterns": [
+        {
+          "id": "cookie-secure-false",
+          "note": "A cookie (or cookie-shaped config) is explicitly not Secure; session cookies then travel over plain HTTP.",
+          "regex": "\\bsecure\\s*:\\s*false\\b"
+        },
+        {
+          "flags": "i",
+          "id": "cookie-httponly-false",
+          "note": "A cookie is readable from page script; for a session cookie that turns any XSS into session theft.",
+          "regex": "\\bhttpOnly\\s*:\\s*false\\b"
+        },
+        {
+          "flags": "i",
+          "id": "cookie-samesite-none",
+          "note": "SameSite=None sends the cookie cross-site; it needs Secure and a stated reason, or CSRF defences thin out.",
+          "regex": "sameSite\\s*:\\s*['\"]none['\"]"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-269",
+      "id": "registration-privilege-defaults",
+      "patterns": [
+        {
+          "flags": "i",
+          "id": "assigned-privileged-role",
+          "note": "A privileged role literal is assigned somewhere; check whether self-registration or a default document can reach it.",
+          "regex": "\\brole\\s*:\\s*['\"](admin|superadmin|owner)['\"]"
+        },
+        {
+          "id": "email-verified-by-default",
+          "note": "An account is created already email-verified, skipping the proof-of-mailbox step other flows may rely on.",
+          "regex": "\\bemailVerified\\s*:\\s*true\\b"
+        },
+        {
+          "flags": "i",
+          "id": "auto-approve-true",
+          "note": "Approval-gated signups or requests approve themselves by default.",
+          "regex": "\\bautoApprove\\w*\\s*[:=]\\s*true\\b"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-1327",
+      "id": "network-bind-exposure",
+      "patterns": [
+        {
+          "id": "bind-all-interfaces-v4",
+          "note": "A listener binds every IPv4 interface; intended for a public web port, exposure for admin/internal/MCP listeners.",
+          "regex": "['\"]0\\.0\\.0\\.0['\"]"
+        },
+        {
+          "id": "bind-all-interfaces-v6",
+          "note": "A listener binds every IPv6 interface (often dual-stack, so IPv4 too).",
+          "regex": "['\"]::['\"]"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-693",
+      "id": "security-controls-disabled",
+      "patterns": [
+        {
+          "id": "csp-disabled",
+          "note": "Content-Security-Policy is switched off in header middleware config.",
+          "regex": "contentSecurityPolicy\\s*:\\s*false\\b"
+        },
+        {
+          "flags": "i",
+          "id": "csrf-disabled",
+          "note": "CSRF protection is switched off; check whether cookie-authenticated mutations rely on it.",
+          "regex": "\\b(csrf|csrfProtection)\\w*\\s*[:=]\\s*false\\b"
+        },
+        {
+          "flags": "i",
+          "id": "rate-limit-disabled",
+          "note": "Rate limiting is switched off by default, including on auth endpoints unless scoped elsewhere.",
+          "regex": "\\b(rateLimit|rateLimiter|throttling)\\w*\\s*[:=]\\s*false\\b"
+        },
+        {
+          "id": "frame-or-hsts-disabled",
+          "note": "Clickjacking or HSTS header protection is switched off.",
+          "regex": "\\b(frameguard|hsts|strictTransportSecurity)\\s*:\\s*false\\b"
+        }
+      ]
+    },
+    {
+      "cwe": "CWE-862",
+      "id": "mongo-mcp-permissive-defaults",
+      "patterns": [
+        {
+          "id": "schema-strict-false",
+          "note": "A Mongoose schema (or similar) accepts undeclared fields, so mass assignment can persist attacker-chosen paths; check context, TS compiler strict:false is a different candidate.",
+          "regex": "\\bstrict\\s*:\\s*false\\b"
+        },
+        {
+          "id": "mongo-where-js",
+          "note": "MongoDB $where evaluates JavaScript server-side and bypasses query parameterization.",
+          "regex": "\\$where\\s*:"
+        },
+        {
+          "id": "scope-or-tool-wildcard",
+          "note": "An MCP/API scope or tool allowlist defaults to the wildcard, granting write and purge tools alike.",
+          "regex": "\\b(scopes?|allowedTools|tools)\\s*[:=]\\s*\\[?\\s*['\"]\\*['\"]"
+        },
+        {
+          "id": "tool-readonly-false",
+          "note": "A tool or connection defaults to writable; check whether read paths inherit write power.",
+          "regex": "\\breadOnly\\s*[:=]\\s*false\\b"
+        }
+      ]
+    }
+  ],
+  "note": "Loupe's own seed patterns for insecure-default candidates in TS/Node/Mongo/MCP stacks. A hit is an unclassified candidate, never a finding; the refuting-verifier protocol in SKILL.md decides. Categories, workflow rows in SKILL.md, and references/<category>.md must agree (scripts/corpus-check.js validate).",
+  "version": 1
+}

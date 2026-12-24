@@ -79,3 +79,24 @@ generated .dependency-cruiser.js config is for users who install
 that tool themselves. Coupling metrics (Ca, Ce, Instability) are
 Robert C. Martin's published formulas, implemented from their
 definitions; no text was copied.
+
+The insecure-defaults corpus architecture (category = workflow row +
+seed patterns + reference with report/skip conditions and example
+pairs, triple-agreement checking, unclassified candidate collection,
+derived stack patterns, refuting-verifier killing-step order) and
+the dimensional money/time-unit check were adapted in Loupe's own
+words from Trail of Bits' skills
+(https://github.com/trailofbits/skills), CC-BY-SA-4.0. No text,
+categories, or pattern corpora were copied; Loupe's categories,
+patterns, and examples are its own, derived for TS/Node/Mongo/MCP
+stacks.
+
+Secret-serialization, server-vs-attacker-controlled source, and
+framework-mitigated-pattern reference shapes were adapted from the
+design of Sentry's security-review references
+(https://github.com/getsentry/skills), Apache License 2.0; the
+bypass-oriented reference shape (parent-resource IDOR, session
+revocation, webhook HMAC, indirect XSS, mass assignment, ZIP-slip)
+from the VibeSec skill, Apache License 2.0. No code or text was copied from either; all
+wording and examples are Loupe's own. OWASP-derived material in
+those sources was not reproduced (see the OWASP fencing above).
