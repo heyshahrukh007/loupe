@@ -696,8 +696,15 @@ function isBroadPattern(token) {
       decodeClassChar(parseInt(oct, 8)) || match)
     .replace(/\[([A-Za-z0-9_/-])-\1\]/g, '$1')
     .replace(/\[([A-Za-z0-9_/-])\1+\]/g, '$1')
-    .replace(/\((?:\?:)?([A-Za-z0-9_.-])\|\1\)/g, '$1')
+    .replace(/\((?:\?:)?([A-Za-z0-9_.-])(?:\|\1)+\)/g, '$1')
+    .replace(/\((?:\?:)?([A-Za-z])\|\1+\)/g, '$1')
+    .replace(/\(\|([A-Za-z0-9_.-]+)\)/g, '$1')
+    .replace(/\(\?:([A-Za-z0-9_.-]+)\|\)/g, '$1')
+    .replace(/\(\?:([A-Za-z0-9_.-]+)\)/g, '$1')
+    .replace(/\(\(([A-Za-z0-9_.-]+)\)\)/g, '$1')
+    .replace(/(\([A-Za-z0-9_.|?:-]+\))[+*]/g, '$1')
     .replace(/([A-Za-z0-9_\])./-])\{0*1(?:,0*1)?\}/g, '$1')
+    .replace(/([A-Za-z0-9_\])./-])\{[01],[012]?\}/g, '$1')
     .replace(/\/(?:\{0*1(?:,0*1)?\})/g, '/')
     .replace(/([A-Za-z])[+?](?=[A-Za-z/])/g, '$1')
     .replace(/\\\//g, '/')
@@ -732,6 +739,14 @@ function isBroadPattern(token) {
     if (value === before) break;
   }
   if (['.', './', '/'].includes(value)) return true;
+  // A simple multi-member class still matches each member:
+  // [sS]rc/**, s[rc]c/** spell src/**.
+  const classMatch = /\[([A-Za-z0-9]{2,})\]/.exec(value);
+  if (classMatch && [...classMatch[1]].some((member) =>
+      isBroadPattern(value.slice(0, classMatch.index) + member +
+        value.slice(classMatch.index + classMatch[0].length)))) {
+    return true;
+  }
   // Brace alternatives: any broad alternative is broad
   // ({src,lib}/.* suppresses the src tree). Quantifier braces
   // expand to narrow spellings and the original value is still

@@ -228,7 +228,37 @@ function scanSpecifiers(text) {
       }
       const innermost = contextStack[contextStack.length - 1];
       if ((prevChar === '(' || prevChar === ',') && innermost &&
-          innermost.kind === '(' && innermost.call) return false;
+          innermost.kind === '(' && innermost.call) {
+        // Known copy/passthrough callees alias like spread:
+        // Object.assign({}, module), Object.create(module),
+        // new Proxy(module, {}), Array.from(module.children).
+        if (prevChar === '(') {
+          const callee = /([A-Za-z_$][\w$]*)$/
+            .exec(text.slice(Math.max(0, before - 24), before));
+          return Boolean(callee && ['assign', 'create', 'freeze',
+            'seal', 'Proxy', 'from', 'of'].includes(callee[1]));
+        }
+        let depth = 0;
+        for (let j = before - 1; j >= 0 && before - j < 2000;
+            j -= 1) {
+          const ch = text[j];
+          if (ch === ')' || ch === ']' || ch === '}') depth += 1;
+          else if (ch === '(' || ch === '[' || ch === '{') {
+            if (depth === 0) {
+              if (ch === '(') {
+                const callee = /([A-Za-z_$][\w$]*)$/
+                  .exec(text.slice(Math.max(0, j - 24), j));
+                if (callee && ['assign', 'create', 'freeze',
+                    'seal', 'Proxy', 'from', 'of']
+                    .includes(callee[1])) return true;
+              }
+              break;
+            }
+            depth -= 1;
+          }
+        }
+        return false;
+      }
       if (prevChar === ',') {
         // Call argument after a jumped-over call scan
         // (module.constructor._load('x', module)): scan back
@@ -259,7 +289,7 @@ function scanSpecifiers(text) {
       if (/\.\.\.\s*$/.test(beforeText) &&
           ';,)]}|&:'.includes(nextChar)) return true;
       const keyword =
-        /(?:^|[^A-Za-z0-9_$])(return|yield\*?|await|throw|default|case|extends)\s*$/
+        /(?:^|[^A-Za-z0-9_$])(return|yield\*?|await|throw|default|case|extends|of)\s*$/
           .test(beforeText) || /=>\s*$/.test(beforeText);
       if (keyword && ';,)]}|&:'.includes(nextChar)) return true;
       if (nextChar === '{' &&
@@ -719,7 +749,12 @@ function scanSpecifiers(text) {
               chain.some((memberName) =>
                 ['parent', 'children', 'constructor',
                   'mainModule', 'require'].includes(memberName));
-            if (sensitivePosition) {
+            const afterIndex = nonLiteralAt
+              ? /^[^\]]*\]\s*\.\s*(filename|id|path|paths|loaded|exports|length)\b/
+                  .test(text.slice(nonLiteralAt.end,
+                    nonLiteralAt.end + 40))
+              : false;
+            if (sensitivePosition && !afterIndex) {
               specs.push(NON_LITERAL_SPECIFIER);
               i = nonLiteralAt.end;
               prev = 'operator';
@@ -779,7 +814,32 @@ function scanSpecifiers(text) {
               ? readMember(j) : null;
             if (member && (member.nonLiteral ||
                 !BENIGN_PAREN_MEMBERS[baseName].has(member.name))) {
-              specs.push(NON_LITERAL_SPECIFIER);
+              // (module).children.length is a benign read; only
+              // a loader-bearing terminal or loader follow flags.
+              let benignRead = false;
+              if (member.name === 'parent' ||
+                  member.name === 'children') {
+                let followCursor = member.end;
+                let lastName = member.name;
+                let loaderFollow = false;
+                for (;;) {
+                  const follow = readMember(followCursor);
+                  if (!follow) break;
+                  if (follow.nonLiteral ||
+                      ['require', '_load', 'createRequire',
+                        'mainModule'].includes(follow.name)) {
+                    loaderFollow = true;
+                    break;
+                  }
+                  lastName = follow.name;
+                  followCursor = follow.end;
+                }
+                benignRead = !loaderFollow &&
+                  ['length', 'filename', 'id', 'path', 'paths',
+                    'loaded', 'exports'].includes(lastName) &&
+                  lastName !== member.name;
+              }
+              if (!benignRead) specs.push(NON_LITERAL_SPECIFIER);
             } else if (member) {
               let followCursor = member.end;
               for (;;) {
@@ -804,7 +864,9 @@ function scanSpecifiers(text) {
               // call arguments stay clean.
               const last = chain[chain.length - 1];
               const benignTerminal = ['exports', 'filename', 'id',
-                'path', 'paths', 'loaded', 'env'].includes(last);
+                'path', 'paths', 'loaded', 'env', 'length', 'map',
+                'filter', 'forEach', 'some', 'every', 'includes',
+                'indexOf', 'join'].includes(last);
               const loaderBearing = !chain.length ||
                 (chain.some((memberName) =>
                   ['parent', 'children', 'constructor',

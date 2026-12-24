@@ -941,7 +941,7 @@ const SCOPE_NEGATIONS = new Set([
   'bypassed', 'bypass', 'excepting', 'exempting', 'minus',
   'apart', 'other', 'carved', 'left',
   'ineligible', 'forbidden', 'barred', 'disallowed', 'ruled',
-  'untested', 'gone',
+  'untested', 'gone', 'pending', 'todo', 'missing',
   'taken', 'kept', 'aside', 'off',
 ]);
 
@@ -980,7 +980,7 @@ function scopeCovers(scope, file) {
     let after = index + 1;
     const windowTokens = [];
     while (after < tokens.length &&
-        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|to|going|became|become|becomes|—|–|-|:|=)$/i
+        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|earmarked|queued|targeted|up|due|missing|needs|requires|lacks|awaits|coverage|inclusion|to|going|became|become|becomes|—|–|-|:|=)$/i
           .test(tokens[after]) ||
          /^[a-z]+ly$/i.test(tokens[after]))) {
       windowTokens.push(tokens[after].toLowerCase());
@@ -997,17 +997,40 @@ function scopeCovers(scope, file) {
         'should', 'ought', 'will', 'shall', 'going', 'slated',
         'scheduled', 'intended', 'meant', 'planned', 'yet',
         'pending', 'awaiting', 'seems', 'appears', 'likely', 'to',
+        'needs', 'need', 'requires', 'lacks', 'awaits', 'due',
+        'earmarked', 'queued', 'targeted', 'up', 'marked', 'set',
+        'considered', 'deemed', 'classified', 'regarded',
         'presumably'].includes(token) ||
       (/^[a-z]+ly$/.test(token) &&
        !assertiveAdverbs.includes(token))) &&
-      /^(covered|included|coverage)$/i.test(tokens[after] || '');
+      (/^(covered|included|coverage)$/i
+          .test(tokens[after] || '') ||
+       (/^(covered|included)$/i.test(tokens[after] || '') &&
+        /^(soon|eventually|later|shortly)$/i
+          .test(tokens[after + 1] || '')));
     // "src/ excluding src/a.js": the negation binds to the
     // following path, not to this broader prefix (unless it is
     // "excluded from ...", which negates this path).
+    const coveredLater = /^(covered|included)$/i
+        .test(tokens[after] || '') &&
+      /^(soon|eventually|later|shortly)$/i
+        .test(tokens[after + 1] || '');
     const bindsForward = isNegation(tokens[after]) &&
       !/^from$/i.test(tokens[after + 1] || '') &&
       tokens.slice(after + 1).some((token) => token.includes('/'));
-    const negatedAfter = uncertain ||
+    const windowNegated = windowTokens.some((token) =>
+      isNegation(token)) ||
+      (windowTokens.some((token) =>
+        ['needs', 'need', 'requires', 'lacks', 'awaits', 'due',
+          'earmarked', 'queued', 'targeted', 'up', 'marked',
+          'set', 'missing', 'pending', 'awaiting', 'will',
+          'should', 'ought', 'shall', 'going', 'slated',
+          'scheduled', 'intended', 'meant', 'planned', 'yet',
+          'might', 'could', 'would', 'may'].includes(token)) &&
+       windowTokens.some((token) =>
+         ['coverage', 'inclusion'].includes(token)));
+    const negatedAfter = uncertain || coveredLater ||
+      windowNegated ||
       (isNegation(tokens[after]) && !bindsForward);
     const negatedBefore = tokens.slice(0, index).some(isNegation);
     covering.push({ clean,

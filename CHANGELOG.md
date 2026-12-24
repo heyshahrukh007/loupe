@@ -58,6 +58,22 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 11 (review round 11)
+
+check-deps: iteration over `module.children` (`for-of`/
+`for-await`) and known copy callees (`Object.assign/create/
+freeze`, `new Proxy`, `Array.from`) flag like spread; benign
+children reads (`children.length`, `children.map(...)`,
+`children[0].filename`) stay clean. Boundaries: a dotted entry
+with real files under it is a directory branch and gaps under
+any rule shape (`src/**`, `**`, glob/slash-free spellings);
+specific files stay narrow. Baseline: needs/requires/lacks/
+awaits/pending/TODO/missing coverage and `covered soon` cover
+nothing. Scanner: `{0,1}`/`{1,2}` ranges, nested groups,
+triple/empty alternations, case classes (`[sS]rc/**`), and
+group quantifiers (`(src)+/**`) normalize. Regression tests:
+`tests/whole-stack-r11.test.js`.
+
 ### Whole-stack hardening round 10 (review round 10)
 
 check-deps: `??` aliases, `export default (module)`,

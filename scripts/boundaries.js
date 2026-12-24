@@ -984,6 +984,7 @@ function checkBoundaries(root, options = {}) {
   // db.js stay narrow, like **/a.js); a specific file on both
   // sides (src/domain/a.js -> src/infra/db.js, **/a.js ->
   // **/db.js) stays clean.
+  const files = collectFiles(root, config, gaps);
   const patternCovers = (entryPattern, rulePattern) => {
     const coversSegments = (entrySegs, ruleSegs) => {
       if (!entrySegs.length) return true; // prefix covers under it
@@ -1055,7 +1056,18 @@ function checkBoundaries(root, options = {}) {
       .map((expanded) => segmentsOf(expanded).at(-1));
     const entrySegsList = expandBraces(entryPattern)
       .map((expanded) => segmentsOf(expanded));
-    if (entrySegsList.every((segs) => isSpecificFile(segs) &&
+    // A dotted entry with real files under it is a directory
+    // branch (src/domain.js/a.js), whatever the rule shape.
+    const hasFilesUnder = files.some((file) => {
+      const fsegs = segmentsOf(file);
+      for (let k = 1; k < fsegs.length; k += 1) {
+        if (matchPattern(entryPattern, fsegs.slice(0, k)
+            .join('/'))) return true;
+      }
+      return false;
+    });
+    if (!hasFilesUnder && entrySegsList.every((segs) =>
+        isSpecificFile(segs) &&
         ruleLastSegs.includes(segs[segs.length - 1]))) {
       return false;
     }
@@ -1074,7 +1086,8 @@ function checkBoundaries(root, options = {}) {
         // un-appended.
         const knownExt = /\.(js|ts|mjs|cjs|mts|cts|jsx|tsx|json|md)$/
           .test(last || '');
-        const fileLike = (knownExt || /\.\*$/.test(last || '')) &&
+        const fileLike = !hasFilesUnder &&
+          (knownExt || /\.\*$/.test(last || '')) &&
           (ruleLastSegs.includes(last) ||
            ruleLastSegs.includes('**') || segs.includes('**') ||
            !expanded.includes('/'));
@@ -1105,7 +1118,6 @@ function checkBoundaries(root, options = {}) {
     }
   }
 
-  const files = collectFiles(root, config, gaps);
   const fileSet = new Set(files);
   const tsConfig = loadTsConfig(root, gaps);
   const resolve = makeResolver(root, fileSet, tsConfig);
