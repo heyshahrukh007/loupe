@@ -58,6 +58,27 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 8 (review round 8)
+
+check-deps loader chains walk every hop
+(`require.main.parent.require`, `require.main.children[0].require`,
+`(require.main).require`, deep `module.parent…` chains), alias
+positions flag (`return module`, `{m: module}`, `[0, module]`,
+`() => module`, `{x = module}`, `const m = (module)`,
+`{module}` shorthand) while the canonical
+`require.main === module` isMain idiom, comparisons, object keys,
+and call arguments stay clean; fragment-spelled computed factory
+members/destructures (`m['cre' + 'ateRequire']`,
+`{['create' + 'Require']: cr}`, template computed keys) flag.
+Boundaries: a specific file under a wildcard rule segment
+(`src/domain/a.js` under `src/*/a.js`) stays narrow again — only a
+wholesale rest gaps. Baseline scope negation gains the
+might/could/would/can/may modal window and attached synonyms
+(`other:`/`minus:`/`omitted:`/… — attached prefixes are built from
+the same negation set). Scanner single-char classes normalize
+braced spellings (`[\u{73}]rc/**`, `[\x{73}]rc/**`).
+Regression tests: `tests/whole-stack-r8.test.js`.
+
 ### Whole-stack hardening round 7 (review round 7)
 
 Loader-bearing member chains (`require.main.require`,

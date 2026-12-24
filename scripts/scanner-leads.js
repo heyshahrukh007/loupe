@@ -686,6 +686,8 @@ function isBroadPattern(token) {
       decodeClassChar(parseInt(hex, 16)) || match)
     .replace(/\[\\u([0-9a-fA-F]{4})\]/g, (match, hex) =>
       decodeClassChar(parseInt(hex, 16)) || match)
+    .replace(/\[\\[ux]\{([0-9a-fA-F]+)\}\]/g, (match, hex) =>
+      decodeClassChar(parseInt(hex, 16)) || match)
     .replace(/\[\\0*([0-7]{2,3})\]/g, (match, oct) =>
       decodeClassChar(parseInt(oct, 8)) || match)
     .replace(/\((?:\?:)?([A-Za-z0-9_.-])\)/g, '$1')

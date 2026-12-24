@@ -960,9 +960,12 @@ function scopeCovers(scope, file) {
     // Attached prefix negation: not:src/a.js, except=src/a.js.
     // The path after the prefix is the negated mention, so it
     // can override a broader positive prefix ("src/ not:src/a.js").
-    const attachedMatch =
-      /^(?:not|never|no|except|excluding|excluded|exception|exemption|exempt|waive|waived|drop|remove|exclude|omit|skip|ignore|without|dropped|removed|delete|excepting|exempting|bypass|disregard)[:=](.+)$/i
-        .exec(token);
+    // Built from the same negation set so the attached and
+    // spaced spellings cannot drift apart.
+    const attachedMatch = new RegExp(
+      '^(?:' + [...SCOPE_NEGATIONS]
+        .sort((a, b) => b.length - a.length).join('|') +
+      ')[:=](.+)$', 'i').exec(token);
     const attached = Boolean(attachedMatch);
     const clean = (attachedMatch ? attachedMatch[1] : token)
       .replace(/^\.\//, '').replace(/\/+$/, '');
@@ -972,7 +975,7 @@ function scopeCovers(scope, file) {
     // "src/a.js is out of scope".
     let after = index + 1;
     while (after < tokens.length &&
-        /^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|to|going|became|become|becomes|fully|explicitly|recently|—|–|-|:|=)$/i
+        /^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|to|going|became|become|becomes|fully|explicitly|recently|—|–|-|:|=)$/i
           .test(tokens[after])) after += 1;
     const negatedAfter = isNegation(tokens[after]);
     const negatedBefore = tokens.slice(0, index).some(isNegation);

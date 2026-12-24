@@ -1028,7 +1028,11 @@ function checkBoundaries(root, options = {}) {
       // like one brace alternative) when the rest covers the
       // rest; a specific file under it does not.
       if (isWildSegment(ruleSegs[0])) {
-        return coversSegments(rest, ruleSegs.slice(1));
+        // Wholesale rest only: src/domain/a.js under a
+        // src/*/a.js rule is a specific file, not a branch.
+        return rest.some((seg) => seg === '**' ||
+            isWildSegment(seg)) &&
+          coversSegments(rest, ruleSegs.slice(1));
       }
       return segmentMatchesName(head, ruleSegs[0]) &&
         coversSegments(rest, ruleSegs.slice(1));

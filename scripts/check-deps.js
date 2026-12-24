@@ -383,7 +383,11 @@ function scanSpecifiers(text) {
         const expr = text.slice(member.end, member.end + 80);
         const close = expr.indexOf(']');
         const inside = close === -1 ? expr : expr.slice(0, close);
-        if (/['"`](?:create|Require|require)['"`]/.test(inside)) {
+        const fragments = [...inside.matchAll(
+          /['"`]([A-Za-z]+)['"`]/g)].map((m) => m[1]);
+        if (/['"`](?:create|Require|require)['"`]/.test(inside) ||
+            fragments.join('') === 'createRequire' ||
+            fragments.join('') === 'require') {
           specs.push(NON_LITERAL_SPECIFIER);
           return member.end;
         }
@@ -432,9 +436,26 @@ function scanSpecifiers(text) {
         const read = readString(i);
         // Destructured computed factory key:
         // const { ['createRequire']: cr } = require('node:module')
-        if (read.value === 'createRequire') {
-          const close = skipWsComments(read.end);
-          if (text[close] === ']' &&
+        if (read.value === 'createRequire' ||
+            read.value === 'create' || read.value === 'cre') {
+          // { ['createRequire']: cr } and the fragment spelling
+          // { ['create' + 'Require']: cr } both destructure the
+          // factory under an untracked name.
+          let close = skipWsComments(read.end);
+          if (read.value !== 'createRequire') {
+            const plus = text[close] === '+'
+              ? skipWsComments(close + 1) : -1;
+            const second = plus >= 0 &&
+              (text[plus] === "'" || text[plus] === '"')
+              ? readString(plus) : null;
+            if (!second ||
+                read.value + second.value !== 'createRequire') {
+              close = -1;
+            } else {
+              close = skipWsComments(second.end);
+            }
+          }
+          if (close >= 0 && text[close] === ']' &&
               text[skipWsComments(close + 1)] === ':') {
             specs.push(NON_LITERAL_SPECIFIER);
           }
@@ -444,6 +465,15 @@ function scanSpecifiers(text) {
         continue;
       }
       if (char === '`') {
+        // { [`createRequire`]: cr } — template computed key.
+        const read = readString(i);
+        if (read.value === 'createRequire') {
+          const close = skipWsComments(read.end);
+          if (text[close] === ']' &&
+              text[skipWsComments(close + 1)] === ':') {
+            specs.push(NON_LITERAL_SPECIFIER);
+          }
+        }
         i = scanTemplate(i);
         prev = 'value';
         continue;
@@ -499,7 +529,7 @@ function scanSpecifiers(text) {
             if (member.nonLiteral) { nonLiteralAt = member; break; }
             chain.push(member.name);
             cursor = member.end;
-            if (chain.length > 4) break;
+            if (chain.length > 32) break;
           }
           if (nonLiteralAt) {
             // A non-literal member name directly on the base, or
@@ -534,6 +564,22 @@ function scanSpecifiers(text) {
             // Bare loader reference: (module?.require)('x'),
             // const r = module.require — not a direct call.
             specs.push(NON_LITERAL_SPECIFIER);
+          } else if (chain.length && (() => {
+            // (module.parent).require('x'): a loader member
+            // after closing parens is still a loader chain.
+            let at = skipWsComments(cursor);
+            let closed = 0;
+            while (text[at] === ')') {
+              closed += 1;
+              at = skipWsComments(at + 1);
+            }
+            if (!closed) return false;
+            const follow = readMember(at);
+            return follow && (follow.nonLiteral ||
+              ['require', '_load', 'createRequire',
+                'mainModule'].includes(follow.name));
+          })()) {
+            specs.push(NON_LITERAL_SPECIFIER);
           } else if (chain.includes('require') ||
               chain.includes('_load')) {
             // Loader-bearing member chain: require.main.require,
@@ -560,6 +606,25 @@ function scanSpecifiers(text) {
             }
             if (parens) {
               const member = readMember(j);
+              if (!member && ';,)]}|&?:'.includes(text[j] || '')) {
+                // const m = (module); — parenthesized bare
+                // alias. register(module) is a call argument:
+                // the '(' follows an identifier there.
+                let open = i - 1;
+                while (open >= 0 && /\s/.test(text[open])) open -= 1;
+                let beforeOpen = open - 1;
+                while (beforeOpen >= 0 &&
+                    /\s/.test(text[beforeOpen])) beforeOpen -= 1;
+                const beforeChar = beforeOpen >= 0
+                  ? text[beforeOpen] : '';
+                const beforeWord = text
+                  .slice(Math.max(0, open - 8), open);
+                if ('=:[,?|&!'.includes(beforeChar) ||
+                    /(?:^|[^A-Za-z0-9_$])return\s*$/
+                      .test(beforeWord)) {
+                  specs.push(NON_LITERAL_SPECIFIER);
+                }
+              }
               if (member && (member.nonLiteral ||
                   !BENIGN_PAREN_MEMBERS[name].has(member.name))) {
                 specs.push(NON_LITERAL_SPECIFIER);
@@ -590,8 +655,23 @@ function scanSpecifiers(text) {
               while (before >= 0 && /\s/.test(text[before])) before -= 1;
               const prevChar = before >= 0 ? text[before] : '';
               const nextChar = text[skipWsComments(after)] || '';
-              if ('=[(?:'.includes(prevChar) &&
-                  ';,)]|&?:'.includes(nextChar)) {
+              // ===/!==/<=/>= are comparisons, not assignment:
+              // require.main === module is the canonical isMain
+              // idiom and must stay clean.
+              const comparison = prevChar === '=' && before > 0 &&
+                '=!<>'.includes(text[before - 1]);
+              const beforeText = text.slice(Math.max(0, i - 16), i);
+              const keywordAlias =
+                /(?:^|[^A-Za-z0-9_$])return\s*$/.test(beforeText) ||
+                /=>\s*$/.test(beforeText);
+              if (!comparison && prevChar &&
+                  (('=[(?:,'.includes(prevChar) &&
+                    ';,)]}|&?'.includes(nextChar)) ||
+                   (prevChar === '{' &&
+                    (nextChar === '}' || nextChar === ',')) ||
+                   (prevChar === '?' && nextChar === ':') ||
+                   (keywordAlias &&
+                    ';,)]}|&?'.includes(nextChar)))) {
                 specs.push(NON_LITERAL_SPECIFIER);
               }
             }
@@ -623,19 +703,30 @@ function scanSpecifiers(text) {
               specs.push(NON_LITERAL_SPECIFIER);
             } else {
               // require.main.require('x') is a loader call, not
-              // the recognized require.main value.
-              const follow = readMember(member.end);
-              if (follow && (follow.nonLiteral ||
-                  follow.name === 'require' ||
-                  follow.name === '_load')) {
+              // the recognized require.main value; walk the whole
+              // chain (require.main.parent.require,
+              // require.main.children[0].require,
+              // require.main.constructor._load) and skip closing
+              // parens ((require.main).require).
+              let cursor = member.end;
+              for (let hops = 0; hops < 32; hops += 1) {
+                let at = skipWsComments(cursor);
+                while (text[at] === ')') at = skipWsComments(at + 1);
+                const follow = readMember(at);
+                if (!follow) break;
                 if (follow.nonLiteral) {
                   specs.push(NON_LITERAL_SPECIFIER);
-                } else {
+                  break;
+                }
+                if (follow.name === 'require' ||
+                    follow.name === '_load') {
                   const end = scanCall(follow.end, true);
                   if (end === null) {
                     specs.push(NON_LITERAL_SPECIFIER);
                   }
+                  break;
                 }
+                cursor = follow.end;
               }
             }
           }
