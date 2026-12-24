@@ -92,9 +92,17 @@ not be redirectable.
   (`src/**` → `src/infra/**`, `src/domain/**` → `src/**`,
   `web/**` → `server/**`, brace/wild spellings `{src,lib}/**`,
   `sr?/**`, `s*/**`), or an entry covering a whole declared rule
-  (identical to the rule, or `src/{domain,infra}/**` on both
-  sides of a domain→infra rule), which disables the rule instead
-  of excepting one crossing — and an
+  on **either** side (identical to the rule,
+  `src/{domain,infra}/**` on both sides of a domain→infra rule,
+  or one whole side alone: `src/domain/**` → `src/infra/db.js`
+  and `src/domain/a.js` → `src/infra/**` are gaps exactly like
+  the both-sides entry — the narrow other side does not save
+  it). Slash-free patterns match that segment anywhere, so
+  `domain` → `infra`, `*.js` → `db.js`, `a.js` → `infra`, and
+  `*.{js,ts}` cover a rule side; a specific file on both sides
+  (`src/domain/a.js` → `src/infra/db.js`, `**/a.js` →
+  `**/db.js`) stays clean. A broad entry disables the rule
+  instead of excepting one crossing — and an
   `include` set that narrows rule sources/targets out of the scan
   are named gaps (exit 10), never a clean pass. Unknown config,
   rule, allowlist, module, and metrics fields are rejected.

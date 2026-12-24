@@ -35,12 +35,21 @@ Categories are derived for TS/Node/Mongo/MCP stacks:
   a quantifier or an alternation at any nesting depth
   (`((a+))+$`, `(a|aa)+$`, `(a?)+$`), backreferences, and two
   overlapping unbounded quantifiers in one run (`a*a*b`,
-  `.*.*x`, `\w*\w*x` — two already hang) are rejected. A
+  `.*.*x`, `\w*\w*x` — two already hang) are rejected. Groups
+  are not opaque: inner unbounded atoms flatten into the
+  enclosing run per branch, so `(?:a*)(?:a*)b`, `a*(?:a*)b`,
+  `.*(?:x.*)y`, and `(?:.*)(?:.*)y` reject like `a*a*b` /
+  `.*x.*y`, and class escapes decode (`[\x61]*a*b`,
+  `[\u0061]*a*b` are `[a]*a*b`). A
   required separator pins a run only when disjoint from it
-  (`\w+\s+\w+` is legal, `.*x.*` and `a*aa*` are not); an
+  (`\w+\s+\w+` and `\s*(?:x.*)y` are legal, `.*x.*` and
+  `a*aa*` are not); a separator inside a skippable group pins
+  nothing (`a*(?:b)?a*` rejects); an
   optional atom pins nothing, so `\s*\[?\s*` is rejected and
-  the bounded `\s*\[?\s{0,8}` is the legal idiom (a finite
-  bound ≤64 is a constant partition count). Overlap is
+  the bounded `\s*\[?\s{0,64}` is the legal idiom (a finite
+  bound ≤64 is a constant partition count; shipped seed bounds
+  use `{0,64}`, including the env-name suffix and the
+  `\w{0,64}(secret|…)\w{0,64}` variable-name shapes). Overlap is
   case-insensitive under the `i` flag; at most 12 unbounded
   quantifiers per pattern. This is a bound, not a proof of
   safety: a pattern inside it can still be slow on adversarial

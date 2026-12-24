@@ -911,22 +911,31 @@ function assertNoSymlinkDirs(root, target) {
 // Does an outcome scope cover this finding file? A scope token must
 // equal the file or be a directory prefix at a path boundary —
 // substring naming is not coverage ("src/a.js.bak" does not cover
-// src/a.js), and a negated scope covers nothing: any negation
-// token before the path token (excluded/uncovered/outside/
-// doesn't-cover/isn't-covered/non-covered/except/not/no/never/
-// without ...) or immediately after it ("src/a.js excluded")
-// negates that path. Path segments are not negation words
-// (src/no/a.js is a path). Anything else suppresses nothing here.
+// src/a.js), and a negated scope covers nothing: a negation token
+// before the path token (excluded/uncovered/outside/doesn't-cover/
+// isn't-covered/non-covered/except/not/no/never/without, the verbs
+// exclude/omit/skip/ignore, "out of scope src/a.js") or after it
+// through a copula/dash window ("src/a.js excluded", "src/a.js is
+// excluded", "src/a.js — excluded", "src/a.js is not covered")
+// negates that path. Curly apostrophes normalize (doesn’t cover).
+// A negated specific path overrides a broader positive prefix
+// ("covers src/ but not src/a.js" does not cover src/a.js). Path
+// segments are not negation words (src/no/a.js is a path).
+// Anything else suppresses nothing here.
 const SCOPE_NEGATIONS = new Set([
   'not', 'never', 'no', 'except', 'excluding', 'excluded',
-  'excludes', 'exclusion', 'uncovered', 'outside', 'without',
-  'beyond', 'non', "doesn't", 'doesnt', "isn't", 'isnt',
-  "don't", 'dont', "can't", 'cannot', 'neither', 'nor',
+  'excludes', 'exclude', 'exclusion', 'uncovered', 'outside',
+  'without', 'beyond', 'non', "doesn't", 'doesnt', "isn't",
+  'isnt', "don't", 'dont', "can't", 'cannot', 'neither', 'nor',
+  'omit', 'omits', 'omitted', 'omitting', 'skip', 'skips',
+  'skipped', 'skipping', 'ignore', 'ignores', 'ignored',
+  'ignoring', 'out',
 ]);
 
 function scopeCovers(scope, file) {
   if (typeof scope !== 'string' || !scope.trim()) return false;
-  const tokens = scope.split(/[\s,;]+/)
+  const tokens = scope.replace(/[‘’]/g, "'")
+    .split(/[\s,;]+/)
     .map((token) => token.replace(/^[`'"(\[]+|[`'")\].:]+$/g, ''))
     .filter(Boolean);
   const isNegation = (token) => {
@@ -936,19 +945,33 @@ function scopeCovers(scope, file) {
     return token.toLowerCase().split('-')
       .some((part) => SCOPE_NEGATIONS.has(part));
   };
-  return tokens.some((token, index) => {
+  const covering = [];
+  tokens.forEach((token, index) => {
     // Attached prefix negation: not:src/a.js, except=src/a.js.
     const attached = /^(not|never|no|except|excluded)[:=]/i
       .test(token);
-    if (attached) return false;
     const clean = token.replace(/^\.\//, '').replace(/\/+$/, '');
-    if (!(clean === file || file.startsWith(clean + '/'))) {
-      return false;
-    }
+    if (!(clean === file || file.startsWith(clean + '/'))) return;
+    // Negation after the path, through a copula/dash window:
+    // "src/a.js is excluded", "src/a.js — not covered",
+    // "src/a.js is out of scope".
+    let after = index + 1;
+    while (after < tokens.length &&
+        /^(is|are|was|were|be|been|being|remains|—|–|-|:|=)$/i
+          .test(tokens[after])) after += 1;
+    const negatedAfter = isNegation(tokens[after]);
     const negatedBefore = tokens.slice(0, index).some(isNegation);
-    const negatedAfter = isNegation(tokens[index + 1]);
-    return !negatedBefore && !negatedAfter;
+    covering.push({ clean,
+      negated: attached || negatedBefore || negatedAfter });
   });
+  const positives = covering.filter((entry) => !entry.negated);
+  if (!positives.length) return false;
+  // A negated mention at least as specific as the best positive
+  // mention wins ("covers src/ but not src/a.js").
+  const bestPositive = Math.max(
+    ...positives.map((entry) => entry.clean.length));
+  return !covering.some((entry) => entry.negated &&
+    entry.clean.length >= bestPositive);
 }
 
 function isTracked(root, file) {

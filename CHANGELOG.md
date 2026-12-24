@@ -44,7 +44,8 @@ below can change exit codes or invalidate previously accepted input:
   gates, a trigger-only gain earns nothing (a ceiling-equal axis
   is neutral); **boundaries** `cycles: false`,
   broad allowlists (either side matching everything, a whole
-  tree on either side, or an entry covering a whole rule), and
+  tree on either side, or an entry covering a whole rule on
+  either side — slash-free patterns match anywhere), and
   exclude/include-of-target are gaps, never clean;
   **scanner-leads `config-audit`** exits 10 while configs outside
   the audited list are uninspected (never clean), and
@@ -176,6 +177,65 @@ its partial-write behaviour honestly. Weak pins repaired
 (symlink-only hashTree cap, scanner narrow at line/CLI layer,
 boundaries `--root=--dashroot` consumed outcome). Regression
 tests: `tests/whole-stack-r4.test.js`.
+
+### Whole-stack hardening round 5 (review round 5)
+
+A fifth fresh-eyes whole-stack review was fixed in full: corpus
+groups are no longer opaque — inner unbounded atoms flatten into
+the enclosing run per branch (`(?:a*)(?:a*)b`, `a*(?:a*)b`,
+`.*(?:x.*)y`, `(?:.*)(?:.*)y` reject; a required separator
+inside the group still pins disjoint enclosing atoms, a
+skippable group pins nothing) and class escapes decode
+(`[\x61]*a*b`, `[\u0061]*a*b` are `[a]*a*b`, range endpoints
+included); shipped seed bounds widened to `{0,64}` (scope
+whitespace, env-name suffix, `\w{0,64}(secret|…)\w{0,64}`
+variable names) and still match their fixtures. The
+zero-dependency check scans optional-computed members
+(`module?.['require']`, `process?.['mainModule']?.require`,
+`require?.['resolve']`), string-escaped member names
+(`module['requ\u0069re']`, `module['\x72equire']`), flags
+non-literal member names on module/process/require bases
+(`module['requ'+'ire']`, `module[foo]`,
+`process['main'+'Module'].require`; `process.env[foo]` stays
+ordinary code), captures `createRequire` loader-factory calls
+(an immediate call's specifier; any other factory use is
+non-literal), reads regex literals after `for await (…)`, and
+bounds `\u{110000}` instead of throwing. Security-model
+confirmation/owner token sets extended (provisionally/
+tentatively/conditionally/partially confirmed, confirmed
+unverified/incomplete/open/expected/planned/scheduled/in
+progress/under review/to follow/forthcoming/draft/placeholder/
+outstanding/waiting, confirmed if/unless; placeholder/
+unconfirmed/provisional/dummy/example/inactive/departed/
+former owners, `t.b.d.`, `tbd123`, "alice — to be confirmed"),
+full sets listed in `docs/security-model.md` with the
+ordinary-word warning (may/after/next within ten tokens void),
+a sentence boundary resets the qualifier window ("confirmed.
+Owner: May Chen" confirms; plain confirmed and "confirmed — no
+issues found" still confirm), and Unicode-letter owners are
+names. Scanner broad allowlists judge optional atoms beside a
+broad atom (`\s*.*`, `.*\s*`, `\w*.*`, `x?.*`, `.*x?`,
+`[a-z]*.*`, `(?:x)?.*`, `.{0,63}.*`), universal ranges
+(`[\x00-\xff]*`, `[\x00-\x7f]*`, `[ -~]*`), Go anchors
+(`\A.*`, `.*\z`), and regex whole-trees (`src/.*`, `src/.+`,
+`^src/.*$`, `(?:src/.*)`), while `(.)?`, exact `.{64}`,
+`[^/]*`, and `src/[a-z]*.js` stay narrow. Boundaries
+allowlist coverage models slash-free-anywhere semantics
+(`*.js` → `*.js`, `*.{js,ts}`, `domain` → `infra`, `*.js` →
+`db.js`, `domain` → `db.js`, `a.js` → `infra` are gaps), a
+whole rule side on either side is a gap
+(`src/domain/**` → `src/infra/db.js` included), and leading
+`**` no longer covers everything regardless of the rest
+(`**/a.js` → `**/db.js` stays narrow). Baseline scope negation
+covers negation after the path through a copula/dash window
+(`src/a.js is excluded`, `src/a.js — excluded`, `src/a.js is
+not covered`), a negated specific path overriding a broader
+prefix (`covers src/ but not src/a.js`), exclude/omit/skip/
+ignore verbs, `out of scope src/a.js`, and curly-apostrophe
+`doesn’t cover`. Pre-check patch-check `sensitiveModes` is
+deduplicated (gitlink named once), a dead mode branch is
+removed, and deleted-symlink sections are documented as named.
+Regression tests: `tests/whole-stack-r5.test.js`.
 
 - Fitness/MADR confirmation + supply-chain subset + structural diff + ASVS/CVSS (final adoption slice): accepted decisions get executable checks via the committed `.loupe/fitness.md` registry (`FF-n` entries protecting an `ADR-####`, `INV-n`, or free-text invariant, with a `command:`/`script:`/`reference:` check and `Mode: blocking|tracked`), validated by `scripts/design-notes.js validate --require fitness [--run-fitness --i-trust-this-repo]` — validation never executes, `--run-fitness` runs only `command: node <repo-relative .js>` checks with no shell and reports everything else not-executed, never silently passed; drift (missing/failed check, stale ADR/invariant, an accepted ADR no fitness entry protects) is a fingerprinted `kind:"design"` finding for the design baseline (blocking exit 1, tracked 10, malformed 64), and `scripts/design.js decisions validate` stale-checks ADR confirmation references (backticked paths, `scripts/...`, `node <path>`, `npm run <script>` must still exist). Loupe ships its own fitness registry and passes it with checks executed. New zero-dependency offline `scripts/supply-chain.js scan --root . [--lockfile] [--osv <osv.json>] [--boundaries-report]` parses package-lock v1/v2/v3 and a documented pnpm-lock subset itself: install/build scripts, missing integrity, non-registry sources, publisher concentration from offline `node_modules` metadata (absent metadata is `not_inspected`, not zero), duplicate versions, measured counts separated from narrative judgement; advisories arrive only as user-supplied OSV JSON (never a network query by default, absence is a named gap) and are judged by direct-imported / direct-declared / transitive-only reachability (direct flagged for the reachable-path trace, transitive-only guidance, never dismissed); verdicts clean/flagged/unassessable with zero measured refusing clean (exit 0/1/10/64, fixture lockfiles in tests). Structural growth triggers incremental audit via `scripts/structural-diff.js snapshot|diff` (private snapshot composing entry-point inventory + boundary report; new entry points, weakened auth classification, and new boundary crossings gate at exit 1, gaps/zero-inspected incomplete at 10) and Ca/Ce/Instability trend via `boundaries.js --trend <old-report.json>` (evidence, never a gate); bounded context packets for subagents documented. Findings gain optional strict `standards.asvs` chapter tags (`{version: "4.0.3"|"5.0", chapter: "V<n>", requirement: null|<id>}`, no level/conformance fields), evidence-justified `standards.cvss` v4.0 (`{version, vector, baseScore, justification}`; base-vector shape + severity-band consistency validated, score deliberately not recomputed), and `standards.opencre` ids (identifiers only, no crosswalk claim); SARIF exports ASVS tags and the full standards block while `security-severity` stays the fixed Loupe band map, retagging un-knows baselined findings, and severity calibration anchors are documented. Architecture/system-design/supply-config/audit/help skills and the ruleset wired. `docs/fitness-supply-chain-structural.md` cross-references the complete adoption program (S1–S13) for merge review. Ideas in Loupe's own words; see NOTICE for MADR (MIT/CC0), OWASP ASVS CC-BY-SA fencing, and FIRST CVSS attribution.
 

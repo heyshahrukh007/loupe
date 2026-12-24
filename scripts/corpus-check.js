@@ -113,7 +113,12 @@ const MAX_DERIVED_PATTERNS = 100;
 // Overlap is judged conservatively and case-insensitively when
 // the pattern carries the i flag (a*[A]* with i overlaps): '.'
 // overlaps everything, negated classes overlap everything, \w
-// overlaps \d and word literals, and so on. This is a bound, not
+// overlaps \d and word literals, and so on. Groups are not opaque:
+// inner unbounded atoms flatten into the enclosing run per branch
+// ((?:a*)(?:a*)b, .*(?:x.*)y reject like a*a*b, .*x.*y; a required
+// separator inside the group pins enclosing atoms disjoint from it,
+// and a skippable group pins nothing), and class escapes decode
+// ([\x61]* is [a]*). This is a bound, not
 // a proof of safety: a pattern inside it can still be slow on
 // adversarial input, just not by these shapes.
 const MAX_UNBOUNDED_QUANTIFIERS = 12;
@@ -216,29 +221,45 @@ function parseClassAtom(regex, start) {
   const chars = new Set();
   const cats = new Set();
   let wildcard = false;
-  for (let j = 0; j < content.length; j += 1) {
-    let char;
-    if (content[j] === '\\') {
-      const esc = content[j + 1] || '';
-      j += 1;
-      if (ESCAPE_CATS[esc]) { cats.add(esc); continue; }
-      char = { n: '\n', r: '\r', t: '\t', f: '\f', v: '\v', 0: '\0' }[esc] ||
-        esc;
-    } else char = content[j];
-    if (content[j + 1] === '-' && j + 2 < content.length &&
-        content[j + 2] !== ']') {
-      let hi = content[j + 2];
-      let consumed = 2;
-      if (hi === '\\') { hi = content[j + 3] || ''; consumed = 3; }
+  // One class character at j, decoding \xHH / \uHHHH / \u{...}
+  // ([\x61] is [a], not [x61]) in atoms and range endpoints alike.
+  // Returns { char, end } or { cat, end } for \d-style escapes.
+  const readClassChar = (j) => {
+    if (content[j] !== '\\') return { char: content[j], end: j + 1 };
+    const esc = content[j + 1] || '';
+    if (ESCAPE_CATS[esc]) return { cat: esc, end: j + 2 };
+    const hex = esc === 'x'
+      ? /^\\x([0-9a-fA-F]{2})/.exec(content.slice(j))
+      : esc === 'u'
+        ? (/^\\u\{([0-9a-fA-F]+)\}/.exec(content.slice(j)) ||
+           /^\\u([0-9a-fA-F]{4})/.exec(content.slice(j)))
+        : null;
+    if (hex) {
+      const code = parseInt(hex[1], 16);
+      return { char: code <= 0x10ffff
+        ? String.fromCodePoint(code) : '\uFFFD', end: j + hex[0].length };
+    }
+    return { char: { n: '\n', r: '\r', t: '\t', f: '\f', v: '\v',
+      0: '\0' }[esc] || esc, end: j + 2 };
+  };
+  for (let j = 0; j < content.length;) {
+    const lo = readClassChar(j);
+    if (lo.cat) { cats.add(lo.cat); j = lo.end; continue; }
+    const char = lo.char;
+    j = lo.end;
+    if (content[j] === '-' && j + 1 < content.length &&
+        content[j + 1] !== ']') {
+      const hi = readClassChar(j + 1);
+      if (hi.cat) { chars.add(char); chars.add('-'); j += 1; continue; }
       const loCode = char.codePointAt(0);
-      const hiCode = hi.codePointAt(0);
+      const hiCode = hi.char.codePointAt(0);
       if (hiCode - loCode > 512 || hiCode < loCode) wildcard = true;
       else {
         for (let code = loCode; code <= hiCode; code += 1) {
           chars.add(String.fromCodePoint(code));
         }
       }
-      j += consumed;
+      j = hi.end;
     } else chars.add(char);
   }
   return { atom: { kind: 'class', negated, chars, cats, wildcard },
@@ -248,57 +269,120 @@ function hasSequentialQuantifiers(regex, ci = false) {
   // An inline (?i) makes overlap case-insensitive too.
   if (/\(\?[a-z]*i/.test(regex)) ci = true;
   let unboundedTotal = 0;
+  // Simulation budget for flattening group branches into the
+  // enclosing run (below): a pattern needing more is rejected
+  // conservatively rather than letting the checker itself hang.
+  let simSteps = 0;
   const newFrame = (bodyStart) => ({
-    run: [], branches: [[]], bodyStart, lookahead: false,
+    run: [], branches: [[]], events: [[]], bodyStart,
+    lookahead: false,
   });
   const stack = [newFrame(0)];
   const frame = () => stack[stack.length - 1];
-  // Returns true when the atom makes the pattern catastrophic.
-  // current.run holds the quantified atoms not yet pinned by a
-  // required separator disjoint from them.
-  const addAtom = (atom, quantifier) => {
-    const current = frame();
+  // Apply one atom to a run (the quantified atoms not yet pinned
+  // by a required separator disjoint from them). Returns
+  // { reject, run }; never mutates the input run.
+  const applyAtom = (run, atom, quantifier) => {
     const min = quantifier ? quantifier.min : (atom.min ?? 1);
-    current.branches[current.branches.length - 1].push(min);
     const overlaps = (prev) => atomOverlap(prev.atom, atom, ci);
     if (!quantifier) {
       if (min === 0) {
-        // Maybe-empty group: optional, pins nothing.
-        if (current.run.filter((prev) => prev.unbounded &&
-            overlaps(prev)).length >= 2) return true;
-        current.run.push({ atom, unbounded: false });
-      } else {
-        // Required separator: pins only the atoms disjoint from it.
-        current.run = current.run.filter(overlaps);
+        // Maybe-empty: optional, pins nothing.
+        if (run.filter((prev) => prev.unbounded &&
+            overlaps(prev)).length >= 2) return { reject: true, run };
+        return { reject: false,
+          run: [...run, { atom, unbounded: false }] };
       }
-      return false;
+      // Required separator: pins only the atoms disjoint from it.
+      return { reject: false, run: run.filter(overlaps) };
     }
     if (quantifier.cls === 'exact') {
-      current.run = current.run.filter(overlaps);
-      return false;
+      return { reject: false, run: run.filter(overlaps) };
     }
     if (quantifier.cls === 'unbounded') {
-      unboundedTotal += 1;
-      if (unboundedTotal > MAX_UNBOUNDED_QUANTIFIERS) return true;
       // Two overlapping unbounded quantifiers in one run hang.
-      if (current.run.some((prev) => prev.unbounded &&
-          overlaps(prev))) return true;
-      if (min >= 1) {
-        // A required unbounded atom pins disjoint predecessors
-        // (\w+\s+\w+); a min-0 one pins nothing (\w*\s*\w*).
-        current.run = current.run.filter(overlaps);
+      if (run.some((prev) => prev.unbounded && overlaps(prev))) {
+        return { reject: true, run };
       }
-      current.run.push({ atom, unbounded: true });
-      return false;
+      // A required unbounded atom pins disjoint predecessors
+      // (\w+\s+\w+); a min-0 one pins nothing (\w*\s*\w*).
+      const kept = min >= 1 ? run.filter(overlaps) : run;
+      return { reject: false,
+        run: [...kept, { atom, unbounded: true }] };
     }
     // optional / narrow bounded: pins nothing.
-    if (current.run.filter((prev) => prev.unbounded &&
-        overlaps(prev)).length >= 2) return true;
-    if (current.run.filter((prev) => !prev.unbounded &&
-        overlaps(prev)).length >= 3) return true;
-    current.run.push({ atom, unbounded: false });
-    return false;
+    if (run.filter((prev) => prev.unbounded &&
+        overlaps(prev)).length >= 2) return { reject: true, run };
+    if (run.filter((prev) => !prev.unbounded &&
+        overlaps(prev)).length >= 3) return { reject: true, run };
+    return { reject: false,
+      run: [...run, { atom, unbounded: false }] };
   };
+  // A group is not an opaque atom: its inner unbounded atoms sit
+  // in the enclosing sequence ((?:a*)(?:a*)b and .*(?:x.*)y hang
+  // exactly like a*a*b and .*x.*y). Flatten each branch's events
+  // into the enclosing run — required separators inside the group
+  // pin enclosing atoms they are disjoint from (\s*(?:x.*) stays
+  // legal) — and merge the branch end-runs. An optional/unbounded
+  // group quantifier adds the skip alternative, so a separator
+  // inside a skippable group pins nothing (a*(?:b)?a* rejects).
+  const applyEvent = (run, event) => {
+    simSteps += 1;
+    if (simSteps > 50000) return { reject: true, run };
+    if (!event.branches) {
+      return applyAtom(run, event.atom, event.quantifier);
+    }
+    const repeats = event.quantifier &&
+        event.quantifier.cls === 'exact'
+      ? Math.min(Math.max(event.quantifier.min, 1), 2) : 1;
+    const endRuns = [];
+    if (event.quantifier && event.quantifier.min === 0) {
+      endRuns.push(run); // group may be skipped entirely
+    }
+    for (const branch of event.branches) {
+      let current = run;
+      for (let repeat = 0; repeat < repeats; repeat += 1) {
+        for (const inner of branch) {
+          const applied = applyEvent(current, inner);
+          if (applied.reject) return applied;
+          current = applied.run;
+        }
+      }
+      endRuns.push(current);
+    }
+    const merged = [];
+    for (const endRun of endRuns) {
+      for (const entry of endRun) {
+        if (!merged.some((kept) => kept.atom === entry.atom &&
+            kept.unbounded === entry.unbounded)) merged.push(entry);
+      }
+    }
+    if (event.quantifier && event.quantifier.cls === 'unbounded') {
+      // The quantified group itself is also an unbounded atom
+      // ((?:ab)* beside an overlapping unbounded rejects, as
+      // before flattening).
+      return applyAtom(merged, event.atom, event.quantifier);
+    }
+    return { reject: false, run: merged };
+  };
+  // Record an atom/event in the current frame and apply it to the
+  // frame run. Returns true when catastrophic.
+  const addEvent = (event) => {
+    const current = frame();
+    const min = event.quantifier ? event.quantifier.min
+      : (event.atom.min ?? 1);
+    current.branches[current.branches.length - 1].push(min);
+    current.events[current.events.length - 1].push(event);
+    if (event.quantifier && event.quantifier.cls === 'unbounded') {
+      unboundedTotal += 1;
+      if (unboundedTotal > MAX_UNBOUNDED_QUANTIFIERS) return true;
+    }
+    const applied = applyEvent(current.run, event);
+    current.run = applied.run;
+    return applied.reject;
+  };
+  const addAtom = (atom, quantifier) =>
+    addEvent({ atom, quantifier });
   const readQuantifier = (i) => {
     const char = regex[i];
     let quantifier = null;
@@ -354,13 +438,15 @@ function hasSequentialQuantifiers(regex, ci = false) {
         branch.every((min) => min === 0));
       const { quantifier, end } = readQuantifier(i);
       i = end;
-      if (addAtom({ kind: 'group', body, min: maybeEmpty ? 0 : 1 },
-        quantifier)) return true;
+      if (addEvent({ atom: { kind: 'group', body,
+          min: maybeEmpty ? 0 : 1 },
+        quantifier, branches: done.events })) return true;
       continue;
     }
     if (char === '|') {
       frame().run = [];
       frame().branches.push([]);
+      frame().events.push([]);
       i += 1;
       continue;
     }
@@ -374,6 +460,13 @@ function hasSequentialQuantifiers(regex, ci = false) {
         atom = { kind: 'lit',
           value: String.fromCharCode(parseInt(regex.slice(i + 2, i + 4), 16)) };
         i += 2;
+      } else if (esc === 'u' &&
+          /^\{[0-9a-fA-F]+\}/.test(regex.slice(i + 2))) {
+        const braced = /^\{([0-9a-fA-F]+)\}/.exec(regex.slice(i + 2));
+        const code = parseInt(braced[1], 16);
+        atom = { kind: 'lit', value: code <= 0x10ffff
+          ? String.fromCodePoint(code) : '\uFFFD' };
+        i += braced[0].length;
       } else if (esc === 'u' && /^[0-9a-fA-F]{4}/.test(regex.slice(i + 2))) {
         atom = { kind: 'lit',
           value: String.fromCharCode(parseInt(regex.slice(i + 2, i + 6), 16)) };
@@ -520,7 +613,7 @@ function compilePattern(entry, errors, where) {
       'quantifying a group that contains a quantifier or an ' +
       'alternation at any nesting depth, merge overlapping ' +
       'unbounded quantifiers into one, and bound the second ' +
-      'quantifier of an idiom like \\s*\\[?\\s{0,8}');
+      'quantifier of an idiom like \\s*\\[?\\s{0,64}');
     return null;
   }
   if (typeof entry.note !== 'string' || entry.note.trim().length === 0 ||

@@ -30,11 +30,19 @@ const BUILTINS = new Set(builtinModules.flatMap((name) =>
 // (if/while/for/with/switch/catch) end in operator context, so a
 // regex literal after them is not read as division. Identifiers
 // may be \uXXXX-escaped (requ\u0069re), member access may be
-// computed or optional (module['require'], require?.('x'),
-// process.mainModule.require), and an interpolated, concatenated
-// or otherwise non-literal specifier is captured as the
+// computed or optional (module['require'], module?.['require'],
+// require?.('x'), require?.['resolve']('x'),
+// process.mainModule.require) with string escapes decoded in
+// member names (module['requ\u0069re'], module['\x72equire']),
+// and an interpolated, concatenated or otherwise non-literal
+// specifier — or a non-literal member name on a module/process/
+// require base (module['requ'+'ire'], module[foo],
+// process['main'+'Module'].require) — is captured as the
 // NON_LITERAL marker, which checkDeps flags: a specifier this
-// scan cannot read literally is not proven builtin/relative.
+// scan cannot read literally is not proven builtin/relative. A
+// createRequire factory result is a loader: an immediate call's
+// specifier is captured, any other use of the factory is
+// NON_LITERAL (the variable it lands in is not tracked).
 // Specifiers are captured from the same scan.
 const REGEX_ALLOWED_AFTER = new Set([
   'return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void',
@@ -80,8 +88,11 @@ function scanSpecifiers(text) {
         const plain = /^\\u([0-9a-fA-F]{4})/.exec(text.slice(j));
         const match = braced || plain;
         if (match) {
-          const decoded = String.fromCodePoint(
-            parseInt(match[1], 16));
+          const code = parseInt(match[1], 16);
+          // \u{110000} is not a code point: not an identifier
+          // character, and never an uncaught RangeError.
+          if (code > 0x10ffff) break;
+          const decoded = String.fromCodePoint(code);
           if (!/[A-Za-z_$]/.test(decoded) &&
               !(name && /[0-9]/.test(decoded))) break;
           name += decoded;
@@ -102,7 +113,29 @@ function scanSpecifiers(text) {
     let j = start + 1;
     while (j < text.length) {
       const char = text[j];
-      if (char === '\\') { value += text[j + 1] || ''; j += 2; continue; }
+      if (char === '\\') {
+        // Decode string escapes so a member name spelled
+        // 'requ\u0069re' / '\x72equire' reads as require.
+        const esc = text[j + 1] || '';
+        const hex = esc === 'x'
+          ? /^\\x([0-9a-fA-F]{2})/.exec(text.slice(j))
+          : esc === 'u'
+            ? (/^\\u\{([0-9a-fA-F]+)\}/.exec(text.slice(j)) ||
+               /^\\u([0-9a-fA-F]{4})/.exec(text.slice(j)))
+            : null;
+        if (hex) {
+          const code = parseInt(hex[1], 16);
+          value += code <= 0x10ffff
+            ? String.fromCodePoint(code) : '\uFFFD';
+          j += hex[0].length;
+          continue;
+        }
+        if (esc === '\n') { j += 2; continue; } // line continuation
+        value += { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f',
+          v: '\v', 0: '\0' }[esc] ?? esc;
+        j += 2;
+        continue;
+      }
       if (char === quote) return { value, end: j + 1 };
       if (quote === '`' && char === '$' && text[j + 1] === '{') {
         return { interpolated: true, end: j + 2 };
@@ -123,26 +156,28 @@ function scanSpecifiers(text) {
     let braceDepth = 0;
     const parenStack = [];
     let pendingControlParen = false;
-    const captureAt = (quoteAt) => {
-      // Capture a literal specifier at quoteAt; returns the index
-      // to continue from, scanning interpolations as code. An
-      // interpolated template or a concatenated literal
-      // ('ev' + 'il') is not a literal specifier: flag it.
+    // Capture a literal specifier at quoteAt; returns
+    // { end, value } (value undefined when non-literal), scanning
+    // interpolations as code. An interpolated template or a
+    // concatenated literal ('ev' + 'il') is not a literal
+    // specifier: flag it.
+    const captureValueAt = (quoteAt) => {
       const read = readString(quoteAt);
       if (read.value !== undefined) {
         if (text[skipWsComments(read.end)] === '+') {
           specs.push(NON_LITERAL_SPECIFIER);
-          return read.end; // keep scanning the concatenation
+          return { end: read.end }; // keep scanning the concatenation
         }
         specs.push(read.value);
-        return read.end;
+        return { end: read.end, value: read.value };
       }
       if (read.interpolated) {
         specs.push(NON_LITERAL_SPECIFIER);
-        return scanTemplate(quoteAt);
+        return { end: scanTemplate(quoteAt) };
       }
-      return read.end;
+      return { end: read.end };
     };
+    const captureAt = (quoteAt) => captureValueAt(quoteAt).end;
     const scanTemplate = (quoteAt) => {
       let j = quoteAt + 1;
       while (j < text.length) {
@@ -156,13 +191,49 @@ function scanSpecifiers(text) {
       }
       return j;
     };
-    // One member access at j: .name, ?.name, ['name'], ["name"]
-    // or [`name`]. Returns { name, end } or null.
+    // Index of the ')' matching the '(' the scan is inside
+    // (start is just past that '('), or of the ')' at start's
+    // own level; -1 when unbalanced. Strings, templates and
+    // comments are skipped whole.
+    const findCloseParen = (start) => {
+      let depth = 0;
+      let j = start;
+      while (j < text.length) {
+        const char = text[j];
+        if (text.startsWith('//', j) || text.startsWith('/*', j)) {
+          j = skipWsComments(j);
+          continue;
+        }
+        if (char === "'" || char === '"') {
+          j = readString(j).end;
+          continue;
+        }
+        if (char === '`') { j = scanTemplate(j); continue; }
+        if (char === '(' || char === '[' || char === '{') depth += 1;
+        else if (char === ')' || char === ']' || char === '}') {
+          if (depth === 0) return char === ')' ? j : -1;
+          depth -= 1;
+        }
+        j += 1;
+      }
+      return -1;
+    };
+    // One member access at start: .name, ?.name, ['name'],
+    // ?.['name'], ["name"] or [`name`] (string escapes decoded).
+    // Returns { name, end }, { nonLiteral: true, end } where end
+    // is the computed expression start (the caller flags it when
+    // the base is sensitive and keeps scanning the expression as
+    // code), or null when there is no member access.
     const readMember = (start) => {
       let j = skipWsComments(start);
-      if (text[j] === '?' && text[j + 1] === '.') j += 2;
-      else if (text[j] === '.') j += 1;
-      else if (text[j] === '[') {
+      let computed = false;
+      if (text[j] === '?' && text[j + 1] === '.') {
+        if (text[j + 2] === '[') { computed = true; j += 2; }
+        else j += 2;
+      } else if (text[j] === '.') j += 1;
+      else if (text[j] === '[') computed = true;
+      else return null;
+      if (computed) {
         const quoteAt = skipWsComments(j + 1);
         if (text[quoteAt] === "'" || text[quoteAt] === '"' ||
             text[quoteAt] === '`') {
@@ -174,20 +245,74 @@ function scanSpecifiers(text) {
             }
           }
         }
-        return null;
-      } else return null;
+        return { nonLiteral: true, end: j + 1 };
+      }
       const member = readWord(skipWsComments(j));
       return member ? { name: member.name, end: member.end } : null;
     };
+    // A createRequire factory call whose '(' is at/after
+    // afterWord (optional ?. first): createRequire(__filename)
+    // returns a loader, so an immediate call's specifier is
+    // captured and any other use of the factory result is
+    // NON_LITERAL. Lookahead only — the main scan still walks
+    // the argument code. Returns true when the shape matched.
+    const scanFactoryCall = (afterWord) => {
+      let j = skipWsComments(afterWord);
+      if (text[j] === '?' && text[j + 1] === '.') {
+        j = skipWsComments(j + 2);
+      }
+      if (text[j] !== '(') return false;
+      const close = findCloseParen(j + 1);
+      if (close === -1) return false;
+      let k = skipWsComments(close + 1);
+      if (text[k] === '?' && text[k + 1] === '.') {
+        k = skipWsComments(k + 2);
+      }
+      if (text[k] !== '(') {
+        specs.push(NON_LITERAL_SPECIFIER);
+        return true;
+      }
+      const argAt = skipWsComments(k + 1);
+      if (text[argAt] === "'" || text[argAt] === '"' ||
+          text[argAt] === '`') captureAt(argAt);
+      else if (text[argAt] !== ')') specs.push(NON_LITERAL_SPECIFIER);
+      return true;
+    };
+    // After a captured require/import specifier (captureEnd is
+    // just past the specifier string, inside the call): a
+    // .createRequire member on the result is a loader factory —
+    // require('node:module').createRequire(__filename)('evil')
+    // captures 'evil'. A non-literal member on a node:module /
+    // module result could spell createRequire: flag it.
+    const scanLoaderChain = (captureEnd, specValue) => {
+      const close = findCloseParen(captureEnd);
+      if (close === -1) return;
+      const member = readMember(close + 1);
+      if (!member) return;
+      if (member.nonLiteral) {
+        if (specValue === 'node:module' || specValue === 'module') {
+          specs.push(NON_LITERAL_SPECIFIER);
+        }
+        return;
+      }
+      if (member.name === 'createRequire') {
+        scanFactoryCall(member.end);
+      }
+    };
     // After require/import/module.require: optional .resolve
-    // (any member spelling), optional ?. , then a parenthesised
-    // literal specifier. Returns continue index or null when the
-    // shape is not a specifier call. A non-literal argument is
-    // flagged, not skipped.
+    // (any member spelling; a non-literal member name on the
+    // require base is flagged), optional ?. , then a
+    // parenthesised literal specifier. Returns continue index
+    // or null when the shape is not a specifier call. A
+    // non-literal argument is flagged, not skipped.
     const scanCall = (afterWord, allowResolve) => {
       let j = skipWsComments(afterWord);
       if (allowResolve) {
         const member = readMember(j);
+        if (member && member.nonLiteral) {
+          specs.push(NON_LITERAL_SPECIFIER);
+          return member.end; // keep scanning the expression
+        }
         if (member && member.name === 'resolve') {
           j = skipWsComments(member.end);
         }
@@ -198,7 +323,9 @@ function scanSpecifiers(text) {
       if (text[j] !== '(') return null;
       j = skipWsComments(j + 1);
       if (text[j] === "'" || text[j] === '"' || text[j] === '`') {
-        return captureAt(j);
+        const captured = captureValueAt(j);
+        scanLoaderChain(captured.end, captured.value);
+        return captured.end;
       }
       if (text[j] !== ')') specs.push(NON_LITERAL_SPECIFIER);
       return j; // keep scanning the argument code
@@ -272,20 +399,44 @@ function scanSpecifiers(text) {
         const name = word.name;
         const after = word.end;
         const memberAccess = prev === 'dot';
-        pendingControlParen = !memberAccess &&
-          CONTROL_PAREN_KEYWORDS.has(name);
+        // for await (...) is still a control paren: await must
+        // not clear the pending flag the for set.
+        if (!(name === 'await' && pendingControlParen)) {
+          pendingControlParen = !memberAccess &&
+            CONTROL_PAREN_KEYWORDS.has(name);
+        }
         if (!memberAccess &&
             (name === 'module' || name === 'process')) {
           // module.require, module['require'],
           // process.mainModule.require (any member spelling).
           const chain = [];
           let cursor = after;
+          let nonLiteralAt = null;
           for (;;) {
             const member = readMember(cursor);
             if (!member) break;
+            if (member.nonLiteral) { nonLiteralAt = member; break; }
             chain.push(member.name);
             cursor = member.end;
             if (chain.length > 4) break;
+          }
+          if (nonLiteralAt) {
+            // A non-literal member name directly on the base, or
+            // where require/mainModule/resolve could sit, could
+            // spell the loader: flag it. Deeper non-literal
+            // members (process.env[foo], module.exports[foo])
+            // are ordinary code and fall through unscanned here.
+            const sensitivePosition = chain.length === 0 ||
+              (name === 'module' && chain[0] === 'require' &&
+                chain.length === 1) ||
+              (name === 'process' && chain[0] === 'mainModule' &&
+                chain.length <= 2);
+            if (sensitivePosition) {
+              specs.push(NON_LITERAL_SPECIFIER);
+              i = nonLiteralAt.end;
+              prev = 'operator';
+              continue;
+            }
           }
           const isRequireChain =
             (name === 'module' && chain[0] === 'require') ||
@@ -295,6 +446,12 @@ function scanSpecifiers(text) {
             const end = scanCall(cursor, true);
             if (end !== null) { i = end; prev = 'value'; continue; }
           }
+        }
+        if (!memberAccess && name === 'createRequire') {
+          // Bare loader factory (destructured from node:module):
+          // capture an immediate call's specifier, flag any
+          // other use of the factory result.
+          scanFactoryCall(after);
         }
         if (!memberAccess && (name === 'require' || name === 'import')) {
           const end = scanCall(after, name === 'require');

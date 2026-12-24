@@ -162,12 +162,14 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   `skipped` when a diff touches it. Anything skipped for size, binary
   content, or symlink reasons is named and makes the run incomplete
   (exit 10), never silently clean — including a diff section that
-  adds or retargets a symlink (mode 120000, including the
-  `index abc..def 120000` retarget form with no mode lines) or a
-  gitlink/submodule (mode 160000, `Subproject commit`), whose
-  target/commit was not inspected; CRLF patches are read with
-  the trailing `\r` stripped so mode lines cannot hide. Patch
-  mode (`patch-check`) names the same sensitive modes.
+  adds, deletes or retargets a symlink (mode 120000, including
+  the `index abc..def 120000` retarget form with no mode lines)
+  or a gitlink/submodule (mode 160000, `Subproject commit`),
+  whose target/commit was not inspected; CRLF patches are read
+  with the trailing `\r` stripped so mode lines cannot hide.
+  Patch mode (`patch-check`) names the same sensitive modes,
+  deduplicated (a gitlink names 160000 once, not once per
+  mode/Subproject line).
 
 Run it at the start of a review/audit/PR round and in CI as a gate:
 it is cheaper than a model call and catches the one class of mistake

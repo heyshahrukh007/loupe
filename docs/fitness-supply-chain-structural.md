@@ -83,8 +83,15 @@ must still exist, or the confirmation is stale and the decision is
 effectively unchecked. Prose-only confirmation stays valid there;
 the fitness registry is where it must gain a runnable or referenced
 check. Loupe ships its own `.loupe/fitness.md` whose entries run real
-repo checks (zero-dependency assertion via `scripts/check-deps.js`,
-the boundaries check on this repo, registry self-validation, ruleset
+repo checks (zero-dependency assertion via `scripts/check-deps.js`
+— which scans through optional/computed members
+(`module?.['require']`, `require?.['resolve']`), string-escaped
+member names (`module['requ\u0069re']`), non-literal member names
+on module/process/require bases (flagged, never assumed safe),
+`createRequire` loader factories (an immediate call's specifier
+is captured, any other factory use is flagged), and regex
+literals after control parens including `for await` — the
+boundaries check on this repo, registry self-validation, ruleset
 sync) — not tool self-tests — and passes it with checks executed.
 
 Incremental runs: when a diff touches a component an ADR or

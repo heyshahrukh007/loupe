@@ -94,16 +94,38 @@ Rules the checker enforces or the review follows:
   **within 2 years**: further out is permanent suppression wearing
   a date. Confirmation and ownership are judged structurally and
   err wide: any negation/future/pending/modal/qualifier token
-  (not/no/never/nobody/pending/later/future/eventually/shortly/
-  must/should/will/pre-/semi-/-ish, a nearby "?") within ten
-  tokens of "confirmed" means not confirmed — "confirmed
-  (pending)", "confirmed — later", "nobody has confirmed",
-  "must be confirmed", "pre-confirmed", "confirmed-ish" never
-  read as confirmed ("confirmed — no issues found" does) — and
-  an owner containing any placeholder token anywhere
-  (none/tbd/tba/tbc/pending/awaiting/unassigned/unowned/nobody/
-  no/null/undefined, an assign* form, "...") is no owner. Write
-  a plain `Status: confirmed` with a named owner and date. Acceptance without expiry is permanent
+  within ten tokens of "confirmed" in the same sentence means
+  not confirmed. The full qualifier token set is
+  not/no/never/nobody/none/pending/later/future/eventually/
+  shortly/must/should/will/shall/would/could/may/might/pre/semi/
+  ish/yet/soon/tomorrow/awaiting/unresolved/false/unconfirmed/
+  needs/need/required/requires/tbd/tba/tbc/once/after/when/next/
+  provisionally/tentatively/conditionally/partially/unverified/
+  incomplete/open/expected/planned/scheduled/forthcoming/draft/
+  placeholder/outstanding/waiting/if/unless plus contraction
+  stems isn/hasn/haven/wasn/weren/ain/don/won/couldn/shouldn/
+  wouldn, the phrases "in progress" / "under review" / "to
+  follow", a "?" in the same sentence, and be/being/get
+  immediately before it. Ordinary words are in the set on
+  purpose: may/after/next/when/if/unless within ten tokens void
+  it ("confirmed after review" is not confirmed), so write a
+  plain `Status: confirmed` with a named owner and date. A
+  sentence boundary resets the window: "confirmed. Owner: May
+  Chen" and "confirmed. Next review: June" do confirm, as does
+  "confirmed — no issues found". "confirmed (pending)",
+  "provisionally confirmed", "confirmed if the owner agrees",
+  "nobody has confirmed", "must be confirmed", "pre-confirmed",
+  "confirmed-ish" never read as confirmed. An owner containing
+  any placeholder token anywhere is no owner; the full
+  placeholder token set is
+  none/tbd/tba/tbc/pending/awaiting/unassigned/unowned/nobody/
+  no/not/never/null/undefined/unknown/vacant/unclaimed/
+  ownerless/nil/yet/later/future/determined/decided/unresolved/
+  missing/empty/blank/anyone/someone/open/placeholder/
+  unconfirmed/provisional/dummy/example/inactive/departed/
+  former/confirmed, plus an assign* form, a placeholder stem
+  with a numeric suffix (`tbd123`), `t.b.d.`/`n/a` spellings,
+  and "...". A Unicode-letter name (CJK, accented) is a name. Acceptance without expiry is permanent
   suppression, so a missing date is a problem and a passed date is
   surfaced on every incremental/baseline run until the owner
   re-decides; it never silently renews.

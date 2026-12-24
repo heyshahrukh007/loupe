@@ -386,50 +386,62 @@ function exclusionScope(entry) {
 }
 
 // Placeholder owners, structurally: an owner is rejected when ANY
-// token in it is a placeholder token (none/tbd/tba/tbc/pending/
-// awaiting/unassigned/unowned/nobody/no/not/null/undefined/
-// unknown/vacant/unclaimed/ownerless/nil/yet/later/future/
-// determined/decided, or an assign* form), wherever it sits —
-// "TBA", "to be determined", "awaiting owner", "no assignee",
-// "{none}", '"none"', "alice (pending)" are all no owner. An
-// owner with no alphanumeric token ("...", "—", "?") is no owner.
+// token in it is a placeholder token (the full set below, an
+// assign* form, or a placeholder stem with a numeric suffix like
+// tbd123), wherever it sits — "TBA", "t.b.d.", "to be determined",
+// "alice — to be confirmed", "awaiting owner", "no assignee",
+// "{none}", '"none"', "alice (pending)", "alice (former)" are all
+// no owner. An owner with no letter/digit token ("...", "—", "?")
+// is no owner; a Unicode-letter name (CJK, accented) is a name.
 // Conservative by design: a suppression needs a named owner, so
 // the owner field must be a name, not a sentence about the future.
+// The full token set is listed in docs/security-model.md.
 const PLACEHOLDER_OWNER_TOKENS = new Set([
   'none', 'tbd', 'tba', 'tbc', 'pending', 'awaiting', 'unassigned',
   'unowned', 'nobody', 'no', 'not', 'never', 'null', 'undefined',
   'unknown', 'vacant', 'unclaimed', 'ownerless', 'nil', 'yet',
   'later', 'future', 'determined', 'decided', 'unresolved',
   'missing', 'empty', 'blank', 'anyone', 'someone', 'open',
+  'placeholder', 'unconfirmed', 'provisional', 'dummy', 'example',
+  'inactive', 'departed', 'former', 'confirmed',
 ]);
 
 function ownerTokens(owner) {
-  return String(owner).toLowerCase().split(/[^a-z0-9]+/)
+  return String(owner).toLowerCase().split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
 }
 
 function validOwner(owner) {
   if (typeof owner !== 'string' || !owner.trim()) return false;
   if (/\bn\s*[./]\s*a\b/i.test(owner)) return false;
+  if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
   const tokens = ownerTokens(owner);
   if (!tokens.length) return false;
   return !tokens.some((token) =>
-    PLACEHOLDER_OWNER_TOKENS.has(token) || token.startsWith('assign'));
+    PLACEHOLDER_OWNER_TOKENS.has(token) ||
+    token.startsWith('assign') ||
+    /^(?:tbd|tba|tbc|pending|placeholder|dummy|example|unconfirmed|provisional)\d+$/
+      .test(token));
 }
 
 // Confirmation, structurally: the word "confirmed" must appear
 // unqualified. Any negation/future/pending/modal/qualifier token
-// (not/no/never/nobody/none/pending/later/future/eventually/
-// shortly/must/should/will/shall/would/could/may/might/pre/semi/
-// ish/yet/soon/awaiting/unresolved/false, a "?" nearby, or a
+// (the full set below, a "?" in the same sentence, a qualifier
+// phrase — in progress / under review / to follow — or a
 // be/being/get immediately before it) within ten tokens on either
-// side of "confirmed" means it is not confirmed: "confirmed
-// (pending)", "confirmed — later", "nobody has confirmed",
-// "must be confirmed", "pre-confirmed", "confirmed-ish",
-// "confirmed but not yet" all fail. Err wide, documented: write
-// a plain "Status: confirmed" with owner and date. The one
+// side of "confirmed" in the same sentence means it is not
+// confirmed: "confirmed (pending)", "confirmed — later",
+// "provisionally confirmed", "confirmed if the owner agrees",
+// "nobody has confirmed", "must be confirmed", "pre-confirmed",
+// "confirmed-ish", "confirmed but not yet" all fail. Ordinary
+// words are in the set on purpose (may/after/next/when/if/unless
+// within ten tokens void it: "confirmed after review" fails), so
+// write a plain "Status: confirmed" with owner and date; a
+// sentence boundary resets the window ("confirmed. Owner: May
+// Chen" and "confirmed. Next review: June" confirm). The one
 // exception is "no issues/problems/findings/concerns" after it
-// ("confirmed — no issues found" is a confirmation).
+// ("confirmed — no issues found" is a confirmation). The full
+// token set is listed in docs/security-model.md.
 const CONFIRMATION_QUALIFIERS = new Set([
   'not', 'no', 'never', 'nobody', 'none', 'pending', 'later',
   'future', 'eventually', 'shortly', 'must', 'should', 'will',
@@ -437,27 +449,54 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'yet', 'soon', 'tomorrow', 'awaiting', 'unresolved', 'false',
   'unconfirmed', 'needs', 'need', 'required', 'requires', 'tbd',
   'tba', 'tbc', 'once', 'after', 'when', 'next',
+  'provisionally', 'tentatively', 'conditionally', 'partially',
+  'unverified', 'incomplete', 'open', 'expected', 'planned',
+  'scheduled', 'forthcoming', 'draft', 'placeholder',
+  'outstanding', 'waiting', 'if', 'unless',
   // Contraction stems (isn't -> isn + t after tokenizing).
   'isn', 'hasn', 'haven', 'wasn', 'weren', 'ain', 'don',
   'won', 'couldn', 'shouldn', 'wouldn',
 ]);
+const CONFIRMATION_QUALIFIER_PHRASES = [
+  ['in', 'progress'], ['under', 'review'], ['to', 'follow'],
+];
 
 function isConfirmedText(text) {
   const cleaned = String(text)
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,
       'noissues');
-  const tokens = cleaned.toLowerCase().split(/[^a-z0-9?]+/)
-    .filter(Boolean);
+  // Tokens carry a sentence id: [.!?;] and newlines end a
+  // sentence, so a qualifier in the next sentence ("confirmed.
+  // Owner: May Chen") does not void this one. A "?" belongs to
+  // the sentence it ends ("confirmed?" fails).
+  const tokens = [];
+  let sentence = 0;
+  for (const match of cleaned.toLowerCase()
+      .matchAll(/[a-z0-9]+|[.!?;\n]/g)) {
+    const token = match[0];
+    if (/^[.!;\n]$/.test(token)) { sentence += 1; continue; }
+    tokens.push({ token, sentence });
+    if (token === '?') sentence += 1;
+  }
   let found = false;
   for (let index = 0; index < tokens.length; index += 1) {
-    if (tokens[index] !== 'confirmed') continue;
+    if (tokens[index].token !== 'confirmed') continue;
     found = true;
-    const window = tokens.slice(Math.max(0, index - 10), index + 11);
-    if (window.some((token) => token.includes('?') ||
+    const window = tokens
+      .slice(Math.max(0, index - 10), index + 11)
+      .filter((entry) => entry.sentence === tokens[index].sentence)
+      .map((entry) => entry.token);
+    if (window.some((token) => token === '?' ||
         CONFIRMATION_QUALIFIERS.has(token))) return false;
+    for (const [first, second] of CONFIRMATION_QUALIFIER_PHRASES) {
+      if (window.some((token, at) =>
+        token === first && window[at + 1] === second)) return false;
+    }
     const before = tokens[index - 1];
-    if (before === 'be' || before === 'being' || before === 'get' ||
-        before === 'gets') return false;
+    if (before && before.sentence === tokens[index].sentence &&
+        ['be', 'being', 'get', 'gets'].includes(before.token)) {
+      return false;
+    }
   }
   return found;
 }
@@ -866,5 +905,7 @@ module.exports = {
   exclusionState,
   validOwner,
   isConfirmedText,
+  PLACEHOLDER_OWNER_TOKENS,
+  CONFIRMATION_QUALIFIERS,
   main,
 };

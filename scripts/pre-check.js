@@ -233,8 +233,9 @@ function diffHeaderPaths(raw) {
 // scannable text, so it is named in skipped (incomplete), never
 // silently clean. A mode change is named even when content hunks
 // follow: an exec-bit escalation riding a content change is still
-// a change no line scan inspected. A new symlink (mode 120000) or
-// gitlink/submodule (mode 160000, "Subproject commit") is named
+// a change no line scan inspected. A new, deleted or retargeted
+// symlink (mode 120000) or gitlink/submodule (mode 160000,
+// "Subproject commit") is named
 // too: its one added line is a target/commit, not content, and
 // what later reads follow through it was not inspected.
 function diffSectionSkips(diffText) {
@@ -317,8 +318,6 @@ function diffSectionSkips(diffText) {
       const special = /^(?:new|deleted) file mode (120000|160000)$/
         .exec(raw);
       if (special) section.specialMode = special[1];
-    } else if (/^(?:old mode|new mode) (120000|160000)$/.test(raw)) {
-      section.specialMode = / (120000|160000)$/.exec(raw)[1];
     } else if (/^index [0-9a-f]+\.\.[0-9a-f]+ (120000|160000)$/
         .test(raw)) {
       // A symlink/gitlink retarget carries no mode lines, only
@@ -519,7 +518,9 @@ function checkPatch(root, patchFile) {
     SENSITIVE_PATCH_PATH.test(file)))];
   // A patch creating a symlink (120000) or gitlink (160000) changes
   // what later reads follow; the panel/owner confirms those modes.
-  const sensitiveModes = text.split('\n')
+  // Dedupe: a gitlink section names its mode twice (new file
+  // mode 160000 and the Subproject commit line) for one change.
+  const sensitiveModes = [...new Set(text.split('\n')
     .map((line) => line.replace(/\r$/, ''))
     .flatMap((line) => {
       const mode = /^(?:new file mode|deleted file mode|old mode|new mode) (120000|160000)$/
@@ -528,7 +529,7 @@ function checkPatch(root, patchFile) {
         (/^[+-]Subproject commit [0-9a-f]+$/.test(line)
           ? [line, '160000'] : null);
       return mode ? [mode[1]] : [];
-    });
+    }))];
   let applies = false;
   if (!problems.length) {
     try {

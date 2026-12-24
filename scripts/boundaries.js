@@ -968,51 +968,83 @@ function checkBoundaries(root, options = {}) {
   // source tree on EITHER side (src/** -> src/infra/**,
   // src/domain/** -> src/**, web/** -> server/**, brace/wild
   // spellings {src,lib}/**, sr?/**, s*/** — shared TREE_NAMES in
-  // lib), or covers a whole declared rule (identical to the rule,
-  // or src/{domain,infra}/** on both sides of a domain->infra
-  // rule) disables the rule it names instead of excepting one
-  // crossing. Narrow entries (one file -> one file) stay clean.
+  // lib), or covers a whole declared rule on EITHER side
+  // (src/domain/** -> src/infra/db.js and src/domain/a.js ->
+  // src/infra/** are gaps exactly like the both-sides entry:
+  // one whole rule side suppresses crossings wholesale, the
+  // narrow other side does not save it) disables the rule it
+  // names instead of excepting one crossing. Slash-free patterns
+  // match that segment anywhere (domain -> infra, *.js -> db.js,
+  // a.js -> infra all cover a rule side); a specific file on both
+  // sides (src/domain/a.js -> src/infra/db.js, **/a.js ->
+  // **/db.js) stays clean.
   const patternCovers = (entryPattern, rulePattern) => {
     const coversSegments = (entrySegs, ruleSegs) => {
       if (!entrySegs.length) return true; // prefix covers under it
-      if (!ruleSegs.length) return entrySegs.every(isWildSegment);
+      if (!ruleSegs.length) {
+        return entrySegs.every((seg) =>
+          seg === '**' || isWildSegment(seg));
+      }
       const [head, ...rest] = entrySegs;
-      if (head === '**') return true;
+      if (head === '**') {
+        // ** consumes zero or more rule segments, then the rest
+        // must still cover what remains: **/a.js does not cover
+        // src/domain/** just because it starts with **.
+        if (!rest.length) return true;
+        for (let skip = 0; skip <= ruleSegs.length; skip += 1) {
+          if (coversSegments(rest, ruleSegs.slice(skip))) return true;
+        }
+        return false;
+      }
+      if (ruleSegs[0] === '**') {
+        // Only a *-bearing entry segment covers a rule ** (the
+        // crossing files under it: *.js, *); a specific name
+        // (a.js, db.js) covers one file, not the subtree.
+        return head.includes('*') &&
+          coversSegments(rest, ruleSegs.slice(1));
+      }
       if (isWildSegment(head)) {
         return coversSegments(rest, ruleSegs.slice(1));
       }
       // A literal/glob entry segment covers a rule segment it
       // matches as a name (sr? covers src, src covers src); it
-      // does not cover a rule wildcard segment (** / *).
-      if (isWildSegment(ruleSegs[0]) || ruleSegs[0] === '**') {
-        return false;
-      }
+      // does not cover a rule wildcard segment (*).
+      if (isWildSegment(ruleSegs[0])) return false;
       return segmentMatchesName(head, ruleSegs[0]) &&
         coversSegments(rest, ruleSegs.slice(1));
     };
     const segmentsOf = (pattern) => String(pattern)
       .replace(/^\.\//, '').split('/').filter((part) => part !== '');
+    // Slash-free entry patterns match that segment anywhere in
+    // the path (matchPattern semantics): model them with a
+    // leading ** so domain aligns with src/domain/** and *.js
+    // with the files under it, while a.js aligns with nothing
+    // whole. Brace expansions that are slash-free get the same
+    // treatment (*.{js,ts}).
     const entryExpansions = expandBraces(entryPattern)
-      .map(segmentsOf);
+      .map((expanded) => {
+        const segs = segmentsOf(expanded);
+        return expanded.includes('/') ? segs : ['**', ...segs];
+      });
     return expandBraces(rulePattern).every((ruleExpanded) =>
       entryExpansions.some((entrySegs) =>
         coversSegments(entrySegs, segmentsOf(ruleExpanded))));
   };
   for (const entry of allowlist) {
     if (entry.expired) continue;
-    const coversRule = rules.some((rule) =>
+    const coversRuleSide = rules.some((rule) =>
       (entry.rule === '*' || entry.rule === rule.id) &&
-      patternCovers(entry.from, rule.from) &&
-      patternCovers(entry.to, rule.to));
+      (patternCovers(entry.from, rule.from) ||
+        patternCovers(entry.to, rule.to)));
     if (isMatchAllPattern(entry.from) ||
         isMatchAllPattern(entry.to) ||
         isWholeTreePattern(entry.from) ||
-        isWholeTreePattern(entry.to) || coversRule) {
+        isWholeTreePattern(entry.to) || coversRuleSide) {
       gaps.push({ scope: configPath || '.loupe/boundaries.json',
         reason: 'broad allowlist entry (rule "' + entry.rule + '", from "' +
           entry.from + '", to "' + entry.to + '") suppresses crossings ' +
-          'wholesale until ' + entry.expires + '; narrow it to the ' +
-          'specific crossing it means' });
+          'wholesale (a whole rule side or tree on either side) until ' +
+          entry.expires + '; narrow it to the specific crossing it means' });
     }
   }
 

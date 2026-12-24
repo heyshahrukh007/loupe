@@ -8,13 +8,13 @@
           "flags": "i",
           "id": "env-secret-literal-fallback",
           "note": "Secret-named env var falls back to a literal shipped in source; anyone with the code knows the production value whenever the var is unset.",
-          "regex": "process\\.env\\.[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL)[A-Z0-9_]{0,32}\\s*(\\|\\||\\?\\?)\\s*['\"`][^'\"`]+['\"`]"
+          "regex": "process\\.env\\.[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL)[A-Z0-9_]{0,64}\\s*(\\|\\||\\?\\?)\\s*['\"`][^'\"`]+['\"`]"
         },
         {
           "flags": "i",
           "id": "env-secret-any-fallback",
           "note": "Secret-shaped variable is assigned from env with any fallback expression; check what runs when the var is missing.",
-          "regex": "\\b\\w*(secret|token|password|apiKey|privateKey)\\w*\\s*=\\s*process\\.env\\.[^;\\n]*(\\|\\||\\?\\?)"
+          "regex": "\\b\\w{0,64}(secret|token|password|apiKey|privateKey)\\w{0,64}\\s*=\\s*process\\.env\\.[^;\\n]*(\\|\\||\\?\\?)"
         }
       ]
     },
@@ -26,7 +26,7 @@
           "flags": "i",
           "id": "assigned-secret-literal",
           "note": "Secret-shaped field is assigned a string literal in code or config; if it reaches a security decision it is a published credential.",
-          "regex": "\\b\\w*(password|passwd|secret|apiKey|api_key|accessToken|privateKey)\\w*\\s*[:=]\\s*['\"][^'\"]{4,}['\"]"
+          "regex": "\\b\\w{0,64}(password|passwd|secret|apiKey|api_key|accessToken|privateKey)\\w{0,64}\\s*[:=]\\s*['\"][^'\"]{4,}['\"]"
         },
         {
           "id": "bearer-token-literal",
@@ -236,7 +236,7 @@
         {
           "id": "scope-or-tool-wildcard",
           "note": "An MCP/API scope or tool allowlist defaults to the wildcard, granting write and purge tools alike.",
-          "regex": "\\b(scopes?|allowedTools|tools)\\s*[:=]\\s*\\[?\\s{0,8}['\"]\\*['\"]"
+          "regex": "\\b(scopes?|allowedTools|tools)\\s*[:=]\\s*\\[?\\s{0,64}['\"]\\*['\"]"
         },
         {
           "id": "tool-readonly-false",

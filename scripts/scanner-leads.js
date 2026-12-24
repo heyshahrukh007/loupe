@@ -46,7 +46,7 @@ const {
   CONTROL_OR_BIDI, SEVERITY_RANK, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   writeGuarded, cliGate, inside, isWholeTreePattern,
-  isMatchAllPattern,
+  isMatchAllPattern, TREE_NAMES, segmentMatchesName,
 } = require('./lib');
 const { assertNoSymlinkDirs } = require('./baseline');
 
@@ -383,19 +383,28 @@ const CONFIG_PATTERNS = [
 // Broad = matches (nearly) everything, judged structurally:
 // - top-level alternation: any broad branch is broad
 //   ((?:.*|.*), .*|.*, (?:.*|x), ^.*$|^.*$);
-// - concatenation of broad atoms separated only by trivial atoms
-//   (anchors, whitespace escapes): (?:.*)(?:.*), .*\n.*, .+.*;
+// - concatenation of a broad atom with only trivial/optional
+//   atoms beside it (anchors ^ $ \A \z, whitespace escapes, and
+//   any atom that can match empty — \s*, \w*, x?, [a-z]*,
+//   (?:x)?, .{0,63}): \s*.*, .*x?, (?:.*)(?:.*), .*\n.*, .+.*.
+//   A required narrowing atom (.*x, [a-z]+) stays narrow, and an
+//   optional atom alone ((.)?, .{0,63}) or an exact repetition
+//   (.{64}) is not broad;
 // - a broad atom is a quantified universal: .* / .+ / lazy and
-//   {n,} spellings, bounded-large .{0,9999} (upper bound >= 64),
-//   universal classes ([\s\S]*, [^]*), near-universal classes
-//   (\S*, \D*, \W*, [^ ]* — a negated class that does not exclude
-//   '/' matches across segments; [^/]* and [a-z]* stay narrow),
-//   grouped spellings ((?:.*), (?s:.*)+, (.)*);
-// - glob spellings: **, *, ?*, whole-tree globs for the shared
-//   TREE_NAMES list in lib (src/**, scripts/**, web/**, api/**,
-//   {src,lib}/**, sr?/**, **/src/**), root itself.
+//   {n,} spellings, bounded-large .{0,9999} (upper bound >= 64,
+//   not exact), universal classes ([\s\S]*, [^]*, and ranges
+//   covering printable ASCII: [\x00-\xff]*, [\x00-\x7f]*,
+//   [ -~]*), near-universal classes (\S*, \D*, \W*, [^ ]* — a
+//   negated class that does not exclude '/' matches across
+//   segments; [^/]* and [a-z]* stay narrow), grouped spellings
+//   ((?:.*), (?s:.*)+, (.)*);
+// - glob/regex whole-tree spellings: **, *, ?*, whole-tree globs
+//   for the shared TREE_NAMES list in lib (src/**, scripts/**,
+//   web/**, api/**, {src,lib}/**, sr?/**, **/src/**), a tree
+//   name + '/' + a broad atom (src/.*, src/.+, ^src/.*$,
+//   (?:src/.*)), root itself.
 // Narrow stays narrow: src/generated/**, src/*.js, [^/]*,
-// src/[a-z]*.js, fixtures/example.json.
+// src/[a-z]*.js, fixtures/example.json, fixtures/.*.
 const BROAD_BOUND = 64;
 
 // Split on top-level | (outside groups/classes/escapes).
@@ -420,20 +429,25 @@ function splitAlternation(value) {
   return branches;
 }
 
-// Quantifier at i: { broad, end } where broad means unbounded or
-// bounded-large repetition; null when no quantifier.
+// Quantifier at i: { broad, optional, end } where broad means
+// unbounded or bounded-large repetition and optional means it
+// can match empty (min 0); null when no quantifier. An exact
+// repetition (.{64}, .{64,64}) is neither: it matches one length.
 function readBroadQuantifier(value, i) {
   const char = value[i];
   if (char === '*' || char === '+') {
-    return { broad: true, end: i + 1 + (value[i + 1] === '?' ? 1 : 0) };
+    return { broad: true, optional: char === '*',
+      end: i + 1 + (value[i + 1] === '?' ? 1 : 0) };
   }
-  if (char === '?') return { broad: false, end: i + 1 };
+  if (char === '?') return { broad: false, optional: true, end: i + 1 };
   if (char === '{') {
     const match = /^\{(\d+)(,(\d*))?\}\??/.exec(value.slice(i));
     if (!match) return null;
-    const hi = match[2] === undefined ? Number(match[1])
+    const lo = Number(match[1]);
+    const hi = match[2] === undefined ? lo
       : (match[3] === '' ? Infinity : Number(match[3]));
-    return { broad: hi >= BROAD_BOUND, end: i + match[0].length };
+    return { broad: hi > lo && hi >= BROAD_BOUND,
+      optional: lo === 0, end: i + match[0].length };
   }
   return null;
 }
@@ -453,7 +467,48 @@ function classIsUniversal(negated, content) {
     return true;
   }
   // \S, \D, \W alone are near-universal.
-  return /\\[SDW]/.test(content);
+  if (/\\[SDW]/.test(content)) return true;
+  // A range union covering (nearly) all printable ASCII is
+  // universal for path allowlists: [\x00-\xff], [\x00-\x7f],
+  // [ -~]. Decode \xHH / \uHHHH / \u{...} endpoints.
+  const ranges = [];
+  const readChar = (j) => {
+    if (content[j] !== '\\') {
+      return { code: content.codePointAt(j), end: j + 1 };
+    }
+    const esc = content[j + 1] || '';
+    const hex = esc === 'x'
+      ? /^\\x([0-9a-fA-F]{2})/.exec(content.slice(j))
+      : esc === 'u'
+        ? (/^\\u\{([0-9a-fA-F]+)\}/.exec(content.slice(j)) ||
+           /^\\u([0-9a-fA-F]{4})/.exec(content.slice(j)))
+        : null;
+    if (hex) {
+      return { code: parseInt(hex[1], 16), end: j + hex[0].length };
+    }
+    const simple = { n: 10, r: 13, t: 9, f: 12, v: 11, 0: 0 }[esc];
+    return { code: simple ?? esc.codePointAt(0), end: j + 2 };
+  };
+  for (let j = 0; j < content.length;) {
+    if (content[j] === '\\' && 'dwsDWS'.includes(content[j + 1] || '')) {
+      j += 2;
+      continue;
+    }
+    const lo = readChar(j);
+    j = lo.end;
+    if (content[j] === '-' && j + 1 < content.length) {
+      const hi = readChar(j + 1);
+      ranges.push([lo.code, hi.code]);
+      j = hi.end;
+    } else ranges.push([lo.code, lo.code]);
+  }
+  let covered = 0;
+  for (let code = 0x20; code <= 0x7e; code += 1) {
+    if (ranges.some(([lo, hi]) => code >= lo && code <= hi)) {
+      covered += 1;
+    }
+  }
+  return covered >= 90; // of 95 printable ASCII characters
 }
 
 // Parse a pattern branch into atoms; returns true when it is a
@@ -491,11 +546,19 @@ function isBroadConcatenation(value) {
       end = close + 1;
       const quantifier = readBroadQuantifier(value, end);
       if (quantifier) end = quantifier.end;
-      atomBroad = isBroadPattern(body) ||
+      // A lone '.' body is one character, not broad ((.)? stays
+      // narrow); quantified, it is the universal atom ((.)*).
+      atomBroad = (!['.', './', '/'].includes(body) &&
+          isBroadPattern(body)) ||
         (quantifier !== null && quantifier.broad &&
           (body === '.' || classIsUniversal(false, body) ||
             isBroadPattern(body)));
-      if (!atomBroad) return false;
+      // An optional group beside a broad atom narrows nothing
+      // ((?:x)?.*); alone it is not broad ((.)?).
+      if (!atomBroad && quantifier && quantifier.optional) {
+        atomTrivial = true;
+      }
+      if (!atomBroad && !atomTrivial) return false;
     } else if (char === '[') {
       let j = i + 1;
       const negated = value[j] === '^';
@@ -511,10 +574,13 @@ function isBroadConcatenation(value) {
       if (j >= value.length) return false;
       end = j + 1;
       const quantifier = readBroadQuantifier(value, end);
-      if (!quantifier || !quantifier.broad ||
-          !classIsUniversal(negated, content)) return false;
-      end = quantifier.end;
-      atomBroad = true;
+      if (quantifier) end = quantifier.end;
+      if (quantifier && quantifier.broad &&
+          classIsUniversal(negated, content)) {
+        atomBroad = true;
+      } else if (quantifier && quantifier.optional) {
+        atomTrivial = true; // [a-z]* / [^/]* beside a broad atom
+      } else return false;
     } else if (char === '\\') {
       const esc = value[i + 1] || '';
       end = i + 2;
@@ -522,7 +588,11 @@ function isBroadConcatenation(value) {
       if (quantifier) end = quantifier.end;
       if ('SDW'.includes(esc) && quantifier && quantifier.broad) {
         atomBroad = true;
-      } else if ('nrtfv0sSwWdDbB'.includes(esc) &&
+      } else if ('AzGbB'.includes(esc) && !quantifier) {
+        atomTrivial = true; // zero-width anchors (Go \A / \z too)
+      } else if (quantifier && quantifier.optional) {
+        atomTrivial = true; // \s* / \w* / \d? beside a broad atom
+      } else if ('nrtfv0sSwWdD'.includes(esc) &&
           (!quantifier || !quantifier.broad)) {
         atomTrivial = true; // \n, \s?, \b ... between broad atoms
       } else return false;
@@ -534,9 +604,19 @@ function isBroadConcatenation(value) {
       } else if (quantifier.broad) {
         atomBroad = true;
         end = quantifier.end;
-      } else return false;
+      } else if (quantifier.optional) {
+        atomTrivial = true; // .? / .{0,63} beside a broad atom
+        end = quantifier.end;
+      } else return false; // exact .{64} matches one length
     } else {
-      return false; // a narrowing literal atom
+      // A literal atom: optional beside a broad atom narrows
+      // nothing (x?.*, .*x?); required narrows (.*x).
+      end = i + 1;
+      const quantifier = readBroadQuantifier(value, end);
+      if (quantifier && quantifier.optional) {
+        atomTrivial = true;
+        end = quantifier.end;
+      } else return false;
     }
     atoms += 1;
     if (atomBroad) broadAtoms += 1;
@@ -563,6 +643,19 @@ function isBroadPattern(token) {
   const branches = splitAlternation(value);
   if (branches.length > 1) return branches.some(isBroadPattern);
   if (isBroadConcatenation(value)) return true;
+  // Regex whole-tree: a tree name + '/' + a broad atom, with
+  // anchors and one outer group stripped (src/.*, src/.+,
+  // ^src/.*$, (?:src/.*), \Asrc/.*\z).
+  const unanchored = value
+    .replace(/^(?:\^|\\A)/, '').replace(/(?:\$|\\z)$/, '');
+  const treeMatch = /^([^/()]+)\/(.+)$/.exec(unanchored);
+  if (treeMatch &&
+      TREE_NAMES.some((name) =>
+        segmentMatchesName(treeMatch[1], name)) &&
+      (isBroadPattern(treeMatch[2]) ||
+        isBroadConcatenation(treeMatch[2]))) {
+    return true;
+  }
   // Glob spellings.
   if (isMatchAllPattern(value)) return true;
   if (isWholeTreePattern(value)) return true;

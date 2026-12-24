@@ -97,13 +97,23 @@ tree — trips the gate (exit 1); a narrow entry is reported for a human
 to judge. Rules that follow from this:
   Broad spellings are judged structurally: any broad alternation
   branch (`(?:.*|.*)`, `.*|.*`, `^.*$|^.*$`), a concatenation of
-  broad atoms (`(?:.*)(?:.*)`, `.*\n.*`), `(?s:.*)`, `(?:.*)`,
+  a broad atom with only trivial/optional atoms beside it
+  (`(?:.*)(?:.*)`, `.*\n.*`, `\s*.*`, `.*\s*`, `\w*.*`,
+  `x?.*`, `.*x?`, `[a-z]*.*`, `(?:x)?.*`, `.{0,63}.*` — an
+  optional atom alone, `(.)?`, and an exact repetition,
+  `.{64}`, stay narrow, as does a required narrowing atom,
+  `.*x`), `(?s:.*)`, `(?:.*)`,
   `(?s:.*)+`, `(.)*`, `.+.*`, lazy `.*?`/`.+?`, `.{0,}` and
-  bounded-large `.{0,9999}` (upper bound ≥64), universal and
+  bounded-large `.{0,9999}` (upper bound ≥64, not exact),
+  Go anchors `\A.*` / `.*\z`, universal and
   near-universal classes `[\s\S]*`/`[\d\D]*`/`[^]*`/`\S*`/
-  `[^ ]*` (a negated class not excluding `/`; `[^/]*` and
+  `[^ ]*` and ranges covering printable ASCII
+  (`[\x00-\xff]*`, `[\x00-\x7f]*`, `[ -~]*`; a negated class
+  not excluding `/`; `[^/]*` and
   `src/[a-z]*.js` stay narrow), `./**`, `**/src/**`, `src/*`,
-  `src/**/**`, and whole-tree globs for the shared `TREE_NAMES`
+  `src/**/**`, a tree name + `/` + a broad atom (`src/.*`,
+  `src/.+`, `^src/.*$`, `(?:src/.*)`; `fixtures/.*` stays
+  narrow), and whole-tree globs for the shared `TREE_NAMES`
   list in `scripts/lib.js` (src, app, lib, packages, services,
   scripts, tests, hooks, server, backend, source, code,
   internal, pkg, web, api, client, frontend — so `scripts/**`,
