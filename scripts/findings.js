@@ -59,6 +59,17 @@ const POC_BEFORE = new Set(['reproduced', 'not-reproduced', 'not-run']);
 const POC_AFTER = new Set(['blocked', 'still-reproduces', 'not-run']);
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|spec|fixtures?|e2e)(?:\/|$)|\.(?:test|spec)\./;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+// Spec-to-code verdict (docs/mcp-agent-lifecycle-parity.md): one atomic
+// requirement judged against the code. partial is usually the serious
+// one (the happy path works, the guard does not); stronger-than-spec is
+// undocumented behaviour, a finding only with a risk trace;
+// undecidable names what evidence would decide it and can never carry
+// a confirmed verdict.
+const SPEC_VERDICTS = new Set([
+  'implemented', 'partial', 'contradicted', 'absent',
+  'stronger-than-spec', 'undecidable',
+]);
+const SPEC_VERDICT_FIELDS = new Set(['verdict', 'requirement', 'source']);
 const MAX_GAPS = 1000;
 const MAX_FINDINGS = 10000;
 const MAX_STRING = 10000;
@@ -493,6 +504,44 @@ function validatePocFields(finding, label, verdict) {
   return errors;
 }
 
+// Shared by findings.json and the baseline record, so a crafted
+// baseline cannot store a spec verdict the schema would reject.
+function validateSpecVerdict(specVerdict, label, verdict) {
+  if (specVerdict === undefined) return [];
+  if (!isPlainObject(specVerdict)) {
+    return [label + ': specVerdict must be an object ' +
+      '{verdict, requirement, source}'];
+  }
+  const errors = [];
+  for (const field of Object.keys(specVerdict)) {
+    if (!SPEC_VERDICT_FIELDS.has(field)) {
+      errors.push(label + ': specVerdict.' + field +
+        ' is not a known field (verdict, requirement, source)');
+    }
+  }
+  if (!SPEC_VERDICTS.has(specVerdict.verdict)) {
+    errors.push(label + ': specVerdict.verdict must be one of ' +
+      [...SPEC_VERDICTS].join(', '));
+  }
+  for (const [field, max] of [['requirement', 1000], ['source', 500]]) {
+    const value = specVerdict[field];
+    if (typeof value !== 'string' || !value.trim() ||
+        value.length > max || CONTROL_OR_BIDI.test(value)) {
+      errors.push(label + ': specVerdict.' + field +
+        ' must be a non-empty string <=' + max + ' chars (' +
+        (field === 'requirement'
+          ? 'one atomic requirement, compound claims split'
+          : 'where the spec states it, e.g. docs/spec.md#auth') + ')');
+    }
+  }
+  if (specVerdict.verdict === 'undecidable' && verdict === 'confirmed') {
+    errors.push(label + ': specVerdict "undecidable" cannot carry a ' +
+      'confirmed verdict — name the deciding evidence and stay ' +
+      'conditional/unclear until it exists');
+  }
+  return errors;
+}
+
 function validateFinding(finding, index) {
   const label = 'findings[' + index + ']';
   if (!isPlainObject(finding)) return [label + ' must be an object'];
@@ -570,6 +619,7 @@ function validateFinding(finding, index) {
   // not_applicable): optional for documents written before tagging
   // existed, strict when present. See docs/standards-coverage.md.
   errors.push(...validateStandards(finding.standards, label));
+  errors.push(...validateSpecVerdict(finding.specVerdict, label, verdict));
   errors.push(...validateOutcomeFields(finding, label, verdict));
   errors.push(...validatePocFields(finding, label, verdict));
   return errors;
@@ -810,6 +860,8 @@ module.exports = {
   FINGERPRINT_ID,
   VARIANT_AXES,
   MAX_VARIANT_FILES,
+  SPEC_VERDICTS,
+  validateSpecVerdict,
   validateVariantFields,
   validatePocFields,
   validateFixVerification,

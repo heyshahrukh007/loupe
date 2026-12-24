@@ -217,7 +217,26 @@ After the domain walk, before finalizing (details:
    `.patch` files validated by `pre-check.js patch-check`
    (`git apply --check`, sensitive paths named), never auto-applied —
    a human applies. Details: `docs/poc-fix-verification.md`.
-9. **Baseline:** a full audit ends by writing the baseline so later
+9. **Agent surface, parity, spec:** if recon finds an MCP/agent/RAG
+   surface or an agent in CI, run the `review-integrations`
+   references in full (write scope with negative tests, injection
+   via tool results/repo files, agent-supplied value injection,
+   exfil chains, tool-schema sharp edges, excessive agency,
+   context-file claims verified at file:line; agentic-CI vectors
+   with the five-element HIGH bar). `LLM01:2025`-style tags and LLM
+   coverage units exist only because that surface exists. Skills
+   the repo ships or installs get the self-audit
+   (`scripts/skill-audit.js scan` leads + permission tier, then
+   intent analysis). Then the lifecycle/parity pass from the
+   entry-point inventory (create/read/update/delete + export/bulk/
+   admin/tool equivalents in a guard matrix; asymmetries traced,
+   blanks are partial coverage) and, when a spec/contract exists,
+   spec-to-code verdicts per atomic requirement
+   (`implemented|partial|contradicted|absent|stronger-than-spec|
+   undecidable`, reverse sweep, two refuters) recorded as
+   `specVerdict` on findings. Details:
+   `docs/mcp-agent-lifecycle-parity.md`.
+10. **Baseline:** a full audit ends by writing the baseline so later
    reviews report only what is new:
    `node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json`
    The baseline lists unfixed defects — it stays private under the
@@ -255,6 +274,14 @@ After the domain walk, before finalizing (details:
   test, or it stays `closurePending`.
 - "No time for a PoC on this HIGH" — then it carries a `pocWaiver`
   and LIKELY confidence, or it is conditional; CONFIRMED is earned.
+- "The model would never do that" — the model is an untrusted
+  caller; the control is server-side re-authorization per tool call,
+  or the injection chain is open.
+- "The README says all tools are read-only" — context-file claims
+  are claims to verify at file:line, including about the repo's own
+  security.
+- "Create checks ownership, so update must too" — parity is proven
+  per operation in the matrix, never assumed from a sibling.
 - "It's a false positive" — name the outcome precisely
   (`false-positive` ≠ `accepted-risk` ≠ `mitigated` ≠ `used-in-tests`)
   and cite the control at file:line with an expiry, or it stays open.

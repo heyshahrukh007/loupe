@@ -46,7 +46,7 @@ const {
   loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete, SEVERITIES,
   CONTROL_OR_BIDI, INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
   isRepoRelativePath, validCalendarDate,
-  validatePocFields, fixVerificationGaps,
+  validatePocFields, fixVerificationGaps, validateSpecVerdict,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage');
@@ -245,6 +245,7 @@ function createBaseline(root, doc, options = {}) {
         ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
         ...(finding.family ? { family: finding.family } : {}),
         ...(finding.standards ? { standards: finding.standards } : {}),
+        ...(finding.specVerdict ? { specVerdict: finding.specVerdict } : {}),
         ...(finding.scannerEvidence
           ? { scannerEvidence: finding.scannerEvidence } : {}),
         ...(finding.poc ? { poc: finding.poc } : {}),
@@ -391,6 +392,8 @@ function validateBaseline(baseline) {
           'not the finding itself');
       }
       errors.push(...validateStandards(finding.standards, label));
+      errors.push(...validateSpecVerdict(finding.specVerdict, label,
+        finding.verdict));
       // Tiered proof rides in the baseline too: a crafted record must
       // not store a CRITICAL/HIGH known finding with neither PoC nor
       // waiver, nor a waiver at CONFIRMED confidence.
@@ -656,7 +659,15 @@ function compareBaseline(root, baseline, doc, options = {}) {
          finding.variantOf !== prior.variantOf)) ||
       // Evidence weakened: a baselined PoC replaced by a waiver (or
       // dropped) un-knows the finding even though confidence fell.
-      (prior.poc !== undefined && finding.poc === undefined));
+      (prior.poc !== undefined && finding.poc === undefined) ||
+      // Adding a spec verdict is annotation; changing or dropping a
+      // recorded one re-judges the requirement, so it un-knows.
+      (prior.specVerdict !== undefined &&
+        (!finding.specVerdict ||
+         finding.specVerdict.verdict !== prior.specVerdict.verdict ||
+         finding.specVerdict.requirement !==
+           prior.specVerdict.requirement ||
+         finding.specVerdict.source !== prior.specVerdict.source)));
     const unhashed = !Object.hasOwn(baseline.files, finding.file);
     const nearbyChange = touchedDirs.has(path.posix.dirname(finding.file));
     if (prior && closedIds.has(id)) {
@@ -1000,6 +1011,7 @@ function main(argv) {
         ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
         ...(finding.family ? { family: finding.family } : {}),
         ...(finding.standards ? { standards: finding.standards } : {}),
+        ...(finding.specVerdict ? { specVerdict: finding.specVerdict } : {}),
       })),
       ...(doc && gapsOf(doc).length ? { gaps: gapsOf(doc) } : {}),
       ...(doc && coverageOf(doc) ? { coverage: summarizeCoverage(doc) } : {}),
