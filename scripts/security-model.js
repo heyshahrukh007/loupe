@@ -25,7 +25,8 @@ const path = require('node:path');
 const {
   CONTROL_OR_BIDI, validCalendarDate, skipDirs, relPosix,
   inside, expiryWithinHorizon, cliGate, assertNotBackdated,
-  QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
+  QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, SCOPE_STATE_PHRASES,
+  FORWARD_NEGATIONS,
   REVOKED_QUALIFIERS,
   foldConfusables, isSecretCitationPath, isWholeTreePattern,
   stripBenignClauses, benignClauseLength, CLAIM_NOUNS,
@@ -927,23 +928,13 @@ function isConfirmedText(text, today) {
         joined.includes(' wind down ') ||
         joined.includes(' winding down ') ||
         joined.includes(' wound down ') ||
-        joined.includes(' closing down ') ||
-        joined.includes(' closed down ') ||
-        joined.includes(' maintenance mode ') ||
-        joined.includes(' in maintenance ') ||
-        joined.includes(' under maintenance ') ||
-        joined.includes(' maintenance window ') ||
-        joined.includes(' caretaker mode ') ||
-        // Round 33 scope phrases revoke a confirmation
-        // like the maintenance phrases.
-        joined.includes(' in upkeep ') ||
-        joined.includes(' under servicing ') ||
-        joined.includes(' in repair ') ||
-        joined.includes(' in overhaul ') ||
-        joined.includes(' cold storage ') ||
-        joined.includes(' in mothballs ') ||
-        joined.includes(' on ice ') ||
-        joined.includes(' back burner ') ||
+        // Scope-state phrases revoke a confirmation like
+        // the maintenance phrases: the generated shared
+        // set (round 34), every in/under permutation
+        // (under repair, in servicing, under upkeep, in
+        // mothball, ...), never a hand-copied subset.
+        SCOPE_STATE_PHRASES.some((phrase) =>
+          joined.includes(' ' + phrase.join(' ') + ' ')) ||
         /\bno longer (valid|applies|in effect)\b/.test(joined)) {
       return true;
     }

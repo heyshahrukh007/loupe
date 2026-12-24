@@ -244,6 +244,12 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   // unwaived/unnamed/unidentified/redacted is no owner.
   'unsanctioned', 'unblessed', 'unwarranted', 'unwaived',
   'unnamed', 'unidentified', 'redacted',
+  // Round 34: Jane unvetted/uncleared/withheld/
+  // undisclosed/confidential is no owner either — a
+  // person whose identity or clearance is withheld names
+  // nobody accountable.
+  'unvetted', 'uncleared', 'withheld', 'undisclosed',
+  'confidential',
 ]);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
@@ -381,6 +387,13 @@ const ROLE_OWNER_TOKENS = new Set([
   'ai', 'info', 'contact', 'hello', 'all', 'list',
   'blueteam', 'redteam', 'threat', 'intel', 'triage',
   'escalation',
+  // Round 34 collectives (Payments Directorate/Desk/
+  // Hotline/Taskforce) and the help@ role mailbox. A
+  // separated named person stays valid, and a role-word
+  // surname beside a name stays a name (Bob Council).
+  'directorate', 'directorates', 'desk', 'desks',
+  'hotline', 'hotlines', 'taskforce', 'taskforces',
+  'help',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -403,6 +416,9 @@ const PLACEHOLDER_NUMERIC_STEMS = [
   // Round 33 numeric stems: the unsanctioned kin.
   'unsanctioned', 'unblessed', 'unwarranted', 'unwaived',
   'unnamed', 'unidentified', 'redacted',
+  // Round 34 numeric stems: the unvetted kin.
+  'unvetted', 'uncleared', 'withheld', 'undisclosed',
+  'confidential',
 ];
 
 function ownerTokens(owner) {
@@ -463,15 +479,17 @@ function validOwner(owner) {
       (/(^| )d o o$/.test(suffixTail) ||
        /(^| )sp z o o$/.test(suffixTail) ||
        /(^| )z o o$/.test(suffixTail) ||
-       /(^| )e v$/.test(suffixTail))) {
+       /(^| )e v$/.test(suffixTail) ||
+       /(^| )e g$/.test(suffixTail))) {
     return false;
   }
-  // Round 33 company suffixes in their legal spelling
-  // (Foobar SARL/SpA/AS/ApS/LP/PC/KG/SE): case carries
-  // the suffix, so a lowercase surname (Alice As/Se)
-  // stays a name while the uppercase form is a company.
+  // Round 33-34 company suffixes in their legal spelling
+  // (Foobar SARL/SpA/AS/ApS/LP/PC/KG/SE/SRO/JSC/PLLC/
+  // BVBA/UG/KGaA/eG): case carries the suffix, so a
+  // lowercase surname (Alice As/Se/Ug) stays a name while
+  // the legal form is a company.
   if (coreForSuffix.length >= 2 &&
-      /\s(?:SARL|SpA|AS|ApS|LP|PC|KG|SE)\.?\s*$/
+      /\s(?:SARL|SpA|AS|ApS|LP|PC|KG|SE|SRO|JSC|PLLC|BVBA|UG|KGaA|eG)\.?\s*$/
         .test(owner.split('(')[0].trim())) {
     return false;
   }
@@ -483,6 +501,7 @@ function validOwner(owner) {
        'associates', 'consulting', 'software', 'security',
        'llp', 'sas', 'nv', 'ab', 'oy', 'dmcc', 'bhd',
        'kft', 'kk', 'gk', 'sarl', 'spa', 'aps', 'kg',
+       'sro', 'jsc', 'pllc', 'bvba', 'kgaa',
        'acme'].includes(
         coreForSuffix[coreForSuffix.length - 1])) {
     return false;
@@ -508,7 +527,10 @@ function validOwner(owner) {
     // Round 33 collectives, same judgement.
     'syndicate', 'association', 'society', 'union',
     'league', 'assembly', 'panel', 'commission', 'bureau',
-    'authority', 'institute', 'foundation'];
+    'authority', 'institute', 'foundation',
+    // Round 34 collectives, same judgement.
+    'directorate', 'directorates', 'desk', 'desks',
+    'hotline', 'hotlines', 'taskforce', 'taskforces'];
   if (tokens.some((token) => COLLECTIVES.includes(token))) {
     if (!namedTokens(tokens).length) return false;
   }
@@ -529,7 +551,8 @@ function validOwner(owner) {
     'technologies', 'group', 'partners', 'associates',
     'consulting', 'software', 'security', 'llp', 'sas',
     'nv', 'ab', 'oy', 'sdn', 'bhd', 'dmcc', 'kft', 'kk',
-    'gk', 'sarl', 'spa', 'aps', 'kg', 'global',
+    'gk', 'sarl', 'spa', 'aps', 'kg', 'sro', 'jsc',
+    'pllc', 'bvba', 'kgaa', 'global',
     'international', 'industries', 'enterprises',
     'ventures', 'capital'];
   if (!/^\S+@\S+$/.test(owner.trim())) {

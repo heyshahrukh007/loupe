@@ -472,6 +472,10 @@ function ensureVendor(root = ROOT) {
       [/(?<![\w$.])eval\b/, 'uses eval'],
       [/(?<![\w$.])Function\b/,
         'uses the Function constructor'],
+      // Member spellings reach the same globals:
+      // globalThis.eval / globalThis.Function.
+      [/\.\s*(?:eval|Function)\b/,
+        'uses eval/Function through member access'],
       [/\.\s*dlopen\s*\(/, 'loads a native addon via dlopen'],
       // Module._load / require('node:module')._load loads a
       // module no specifier scan inspected.
@@ -499,18 +503,434 @@ function ensureVendor(root = ROOT) {
         /(?<![\w$.])(?:fork|exec|execSync)\s*\(/.test(code)) {
       uninspected('forks or shell-executes a child process');
     }
-    // spawn of a named command (spawn('sh', ...),
-    // cp.spawn('curl', ...)) runs a program no scan
-    // inspected; spawn(process.execPath, [vendored script])
-    // is the legit hook spelling and stays. A shell:true
-    // option turns any spawn/execFile into a shell string.
+    // Bracket / Reflect / constructor spellings of the same
+    // loaders refused above in dot form:
+    // require('node:module')['_load'](...),
+    // globalThis['eval'] / globalThis['Function'],
+    // cp['execSync'](...), Reflect.get(globalThis, 'eval'),
+    // ({}).constructor.constructor(...), and the async /
+    // generator function constructor
+    // ((async function(){}).constructor,
+    // (function*(){}).constructor) all reach code
+    // generation or a loader no specifier scan inspected.
+    // A bracket string in an array/object literal is data,
+    // not member access, and stays.
+    const placeholderValue = (text) => {
+      const found = /^\u0001(\d+)\u0002$/.exec(String(text).trim());
+      return found ? strings[Number(found[1])] : null;
+    };
+    const splitTop = (text) => {
+      const parts = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        const char = text[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) depth -= 1;
+        else if (char === ',' && depth === 0) {
+          parts.push(text.slice(start, i));
+          start = i + 1;
+        }
+      }
+      parts.push(text.slice(start));
+      return parts;
+    };
+    const callArgs = (openIndex) => {
+      let depth = 0;
+      for (let i = openIndex; i < code.length; i += 1) {
+        const char = code[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) {
+          depth -= 1;
+          if (depth === 0) {
+            return { text: code.slice(openIndex + 1, i), end: i };
+          }
+        }
+      }
+      return { text: code.slice(openIndex + 1), end: code.length };
+    };
+    const isMemberBracket = (index) => {
+      const before = code.slice(0, index).replace(/\s+$/, '');
+      return /[\w$)\]}]$/.test(before) || before.endsWith('\u0002');
+    };
+    const bracketLoaders = new Set([
+      '_load', 'eval', 'Function', 'exec', 'execSync', 'fork',
+      'dlopen', 'runInThisContext', 'runInNewContext',
+      'runInContext', 'compileFunction', 'createRequire',
+      'require', 'binding', 'internalBinding',
+      '_linkedBinding', 'Worker', 'Script',
+    ]);
     for (const match of code.matchAll(
-        /(?<![\w$])spawn\s*\(\s*([^,)]*)/g)) {
-      if (!/^process\s*\.\s*execPath\s*$/.test(match[1])) {
-        uninspected('spawns a child process by name');
+        /\[\s*\u0001(\d+)\u0002\s*\]/g)) {
+      if (!isMemberBracket(match.index)) continue;
+      const value = strings[Number(match[1])];
+      if (bracketLoaders.has(value)) {
+        uninspected('reaches ' + value +
+          ' through bracket member access');
+      }
+      if ((value === 'setTimeout' || value === 'setInterval') &&
+          /^\s*(?:\?\.)?\s*\(\s*\u0001/.test(
+            code.slice(match.index + match[0].length))) {
+        uninspected('executes a string timer through bracket ' +
+          'member access');
       }
     }
-    if (/\bshell\s*:\s*true\b/.test(code) && childProcess) {
+    for (const match of code.matchAll(
+        /\[\s*(\u0001\d+\u0002(?:\s*\+\s*\u0001\d+\u0002)+)\s*\]/g)) {
+      if (!isMemberBracket(match.index)) continue;
+      const value = [...match[1].matchAll(/\u0001(\d+)\u0002/g)]
+        .map((part) => strings[Number(part[1])]).join('');
+      if (bracketLoaders.has(value) || value === 'constructor' ||
+          ['spawn', 'spawnSync', 'execFile', 'execFileSync']
+            .includes(value)) {
+        uninspected('reaches ' + value +
+          ' through concatenated bracket member access');
+      }
+    }
+    for (const match of code.matchAll(
+        /\bReflect\s*\.\s*get\s*\(|\bObject\s*\.\s*getOwnPropertyDescriptor\s*\(/g)) {
+      const args = splitTop(callArgs(
+        match.index + match[0].length - 1).text);
+      const value = args.length > 1
+        ? placeholderValue(args[1]) : null;
+      if (value && (bracketLoaders.has(value) ||
+          value === 'constructor')) {
+        uninspected('reaches ' + value + ' through Reflect.get');
+      }
+    }
+    {
+      const accesses = [];
+      for (const match of code.matchAll(
+          /(?:\?\.)?\s*\.\s*constructor\b/g)) {
+        accesses.push({ start: match.index,
+          end: match.index + match[0].length });
+      }
+      for (const match of code.matchAll(
+          /\[\s*\u0001(\d+)\u0002\s*\]/g)) {
+        if (strings[Number(match[1])] === 'constructor' &&
+            isMemberBracket(match.index)) {
+          accesses.push({ start: match.index,
+            end: match.index + match[0].length });
+        }
+      }
+      accesses.sort((a, b) => a.start - b.start);
+      for (let i = 1; i < accesses.length; i += 1) {
+        const between = code.slice(accesses[i - 1].end,
+          accesses[i].start);
+        if (/^\s*(?:\?\.)?\s*$/.test(between)) {
+          uninspected('reaches the Function constructor ' +
+            'through constructor.constructor');
+        }
+      }
+      const functionConstructor =
+        /\b(?:async\s+)?function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{[^{}]*\}\s*\)?\s*(?:\.\s*constructor\b|\[\s*\u0001\d+\u0002\s*\])|=>\s*(?:\{[^{}]*\}|[^\s,;)]+)\s*\)\s*(?:\.\s*constructor\b|\[\s*\u0001\d+\u0002\s*\])|\bgetPrototypeOf\s*\([^;]{0,240}?(?:\bfunction\b|=>)[^;]{0,240}?\)\s*(?:\.\s*constructor\b|\[\s*\u0001\d+\u0002\s*\])/;
+      if (functionConstructor.test(code)) {
+        uninspected('reaches the Function constructor ' +
+          'through a function constructor');
+      }
+      const functionIds = new Set();
+      for (const match of code.matchAll(
+          /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|class\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/g)) {
+        functionIds.add(match[1]);
+      }
+      for (const id of functionIds) {
+        const use = new RegExp('(?<![\\w$.])' + id +
+          '\\s*(?:\\?\\.)?\\s*(?:\\.\\s*constructor\\b|' +
+          '\\[\\s*\\u0001\\d+\\u0002\\s*\\])');
+        if (use.test(code)) {
+          uninspected('reaches the Function constructor ' +
+            'through a function constructor');
+        }
+      }
+    }
+    // Child-process calls: spawn / spawnSync / execFile /
+    // execFileSync, bare, member (cp.execFile), bracket
+    // (cp['spawn']), or renamed by destructuring/assignment,
+    // are inspected the same way. The legit hook spellings
+    // stay: node itself (process.execPath) running a
+    // vendored script, which is then queued for the same
+    // inspection as a require, and the named tools the real
+    // vendored hooks run (git, ps, cp, powershell.exe with
+    // its fixed flags). A shell name (sh/bash/cmd/curl/...),
+    // node -e, an absolute or escaping script path, and any
+    // unconstrained command/argv are refused: they run a
+    // program or code no scan inspected.
+    const spawnFamily = ['spawn', 'spawnSync', 'execFile',
+      'execFileSync'];
+    const childNames = [...spawnFamily, 'exec', 'execSync',
+      'fork'];
+    const cpIds = new Set();
+    const moduleIds = new Set();
+    for (const match of code.matchAll(
+        /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*\u0001(\d+)\u0002\s*\)|\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*\u0001(\d+)\u0002/g)) {
+      const id = match[1] || match[3];
+      const spec = strings[Number(match[2] || match[4])];
+      if (/^(?:node:)?child_process$/.test(spec)) cpIds.add(id);
+      if (/^(?:node:)?module$/.test(spec)) moduleIds.add(id);
+    }
+    for (const match of code.matchAll(
+        /require\s*\(\s*\u0001(\d+)\u0002\s*\)\s*(?:\?\.)?\s*(?:\.\s*register\b|\[\s*\u0001(\d+)\u0002\s*\])/g)) {
+      if (/^(?:node:)?module$/.test(strings[Number(match[1])]) &&
+          (!match[2] ||
+            strings[Number(match[2])] === 'register')) {
+        uninspected('registers a module loader through ' +
+          'node:module.register');
+      }
+    }
+    for (const id of moduleIds) {
+      if (new RegExp('(?<![\\w$.])' + id +
+          '\\s*(?:\\?\\.)?\\s*(?:\\.\\s*register\\b|' +
+          '\\[\\s*\\u0001\\d+\\u0002\\s*\\])').test(code)) {
+        uninspected('registers a module loader through ' +
+          'node:module.register');
+      }
+    }
+    for (const id of cpIds) {
+      if (new RegExp('(?<![\\w$.])' + id +
+          '\\s*(?:\\?\\.)?\\s*\\.\\s*exec\\s*\\(').test(code)) {
+        uninspected('runs a shell string via ' +
+          'child_process.exec');
+      }
+    }
+    const childAliases = new Map();
+    for (let pass = 0; pass < 3; pass += 1) {
+      for (const match of code.matchAll(
+          /\{\s*([^{}]*)\}\s*=\s*(?:require\s*\(\s*\u0001(\d+)\u0002\s*\)|(?:await\s+)?import\s*\(\s*\u0001(\d+)\u0002\s*\)|([A-Za-z_$][\w$]*))/g)) {
+        const spec = match[2] || match[3]
+          ? strings[Number(match[2] || match[3])] : null;
+        if (spec && !/^(?:node:)?child_process$/.test(spec)) {
+          continue;
+        }
+        if (!spec && !cpIds.has(match[4])) continue;
+        for (const entry of match[1].split(',')) {
+          const part = /^\s*(spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\s*(?::\s*([A-Za-z_$][\w$]*))?\s*$/
+            .exec(entry);
+          if (part) childAliases.set(part[2] || part[1], part[1]);
+        }
+      }
+      for (const match of code.matchAll(
+          /\bimport\s*\{\s*([^{}]*)\}\s*from\s*\u0001(\d+)\u0002/g)) {
+        if (!/^(?:node:)?child_process$/
+            .test(strings[Number(match[2])])) continue;
+        for (const entry of match[1].split(',')) {
+          const part = /^\s*(spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\s*(?:as\s+([A-Za-z_$][\w$]*))?\s*$/
+            .exec(entry);
+          if (part) childAliases.set(part[2] || part[1], part[1]);
+        }
+      }
+      for (const match of code.matchAll(
+          /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*|require\s*\([^)]*\)|import\s*\([^)]*\))\s*(?:\?\.)?\s*(?:\.\s*(spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\b|\[\s*\u0001(\d+)\u0002\s*\])/g)) {
+        const fn = match[2] ||
+          (match[3] ? strings[Number(match[3])] : null);
+        if (childNames.includes(fn)) {
+          childAliases.set(match[1], fn);
+        }
+      }
+      for (const match of code.matchAll(
+          /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*)\s*(?=[;,)\n])/g)) {
+        const fn = childAliases.get(match[2]) ||
+          (childNames.includes(match[2]) ? match[2] : null);
+        if (fn && match[1] !== match[2]) {
+          childAliases.set(match[1], fn);
+        }
+      }
+    }
+    for (const [alias, fn] of childAliases) {
+      if (spawnFamily.includes(fn)) continue;
+      if (new RegExp('(?<![\\w$])' + alias +
+          '\\s*(?:\\?\\.)?\\s*\\(').test(code)) {
+        uninspected('forks or shell-executes a child process ' +
+          'through a renamed ' + fn);
+      }
+    }
+    const argvElements = (args) => {
+      if (args.length < 2) return null;
+      const text = args[1].trim();
+      if (!text.startsWith('[') || !text.endsWith(']')) {
+        return null;
+      }
+      const inner = text.slice(1, -1).trim();
+      return inner ? splitTop(inner).map((part) => part.trim())
+        : [];
+    };
+    const validateNamedCommand = (fn, command, args) => {
+      const base = command.split(/[\\/]/).pop().toLowerCase();
+      const elements = argvElements(args);
+      if (base === 'git') {
+        if (!elements) {
+          uninspected('runs git with unconstrained argv');
+        }
+        let at = 0;
+        while (at < elements.length) {
+          const value = placeholderValue(elements[at]);
+          if (value === '-C') { at += 2; continue; }
+          break;
+        }
+        const subcommand = at < elements.length
+          ? placeholderValue(elements[at]) : null;
+        const dangerous = elements.some((element) => {
+          const value = placeholderValue(element);
+          return value && (value === '-c' ||
+            value.startsWith('--exec-path') ||
+            value.startsWith('--upload-pack') ||
+            value.startsWith('--receive-pack'));
+        });
+        if (dangerous ||
+            !['ls-files', 'rev-parse', 'status']
+              .includes(subcommand)) {
+          uninspected('runs git with an uninspected ' +
+            'subcommand or option');
+        }
+        return;
+      }
+      if (base === 'ps' || base === 'cp') return;
+      if (base === 'powershell.exe' || base === 'powershell') {
+        const flags = elements && elements.slice(0, 3)
+          .map((element) => placeholderValue(element));
+        const script = elements && elements[3];
+        const scriptValue = script
+          ? placeholderValue(script) : null;
+        if (!elements || elements.length !== 4 ||
+            !flags || flags[0] !== '-NoProfile' ||
+            flags[1] !== '-NonInteractive' ||
+            flags[2] !== '-Command' || !script ||
+            (scriptValue !== null &&
+              !scriptValue.includes('${'))) {
+          uninspected('runs powershell with an uninspected ' +
+            'command');
+        }
+        return;
+      }
+      uninspected('spawns a child process by name via ' + fn +
+        ' (' + base + ')');
+    };
+    const validateExecPathArgv = (fn, args) => {
+      const elements = argvElements(args);
+      if (!elements || !elements.length) {
+        uninspected('spawns node via ' + fn +
+          ' with unconstrained argv');
+      }
+      const first = elements[0];
+      let script = null;
+      const literal = placeholderValue(first);
+      if (literal !== null) {
+        if (/^(?:\.\/|\.\.\/)/.test(literal)) {
+          script = path.resolve(path.dirname(resolved), literal);
+        }
+      } else {
+        const joined = /^path\s*\.\s*(?:join|resolve)\s*\(([\s\S]*)\)$/
+          .exec(first);
+        if (joined) {
+          const parts = splitTop(joined[1])
+            .map((part) => part.trim());
+          const values = parts.slice(1)
+            .map((part) => placeholderValue(part));
+          if (parts[0] === '__dirname' &&
+              values.every((value) => value !== null)) {
+            script = path.join(path.dirname(resolved), ...values);
+          }
+        } else {
+          const concat = /^__dirname\s*\+\s*(\u0001\d+\u0002)$/
+            .exec(first);
+          const value = concat
+            ? placeholderValue(concat[1]) : null;
+          if (value && /^[\\/]/.test(value)) {
+            script = path.join(path.dirname(resolved),
+              '.' + value.replace(/\\/g, '/'));
+          }
+        }
+      }
+      if (!script || !/\.(?:js|mjs|cjs)$/.test(script) ||
+          !script.startsWith(vendorRoot + path.sep)) {
+        uninspected('spawns node via ' + fn +
+          ' with an unconstrained script argument');
+      }
+      queue.push({ absolute: script,
+        label: 'spawned by ' + relLabel });
+    };
+    const validateChildCall = (fn, argsText) => {
+      const args = splitTop(argsText).map((part) => part.trim());
+      if (!args.length || !args[0]) {
+        uninspected('spawns a child process via ' + fn +
+          ' with no inspected command');
+      }
+      const first = args[0];
+      if (/^process\s*\.\s*execPath$/.test(first)) {
+        validateExecPathArgv(fn, args);
+        return;
+      }
+      const literal = placeholderValue(first);
+      if (literal !== null) {
+        if (literal.includes('${')) {
+          uninspected('spawns a child process via ' + fn +
+            ' with an interpolated command');
+        }
+        validateNamedCommand(fn, literal, args);
+        return;
+      }
+      if (/^[A-Za-z_$][\w$]*$/.test(first)) {
+        const assignment = new RegExp(
+          '(?:const|let|var)\\s+' + first + '\\s*=\\s*([^;]+)')
+          .exec(code);
+        const rhs = assignment ? assignment[1].trim() : '';
+        if (/^process\s*\.\s*execPath$/.test(rhs)) {
+          validateExecPathArgv(fn, args);
+          return;
+        }
+        const values = [...rhs.matchAll(/\u0001(\d+)\u0002/g)]
+          .map((part) => strings[Number(part[1])]);
+        const bases = values.map((value) =>
+          value.split(/[\\/]/).pop().toLowerCase());
+        if (/^path\s*\.\s*(?:join|resolve)\s*\(/.test(rhs) &&
+            bases.length) {
+          validateNamedCommand(fn, bases[bases.length - 1],
+            args);
+          return;
+        }
+        if (values.length && bases.every((base) =>
+            base === bases[0])) {
+          validateNamedCommand(fn, bases[0], args);
+          return;
+        }
+      }
+      uninspected('spawns a child process via ' + fn +
+        ' with an unconstrained command');
+    };
+    const callNames = new Map(spawnFamily.map((fn) => [fn, fn]));
+    for (const [alias, fn] of childAliases) {
+      if (spawnFamily.includes(fn)) callNames.set(alias, fn);
+    }
+    const namePattern = [...callNames.keys()]
+      .sort((a, b) => b.length - a.length).join('|');
+    for (const match of code.matchAll(new RegExp(
+        '(?<![\\w$])(' + namePattern +
+        ')\\s*(?:\\?\\.)?\\s*\\(', 'g'))) {
+      const before = code.slice(0, match.index)
+        .replace(/\s+$/, '');
+      const openIndex = match.index + match[0].length - 1;
+      const { text, end } = callArgs(openIndex);
+      const after = code.slice(end + 1).replace(/^\s+/, '');
+      // A method/function definition named spawn/execFile is
+      // not a child-process call.
+      if (after.startsWith('{') &&
+          (/(?:^|[{};,])$/.test(before) ||
+            /\b(?:function|static|async|get|set)$/.test(before))) {
+        continue;
+      }
+      validateChildCall(callNames.get(match[1]), text);
+    }
+    for (const match of code.matchAll(
+        /\[\s*\u0001(\d+)\u0002\s*\]\s*(?:\?\.)?\s*\(/g)) {
+      const fn = strings[Number(match[1])];
+      if (!spawnFamily.includes(fn) ||
+          !isMemberBracket(match.index)) continue;
+      validateChildCall(fn, callArgs(
+        match.index + match[0].length - 1).text);
+    }
+    if (/\bshell\s*:\s*(?:true\b|\u0001)/.test(code) &&
+        (childProcess || callNames.size > spawnFamily.length ||
+          /\b(?:spawn|spawnSync|execFile|execFileSync)\b/
+            .test(code))) {
       uninspected('spawns a child process through a shell');
     }
     const dynamic = /\b(?:require|import)\s*(?:\.\s*resolve\s*)?\(\s*(?!\u0001)\S/;
@@ -543,8 +963,10 @@ function ensureVendor(root = ROOT) {
       // ({ Script: S } / new S(...), { Worker: W } / new
       // W(...)): the specifier itself is the loader.
       // child_process stays allowed for the legit
-      // execFileSync/spawn(process.execPath, ...) hook
-      // spelling; its shell forms are refused above.
+      // execFileSync/spawn(process.execPath, [vendored
+      // script]) hook spelling and the allowlisted named
+      // tools; shell names and unconstrained argv are
+      // refused above.
       if (/^(?:node:)?(?:vm|worker_threads)$/.test(spec)) {
         uninspected('loads ' + spec +
           ', which executes uninspected code');

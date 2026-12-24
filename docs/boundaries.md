@@ -218,7 +218,18 @@ carried in every report:
   against declared rules exactly like code imports; they are
   leaves for cycle/coupling purposes. Package assets
   (`pkg/style.css`) are external. Member/webpack loaders
-  (`obj.require(...)`, `__webpack_require__(...)`), AMD
+  (`obj.require(...)`, `__webpack_require__(...)`), chained
+  `Module._load` targets
+  (`require('node:module')._load('../infra/db.js', module,
+  false)` and the `['_load']` bracket spelling), and
+  test-framework module references (`jest.mock(...)`,
+  `vi.mock(...)`, `jest.requireActual(...)`,
+  `vi.importActual(...)`, and the
+  `doMock`/`requireMock`/`unmock`/`setMock` spellings, dot
+  or bracket) are edges like `require`/`import` of the same
+  specifier — a domain file naming an infrastructure module
+  through any of them crosses a domain→infrastructure rule,
+  and a non-literal target is a named gap. AMD
   dependency arrays (`define(['./a'], …)`), worker targets
   (`new Worker(new URL('./w.js', import.meta.url))`), worker
   `importScripts('../infra/x.js')` literal arguments (every

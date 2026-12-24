@@ -43,7 +43,7 @@ below can change exit codes or invalidate previously accepted input:
   exporters pick known fields only.
 - **Expiry horizon**: every expiry (outcome, design acceptance,
   allowlist, controls, security-model review-by) must be ≤2 years
-  out; far-future expiries (e.g. 2999) are invalid, and expired
+  out (design-debt due dates use the horizon above); far-future expiries (e.g. 2999) are invalid, and expired
   outcomes export to SARIF unsuppressed.
 - **CLI convention**: `--help` exits 0, `--flag=value` works,
   duplicate flags and `--self-test` with extra args exit 64, and a
@@ -142,16 +142,58 @@ below can change exit codes or invalidate previously accepted input:
   triggers do not unlock the design horizon, semgrep
   CWE range sanity. Tests: `tests/whole-stack-r33c.test.js`.
 
+### Whole-stack hardening round 34 (review round 34)
+
+- Group A: fake adjective before any control subject,
+  determiners and nonsense verification verbs rescue
+  nothing; article deferrals (needs the waiver) are
+  placeholders; directorate/desk/hotline/taskforce,
+  help@, more company suffixes and un-vetted owners
+  reject; upkeep phrases generated across prepositions,
+  clemency disposal revokes; redaction hex/b64/header/
+  session-value suffixes, management/policy heads,
+  more list separators, plural/were forms; any *-code
+  doc stem and .dist/.sqlite3 tails secret; any
+  wrapper-arg control alias and dead []/({}) ternary
+  reject. Tests: `tests/whole-stack-r34a.test.js`.
+- Group B: entry deferred/comma/do-while/label/switch
+  401 fallthrough and JS/Python laundering siblings
+  (at/pop/assign/values/eval/Set/generator/WeakMap/
+  Proxy/logical-assign; pop/setdefault/itemgetter/
+  dict/property/exec/type/getattr/reduce, early-return/
+  finally/while gate discards) are review-required;
+  pr-ledger payload-class tokens, executable extensions
+  and secret-shaped names in artifact trees are named
+  gaps; install vendor child-process argv, bracket
+  loaders and constructor code-gen refuse (real vendored
+  git/ps/powershell shapes allowlisted constrained);
+  boundaries Module._load and jest/vi mock loaders are
+  edges, never clean. Tests:
+  `tests/whole-stack-r34b.test.js`,
+  `tests/whole-stack-r34b2.test.js`.
+- Group C: pr-status cookie/pin/pat/magic-link/ticket/
+  assertion credential params invalid and redacted;
+  sync process-substitution/eval-download/python-exec/
+  base64-pipe/certutil lines and to-be-written/in-
+  progress/not-ready/XXX/draft stubs refuse, whole-fence
+  exclusion documented; cursor dot/encoded/traversal
+  anchors foreign, uninstall wording "No recognized
+  Loupe hooks". Tests: `tests/whole-stack-r34c.test.js`.
+
 ### Known limitations (backlog, not release blockers)
 
 - pr-ledger canonical grammar false-positives on some
-  legit build output (`bundle.min.js`, digit-free 8-char
-  hashes, `main-es2015.js`, `vendors~main.js`, extra
-  `.html` pages): clean the build tree before checking.
+  legit `dist/`/`out/` build output (`bundle.min.js`,
+  digit-free 8-char hashes, `main-es2015.js`,
+  `vendors~main.js`, extra `.html` pages): clean the
+  build tree before checking.
 - Cursor own-hook recognition misses some node layouts
-  (Volta/nvm-windows/Chocolatey/fnm/proto/Nix/snap/
-  asdf/mise): reinstall may duplicate, uninstall may
-  leave the hook; bare `node` or manual edit works.
+  (Chocolatey/proto/Nix/snap and non-home installs of
+  recognized managers), and a compound own hook
+  (`node …/loupe-activate.js; /usr/bin/notify-done`) is
+  foreign: reinstall duplicates it, uninstall leaves it
+  (CLI says "No recognized Loupe hooks"); bare `node`
+  or manual edit works.
 - pr-status cleanup failure exits 0 with `ok:true`;
   consumers must inspect `cleanup.failed` (documented in
   `docs/pr-status.md`).
@@ -159,8 +201,10 @@ below can change exit codes or invalidate previously accepted input:
   substantive-looking nonsense can unlock 5 years, some
   short legit triggers cap at 2 years.
 - `cleanText` helper is duplicated across five scripts
-  (consolidation deferred; behavior is pinned by tests).
-- Plain `/evil/loupe/hooks/…` commands are
+  with divergent bounds/replacement characters
+  (consolidation deferred, not behavior-neutral).
+- Plain `/evil/loupe/hooks/…` (and vendor Ponytail)
+  commands are
   indistinguishable from a moved checkout and are
   treated as own; corpus `.txt`/`.md` files gap in scan
   mode until inspected; intermediate symlinked `--root`

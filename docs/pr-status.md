@@ -33,9 +33,22 @@ component/suffix, not only exactly — `oauth_token`, `x-api-key`,
 `secret_key`, `access_key`, `bearer_token`,
 `personal_access_token`, `sessionId`, and any
 `*_token`/`*_secret`/`*_key`/`session_*` name refuse, including
-after a `;` pair separator (`?a=1;token=...`). Benign parameters
-such as `?page=2` are fine. On the direct-build path the same
-names are redacted instead of echoed.
+after a `;` pair separator. Any name with an
+`auth`, `session`, or `token` component refuses too
+(`auth_code`, `user_auth`, `session_cookie`), as do cookie
+names — `cookie`, `cookies`, `set-cookie` — because a cookie
+value in a public comment is a session credential whatever it
+is called. The same goes for `pin`/`pin_code`,
+`pat`/`access_pat` (personal access token), `magic_link` (a
+login link; a bare `link` parameter is fine), `ticket`, and
+`assertion` (auth ticket / SAML assertion). Bare `code`,
+`sid`, and `sig` also refuse — OAuth code, session id, and
+signature spellings are too credential-shaped to publish, so
+rename a benign parameter rather than argue with the refusal.
+Benign parameters such as `?page=2`, `?monkey=see`,
+`?keyboard=us`, and `?secretary=notes` are fine: fused words
+are not credential components. On the direct-build path the
+same names are redacted instead of echoed.
 
 ## Duplicate cleanup: check `cleanup.failed`
 

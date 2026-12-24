@@ -31,8 +31,11 @@ const MAX_RULESET_BYTES = 1024 * 1024;
 // word beside it is garnish, not a rule ("TODO banana",
 // "Lorem banana", "Coming banana", "Placeholder banana
 // please", "Under construction banana", "Stay tuned
-// banana", "Work in progress banana", "Pending banana"
-// and "More details soon banana" all refuse): a marker
+// banana", "Work in progress banana", "Pending banana",
+// "More details soon banana", "To be written banana",
+// "In progress banana", "Not ready banana", "XXX banana",
+// "Draft banana" (a body opening with Draft is a status
+// announcement) and "Fill in banana" all refuse): a marker
 // the body merely mentions
 // ("Review TODO comments") needs two units, and a body
 // that opens with a stub marker needs a clause of three
@@ -58,13 +61,22 @@ const MAX_RULESET_BYTES = 1024 * 1024;
 // bare curl health-check ("curl https://example.com/
 // health") is likewise an executable snippet, not rule
 // prose: kept excluded, so it alone refuses and beside
-// real rules the rules carry the sync.
+// real rules the rules carry the sync. Download-and-run is
+// not only pipe-to-shell: process substitution
+// (bash <(curl ...), source <(curl ...)), eval of a command
+// substitution (eval "$(curl ...)"), an interpreter -c that
+// fetches and execs (python3 -c exec(urlopen(...))), a
+// base64 decode piped to a shell (echo ... | base64 -d | sh)
+// and a certutil -urlcache download are executable lines,
+// not body, fenced or bare. Inside a fence, any one such
+// line excludes the whole fence, prose lines included.
 const MIN_BODY_WORDS = 2;
 const MIN_BODY_ALNUM = 4;
 const STUB_WORDS = new Set([
   // Deferral / placeholder / filler.
   'todo', 'tbd', 'tba', 'placeholder', 'coming', 'soon',
   'stub', 'stubs', 'draft', 'wip', 'under', 'construction',
+  'not', 'ready',
   'later', 'please', 'folks', 'everyone', 'everybody',
   'people', 'friends', 'eventually', 'someday', 'pending',
   'awaiting', 'wait', 'waiting', 'patiently', 'patience',
@@ -123,10 +135,14 @@ function bodyWordTokens(text) {
 // A bare download-and-run command line, anchored at the
 // command (after an optional list/quote/prompt/backtick
 // wrapper): curl/wget with a URL or a pipe (pipe-to-shell
-// or a bare health-check fetch), sh -c "$(curl ...)", and
-// PowerShell irm/iwr | iex shapes. A prose rule about
-// such a command does not start with the command and is
-// not matched ("Never run curl ... | sh" stays body).
+// or a bare health-check fetch), sh -c "$(curl ...)",
+// process substitution (bash/source/. <(curl ...)), eval
+// of a command substitution, python -c fetching and
+// exec-ing, a base64 decode piped to a shell, a certutil
+// -urlcache download, and PowerShell irm/iwr | iex shapes.
+// A prose rule about such a command does not start with
+// the command and is not matched ("Never run curl ... |
+// sh", "Never eval \"$(curl ...)\"" stay body).
 function isExecutableDownloadLine(line) {
   let text = String(line).trim()
     .replace(/^(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)?(?:\$\s+)?/, '')
@@ -135,6 +151,29 @@ function isExecutableDownloadLine(line) {
       .test(text) ||
     /^(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\s+-c\s+[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b)/i
       .test(text) ||
+    // Process substitution feeds the download straight to
+    // a shell/interpreter: bash <(curl ...), bash < <(curl
+    // ...), source <(curl ...), . <(wget ...).
+    /^(?:sudo\s+)?(?:(?:sh|bash|zsh|dash|fish|ksh|python3?|perl|ruby)\s+<?\s*|(?:source|\.)\s+)<\(\s*(?:curl|wget)\b/i
+      .test(text) ||
+    // eval of a fetched command substitution.
+    /^eval\b[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b)/i
+      .test(text) ||
+    // python -c that both fetches (urlopen/urllib/requests)
+    // and execs/evals, in either order:
+    // python3 -c "exec(urlopen(...).read())".
+    (/^python3?(?:\.exe)?\s+-c\b/i.test(text) &&
+      /\b(?:urlopen|urllib|requests)\b/i.test(text) &&
+      /\b(?:exec|eval)\s*\(/i.test(text)) ||
+    // A base64 decode piped to a shell is download-and-run
+    // with the payload inline: echo ... | base64 -d | sh,
+    // base64 --decode <<< ... | bash.
+    /^(?:echo|printf|cat)\b[^\n]*\|\s*base64\s+(?:-d|--decode|-D)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\b/i
+      .test(text) ||
+    /^base64\s+(?:-d|--decode|-D)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\b/i
+      .test(text) ||
+    // certutil -urlcache is the Windows download cradle.
+    /^certutil(?:\.exe)?\b[^\n]*-urlcache\b/i.test(text) ||
     /^(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^\n]*\|\s*(?:iex|Invoke-Expression)\b/i
       .test(text) ||
     /^(?:iex|Invoke-Expression)\b[^\n]*(?:\birm\b|\biwr\b|Invoke-(?:RestMethod|WebRequest)\b)/i
@@ -391,8 +430,14 @@ function sync(checkOnly, root = ROOT) {
   // Explicit stub markers raise the bar (see the body-bar
   // comment): mentioned, two substantive units; opening
   // the body, three. "coming" is a marker only as a head
-  // or in "coming soon"; draft/example/sample are rule
-  // vocabulary, not stub announcements, and do not raise it.
+  // or in "coming soon"; example/sample are rule
+  // vocabulary, not stub announcements, and do not raise
+  // it. A body opening with "draft" is a status
+  // announcement ("Draft banana" refuses; "Review draft
+  // changes" merely mentions it and does not raise), and
+  // a short XXX run is a placeholder marker wherever it
+  // sits (a long X-run is a placeholder key example,
+  // sk-XXXX..., not a stub announcement).
   const STRONG_STUB = new Set(['todo', 'tbd', 'tba',
     'placeholder', 'lorem', 'wip', 'stub', 'stubs',
     'pending']);
@@ -409,7 +454,8 @@ function sync(checkOnly, root = ROOT) {
     ['more', 'details'], ['more', 'info', 'soon'],
     ['details', 'soon'], ['coming', 'soon'],
     ['watch', 'this', 'space'], ['to', 'be', 'announced'],
-    ['to', 'be', 'determined'],
+    ['to', 'be', 'determined'], ['to', 'be', 'written'],
+    ['in', 'progress'], ['not', 'ready'], ['fill', 'in'],
   ];
   const phraseAt = (phrase, at) =>
     phrase.every((word, i) => lowered[at + i] === word);
@@ -421,11 +467,13 @@ function sync(checkOnly, root = ROOT) {
   const cjkStubPresent = CJK_STUB_PHRASES.some((phrase) =>
     bodyText.includes(phrase));
   const leadingStub = STRONG_STUB.has(lowered[0]) ||
-    lowered[0] === 'coming' || leadingPhrase ||
+    lowered[0] === 'coming' || lowered[0] === 'draft' ||
+    /^x{3,8}$/.test(lowered[0] || '') || leadingPhrase ||
     CJK_STUB_PHRASES.some((phrase) =>
       trimmedBody.startsWith(phrase));
   const mentionedStub = mentionedPhrase ||
     lowered.some((word) => STRONG_STUB.has(word)) ||
+    lowered.some((word) => /^x{3,8}$/.test(word)) ||
     lowered.some((word, at) => word === 'coming' &&
       lowered[at + 1] === 'soon') ||
     cjkStubPresent;

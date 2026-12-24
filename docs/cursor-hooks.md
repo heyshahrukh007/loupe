@@ -13,7 +13,7 @@ Use **`node scripts/install.js`**. That installs **Ponytail** hooks (not Loupe�
 
 Do **not** run Loupe hooks next to Ponytail — two always-on rulesets conflict. Kept for tests and rare Loupe-only experiments.
 
-Uninstall Loupe hooks: `node scripts/cursor-hooks.js uninstall` (also done automatically by `scripts/install.js`). The CLI shape is exact — `install|uninstall [--project]`; a duplicate action (`install install`) or duplicate `--project` is invalid usage (exit 64), never a silently deduplicated install.
+Uninstall Loupe hooks: `node scripts/cursor-hooks.js uninstall` (also done automatically by `scripts/install.js`). The CLI shape is exact — `install|uninstall [--project]`; a duplicate action (`install install`) or duplicate `--project` is invalid usage (exit 64), never a silently deduplicated install. When nothing of Loupe's is stripped, uninstall says `No recognized Loupe hooks in …` (exit 0): foreign or unrecognized entries may still be in the file, and uninstall only removes entries it recognizes as Loupe's, so it does not claim none are present.
 
 Hook ownership is scoped: install/uninstall only strip entries
 pointing at this checkout's `hooks/loupe-activate.js` /
@@ -44,10 +44,18 @@ anchored layout stay ours: `//usr/local/bin/node` and
 such as `--require` is foreign). A known layout's tail
 under a foreign root (`/tmp/evil/.volta/bin/node`,
 `/tmp/evil/.nvm/.../bin/node`, quoted or not,
-`D:/evil/AppData/Roaming/nvm/.../node.exe`), or behind a `..`
-segment that breaks the anchor (`/home/../.volta/bin/node`,
-`C:/Users/../AppData/...`), is foreign and
-survives. As are a `$(...)`
+`D:/evil/AppData/Roaming/nvm/.../node.exe`), or behind a `.`
+or `..` segment that breaks the anchor
+(`/home/./.volta/bin/node` — `.` is not a user name —
+`/home/../.volta/bin/node`, `C:/Users/../AppData/...`), or
+the percent-encoded spelling of one
+(`/home/%2e%2e/.volta/bin/node`), is foreign and survives.
+The same holds for the script path: a `..` segment
+(`node /x/loupe/hooks/../hooks/loupe-activate.js`) or its
+`%2e%2e` spelling is traversal, not a moved checkout, and is
+foreign however it would normalize, while a `/./` spelling
+of our own hook (`/x/loupe/./hooks/loupe-activate.js`) stays
+ours. As are a `$(...)`
 substitution in or after the script path, an extra argument,
 and a newline compound command. Template commands must be
 exactly `node "<TOKEN>/hooks/<name>.js"` — compound or

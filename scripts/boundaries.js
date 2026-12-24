@@ -1309,7 +1309,7 @@ function parseSpecifiers(text, relative = '') {
     // literal placeholder followed by + is the tell.
     if (['require', 'dynamic-import', 'import-scripts', 'worker',
       'url', 'amd', 'fork', 'spawn-node', 'exec-target',
-      'fs-read'].includes(kind)) {
+      'fs-read', 'test-mock'].includes(kind)) {
       const placeholderAt = masked.indexOf(
         '\u0001' + index + '\u0002', at);
       if (placeholderAt !== -1 && /^\s*\+/.test(masked.slice(
@@ -1398,6 +1398,77 @@ function parseSpecifiers(text, relative = '') {
       'g');
     while ((match = aliasApply.exec(masked)) !== null) {
       add(match[1], 'require', match.index, false);
+    }
+  }
+  // Chained Module._load: the receiver is a call/bracket
+  // result, not an identifier, so the loader pattern above
+  // cannot see require('node:module')._load('../infra/db.js',
+  // module, false) or the bracket spelling
+  // require('node:module')['_load']('../infra/db.js', ...).
+  // The first argument is the same boundary edge as a
+  // require of that specifier; a non-literal target is a
+  // named gap, never a false-clean.
+  const chainedLoad =
+    /[)\]]\s*(?:\?\.)?\s*(?:\.\s*_load|\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+  while ((match = chainedLoad.exec(masked)) !== null) {
+    if (match[1] &&
+        (strings[Number(match[1])] || {}).value !== '_load') {
+      continue;
+    }
+    if (match[2]) add(match[2], 'require', match.index, false);
+    else if (!/^\s*\)/.test(masked.slice(
+        match.index + match[0].length))) {
+      pushDynamic('require', lineAt(match.index));
+    }
+  }
+  const memberLoadDynamic =
+    /(?:[A-Za-z_$][\w$]*|[)\]])\s*(?:\?\.)?\s*(?:\.\s*_load|\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(/g;
+  while ((match = memberLoadDynamic.exec(masked)) !== null) {
+    if (match[1] &&
+        (strings[Number(match[1])] || {}).value !== '_load') {
+      continue;
+    }
+    const rest = masked.slice(match.index + match[0].length);
+    if (!/^\s*\u0001\d+\u0002/.test(rest) &&
+        !/^\s*\)/.test(rest)) {
+      pushDynamic('require', lineAt(match.index));
+    }
+  }
+  if (!localLoad) {
+    const bareLoadDynamic = /(?<![\w$.])_load\s*\(/g;
+    while ((match = bareLoadDynamic.exec(masked)) !== null) {
+      const rest = masked.slice(match.index + match[0].length);
+      if (!/^\s*\u0001\d+\u0002/.test(rest) &&
+          !/^\s*\)/.test(rest)) {
+        pushDynamic('require', lineAt(match.index));
+      }
+    }
+  }
+  // Test-framework module references are boundary edges
+  // like require/import of the same specifier:
+  // jest.mock / vi.mock register (and may load) the named
+  // module, jest.requireActual / vi.importActual load it
+  // outright, and the doMock/requireMock/unmock/setMock
+  // spellings name the same module. A domain file naming
+  // ../infrastructure/db.js through any of them crosses a
+  // domain->infrastructure rule exactly like an import; a
+  // non-literal specifier is a named gap.
+  const testMockNames = new Set([
+    'mock', 'doMock', 'requireActual', 'importActual',
+    'requireMock', 'unmock', 'deepUnmock', 'setMock',
+  ]);
+  const testMock =
+    /(?<![\w$])(?:jest|vi)\s*(?:\?\.)?\s*(?:\.\s*(mock|doMock|requireActual|importActual|requireMock|unmock|deepUnmock|setMock)\b|\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+  while ((match = testMock.exec(masked)) !== null) {
+    if (match[2] && !testMockNames.has(
+        (strings[Number(match[2])] || {}).value)) {
+      continue;
+    }
+    if (match[3]) {
+      add(match[3], 'test-mock', match.index, false);
+    } else if (!/^\s*\)/.test(masked.slice(
+        match.index + match[0].length))) {
+      pushDynamic('test-mock', lineAt(match.index));
     }
   }
   // typeof import('./b.js') is a type query: erased at runtime,

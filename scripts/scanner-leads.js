@@ -85,7 +85,7 @@ const CONTROL_OR_BIDI_GLOBAL = new RegExp(CONTROL_OR_BIDI.source, 'gu');
 // Over-redacting a value whose name merely contains a
 // credential word is the safe side in a lead message.
 const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
-  'passphrase|secret|token|credentials?|creds|mnemonic|' +
+  'passphrases?|secret|token|credentials?|creds|mnemonic|' +
   'cookies?|wallet|totp)' +
   '[A-Za-z0-9_-]*|' +
   '[A-Za-z0-9_-]*?(?:private|secret|access|encryption|' +
@@ -128,7 +128,7 @@ const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
   'connectionstr|dsn|database[_-]?(?:url|uri)|' +
   'redis[_-]?(?:url|uri)|mongodb[_-]?(?:uri|url)|' +
   '(?:mysql|amqp|jdbc|db)[_-]?url|' +
-  'bearer|csrf(?:[_-]?token)?|jwt|' +
+  'bearers?|csrf(?:[_-]?token)?|jwt|' +
   '(?:seed|recovery)[_-]?words?|' +
   'otp(?:value|data)|pin(?:value|data)?|cvv(?:value|data)?|' +
   'credentials?|creds|pass|pwd|token|cookie|wallet|mnemonic)';
@@ -162,7 +162,13 @@ const PROSE_VALUE = '(?!(?:documented|documentation|' +
   // "code signing certificate", "key-value pair
   // documented" are prose, not values.
   'coverage|checker|encoding|middleware|escrow|signing|' +
-  'report|certificate|pair|' +
+  'report|certificate|pair|answer|phrase|' +
+  // Round 34 discussion participles: "credentials/keys/
+  // passwords were rotated/managed/stored/issued/revoked"
+  // is prose; "credentials were <v>" redacts the value.
+  'rotated|managed|stored|issued|revoked|expired|' +
+  'changed|updated|leaked|exposed|compromised|shared|' +
+  'verified|documented|' +
   'equals?|set|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\\b)';
 const OPERATOR = '(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])';
 // Adjacent single-char operators (token~<v>, token~~=,
@@ -192,7 +198,25 @@ const KEYWORD_VALUE_RE = new RegExp(
 // Prose after the name ("code review policy", "key
 // rotation policy", "link expiry policy", "uri parsing
 // reviewed") keeps its words via PROSE_VALUE.
-const BARE_NAME = '(?:keys?|auths?|codes?|links?|uris?|urls?)';
+// Round 34 heads: digest/checksum/fingerprint join the
+// bare names (digest value forms redact like hash
+// value), while token/secret/session/cookie/credential/
+// password/passphrase/bearer are compound-only heads —
+// they need a suffix (session_value, token_hex,
+// auth_header) so bare prose keeps its words ("session
+// id handling reviewed", "password correct horse
+// battery staple is a famous example", "secret answer
+// policy"); their bare/operator/word forms are already
+// covered by the keyword and discussion patterns.
+const BARE_NAME = '(?:keys?|auths?|codes?|links?|uris?|' +
+  'urls?|digest|checksum|fingerprint)';
+const COMPOUND_HEAD = '(?:tokens?|secrets?|sessions?|' +
+  'cookies?|credentials?|passwords?|passphrases?|' +
+  'bearers?)';
+const COMPOUND_SUFFIX = '(?:value|data|text|string|' +
+  'content|raw|material|body|payload|bytes|digits|' +
+  'details?|chars|blob|info|hex|b64|base64|encoded|' +
+  'cipher|repr|literal|headers?)';
 // Round 31 compound names: snake/kebab value/data/text
 // forms (key_value, auth_value, code_value, link_value,
 // uri_value, url_value, key-value, code-data), prefixed
@@ -211,20 +235,28 @@ const BARE_NAME = '(?:keys?|auths?|codes?|links?|uris?|urls?)';
 // prod_auth_value, app_code_value, my_key_value) are
 // credential names in every form alike.
 const COMPOUND_NAME = '(?:(?:[A-Za-z0-9]+[_-])*' + BARE_NAME +
-  // Round 33 compound suffixes: key_body/auth_chars/
-  // key_payload/key_bytes/key_digits/key_detail (and the
+  // Round 33-34 compound suffixes: key_body/auth_chars/
+  // key_payload/key_bytes/key_digits/key_detail/
+  // key_hex/key_b64/key_encoded/key_cipher/key_repr/
+  // key_literal/auth_header/session_value (and the
   // secret_blob kin) are credential names alike.
-  '(?:[_-]?(?:value|data|text|string|content|raw|' +
-  'material|body|payload|bytes|digits|details?|chars|' +
-  'blob|info))?\\d*|' +
+  '(?:[_-]?' + COMPOUND_SUFFIX + ')?\\d*|' +
+  '(?:[A-Za-z0-9]+[_-])*' + COMPOUND_HEAD +
+  '[_-]?' + COMPOUND_SUFFIX + '\\d*|' +
   // Camel suffix is case-sensitive: "curl -u user:<v>"
   // is a curl command, not a *Url credential name.
   '[A-Za-z][A-Za-z0-9]*(?-i:Url|Uri|Link|Code|Auth|Key)' +
   '(?:Value|Data|Text|String|Content|Raw|Material|Body|' +
-  'Payload|Bytes|Digits|Details?|Chars|Blob)?|' +
-  '(?:key|auth|code|link|url)(?-i:String|Content|Raw|' +
-  'Material|Body|Payload|Bytes|Digits|Details?|Chars|' +
-  'Blob))';
+  'Payload|Bytes|Digits|Details?|Chars|Blob|Hex|B64|' +
+  'Base64|Encoded|Cipher|Repr|Literal|Headers?)?|' +
+  // Round 34 camel compounds: keyHex, authHeader,
+  // sessionValue (and token/secret/cookie/credential/
+  // password/bearer kin).
+  '(?:key|auth|code|link|url|session|cookie|token|' +
+  'secret|credential|password|bearer)(?-i:Value|Data|' +
+  'Text|String|Content|Raw|Material|Body|Payload|Bytes|' +
+  'Digits|Details?|Chars|Blob|Hex|B64|Base64|Encoded|' +
+  'Cipher|Repr|Literal|Headers?))';
 const KEY_AUTH_VALUE_RE = new RegExp(
   '\\b(' + COMPOUND_NAME + ')' +
   OPERATOR_OR_SEPARATOR + VALUE, 'gi');
@@ -248,8 +280,21 @@ const DISCUSSION_VALUE_RE = new RegExp(
   // Round 33 discussion heads: credential management,
   // password policy, hash value, serial number leak the
   // value after them exactly like key management.
-  'credentials?\\s+management|password\\s+(?:rotation|' +
-  'policy)|hash\\s+value|serial\\s+(?:number|no)|' +
+  // Round 34 discussion heads: token/credential/
+  // password/secret/session/cookie/auth/key management
+  // or policy, colon or space ("token management: <v>",
+  // "credentials policy <v>"), and digest/checksum/
+  // fingerprint value like hash value. Prose ("token
+  // policy reviewed", "credentials policy reviewed",
+  // "key management policy") keeps its words via
+  // PROSE_VALUE.
+  '(?:tokens?|credentials?|passwords?|secrets?|' +
+  'sessions?|cookies?|auth|keys?)\\s+(?:management|' +
+  'policy)|password\\s+rotation|' +
+  '(?:hash|digest|checksum|fingerprint|tokens?|' +
+  'secrets?|sessions?|cookies?|credentials?|passwords?|' +
+  'bearers?|keys?|auth)\\s+value|' +
+  'serial\\s+(?:number|no)|' +
   'signing\\s+keys?|' +
   'master\\s+key(?:\\s+ceremony)?|session\\s+key|' +
   // Round 32: a compound name plus a discussion noun
@@ -268,24 +313,25 @@ const DISCUSSION_VALUE_RE = new RegExp(
   // still keeps its words via PROSE_VALUE.
   '(?:\\s*[:=]\\s*|\\s+(?:is|are|was|were)\\s+|\\s+)' +
   PROSE_VALUE + VALUE, 'gi');
-// Word operators: "password is: <v>", "password is = <v>",
+// Word operators (round 34 are/were included:
+// "credentials/keys/passwords were <v>"): "password is: <v>", "password is = <v>",
 // "password equals <v>", "password set to <v>",
 // "password is set to <v>", "password value is <v>",
 // "password value: <v>", "token is <v>".
 const KEYWORD_WORD_VALUE_RE = new RegExp(
   '\\b(' + KEYWORD + ')\\s+(?:value\\s+(?:is\\s+|was\\s+|equals?\\s+|[:=]\\s*)?|' +
   'value\\s*[:=]\\s*|' +
-  '(?:is|was)\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
+  '(?:is|are|was|were)\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
   'equals?\\s+|is\\s+|was\\s+)' + PROSE_VALUE + VALUE, 'gi');
 const KEY_AUTH_WORD_VALUE_RE = new RegExp(
   '\\b(' + COMPOUND_NAME + ')\\s+(?:value\\s+(?:is\\s+|was\\s+|equals?\\s+|[:=]\\s*)?|' +
   'value\\s*[:=]\\s*|' +
-  '(?:is|was)\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
+  '(?:is|are|was|were)\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
   'equals?\\s+|is\\s+|was\\s+)' + PROSE_VALUE + VALUE, 'gi');
 
-const IS_VALUE_RE = new RegExp('\\b(password|passwd|pwd|passphrase|' +
-      'secret|token|api[_-]?key|x-api-key|sessions?|credentials?|' +
-      'private\\s+key|key)\\s+(?:is|was)\\s+' + PROSE_VALUE + '\\S+',
+const IS_VALUE_RE = new RegExp('\\b(passwords?|passwd|pwd|passphrases?|' +
+      'secrets?|tokens?|api[_-]?keys?|x-api-key|sessions?|credentials?|keys?|bearers?|cookies?|' +
+      'private\\s+key|key)\\s+(?:is|are|was|were)\\s+' + PROSE_VALUE + '\\S+',
       'gi');
 const CAMEL_BARE_RE = new RegExp('\\b([A-Za-z][A-Za-z0-9_-]*' +
       '(?:Password|Passwd|Secret|Token|Key)|' +
@@ -294,7 +340,7 @@ const CAMEL_BARE_RE = new RegExp('\\b([A-Za-z][A-Za-z0-9_-]*' +
       'login|otp|totp|mfa|sms|email|reset|confirmation|device|' +
       'pairing|invite|activation|unlock)Code(?:Value|Data)?|' +
       'magicLink|otpValue|' +
-      '(?:key|auth|code|link|uri|url)(?:Value|Data|Text|String|Content|Raw|Material|Body|Payload|Bytes|Digits|Details?|Chars|Blob)|' +
+      '(?:key|auth|code|link|uri|url|session|cookie|token|secret|credential|password|bearer)(?:Value|Data|Text|String|Content|Raw|Material|Body|Payload|Bytes|Digits|Details?|Chars|Blob|Hex|B64|Base64|Encoded|Cipher|Repr|Literal|Headers?)|' +
       '[A-Za-z][A-Za-z0-9_-]*(?:Url|Uri|Code|Link|Auth))' +
       '\\s+(?:is\\s+)?' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
@@ -321,7 +367,7 @@ const GENERIC_BARE_RE = new RegExp('\\b(aws\\s+secret\\s+access\\s+key|' +
       'access[_-]?token|refresh[_-]?token|auth[_-]?token|' +
       'secret[_-]?keys?|sessions?(?!\\s+id\\b)(?:[_-]?id)?|' +
       'credentials?|secret(?!\\s+(?:answer|phrase)\\b)|token)' +
-      '(?:\\s*[;,.]\\s+|\\s+(?:(?:is|was)\\s+)?)' + PROSE_VALUE +
+      '(?:\\s*[;,.]\\s+|\\s+(?:(?:is|are|was|were)\\s+)?)' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
       '|[^\\s,;}\\]\\]]+)', 'gi');
 const KEY_AUTH_IS_RE = new RegExp('\\b(' + COMPOUND_NAME +
@@ -560,7 +606,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // horse battery staple", "password is correct horse",
     // "password equals/set to/value is ..." redact whole;
     // prose ("password policy/rotation/reset flow") stays.
-    .replace(/\b(password|passwd|pwd)(\s*(?:(?:::=|~~=|~=|:=|=>|===|==|!=|->|<-|[:=|~&#@/\\])\s*|\s*[;,.]\s+|\s+is\s*[:=]\s*|\s+is\s+set\s+to\s+|\s+set\s+to\s+|\s+equals?\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+is\s+|\s+))(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|documented|documentation|refresh|scanning|enabled|manager|adoption|bucket|algorithm|configuration|parsing|attributes|timeout|renewal|cookie|the|a|an|and|or|for|to|in|on|of)\b)(?:\"[^\"]*\"|'[^']*'|[^.;,]+)/gi,
+    .replace(/\b(passwords?|passwd|pwd)(\s*(?:(?:::=|~~=|~=|:=|=>|===|==|!=|->|<-|[:=|~&#@/\\])\s*|\s*[;,.]\s+|\s+(?:is|are|was|were)\s*[:=]\s*|\s+(?:is|are|was|were)\s+set\s+to\s+|\s+set\s+to\s+|\s+equals?\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+(?:is|are|was|were)\s+|\s+))(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|documented|documentation|refresh|scanning|enabled|manager|adoption|bucket|algorithm|configuration|parsing|attributes|timeout|renewal|cookie|rotated|managed|stored|issued|revoked|expired|changed|updated|leaked|exposed|compromised|shared|verified|is|are|was|were|the|a|an|and|or|for|to|in|on|of)\b)(?:\"[^\"]*\"|'[^']*'|[^.;,]+)/gi,
       (match, name, sep) =>
         // "password correct horse battery staple is a
         // famous example" discusses the example; it is not
@@ -570,7 +616,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // A passphrase value is multi-word: redact to the end of
     // the sentence, not just the first word ("passphrase
     // correct horse battery staple" leaves nothing behind).
-    .replace(/\b(passphrase\s*(?:[:=]\s*|\s+is\s+|\s+))(?!(?:policy|rotation|handling|management|documented|required|flow|page|reviewed|the|a|an)\b)(?:"[^"]*"|'[^']*'|[^.;,]+)/gi,
+    .replace(/\b(passphrases?\s*(?:[:=]\s*|\s+(?:is|are|was|were)\s+|\s+))(?!(?:policy|rotation|handling|management|documented|required|flow|page|reviewed|rotated|managed|stored|issued|revoked|expired|changed|updated|is|are|was|were|the|a|an)\b)(?:"[^"]*"|'[^']*'|[^.;,]+)/gi,
       (match, prefix) =>
         /\bis an? (?:famous )?example\b/i.test(match)
           ? match : prefix + '[redacted]')
@@ -598,7 +644,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1$2[redacted]')
     .replace(IS_VALUE_RE, '$1 is [redacted]')
     // Bare space-separated password: "password hunter2secret".
-    .replace(/\b(password|passwd|pwd|passphrase)\s+(?![^.;]*\bis an? (?:famous )?example\b)(?!is\b)(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|manager|adoption|the|a|an|and|or|for|to|in|on|of)\b)(?:\S+)/gi,
+    .replace(/\b(passwords?|passwd|pwd|passphrases?)\s+(?![^.;]*\bis an? (?:famous )?example\b)(?!(?:is|are|was|were)\b)(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|manager|adoption|rotated|managed|stored|issued|revoked|expired|changed|updated|the|a|an|and|or|for|to|in|on|of)\b)(?:\S+)/gi,
       '$1 [redacted]')
     // Bare keyword + value for the other credential names:
     // "secret <v>", "token <v>", "api-key <v>", "x-api-key <v>",
@@ -616,13 +662,16 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // space/slash/pipe/and/then/plus/or/&/followed-by
     // spellings ("codes: <v> or <v2>", "keys: <v> & <v2>",
     // "token: <v> followed by <v2>", plural heads
-    // "passwords:/cookies:/sessions: <v> then <v2>") — the
+    // "passwords:/cookies:/sessions:/passphrases:/
+    // bearers: <v> then <v2>", round 34 separators
+    // "; then" / ", and" / " + " / " && " / "or else" /
+    // "followed by:", compound/discussion heads) — the
     // second list item is a value too. Only
     // credential-shaped items (digit- or symbol-bearing,
     // or quoted) are eaten, so prose tails stay:
     // "token: <v> rotation policy reviewed" and
     // "password: <v>, rotation" keep their prose.
-    .replace(/(\b(?:passwords?|passwd|pwd|passphrase|tokens?|secrets?|credentials?|codes?|keys?|auths?|links?|uris?|urls?|api[_-]?keys?|cookies?|sessions?)\s*(?:[:=]\s*|\s+)\[redacted\])(?:(?:\s*[;,/|&]\s*|\s+(?:and|then|plus|or)\s+|\s+followed\s+by\s+|\s+)(?:"[^"]*"|'[^']*'|[^\s;,/|&]*\d[^\s;,/|&]*|[A-Za-z0-9]+[-_][A-Za-z0-9_-]{5,}))+/gi,
+    .replace(/(\b(?:passwords?|passwd|pwd|passphrases?|tokens?|secrets?|credentials?|codes?|keys?|auths?|links?|uris?|urls?|api[_-]?keys?|cookies?|sessions?|bearers?|mnemonics?|wallets?|digests?|checksums?|fingerprints?|hashes?)(?:[_-]?(?:value|data|text|string|content|raw|material|body|payload|bytes|digits|details?|chars|blob|info|hex|b64|base64|encoded|cipher|repr|literal|headers?))?(?:\s+(?:management|policy|value))?\s*(?:[:=]\s*|\s+)\[redacted\])(?:(?:\s*&&\s*|\s*[;,/|&+]\s*(?:(?:and|then|else)\s+)?|\s+(?:and|then|plus|or(?:\s+else)?)\s+|\s+followed\s+by\s*:?\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s;,/|&+]*\d[^\s;,/|&+]*|[A-Za-z0-9]+[-_][A-Za-z0-9_-]{5,}))+/gi,
       '$1')
     // Command-line credential shapes: curl -u user:pass,
     // curl --user user:pass, sshpass -p pass / -ppass.

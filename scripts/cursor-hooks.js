@@ -28,10 +28,13 @@ const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json')
 // /tmp/evil/.nvm/versions/node/.../bin/node (quoted or not)
 // and D:/evil/AppData/Roaming/nvm/.../node.exe wear a known
 // layout's tail under a foreign root and survive, as do
-// /tmp/evil/node and C:/nodejs/node.exe. A '..' segment in
-// the interpreter path (/home/../.volta/bin/node,
-// C:/Users/../AppData/Roaming/nvm/.../node.exe) breaks the
-// anchor and is foreign, however the tail is spelled.
+// /tmp/evil/node and C:/nodejs/node.exe. A '.' or '..'
+// segment in the interpreter path (/home/./.volta/bin/node
+// — '.' is not a user name — /home/../.volta/bin/node,
+// C:/Users/../AppData/Roaming/nvm/.../node.exe), or the
+// percent-encoded spelling of one (/home/%2e%2e/.volta/
+// bin/node), breaks the anchor and is foreign, however
+// the tail is spelled.
 // Legit spellings of an anchored layout stay own: a
 // doubled leading slash (//usr/local/bin/node), nodenv
 // (~/.nodenv/versions/<v>/bin/node), the GitHub Actions
@@ -43,7 +46,10 @@ const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json')
 // may be double- or single-quoted or bare,
 // Windows-backslashed, and spelled with /./, //, or a
 // trailing slash; it is normalized before the ownership
-// suffix check. A loupe/ponytail path appearing as a later
+// suffix check. A '..' segment in the script path
+// (/x/loupe/hooks/../hooks/loupe-activate.js), or its
+// percent-encoded spelling (%2e%2e), is traversal, not a
+// moved checkout: foreign, however it would normalize. A loupe/ponytail path appearing as a later
 // argument (node evil.js "/old/loupe/hooks/..."), in an echo,
 // behind an env assignment, or with extra arguments / a
 // compound tail is someone else's hook and must survive: a
@@ -85,10 +91,14 @@ function hookScriptPath(entry) {
   if (!match) return null;
   const interpreter = (match[1] || match[2] || match[3] || '')
     .replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-  // A '..' segment breaks the install-layout anchor: the
-  // path only wears a known layout's tail after traversal
-  // (/home/../.volta/bin/node), so it is foreign.
-  if (interpreter.split('/').includes('..')) return null;
+  // A '.'/'..' segment breaks the install-layout anchor:
+  // the path only wears a known layout's tail after
+  // traversal (/home/../.volta/bin/node), or '.' poses as
+  // the home user (/home/./.volta/bin/node). The
+  // percent-encoded spellings (%2e, %2e%2e, .%2e) are the
+  // same segments to anything that decodes the path.
+  if (interpreter.split('/').some((segment) =>
+      /^(?:\.|%2e)+$/i.test(segment))) return null;
   // A quoted bare interpreter ("node" ...) is a spelling
   // the template never emits and survives; quoting is only
   // recognized around a pathed install layout (Program
@@ -119,13 +129,15 @@ function hookScriptPath(entry) {
   if (!slashed.startsWith('/') &&
       !/^[A-Za-z]:\//.test(slashed)) return null;
   // Normalize spelling: collapse //, drop /./ and a trailing
-  // slash, resolve .. lexically (never above the root/drive).
+  // slash. A '..' segment (or its percent-encoded spelling)
+  // is traversal, not a moved checkout, and is foreign
+  // however it would normalize (hooks/../hooks/...).
   const drive = /^[A-Za-z]:/.exec(slashed);
   const prefix = drive ? drive[0].toLowerCase() : '';
   const segments = [];
   for (const segment of slashed.slice(prefix.length).split('/')) {
     if (!segment || segment === '.') continue;
-    if (segment === '..') { segments.pop(); continue; }
+    if (/^(?:\.|%2e)+$/i.test(segment)) return null;
     segments.push(segment);
   }
   // Case is part of ownership: /old/LOUPE/HOOKS/... is a
@@ -422,7 +434,10 @@ if (require.main === module) {
       console.log('Cursor reloads hooks.json on save; start a new chat to activate.');
     } else if (action === 'uninstall') {
       const file = uninstall(scope);
-      console.log(file ? 'Removed Loupe hooks from ' + file : 'No Loupe hooks in ' + hooksPath(scope));
+      // "Recognized": foreign or unrecognized entries may
+      // still be in the file; uninstall only strips ours,
+      // so it must not claim no Loupe hooks are present.
+      console.log(file ? 'Removed Loupe hooks from ' + file : 'No recognized Loupe hooks in ' + hooksPath(scope));
     } else {
       console.error('usage: node scripts/cursor-hooks.js install|uninstall [--project]');
       process.exit(64);

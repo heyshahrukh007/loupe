@@ -915,6 +915,15 @@ const IGNORED_SOURCE_EXTS = new Set([
   'ipa', 'msi', 'dmg', 'deb', 'rpm', 'ipynb', 'vue', 'svelte',
   'astro', 'ejs', 'hbs', 'mustache', 'njk', 'liquid', 'svg',
   'html', 'htm', 'yml', 'yaml',
+  // Windows/Linux executable and launcher shapes that
+  // converged as inert data in dist/ (dist/app.scr,
+  // dist/app.hta, dist/app.desktop, dist/app.appimage):
+  // screensavers, HTML applications, script hosts,
+  // shortcuts, registry/installer scripts, control-panel
+  // applets, and native/AppImage/run binaries.
+  'scr', 'hta', 'vbs', 'vbe', 'wsf', 'wsh', 'jse', 'lnk',
+  'desktop', 'reg', 'inf', 'cpl', 'msc', 'scf', 'pif',
+  'gadget', 'appimage', 'elf', 'run',
 ]);
 const IGNORED_CONFIG_BASES = new Set([
   'dockerfile', 'containerfile', 'makefile', 'jenkinsfile',
@@ -946,7 +955,7 @@ function ignoredSecretShaped(base, parts) {
     /^service-account([._-]|$)/.test(base) ||
     /(^|[._-])secrets?([._-]|$)/.test(base) ||
     (dataExt &&
-      /(^|[._-])(tokens?|passwords?|passwd|auth|wallet|private[-_]?key)([._-]|$)/
+      /(^|[._-])(tokens?|passwords?|passwd|auth|wallet|private[-_]?key|api[-_]?keys?|bearer|sessions?|cookies?|jwt|credentials?)([._-]|$)/
         .test(base));
 }
 // Canonical build output converges. The canonical set is a
@@ -961,9 +970,12 @@ function ignoredSecretShaped(base, parts) {
 // suffix (index-evil.js, app-backdoor.js,
 // bundle-malicious.js, vendor-evil.js, chunk-evil.js,
 // evil.deadbeef.js) is not canonical output, and a stem
-// carrying an evil/backdoor/malicious/malware/trojan token
-// is named in every tree, including build/ (build/evil.js,
-// build/backdoor.html) where other script/html output
+// carrying a suspicious token (evil/backdoor/malicious/
+// malware/trojan/payload/exploit/shellcode/rootkit/miner/
+// keylogger/spyware/virus/botnet) is named in every tree,
+// including build/ (build/evil.js, build/payload.js and
+// their .js.map source maps, build/backdoor.html) where
+// other script/html output
 // converges (build/anything.js). bin/ converges only for
 // the extensionless app binary: bin/index and bin/main are
 // entry-point source stems, not binaries. Canonical output
@@ -981,20 +993,37 @@ const CANONICAL_STEMS = new Set([
 ]);
 const SUSPICIOUS_STEM_TOKENS = new Set([
   'evil', 'backdoor', 'malicious', 'malware', 'trojan',
+  'payload', 'exploit', 'shellcode', 'rootkit', 'miner',
+  'keylogger', 'spyware', 'virus', 'botnet',
 ]);
+function suspiciousStemToken(token) {
+  // Exact token, digit-suffixed token (backdoor1,
+  // malware2024), and a short alphanumeric mutation of a
+  // token (evill, malwarex, backdoor1a) are the same
+  // suspicious stem wearing a suffix: index-evill-<hash>.js
+  // and build/malwarex.js are named like their exact forms.
+  // The mutation suffix is one character (evill,
+  // malwarex), a digit-bearing pair (backdoor1a), or a
+  // plural, so ordinary words that merely start with a
+  // token (mineral, exploitation) are not renamed
+  // suspicious by prefix.
+  const bare = token.replace(/\d+$/, '');
+  if (SUSPICIOUS_STEM_TOKENS.has(bare)) return true;
+  for (const suspicious of SUSPICIOUS_STEM_TOKENS) {
+    if (!token.startsWith(suspicious)) continue;
+    const suffix = token.slice(suspicious.length);
+    if (/^[a-z0-9]$/.test(suffix) || suffix === 'es' ||
+        /^(?=.*\d)[a-z0-9]{2}$/.test(suffix)) return true;
+  }
+  return false;
+}
 function canonicalBuildOutput(tree, base) {
   const noMap = base.endsWith('.map')
     ? base.slice(0, -'.map'.length) : base;
   const ext = noMap.includes('.')
     ? noMap.slice(noMap.lastIndexOf('.') + 1) : '';
   const stem = ext ? noMap.slice(0, -(ext.length + 1)) : noMap;
-  // Digit-suffixed suspicious tokens (backdoor1,
-  // malware2024, evil1, trojan2) are the same token wearing
-  // a number: strip the trailing digits before the check,
-  // so index-backdoor1.js is not a hash-suffixed canonical
-  // name and build/evil1.js is named like build/evil.js.
-  if (stem.split(/[-._~]/).some((token) =>
-      SUSPICIOUS_STEM_TOKENS.has(token.replace(/\d+$/, '')))) {
+  if (stem.split(/[-._~]/).some(suspiciousStemToken)) {
     return false;
   }
   const hashSuffix = (value) =>
