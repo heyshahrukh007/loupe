@@ -102,7 +102,8 @@ Rules the checker enforces or the review follows:
   needs/need/required/requires/tbd/tba/tbc/once/after/when/next/
   provisionally/tentatively/conditionally/partially/unverified/
   incomplete/open/expected/planned/scheduled/forthcoming/draft/
-  placeholder/outstanding/waiting/if/unless/almost/nearly/
+  placeholder/deferred/postponed/hold/upcoming/anticipated/
+  promised/delayed/blocked/outstanding/waiting/if/unless/almost/nearly/
   barely/mostly/temporarily/except/subject/non/half/partly/
   largely/mainly/hardly/caveats/assuming/provided/excluding/
   exceptions/exception plus contraction

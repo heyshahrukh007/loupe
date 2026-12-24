@@ -376,6 +376,9 @@ function maskSource(text) {
   let masked = '';
   let prevSignificant = '';
   let wordBuffer = '';
+  let memberWord = false;
+  let pendingControlParen = false;
+  const parenStack = [];
   let i = text.startsWith('#!') ? text.indexOf('\n') : 0;
   if (i === -1) i = text.length;
   masked += ' '.repeat(i);
@@ -402,8 +405,21 @@ function maskSource(text) {
       let value = '';
       while (j < text.length && text[j] !== char && text[j] !== '\n') {
         if (text[j] === '\\' && j + 1 < text.length) {
-          value += text[j + 1];
-          j += 2;
+          const esc = text.slice(j + 1, j + 8);
+          const hex = /^x([0-9a-fA-F]{2})/.exec(esc) ||
+            /^u\{([0-9a-fA-F]+)\}/.exec(esc) ||
+            /^u([0-9a-fA-F]{4})/.exec(esc);
+          const oct = /^([0-7]{1,3})/.exec(esc);
+          if (hex) {
+            value += String.fromCodePoint(parseInt(hex[1], 16));
+            j += 1 + hex[0].length;
+          } else if (oct) {
+            value += String.fromCharCode(parseInt(oct[1], 8));
+            j += 1 + oct[0].length;
+          } else {
+            value += text[j + 1];
+            j += 2;
+          }
         } else { value += text[j]; j += 1; }
       }
       const closed = text[j] === char;
@@ -419,23 +435,64 @@ function maskSource(text) {
       let value = '';
       let dynamic = false;
       let depth = 0;
+      let inner = '';
+      let innerQuote = '';
       while (j < text.length) {
+        if (depth > 0 && innerQuote) {
+          inner += text[j];
+          if (text[j] === '\\') {
+            inner += text[j + 1] || '';
+            j += 2;
+            continue;
+          }
+          if (text[j] === innerQuote) innerQuote = '';
+          j += 1;
+          continue;
+        }
         if (text[j] === '\\') {
-          if (depth === 0) value += text[j + 1] || '';
+          if (depth === 0) {
+            value += text[j + 1] || '';
+            inner += '  ';
+          } else inner += text.slice(j, j + 2);
           j += 2;
           continue;
         }
         if (depth === 0 && text[j] === '`') break;
-        if (text[j] === '$' && text[j + 1] === '{') { dynamic = true; depth += 1; j += 2; continue; }
+        if (text[j] === '$' && text[j + 1] === '{') {
+          dynamic = true; depth += 1; inner += '  '; j += 2;
+          continue;
+        }
+        if (depth > 0 && (text[j] === "'" || text[j] === '"' ||
+            text[j] === '`')) {
+          innerQuote = text[j];
+          inner += text[j];
+          j += 1;
+          continue;
+        }
         if (depth > 0 && text[j] === '{') depth += 1;
-        else if (depth > 0 && text[j] === '}') depth -= 1;
-        else if (depth === 0) value += text[j];
+        else if (depth > 0 && text[j] === '}') {
+          depth -= 1;
+          if (depth === 0) { inner += ' '; j += 1; continue; }
+        } else if (depth === 0) value += text[j];
+        inner += depth > 0 ? text[j]
+          : (text[j] === '\n' ? '\n' : ' ');
         j += 1;
       }
       const chunk = text.slice(i, Math.min(j + 1, text.length));
       strings.push({ value, dynamic });
-      masked += '\u0001' + (strings.length - 1) + '\u0002' +
-        '\n'.repeat((chunk.match(/\n/g) || []).length);
+      const templateIndex = strings.length - 1;
+      // Interpolation code is real code: mask it recursively so
+      // `${require('./evil.js')}` still yields its edge.
+      const innerMasked = maskSource(inner);
+      const offset = strings.length;
+      for (const entry of innerMasked.strings) strings.push(entry);
+      masked += '\u0001' + templateIndex + '\u0002' +
+        innerMasked.masked.replace(/\u0001(\d+)\u0002/g,
+          (match, index) =>
+            '\u0001' + (offset + Number(index)) + '\u0002') +
+        '\n'.repeat(Math.max(0,
+          (chunk.match(/\n/g) || []).length -
+          (inner.match(/\n/g) || []).length));
       i = Math.min(j + 1, text.length);
       prevSignificant = '`';
       wordBuffer = '';
@@ -468,13 +525,36 @@ function maskSource(text) {
     if (/[\w$]/.test(char)) {
       // Track the trailing word so `return /re/` masks as a regex.
       // Bounded buffer only: slicing the growing masked string here
-      // would make masking quadratic on large files.
-      wordBuffer = (wordBuffer + char).slice(-8);
-      prevSignificant = ['return', 'typeof', 'case', 'delete', 'void',
-        'yield', 'await', 'new', 'in', 'of'].includes(wordBuffer)
+      // would make masking quadratic on large files. A keyword as
+      // a property name (x.return/2) is a value, not an operator.
+      if (!wordBuffer) memberWord = prevSignificant === '.';
+      wordBuffer = (wordBuffer + char).slice(-12);
+      if (!memberWord &&
+          ['if', 'for', 'while', 'with', 'switch', 'catch']
+            .includes(wordBuffer)) {
+        pendingControlParen = true;
+      }
+      prevSignificant = !memberWord &&
+        ['return', 'typeof', 'case', 'delete', 'void',
+          'yield', 'await', 'new', 'in', 'of', 'throw', 'do',
+          'else', 'instanceof', 'extends', 'default']
+          .includes(wordBuffer)
         ? '(' : char;
     } else if (!/\s/.test(char)) {
+      if (char === '(') {
+        parenStack.push(pendingControlParen);
+        pendingControlParen = false;
+      } else if (char === ')') {
+        // After a control paren a slash opens a regex:
+        // if (x) /'/.test(y) — division otherwise.
+        prevSignificant = parenStack.pop() ? '(' : char;
+        wordBuffer = '';
+        memberWord = false;
+        i += 1;
+        continue;
+      }
       wordBuffer = '';
+      memberWord = false;
       prevSignificant = char;
     }
     i += 1;

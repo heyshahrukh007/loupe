@@ -947,7 +947,9 @@ const SCOPE_NEGATIONS = new Set([
   'gap', 'none', 'will', 'shall', 'scheduled', 'planned',
   'due', 'intend', 'intends', 'forthcoming', 'tbd',
   'incomplete', 'partial', 'wip', 'underway', 'expected',
-  'coming', 'progress', 'follow',
+  'coming', 'progress', 'follow', 'deferred', 'postponed',
+  'delayed', 'upcoming', 'anticipated', 'promised', 'blocked',
+  'backlog', 'unstarted', 'zero', 'hold', 'later',
   'taken', 'kept', 'aside', 'off',
 ]);
 
@@ -986,7 +988,7 @@ function scopeCovers(scope, file) {
     let after = index + 1;
     const windowTokens = [];
     while (after < tokens.length &&
-        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|earmarked|queued|targeted|up|due|missing|needs|requires|lacks|awaits|coverage|inclusion|covering|needing|in|of|review|a|an|the|audit|needed|required|wanted|awaited|lacking|absent|outstanding|overdue|waiting|gap|none|to|going|became|become|becomes|—|–|-|:|=)$/i
+        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|seems|appears|slated|scheduled|intended|meant|marked|considered|deemed|regarded|classified|designated|planned|yet|pending|awaiting|likely|presumably|for|as|earmarked|queued|targeted|up|due|missing|needs|requires|lacks|awaits|coverage|inclusion|covering|needing|in|of|review|a|an|the|audit|on|needed|required|wanted|awaited|lacking|absent|outstanding|overdue|waiting|gap|none|to|going|became|become|becomes|—|–|-|:|=)$/i
           .test(tokens[after]) ||
          /^[a-z]+ly$/i.test(tokens[after]))) {
       windowTokens.push(tokens[after].toLowerCase());
@@ -1028,9 +1030,16 @@ function scopeCovers(scope, file) {
        (/^at$/i.test(tokens[after + 1] || '') &&
         /^(a|the)$/i.test(tokens[after + 2] || '') &&
         /^later$/i.test(tokens[after + 3] || '')) ||
-       (/^(on|by)$/i.test(tokens[after + 1] || '') &&
-        /^(monday|tuesday|wednesday|thursday|friday|saturday|sunday)$/i
-          .test(tokens[after + 2] || '')));
+       (/^(on|by|before|within)$/i.test(tokens[after + 1] || '') &&
+        /^(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|next|eod|\d{4}-\d{2}-\d{2})$/i
+          .test(tokens[after + 2] || '')) ||
+       (/^in$/i.test(tokens[after + 1] || '') &&
+        /^(future|part|due)$/i.test(tokens[after + 2] || '')) ||
+       (/^(in|within)$/i.test(tokens[after + 1] || '') &&
+        /^a$/i.test(tokens[after + 2] || '') &&
+        /^(week|month|day)$/i.test(tokens[after + 3] || '')) ||
+       /^except$/i.test(tokens[after + 1] || '')) ||
+      /^covered\?$/i.test(tokens[after] || '');
     const bindsForward = isNegation(tokens[after]) &&
       !/^from$/i.test(tokens[after + 1] || '') &&
       tokens.slice(after + 1).some((token) => token.includes('/'));
@@ -1050,9 +1059,23 @@ function scopeCovers(scope, file) {
     const negatedAfter = uncertain || coveredLater ||
       windowNegated ||
       (isNegation(tokens[after]) && !bindsForward);
-    const negatedBefore = tokens.slice(0, index).some(isNegation) ||
+    // A later explicit inclusion resets earlier negations:
+    // "excluded lib/b.js, included src/a.js" covers src/a.js.
+    const beforeTokens = tokens.slice(0, index);
+    let lastInclusion = -1;
+    beforeTokens.forEach((token, at) => {
+      if (/^(included|covered|covering|inclusion)$/i.test(token)) {
+        lastInclusion = at;
+      }
+    });
+    const negatedBefore = beforeTokens
+        .slice(lastInclusion + 1).some(isNegation) ||
       /\b(to be covered|will cover|intend to cover)\b/i
-        .test(tokens.slice(0, index).join(' '));
+        .test(beforeTokens.join(' ')) ||
+      /\b(by|before)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|next)\b/i
+        .test(beforeTokens.join(' ')) ||
+      /\bnext\s+(sprint|week|release)\b/i
+        .test(beforeTokens.join(' '));
     covering.push({ clean,
       negated: attached || negatedBefore || negatedAfter });
   });

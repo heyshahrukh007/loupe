@@ -58,6 +58,33 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 14 (review round 14)
+
+- check-deps: keyword-as-property division no longer hides a
+  following require; `node:module` `_load`/`Module._load`/
+  `register` capture; iteration element escapes via named-property
+  wrap, closure assignment, identifier callback, and chained
+  iteration flag; storage callees (push/unshift/add/set),
+  singular descriptor, bind/call spellings, and unicode-escaped
+  callee names flag; long comments no longer defeat keyword/spread
+  alias detection. Copy callees now require the known receiver
+  (`myLib.assign` is the general call-argument residual), and
+  benign reads (`c?.id`, `c === other`, `c['id']`,
+  `require.resolve.paths`, `Object.keys(require.cache)`,
+  `process.mainModule === module`) stay clean.
+- Baseline scope: deferred/postponed/blocked/on-hold/backlog/zero
+  and `covered by tomorrow`/`in part`/`except …`/`covered?`
+  cover nothing; `covered by tests` still covers, and a later
+  explicit inclusion resets earlier negations.
+- Boundaries masking: keyword-as-property, control-paren regex,
+  throw/do/else/instanceof regex openers, and template
+  interpolation code no longer hide import edges; escaped
+  specifiers decode (`\x2e/evil.js` is `./evil.js`).
+- Scanner patterns: extglob negation, multi-`..`, optional-letter
+  spellings, and path-alphabet classes are broad.
+- Security model: deferred/postponed/on-hold/upcoming/anticipated
+  confirmations no longer suppress.
+
 ### Whole-stack hardening round 13 (review round 13)
 
 - Iteration callbacks: element parameter is first (second for
@@ -194,185 +221,6 @@ alternative of a wildcard rule segment gap; baseline scope modal/
 synonym/attached negation covers nothing. Regression tests:
 `tests/whole-stack-r7.test.js`.
 
-### Whole-stack hardening round (review round 1)
-
-A fresh-eyes whole-stack review (security/quality/docs) was fixed in
-full: expired SARIF suppressions, unknown-field smuggling through
-exporters, symlinked `--out` writes, corpus/PR-ledger regex and glob
-bounds, silent design renewal, expiry horizon, security-model
-placeholder owners / negated confirmations, entry-point auth signals
-in comments/strings, OSV range/ecosystem correctness, broad scanner
-allowlists + more config files audited, binary/mode/rename diff
-skips in pre-check, baseline scope/control-hash escapes, fitness
-execution trust gate, backdated clocks, design-baseline gap exit,
-supply-chain path escape/credential redaction/pnpm integrity,
-scanner secret redaction breadth, structural-diff entry identity,
-zero-covered coverage, eval ablation Δ≤0, boundaries broad
-allowlist/cycles-off/exclude gaps, PR-ledger scope/blocking/rename
-escapes, walk/read caps, contract-diff quadratic canonicalization,
-Unicode tag characters, baseline symlink class markers, and git
-`--no-textconv --no-ext-diff`. Quality: shared `scripts/lib.js` leaf
-(unified secret-name/control-char constants, CLI parser, guarded
-writer) migrated across CLIs, coverage-ledger extraction removing
-the coverage→findings cycle (boundaries allowlist now empty),
-missing-root crashes exit 64, controls registry name-at-line
-verification, fitness entries pointing at real repo checks.
-
-### Whole-stack hardening round 2 (review round 2)
-
-A second fresh-eyes whole-stack review was fixed in full:
-catastrophic-regex shapes hidden at nesting depth or behind
-alternation (`((a+))+$`, `(a|aa)+$`, `(a?)+$` — conservative
-rejection, documented), single-star glob ReDoS bounds in PR-ledger
-and boundaries patterns, security-model negation/placeholder
-spellings ("not yet confirmed", "confirmed: no", "none yet"),
-entry-point auth signals inside multi-line block comments and
-regex literals, pre-check C-quoted binary paths / copy-only
-sections / mode-change-with-content, scanner broad-pattern
-spellings (`(?s:.*)`, `.+.*`, `./**`, `**/src/**`, `src/*`) and
-`config-audit` exiting 10 on its named not-inspected gap, OSV
-fixed-only/last-affected-only ranges, prerelease ordering, and
-ecosystem trim/unknown handling, baseline scope token boundaries
-(negated/suffixed scopes cover nothing) and symlink target-class
-markers (same-class retarget is the documented residual),
-boundaries broad-allowlist/include gaps, PR-ledger broad-scope
-spellings, structural-diff duplicate identities (weakest wins) and
-`filesInspected` honesty, redaction breadth (Basic auth,
-token@host, `glpat-`, `npm_`), guarded-writer symlinked-root
-refusal and guarded sync-adapters writes, eval ceiling-axis
-neutrality, check-deps invalid-root exit 64 and template/dynamic
-specifier scanning, `--flag=--value` consumption in
-baseline/design/scanner-leads/security-model, and fitness FF-4 as
-an executable node command with npm checks not-executed (exit 10)
-under `--run-fitness`. Regression tests:
-`tests/whole-stack-r2.test.js`; round-1 tests that could not fail
-were repaired to assert the real guard/verdict.
-
-
-### Whole-stack hardening round 3 (review round 3)
-
-Whole-stack review round 3 hardened the same surfaces again:
-security-model placeholder-owner synonyms (`nobody`, `unowned`,
-`—`, `(none)`, `to be assigned`, …) and future/question/negated
-confirmation (`will be confirmed`, `confirmed later`,
-`confirmed? No`) no longer resolve an exclusion; corpus patterns
-with sequential overlapping quantifiers (`a*a*a*b`, `.*.*.*x`,
-`\w+\w+\w+`) are rejected; scanner-config broad spellings
-(`(?:.*)`, `[\s\S]*`, `[^]*`, `.*?`, `(?s:.*)+`, `(.)*`,
-`src/**/**`, `.{0,}`) trip `config-audit`; the zero-dependency
-check scans through comments (`require /*c*/ ('x')`), template
-interpolations, `module.require`, and regex literals;
-boundaries whole-tree allowlists on both sides (`src/**` →
-`src/**`) are gaps; pre-check names new symlink/gitlink diff
-sections as skipped (incomplete); skill-audit no longer leads on
-CRLF files; `--flag=--value` is consumed by every checker CLI,
-not just four; fitness `script:`/`reference:` entries are
-not-executed under `--run-fitness` (exit 10); and the eval
-ablation delta rule (improvement on ≥1 axis, regression on none,
-ceiling-equal neutral) is stated consistently in the ruleset,
-audit skill, and checker headers. Regression tests:
-`tests/whole-stack-r3.test.js`.
-
-### Whole-stack hardening round 4 (review round 4)
-
-A fourth fresh-eyes whole-stack review was fixed in full, with
-structural/whitelist fixes over synonym lists: corpus patterns
-with two overlapping unbounded quantifiers in one run (`a*a*b`,
-`.*.*x`, separator-overlap `.*x.*`, case-insensitive overlap)
-are rejected — shipped seed patterns rewritten to bounded
-equivalents (`\s*\[?\s{0,8}`, bounded env-name suffix) and
-still match their fixtures; the bound is stated precisely, not
-as a no-catastrophic-shape claim. The zero-dependency check
-scans regex-after-control-paren (`if(a) /'/.test(b)`),
-`\uXXXX`-escaped identifiers, `require?.()`, computed members
-(`module['require']`), `process.mainModule.require`, and flags
-interpolated/concatenated/non-literal specifiers.
-Security-model owners/confirmation are token-structural: any
-placeholder token anywhere in the owner, or any
-negation/future/modal/qualifier token near "confirmed", fails
-("confirmed — no issues found" still confirms). Scanner broad
-allowlists judge alternation branches and broad-atom
-concatenations, near-universal classes (`\S*`, `[^ ]*`),
-bounded-large repetitions (`.{0,9999}`), and whole-tree globs
-from the shared `TREE_NAMES` list in `scripts/lib.js` (also used
-by boundaries, so `scripts/**`/`web/**`/`api/**` are broad and
-`[^/]*`/`src/[a-z]*.js` stay narrow — candidate splitting no
-longer fragments character classes). Boundaries broad-allowlist
-gaps now include brace/wild whole-tree spellings, one-side
-whole-tree entries, and entries covering a whole declared rule.
-Pre-check names symlink/gitlink retargets (`index abc..def
-120000`) and reads CRLF patches; patch-check sensitive modes
-match. Eval ablation `earnsContext` drops passRate (trigger
-regression gates, trigger-only improvement earns nothing).
-Skill-audit strips only a trailing CR (lone-CR overwrite
-leads). Baseline scope negation is token-based
-(excluded/uncovered/outside/doesn't-cover/non-covered), and
-`hashTree` caps empty-directory breadth and honours
-`maxFiles: 0`. Sync-adapters drops a dead constant and states
-its partial-write behaviour honestly. Weak pins repaired
-(symlink-only hashTree cap, scanner narrow at line/CLI layer,
-boundaries `--root=--dashroot` consumed outcome). Regression
-tests: `tests/whole-stack-r4.test.js`.
-
-### Whole-stack hardening round 5 (review round 5)
-
-A fifth fresh-eyes whole-stack review was fixed in full: corpus
-groups are no longer opaque — inner unbounded atoms flatten into
-the enclosing run per branch (`(?:a*)(?:a*)b`, `a*(?:a*)b`,
-`.*(?:x.*)y`, `(?:.*)(?:.*)y` reject; a required separator
-inside the group still pins disjoint enclosing atoms, a
-skippable group pins nothing) and class escapes decode
-(`[\x61]*a*b`, `[\u0061]*a*b` are `[a]*a*b`, range endpoints
-included); shipped seed bounds widened to `{0,64}` (scope
-whitespace, env-name suffix, `\w{0,64}(secret|…)\w{0,64}`
-variable names) and still match their fixtures. The
-zero-dependency check scans optional-computed members
-(`module?.['require']`, `process?.['mainModule']?.require`,
-`require?.['resolve']`), string-escaped member names
-(`module['requ\u0069re']`, `module['\x72equire']`), flags
-non-literal member names on module/process/require bases
-(`module['requ'+'ire']`, `module[foo]`,
-`process['main'+'Module'].require`; `process.env[foo]` stays
-ordinary code), captures `createRequire` loader-factory calls
-(an immediate call's specifier; any other factory use is
-non-literal), reads regex literals after `for await (…)`, and
-bounds `\u{110000}` instead of throwing. Security-model
-confirmation/owner token sets extended (provisionally/
-tentatively/conditionally/partially confirmed, confirmed
-unverified/incomplete/open/expected/planned/scheduled/in
-progress/under review/to follow/forthcoming/draft/placeholder/
-outstanding/waiting, confirmed if/unless; placeholder/
-unconfirmed/provisional/dummy/example/inactive/departed/
-former owners, `t.b.d.`, `tbd123`, "alice — to be confirmed"),
-full sets listed in `docs/security-model.md` with the
-ordinary-word warning (may/after/next within ten tokens void),
-a sentence boundary resets the qualifier window ("confirmed.
-Owner: May Chen" confirms; plain confirmed and "confirmed — no
-issues found" still confirm), and Unicode-letter owners are
-names. Scanner broad allowlists judge optional atoms beside a
-broad atom (`\s*.*`, `.*\s*`, `\w*.*`, `x?.*`, `.*x?`,
-`[a-z]*.*`, `(?:x)?.*`, `.{0,63}.*`), universal ranges
-(`[\x00-\xff]*`, `[\x00-\x7f]*`, `[ -~]*`), Go anchors
-(`\A.*`, `.*\z`), and regex whole-trees (`src/.*`, `src/.+`,
-`^src/.*$`, `(?:src/.*)`), while `(.)?`, exact `.{64}`,
-`[^/]*`, and `src/[a-z]*.js` stay narrow. Boundaries
-allowlist coverage models slash-free-anywhere semantics
-(`*.js` → `*.js`, `*.{js,ts}`, `domain` → `infra`, `*.js` →
-`db.js`, `domain` → `db.js`, `a.js` → `infra` are gaps), a
-whole rule side on either side is a gap
-(`src/domain/**` → `src/infra/db.js` included), and leading
-`**` no longer covers everything regardless of the rest
-(`**/a.js` → `**/db.js` stays narrow). Baseline scope negation
-covers negation after the path through a copula/dash window
-(`src/a.js is excluded`, `src/a.js — excluded`, `src/a.js is
-not covered`), a negated specific path overriding a broader
-prefix (`covers src/ but not src/a.js`), exclude/omit/skip/
-ignore verbs, `out of scope src/a.js`, and curly-apostrophe
-`doesn’t cover`. Pre-check patch-check `sensitiveModes` is
-deduplicated (gitlink named once), a dead mode branch is
-removed, and deleted-symlink sections are documented as named.
-Regression tests: `tests/whole-stack-r5.test.js`.
-
 ### Whole-stack hardening round 6 (review round 6)
 
 A sixth fresh-eyes whole-stack review was fixed in full. The
@@ -462,6 +310,185 @@ pinned. Regression tests: `tests/whole-stack-r6.test.js`.
 - Baseline + incremental audit: full audits write a private `.loupe/baseline.json` (stable finding fingerprints + per-file content hashes); reviews/PRs count baselined findings as known instead of re-reporting or blocking on them; incremental audit re-reviews only changed/added files. `scripts/baseline.js` create/check with `--fail-on-new` CI gate. Baseline lists unfixed defects — keep it gitignored, never commit it.
 - Independent second check: CRITICAL/HIGH/MEDIUM findings are re-traced by a verifier agent that did not find them; verdicts confirmed/unclear/conditional/refuted gate what reaches the report or PR.
 - Machine-readable findings: `findings.json` schema, `scripts/validate-findings.js`, and `scripts/findings-to-sarif.js` (SARIF 2.1.0 for GitHub code scanning). Design ideas adapted from Cloudflare's MIT security-audit-skill; no code copied. See docs/findings-baseline-sarif.md.
+
+### Whole-stack hardening round 5 (review round 5)
+
+A fifth fresh-eyes whole-stack review was fixed in full: corpus
+groups are no longer opaque — inner unbounded atoms flatten into
+the enclosing run per branch (`(?:a*)(?:a*)b`, `a*(?:a*)b`,
+`.*(?:x.*)y`, `(?:.*)(?:.*)y` reject; a required separator
+inside the group still pins disjoint enclosing atoms, a
+skippable group pins nothing) and class escapes decode
+(`[\x61]*a*b`, `[\u0061]*a*b` are `[a]*a*b`, range endpoints
+included); shipped seed bounds widened to `{0,64}` (scope
+whitespace, env-name suffix, `\w{0,64}(secret|…)\w{0,64}`
+variable names) and still match their fixtures. The
+zero-dependency check scans optional-computed members
+(`module?.['require']`, `process?.['mainModule']?.require`,
+`require?.['resolve']`), string-escaped member names
+(`module['requ\u0069re']`, `module['\x72equire']`), flags
+non-literal member names on module/process/require bases
+(`module['requ'+'ire']`, `module[foo]`,
+`process['main'+'Module'].require`; `process.env[foo]` stays
+ordinary code), captures `createRequire` loader-factory calls
+(an immediate call's specifier; any other factory use is
+non-literal), reads regex literals after `for await (…)`, and
+bounds `\u{110000}` instead of throwing. Security-model
+confirmation/owner token sets extended (provisionally/
+tentatively/conditionally/partially confirmed, confirmed
+unverified/incomplete/open/expected/planned/scheduled/in
+progress/under review/to follow/forthcoming/draft/placeholder/
+outstanding/waiting, confirmed if/unless; placeholder/
+unconfirmed/provisional/dummy/example/inactive/departed/
+former owners, `t.b.d.`, `tbd123`, "alice — to be confirmed"),
+full sets listed in `docs/security-model.md` with the
+ordinary-word warning (may/after/next within ten tokens void),
+a sentence boundary resets the qualifier window ("confirmed.
+Owner: May Chen" confirms; plain confirmed and "confirmed — no
+issues found" still confirm), and Unicode-letter owners are
+names. Scanner broad allowlists judge optional atoms beside a
+broad atom (`\s*.*`, `.*\s*`, `\w*.*`, `x?.*`, `.*x?`,
+`[a-z]*.*`, `(?:x)?.*`, `.{0,63}.*`), universal ranges
+(`[\x00-\xff]*`, `[\x00-\x7f]*`, `[ -~]*`), Go anchors
+(`\A.*`, `.*\z`), and regex whole-trees (`src/.*`, `src/.+`,
+`^src/.*$`, `(?:src/.*)`), while `(.)?`, exact `.{64}`,
+`[^/]*`, and `src/[a-z]*.js` stay narrow. Boundaries
+allowlist coverage models slash-free-anywhere semantics
+(`*.js` → `*.js`, `*.{js,ts}`, `domain` → `infra`, `*.js` →
+`db.js`, `domain` → `db.js`, `a.js` → `infra` are gaps), a
+whole rule side on either side is a gap
+(`src/domain/**` → `src/infra/db.js` included), and leading
+`**` no longer covers everything regardless of the rest
+(`**/a.js` → `**/db.js` stays narrow). Baseline scope negation
+covers negation after the path through a copula/dash window
+(`src/a.js is excluded`, `src/a.js — excluded`, `src/a.js is
+not covered`), a negated specific path overriding a broader
+prefix (`covers src/ but not src/a.js`), exclude/omit/skip/
+ignore verbs, `out of scope src/a.js`, and curly-apostrophe
+`doesn’t cover`. Pre-check patch-check `sensitiveModes` is
+deduplicated (gitlink named once), a dead mode branch is
+removed, and deleted-symlink sections are documented as named.
+Regression tests: `tests/whole-stack-r5.test.js`.
+
+### Whole-stack hardening round 4 (review round 4)
+
+A fourth fresh-eyes whole-stack review was fixed in full, with
+structural/whitelist fixes over synonym lists: corpus patterns
+with two overlapping unbounded quantifiers in one run (`a*a*b`,
+`.*.*x`, separator-overlap `.*x.*`, case-insensitive overlap)
+are rejected — shipped seed patterns rewritten to bounded
+equivalents (`\s*\[?\s{0,8}`, bounded env-name suffix) and
+still match their fixtures; the bound is stated precisely, not
+as a no-catastrophic-shape claim. The zero-dependency check
+scans regex-after-control-paren (`if(a) /'/.test(b)`),
+`\uXXXX`-escaped identifiers, `require?.()`, computed members
+(`module['require']`), `process.mainModule.require`, and flags
+interpolated/concatenated/non-literal specifiers.
+Security-model owners/confirmation are token-structural: any
+placeholder token anywhere in the owner, or any
+negation/future/modal/qualifier token near "confirmed", fails
+("confirmed — no issues found" still confirms). Scanner broad
+allowlists judge alternation branches and broad-atom
+concatenations, near-universal classes (`\S*`, `[^ ]*`),
+bounded-large repetitions (`.{0,9999}`), and whole-tree globs
+from the shared `TREE_NAMES` list in `scripts/lib.js` (also used
+by boundaries, so `scripts/**`/`web/**`/`api/**` are broad and
+`[^/]*`/`src/[a-z]*.js` stay narrow — candidate splitting no
+longer fragments character classes). Boundaries broad-allowlist
+gaps now include brace/wild whole-tree spellings, one-side
+whole-tree entries, and entries covering a whole declared rule.
+Pre-check names symlink/gitlink retargets (`index abc..def
+120000`) and reads CRLF patches; patch-check sensitive modes
+match. Eval ablation `earnsContext` drops passRate (trigger
+regression gates, trigger-only improvement earns nothing).
+Skill-audit strips only a trailing CR (lone-CR overwrite
+leads). Baseline scope negation is token-based
+(excluded/uncovered/outside/doesn't-cover/non-covered), and
+`hashTree` caps empty-directory breadth and honours
+`maxFiles: 0`. Sync-adapters drops a dead constant and states
+its partial-write behaviour honestly. Weak pins repaired
+(symlink-only hashTree cap, scanner narrow at line/CLI layer,
+boundaries `--root=--dashroot` consumed outcome). Regression
+tests: `tests/whole-stack-r4.test.js`.
+
+### Whole-stack hardening round 3 (review round 3)
+
+Whole-stack review round 3 hardened the same surfaces again:
+security-model placeholder-owner synonyms (`nobody`, `unowned`,
+`—`, `(none)`, `to be assigned`, …) and future/question/negated
+confirmation (`will be confirmed`, `confirmed later`,
+`confirmed? No`) no longer resolve an exclusion; corpus patterns
+with sequential overlapping quantifiers (`a*a*a*b`, `.*.*.*x`,
+`\w+\w+\w+`) are rejected; scanner-config broad spellings
+(`(?:.*)`, `[\s\S]*`, `[^]*`, `.*?`, `(?s:.*)+`, `(.)*`,
+`src/**/**`, `.{0,}`) trip `config-audit`; the zero-dependency
+check scans through comments (`require /*c*/ ('x')`), template
+interpolations, `module.require`, and regex literals;
+boundaries whole-tree allowlists on both sides (`src/**` →
+`src/**`) are gaps; pre-check names new symlink/gitlink diff
+sections as skipped (incomplete); skill-audit no longer leads on
+CRLF files; `--flag=--value` is consumed by every checker CLI,
+not just four; fitness `script:`/`reference:` entries are
+not-executed under `--run-fitness` (exit 10); and the eval
+ablation delta rule (improvement on ≥1 axis, regression on none,
+ceiling-equal neutral) is stated consistently in the ruleset,
+audit skill, and checker headers. Regression tests:
+`tests/whole-stack-r3.test.js`.
+
+### Whole-stack hardening round 2 (review round 2)
+
+A second fresh-eyes whole-stack review was fixed in full:
+catastrophic-regex shapes hidden at nesting depth or behind
+alternation (`((a+))+$`, `(a|aa)+$`, `(a?)+$` — conservative
+rejection, documented), single-star glob ReDoS bounds in PR-ledger
+and boundaries patterns, security-model negation/placeholder
+spellings ("not yet confirmed", "confirmed: no", "none yet"),
+entry-point auth signals inside multi-line block comments and
+regex literals, pre-check C-quoted binary paths / copy-only
+sections / mode-change-with-content, scanner broad-pattern
+spellings (`(?s:.*)`, `.+.*`, `./**`, `**/src/**`, `src/*`) and
+`config-audit` exiting 10 on its named not-inspected gap, OSV
+fixed-only/last-affected-only ranges, prerelease ordering, and
+ecosystem trim/unknown handling, baseline scope token boundaries
+(negated/suffixed scopes cover nothing) and symlink target-class
+markers (same-class retarget is the documented residual),
+boundaries broad-allowlist/include gaps, PR-ledger broad-scope
+spellings, structural-diff duplicate identities (weakest wins) and
+`filesInspected` honesty, redaction breadth (Basic auth,
+token@host, `glpat-`, `npm_`), guarded-writer symlinked-root
+refusal and guarded sync-adapters writes, eval ceiling-axis
+neutrality, check-deps invalid-root exit 64 and template/dynamic
+specifier scanning, `--flag=--value` consumption in
+baseline/design/scanner-leads/security-model, and fitness FF-4 as
+an executable node command with npm checks not-executed (exit 10)
+under `--run-fitness`. Regression tests:
+`tests/whole-stack-r2.test.js`; round-1 tests that could not fail
+were repaired to assert the real guard/verdict.
+
+
+### Whole-stack hardening round (review round 1)
+
+A fresh-eyes whole-stack review (security/quality/docs) was fixed in
+full: expired SARIF suppressions, unknown-field smuggling through
+exporters, symlinked `--out` writes, corpus/PR-ledger regex and glob
+bounds, silent design renewal, expiry horizon, security-model
+placeholder owners / negated confirmations, entry-point auth signals
+in comments/strings, OSV range/ecosystem correctness, broad scanner
+allowlists + more config files audited, binary/mode/rename diff
+skips in pre-check, baseline scope/control-hash escapes, fitness
+execution trust gate, backdated clocks, design-baseline gap exit,
+supply-chain path escape/credential redaction/pnpm integrity,
+scanner secret redaction breadth, structural-diff entry identity,
+zero-covered coverage, eval ablation Δ≤0, boundaries broad
+allowlist/cycles-off/exclude gaps, PR-ledger scope/blocking/rename
+escapes, walk/read caps, contract-diff quadratic canonicalization,
+Unicode tag characters, baseline symlink class markers, and git
+`--no-textconv --no-ext-diff`. Quality: shared `scripts/lib.js` leaf
+(unified secret-name/control-char constants, CLI parser, guarded
+writer) migrated across CLIs, coverage-ledger extraction removing
+the coverage→findings cycle (boundaries allowlist now empty),
+missing-root crashes exit 64, controls registry name-at-line
+verification, fitness entries pointing at real repo checks.
 
 ## 1.1.0
 

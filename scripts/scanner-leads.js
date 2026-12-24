@@ -667,7 +667,17 @@ function isBroadConcatenation(value) {
   return atoms > 0 && broadAtoms > 0;
 }
 
-function isBroadPattern(token) {
+function isBroadPattern(token, depth = 0) {
+  // Optional-letter spellings match the tree too: ss?rc/**,
+  // s?src/**, src?c/** — try deleting the letter+? and the ?.
+  if (depth < 4 && /[A-Za-z]\?/.test(String(token))) {
+    const raw = String(token);
+    const at = raw.search(/[A-Za-z]\?/);
+    if (isBroadPattern(raw.slice(0, at) + raw.slice(at + 2),
+        depth + 1) ||
+        isBroadPattern(raw.slice(0, at + 1) + raw.slice(at + 2),
+          depth + 1)) return true;
+  }
   let value = String(token).trim()
     .replace(/^['"]|['"],?;?$/g, '').replace(/[,;]$/, '');
   if (!value) return false;
@@ -694,6 +704,7 @@ function isBroadPattern(token) {
       decodeClassChar(parseInt('0' + oct, 8)) || match)
     .replace(/\\([0-7]{2,3})/g, (match, oct) =>
       decodeClassChar(parseInt(oct, 8)) || match)
+    .replace(/!\([^)]*\)/g, '')
     .replace(/[@+?]\(([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/\[([A-Za-z0-9_/-])-\1\]/g, '$1')
     .replace(/\[([A-Za-z0-9_/-])\1+\]/g, '$1')
@@ -735,8 +746,21 @@ function isBroadPattern(token) {
       decodeClassChar(parseInt(oct, 8)) || match)
     .replace(/\((?:\?:)?([A-Za-z0-9_.-])\)/g, '$1')
     .replace(/^(\^|\\A)?(?:\.\/)+/, '$1');
-  value = value.replace(/(?:^|\/)[A-Za-z0-9_.-]+\/\.\.\//g,
-    (match) => (match.startsWith('/') ? '/' : ''));
+  for (let pass = 0; pass < 16; pass += 1) {
+    const collapsed = value
+      .replace(/(?:^|\/)[A-Za-z0-9_.-]+\/\.\.\//g,
+        (match) => (match.startsWith('/') ? '/' : ''));
+    if (collapsed === value) break;
+    value = collapsed;
+  }
+  // Path-alphabet class: [a-zA-Z0-9/._-]* / [\w/.-]* match
+  // essentially every realistic path.
+  const alphabet = /^\[([^\]]+)\][*+]$/.exec(value);
+  if (alphabet && alphabet[1].includes('/') &&
+      (alphabet[1].includes('\\w') ||
+       (alphabet[1].includes('a-z') &&
+        alphabet[1].includes('A-Z') &&
+        alphabet[1].includes('0-9')))) return true;
   // Grouped tree segment, capturing or not, nested or not:
   // (src|lib)/.*, ((?:src|lib))/.*, (?i:src)/.*,
   // (?<name>src)/.*, (?:src)/.* all normalize to the brace or

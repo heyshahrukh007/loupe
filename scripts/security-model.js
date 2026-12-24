@@ -476,6 +476,8 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'provisionally', 'tentatively', 'conditionally', 'partially',
   'unverified', 'incomplete', 'open', 'expected', 'planned',
   'scheduled', 'forthcoming', 'draft', 'placeholder',
+  'deferred', 'postponed', 'hold', 'upcoming', 'anticipated',
+  'promised', 'delayed', 'blocked',
   'outstanding', 'waiting', 'if', 'unless',
   'almost', 'nearly', 'barely', 'mostly', 'temporarily',
   'except', 'subject', 'non', 'half', 'partly', 'largely',
