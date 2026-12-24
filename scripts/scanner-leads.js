@@ -680,7 +680,21 @@ function isBroadPattern(token) {
     const char = String.fromCharCode(code);
     return /[A-Za-z0-9_/-]/.test(char) ? char : null;
   };
-  value = value.replace(/\\\//g, '/')
+  value = value
+    // Bare escapes and degenerate ranges / {1} quantifiers
+    // spell the same tree: \x73rc, \u0073rc, \163rc,
+    // [s-s]rc, [\x73-\x73]rc, s{1}rc are src.
+    .replace(/\\x([0-9a-fA-F]{2})/g, (match, hex) =>
+      decodeClassChar(parseInt(hex, 16)) || match)
+    .replace(/\\u([0-9a-fA-F]{4})/g, (match, hex) =>
+      decodeClassChar(parseInt(hex, 16)) || match)
+    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (match, hex) =>
+      decodeClassChar(parseInt(hex, 16)) || match)
+    .replace(/\\([0-7]{2,3})/g, (match, oct) =>
+      decodeClassChar(parseInt(oct, 8)) || match)
+    .replace(/\[([A-Za-z0-9_/-])-\1\]/g, '$1')
+    .replace(/([A-Za-z0-9_\]./-])\{1\}/g, '$1')
+    .replace(/\\\//g, '/')
     .replace(/\[([A-Za-z0-9_/-])\]/g, '$1')
     .replace(/\[\\x([0-9a-fA-F]{2})\]/g, (match, hex) =>
       decodeClassChar(parseInt(hex, 16)) || match)

@@ -58,6 +58,32 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 9 (review round 9)
+
+check-deps: loader-bearing member aliases flag
+(`const p = module.parent`, `const m = require.main`,
+`module.constructor`/`children`, `process.mainModule.parent`,
+`globalThis.process`/`global.process`), keyword/paren-sequence/
+default-param/comment-separated aliases flag (`yield`/`await`/
+`throw`/`export default`/`case`, `(0, module)`, `f(m = module)`,
+`/*c*/ module`, `((module))`), chains walk unbounded, and
+fragment factory destructures accept any split/template/`.slice`
+spelling; legit forms stay clean (parenthesized isMain,
+multi-argument call args, `module ? 1 : 2`, object keys).
+Destructuring `module`/`process` themselves
+(`const { exports } = module`) remains flagged conservatively —
+write `module.exports` directly. Boundaries: prefix allowlist
+entries (`src/domain`, `domain`, `src/dom*`) suppressing a
+wildcard branch gap like `src/domain/**`; a specific-file entry
+stays narrow even under a brace rule. Baseline scope: modal/
+adverb/phrasal negation (`ought to be`, `might possibly be`,
+`ruled out`, `set aside`, `off-limits`), uncertain covered scopes
+(`might be covered`) cover nothing, attached paths normalize,
+and a carve-out (`src/ excluding src/a.js`) keeps the prefix for
+other files. Scanner: degenerate ranges (`[s-s]rc/**`), `{1}`
+quantifiers, and bare escapes (`\x73rc/**`) normalize.
+Regression tests: `tests/whole-stack-r9.test.js`.
+
 ### Whole-stack hardening round 8 (review round 8)
 
 check-deps loader chains walk every hop

@@ -190,7 +190,81 @@ function scanSpecifiers(text) {
     let prev = 'operator';
     let braceDepth = 0;
     const parenStack = [];
+    const contextStack = [];
     let pendingControlParen = false;
+    const skipBack = (pos) => {
+      let j = pos;
+      for (;;) {
+        while (j >= 0 && /\s/.test(text[j])) j -= 1;
+        if (j >= 1 && text[j] === '/' && text[j - 1] === '*') {
+          const open = text.lastIndexOf('/*', j - 1);
+          if (open === -1) break;
+          j = open - 1;
+          continue;
+        }
+        break;
+      }
+      return j;
+    };
+    // Is the value spanning start..end in an alias position
+    // (assigned, returned, yielded, thrown, stored) rather than
+    // compared, used as an object key, or passed as a call
+    // argument? The loader variable is never tracked, so an
+    // aliased loader-bearing value is flagged.
+    const aliasPosition = (start, end) => {
+      const before = skipBack(start - 1);
+      const prevChar = before >= 0 ? text[before] : '';
+      const nextChar = text[skipWsComments(end)] || '';
+      if (prevChar === '=' && before > 0 &&
+          '=!<>'.includes(text[before - 1])) return false;
+      if (prevChar === '(') {
+        const bb = skipBack(before - 1);
+        if (bb > 0 && text[bb] === '=' &&
+            '=!<>'.includes(text[bb - 1])) return false;
+      }
+      const innermost = contextStack[contextStack.length - 1];
+      if ((prevChar === '(' || prevChar === ',') && innermost &&
+          innermost.kind === '(' && innermost.call) return false;
+      if (prevChar === ',') {
+        // Call argument after a jumped-over call scan
+        // (module.constructor._load('x', module)): scan back
+        // for the unmatched '(' and check it is a call.
+        let depth = 0;
+        for (let j = before - 1; j >= 0 && before - j < 2000;
+            j -= 1) {
+          const ch = text[j];
+          if (ch === ')' || ch === ']' || ch === '}') depth += 1;
+          else if (ch === '(' || ch === '[' || ch === '{') {
+            if (depth === 0) {
+              if (ch === '(') {
+                const bb = skipBack(j - 1);
+                if (bb >= 0 && /[A-Za-z0-9_$.)\]]/.test(text[bb])) {
+                  return false;
+                }
+              }
+              break;
+            }
+            depth -= 1;
+          }
+        }
+      }
+      const beforeText = text.slice(Math.max(0, start - 24), start)
+        .replace(/\/\*[\s\S]*?\*\//g, ' ');
+      if (/(?:^|[^A-Za-z0-9_$])(typeof|void|delete)\s*\(?\s*$/
+          .test(beforeText)) return false;
+      const keyword =
+        /(?:^|[^A-Za-z0-9_$])(return|yield\*?|await|throw|default|case)\s*$/
+          .test(beforeText) || /=>\s*$/.test(beforeText);
+      if (keyword && ';,)]}|&:'.includes(nextChar)) return true;
+      if (prevChar === '?' && nextChar === ':') return true;
+      if (prevChar === '{' &&
+          (nextChar === '}' || nextChar === ',')) return true;
+      if (nextChar === ':' &&
+          (prevChar === '{' || prevChar === ',')) return false;
+      return Boolean(prevChar) &&
+        '=[(?:,|&!'.includes(prevChar) &&
+        ';,)]}|&:'.includes(nextChar);
+    };
     // Capture a literal specifier at quoteAt; returns
     // { end, value } (value undefined when non-literal), scanning
     // interpolations as code. An interpolated template or a
@@ -380,11 +454,22 @@ function scanSpecifiers(text) {
       if (member && member.nonLiteral) {
         // m['create' + 'Require'](...): a computed member whose
         // expression spells loader fragments is flagged.
-        const expr = text.slice(member.end, member.end + 80);
+        const expr = text.slice(member.end, member.end + 2000);
         const close = expr.indexOf(']');
-        const inside = close === -1 ? expr : expr.slice(0, close);
+        const inside = (close === -1 ? expr : expr.slice(0, close))
+          .replace(/\/\*[\s\S]*?\*\//g, ' ');
+        const decode = (raw) => raw
+          .replace(/\\u\{([0-9a-fA-F]+)\}/g,
+            (m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+          .replace(/\\u([0-9a-fA-F]{4})/g,
+            (m, hex) => String.fromCharCode(parseInt(hex, 16)))
+          .replace(/\\x([0-9a-fA-F]{2})/g,
+            (m, hex) => String.fromCharCode(parseInt(hex, 16)))
+          .replace(/\\([0-7]{1,3})/g,
+            (m, oct) => String.fromCharCode(parseInt(oct, 8)));
         const fragments = [...inside.matchAll(
-          /['"`]([A-Za-z]+)['"`]/g)].map((m) => m[1]);
+          /['"`]([A-Za-z0-9\\{}]*)['"`]/g)]
+          .map((m) => decode(m[1]));
         if (/['"`](?:create|Require|require)['"`]/.test(inside) ||
             fragments.join('') === 'createRequire' ||
             fragments.join('') === 'require') {
@@ -410,15 +495,20 @@ function scanSpecifiers(text) {
       if (char !== '(' && !/[A-Za-z_$\\]/.test(char)) {
         pendingControlParen = false;
       }
-      if (char === '{') { braceDepth += 1; prev = 'operator'; i += 1; continue; }
+      if (char === '{') { braceDepth += 1; contextStack.push({ kind: '{' }); prev = 'operator'; i += 1; continue; }
       if (char === '}') {
         if (stopAtBrace && braceDepth === 0) return i + 1;
         braceDepth = Math.max(0, braceDepth - 1);
+        if (contextStack.length &&
+            contextStack[contextStack.length - 1].kind === '{') {
+          contextStack.pop();
+        }
         prev = 'operator';
         i += 1;
         continue;
       }
       if (char === '(') {
+        contextStack.push({ kind: '(', call: prev === 'value' });
         parenStack.push(pendingControlParen);
         pendingControlParen = false;
         prev = 'operator';
@@ -428,53 +518,57 @@ function scanSpecifiers(text) {
       if (char === ')') {
         // A control-flow paren (if (a) /'/...) ends in operator
         // context: a following / opens a regex, not division.
+        if (contextStack.length &&
+            contextStack[contextStack.length - 1].kind === '(') {
+          contextStack.pop();
+        }
         prev = parenStack.pop() ? 'operator' : 'value';
         i += 1;
         continue;
       }
-      if (char === "'" || char === '"') {
+      if (char === "'" || char === '"' || char === '`') {
         const read = readString(i);
-        // Destructured computed factory key:
-        // const { ['createRequire']: cr } = require('node:module')
-        if (read.value === 'createRequire' ||
-            read.value === 'create' || read.value === 'cre') {
-          // { ['createRequire']: cr } and the fragment spelling
-          // { ['create' + 'Require']: cr } both destructure the
-          // factory under an untracked name.
-          let close = skipWsComments(read.end);
-          if (read.value !== 'createRequire') {
-            const plus = text[close] === '+'
-              ? skipWsComments(close + 1) : -1;
-            const second = plus >= 0 &&
-              (text[plus] === "'" || text[plus] === '"')
-              ? readString(plus) : null;
-            if (!second ||
-                read.value + second.value !== 'createRequire') {
-              close = -1;
-            } else {
-              close = skipWsComments(second.end);
+        // Destructured computed factory key, any fragment split:
+        // { ['createRequire']: cr }, { ['c' + 'reateRequire']: cr },
+        // { [`create` + `Require`]: cr },
+        // { ['createRequire'.slice(0)]: cr } — the factory lands
+        // under an untracked name.
+        if (read.value !== undefined &&
+            'createRequire'.startsWith(read.value)) {
+          let value = read.value;
+          let pos = skipWsComments(read.end);
+          for (;;) {
+            if (text[pos] === '+') {
+              const next = skipWsComments(pos + 1);
+              if (text[next] !== "'" && text[next] !== '"' &&
+                  text[next] !== '`') break;
+              const part = readString(next);
+              if (part.value === undefined) break;
+              value += part.value;
+              pos = skipWsComments(part.end);
+              continue;
             }
+            if (value === 'createRequire' && text[pos] === '.') {
+              const member = readMember(pos);
+              if (member && member.name === 'slice') {
+                const open = skipWsComments(member.end);
+                if (text[open] === '(') {
+                  const closeParen = findCloseParen(open + 1);
+                  if (closeParen !== -1) {
+                    pos = skipWsComments(closeParen + 1);
+                    continue;
+                  }
+                }
+              }
+            }
+            break;
           }
-          if (close >= 0 && text[close] === ']' &&
-              text[skipWsComments(close + 1)] === ':') {
+          if (value === 'createRequire' && text[pos] === ']' &&
+              text[skipWsComments(pos + 1)] === ':') {
             specs.push(NON_LITERAL_SPECIFIER);
           }
         }
-        i = read.end;
-        prev = 'value';
-        continue;
-      }
-      if (char === '`') {
-        // { [`createRequire`]: cr } — template computed key.
-        const read = readString(i);
-        if (read.value === 'createRequire') {
-          const close = skipWsComments(read.end);
-          if (text[close] === ']' &&
-              text[skipWsComments(close + 1)] === ':') {
-            specs.push(NON_LITERAL_SPECIFIER);
-          }
-        }
-        i = scanTemplate(i);
+        i = char === '`' ? scanTemplate(i) : read.end;
         prev = 'value';
         continue;
       }
@@ -517,7 +611,8 @@ function scanSpecifiers(text) {
             CONTROL_PAREN_KEYWORDS.has(name);
         }
         if (!memberAccess &&
-            (name === 'module' || name === 'process')) {
+            (name === 'module' || name === 'process' ||
+             name === 'globalThis' || name === 'global')) {
           // module.require, module['require'],
           // process.mainModule.require (any member spelling).
           const chain = [];
@@ -529,18 +624,30 @@ function scanSpecifiers(text) {
             if (member.nonLiteral) { nonLiteralAt = member; break; }
             chain.push(member.name);
             cursor = member.end;
-            if (chain.length > 32) break;
+            if (chain.length > 100000) break;
           }
-          if (nonLiteralAt) {
+          let baseName = name;
+          if (name === 'globalThis' || name === 'global') {
+            // globalThis.process is the process base.
+            if (chain[0] !== 'process') {
+              chain.length = 0;
+              nonLiteralAt = null;
+              baseName = null;
+            } else {
+              chain.shift();
+              baseName = 'process';
+            }
+          }
+          if (baseName && nonLiteralAt) {
             // A non-literal member name directly on the base, or
             // where require/mainModule/resolve could sit, could
             // spell the loader: flag it. Deeper non-literal
             // members (process.env[foo], module.exports[foo])
             // are ordinary code and fall through unscanned here.
             const sensitivePosition = chain.length === 0 ||
-              (name === 'module' && chain[0] === 'require' &&
+              (baseName === 'module' && chain[0] === 'require' &&
                 chain.length === 1) ||
-              (name === 'process' && chain[0] === 'mainModule' &&
+              (baseName === 'process' && chain[0] === 'mainModule' &&
                 chain.length <= 2) ||
               // module.children[0].require: a computed index
               // into a loader-bearing member is sensitive too.
@@ -554,10 +661,10 @@ function scanSpecifiers(text) {
               continue;
             }
           }
-          const isRequireChain =
-            (name === 'module' && chain[0] === 'require') ||
-            (name === 'process' && chain[0] === 'mainModule' &&
-              chain[1] === 'require');
+          const isRequireChain = baseName && (
+            (baseName === 'module' && chain[0] === 'require') ||
+            (baseName === 'process' && chain[0] === 'mainModule' &&
+              chain[1] === 'require'));
           if (isRequireChain) {
             const end = scanCall(cursor, true);
             if (end !== null) { i = end; prev = 'value'; continue; }
@@ -589,89 +696,52 @@ function scanSpecifiers(text) {
             const end = scanCall(cursor, true);
             if (end !== null) { i = end; prev = 'value'; continue; }
             specs.push(NON_LITERAL_SPECIFIER);
-          } else if (name === 'process' &&
+          } else if (baseName === 'process' &&
               chain.length === 1 && chain[0] === 'mainModule') {
             specs.push(NON_LITERAL_SPECIFIER); // bare mainModule
-          } else if (!chain.length && !nonLiteralAt) {
-            // Parenthesized base: (module).require,
+          } else if (baseName && !nonLiteralAt) {
+            // Parenthesized base member: (module).require,
             // ((module))['require'], (process).mainModule —
-            // closing parens then a member access. Benign
-            // members ((module).exports, (process).env) pass;
-            // anything else could reach the loader.
-            let j = skipWsComments(after);
+            // benign members ((module).exports, (process).env)
+            // pass; anything else could reach the loader.
+            let j = skipWsComments(cursor);
             let parens = 0;
             while (text[j] === ')') {
               parens += 1;
               j = skipWsComments(j + 1);
             }
-            if (parens) {
-              const member = readMember(j);
-              if (!member && ';,)]}|&?:'.includes(text[j] || '')) {
-                // const m = (module); — parenthesized bare
-                // alias. register(module) is a call argument:
-                // the '(' follows an identifier there.
-                let open = i - 1;
-                while (open >= 0 && /\s/.test(text[open])) open -= 1;
-                let beforeOpen = open - 1;
-                while (beforeOpen >= 0 &&
-                    /\s/.test(text[beforeOpen])) beforeOpen -= 1;
-                const beforeChar = beforeOpen >= 0
-                  ? text[beforeOpen] : '';
-                const beforeWord = text
-                  .slice(Math.max(0, open - 8), open);
-                if ('=:[,?|&!'.includes(beforeChar) ||
-                    /(?:^|[^A-Za-z0-9_$])return\s*$/
-                      .test(beforeWord)) {
+            const member = parens && !chain.length
+              ? readMember(j) : null;
+            if (member && (member.nonLiteral ||
+                !BENIGN_PAREN_MEMBERS[baseName].has(member.name))) {
+              specs.push(NON_LITERAL_SPECIFIER);
+            } else if (member) {
+              let followCursor = member.end;
+              for (;;) {
+                const follow = readMember(followCursor);
+                if (!follow) break;
+                if (follow.nonLiteral ||
+                    ['require', '_load', 'createRequire',
+                      'mainModule'].includes(follow.name)) {
                   specs.push(NON_LITERAL_SPECIFIER);
+                  break;
                 }
-              }
-              if (member && (member.nonLiteral ||
-                  !BENIGN_PAREN_MEMBERS[name].has(member.name))) {
-                specs.push(NON_LITERAL_SPECIFIER);
-              } else if (member) {
-                // (module).parent.require: a benign first member
-                // does not bless a loader member after it.
-                let followCursor = member.end;
-                for (;;) {
-                  const follow = readMember(followCursor);
-                  if (!follow) break;
-                  if (follow.nonLiteral ||
-                      ['require', '_load', 'createRequire',
-                        'mainModule'].includes(follow.name)) {
-                    specs.push(NON_LITERAL_SPECIFIER);
-                    break;
-                  }
-                  followCursor = follow.end;
-                }
+                followCursor = follow.end;
               }
             } else {
-              // Bare alias of the base itself: const m = module;
-              // const { mainModule } = process; [module][0];
-              // (module || {}).require; (cond ? module : x) —
-              // the loader variable is never tracked. An object
-              // key (module: value) is not an alias: its
-              // preceding token is { or ,.
-              let before = i - 1;
-              while (before >= 0 && /\s/.test(text[before])) before -= 1;
-              const prevChar = before >= 0 ? text[before] : '';
-              const nextChar = text[skipWsComments(after)] || '';
-              // ===/!==/<=/>= are comparisons, not assignment:
-              // require.main === module is the canonical isMain
-              // idiom and must stay clean.
-              const comparison = prevChar === '=' && before > 0 &&
-                '=!<>'.includes(text[before - 1]);
-              const beforeText = text.slice(Math.max(0, i - 16), i);
-              const keywordAlias =
-                /(?:^|[^A-Za-z0-9_$])return\s*$/.test(beforeText) ||
-                /=>\s*$/.test(beforeText);
-              if (!comparison && prevChar &&
-                  (('=[(?:,'.includes(prevChar) &&
-                    ';,)]}|&?'.includes(nextChar)) ||
-                   (prevChar === '{' &&
-                    (nextChar === '}' || nextChar === ',')) ||
-                   (prevChar === '?' && nextChar === ':') ||
-                   (keywordAlias &&
-                    ';,)]}|&?'.includes(nextChar)))) {
+              // Aliased base or loader-bearing member:
+              // const m = module; const p = module.parent;
+              // const c = module.constructor; return module;
+              // { m: module }; [0, module]; () => module;
+              // const m = ((module)); — the variable it lands
+              // in is never tracked. Comparisons
+              // (require.main === module), object keys, and
+              // call arguments stay clean.
+              const last = chain[chain.length - 1];
+              const loaderBearing = !chain.length ||
+                ['parent', 'children', 'constructor', 'mainModule']
+                  .includes(last);
+              if (loaderBearing && aliasPosition(i, cursor)) {
                 specs.push(NON_LITERAL_SPECIFIER);
               }
             }
@@ -709,13 +779,16 @@ function scanSpecifiers(text) {
               // require.main.constructor._load) and skip closing
               // parens ((require.main).require).
               let cursor = member.end;
-              for (let hops = 0; hops < 32; hops += 1) {
+              const followChain = [];
+              let loaderFound = false;
+              for (let hops = 0; hops < 100000; hops += 1) {
                 let at = skipWsComments(cursor);
                 while (text[at] === ')') at = skipWsComments(at + 1);
                 const follow = readMember(at);
                 if (!follow) break;
                 if (follow.nonLiteral) {
                   specs.push(NON_LITERAL_SPECIFIER);
+                  loaderFound = true;
                   break;
                 }
                 if (follow.name === 'require' ||
@@ -724,9 +797,24 @@ function scanSpecifiers(text) {
                   if (end === null) {
                     specs.push(NON_LITERAL_SPECIFIER);
                   }
+                  loaderFound = true;
                   break;
                 }
+                followChain.push(follow.name);
                 cursor = follow.end;
+              }
+              if (!loaderFound) {
+                // const m = require.main; / require.main.parent
+                // aliased — untracked loader-bearing value.
+                // require.main === module and
+                // require.main.filename stay clean.
+                const last = followChain[followChain.length - 1];
+                const loaderBearing = !followChain.length ||
+                  ['parent', 'children', 'constructor']
+                    .includes(last);
+                if (loaderBearing && aliasPosition(i, cursor)) {
+                  specs.push(NON_LITERAL_SPECIFIER);
+                }
               }
             }
           }
@@ -769,6 +857,11 @@ function scanSpecifiers(text) {
         if (prev !== 'value') prev = 'operator';
         i += 2;
         continue;
+      }
+      if (char === '[') contextStack.push({ kind: '[' });
+      if (char === ']' && contextStack.length &&
+          contextStack[contextStack.length - 1].kind === '[') {
+        contextStack.pop();
       }
       prev = char === ']' ? 'value'
         : char === '.' ? 'dot' : 'operator';

@@ -1045,10 +1045,26 @@ function checkBoundaries(root, options = {}) {
     // with the files under it, while a.js aligns with nothing
     // whole. Brace expansions that are slash-free get the same
     // treatment (*.{js,ts}).
+    // A specific-file entry (src/domain/a.js, brace spellings
+    // included) excepts exactly that crossing, even when the
+    // rule names the same file; it never covers wholesale.
+    const isSpecificFile = (segs) => segs.length &&
+      segs.every((seg) => !/[*?{}]/.test(seg)) &&
+      /\.[A-Za-z0-9]+$/.test(segs[segs.length - 1]);
+    if (expandBraces(entryPattern)
+        .every((expanded) => isSpecificFile(segmentsOf(expanded)))) {
+      return false;
+    }
     const entryExpansions = expandBraces(entryPattern)
       .map((expanded) => {
         const segs = segmentsOf(expanded);
-        return expanded.includes('/') ? segs : ['**', ...segs];
+        const base = expanded.includes('/') ? segs : ['**', ...segs];
+        // matchPattern also matches everything under a prefix
+        // pattern: src/domain, domain, src/dom* suppress the
+        // whole branch, so model the appended /**.
+        const last = segs[segs.length - 1];
+        return last && last !== '**' && !last.includes('.')
+          ? [...base, '**'] : base;
       });
     // Covering any one declared brace alternative wholesale
     // suppresses that branch of the rule: some, not every.

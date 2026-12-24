@@ -940,13 +940,15 @@ const SCOPE_NEGATIONS = new Set([
   'excepted', 'deleted', 'delete', 'disregarded', 'disregard',
   'bypassed', 'bypass', 'excepting', 'exempting', 'minus',
   'apart', 'other', 'carved', 'left',
+  'ineligible', 'forbidden', 'barred', 'disallowed', 'ruled',
+  'taken', 'kept', 'aside', 'off',
 ]);
 
 function scopeCovers(scope, file) {
   if (typeof scope !== 'string' || !scope.trim()) return false;
   const tokens = scope.replace(/[‘’]/g, "'")
     .split(/[\s,;]+/)
-    .map((token) => token.replace(/^[`'"(\[]+|[`'")\].:]+$/g, ''))
+    .map((token) => token.replace(/^[`'"(\[\u2014\u2013-]+|[`'")\].:]+$/g, ''))
     .filter(Boolean);
   const isNegation = (token) => {
     if (!token || token.includes('/')) return false;
@@ -968,16 +970,36 @@ function scopeCovers(scope, file) {
       ')[:=](.+)$', 'i').exec(token);
     const attached = Boolean(attachedMatch);
     const clean = (attachedMatch ? attachedMatch[1] : token)
-      .replace(/^\.\//, '').replace(/\/+$/, '');
+      .replace(/^\.\//, '').replace(/^\/+/, '')
+      .replace(/\/{2,}/g, '/').replace(/\/+$/, '');
     if (!(clean === file || file.startsWith(clean + '/'))) return;
     // Negation after the path, through a copula/dash window:
     // "src/a.js is excluded", "src/a.js — not covered",
     // "src/a.js is out of scope".
     let after = index + 1;
+    const windowTokens = [];
     while (after < tokens.length &&
-        /^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|to|going|became|become|becomes|fully|explicitly|recently|—|–|-|:|=)$/i
-          .test(tokens[after])) after += 1;
-    const negatedAfter = isNegation(tokens[after]);
+        (/^(is|are|was|were|be|been|being|remains|remain|remained|has|have|had|got|gets|get|stays|stay|stayed|currently|also|now|still|presently|already|just|will|shall|must|should|might|could|would|can|may|ought|needs|need|about|expected|supposed|maybe|perhaps|well|soon|hereby|set|to|going|became|become|becomes|—|–|-|:|=)$/i
+          .test(tokens[after]) ||
+         /^[a-z]+ly$/i.test(tokens[after]))) {
+      windowTokens.push(tokens[after].toLowerCase());
+      after += 1;
+    }
+    // An uncertain scope covers nothing: "might be covered",
+    // "possibly covered" suppress nothing, symmetric with
+    // modal + excluded.
+    const uncertain = windowTokens.some((token) =>
+      ['might', 'could', 'would', 'may', 'maybe', 'perhaps',
+        'possibly', 'probably', 'tentatively'].includes(token)) &&
+      /^(covered|included)$/i.test(tokens[after] || '');
+    // "src/ excluding src/a.js": the negation binds to the
+    // following path, not to this broader prefix (unless it is
+    // "excluded from ...", which negates this path).
+    const bindsForward = isNegation(tokens[after]) &&
+      !/^from$/i.test(tokens[after + 1] || '') &&
+      tokens.slice(after + 1).some((token) => token.includes('/'));
+    const negatedAfter = uncertain ||
+      (isNegation(tokens[after]) && !bindsForward);
     const negatedBefore = tokens.slice(0, index).some(isNegation);
     covering.push({ clean,
       negated: attached || negatedBefore || negatedAfter });
