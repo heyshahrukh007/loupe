@@ -1177,91 +1177,385 @@ function stripGatesAfterHandler(chunk, isPython) {
   return out;
 }
 
-// Gate names assigned a falsy value earlier in the file
-// (const requireAuth = false; app.use(requireAuth)) are not
-// gates wherever they are later referenced, until reassigned a
-// non-falsy value. Conservative: an unrelated object property of
-// the same name also negates — review-required, never safe.
-//
-// The same laundering with a function body: a gate name defined
-// or reassigned in-file to a no-op — empty body, unconditional
-// next(), or a bare constant/value return, with no rejection
-// path (no conditional, throw, response send, or next(err)) —
-// is not a gate either, however reassuring the name. An
-// imported gate, a wrapper that calls a real check, and a gate
-// whose conditional branch rejects all stay gates: their bodies
-// contain calls/conditionals this check does not call inert.
+// Gate names bound in-file to a falsy/no-op value earlier in
+// the file (const requireAuth = false; app.use(requireAuth))
+// are not gates wherever they are later referenced, until
+// rebound to a real value. The same laundering with a function
+// body: a gate defined or reassigned in-file to a no-op —
+// empty body, unconditional next() in any respelling
+// (next?.(), next.call(null), queueMicrotask(next),
+// if (true) next(), req ? next() : next()), a bare constant
+// return, a wrapper whose only check is a known no-op/
+// predicate whose result is discarded or swallowed by
+// try/catch, or a factory returning a no-op middleware — is
+// not a gate either, however reassuring the name. Aliasing
+// launders the same way and is tracked through bindings:
+// const noop = (r,s,n) => n(); const requireAuth = noop;
+// chains, let+assign, destructuring, auth.requireAuth member
+// bindings, noop.bind(null), and DEV ? noop : real all carry
+// the no-op to the gate name. An unrelated object property or
+// method (const stub = { requireAuth(req,res,next){next()} })
+// negates only stub.requireAuth, never a bare imported
+// requireAuth. An imported gate, a wrapper that calls a real
+// (unknown or throwing) check, a predicate returning the
+// check itself (verifyToken = (req) =>
+// req.headers.authorization) used in a blocking branch, and a
+// gate whose conditional branch rejects all stay gates.
 const BOOLEAN_GATE_NAME_SET = new Set(['isAdmin', 'isSuperAdmin',
   'isOwner', 'isAuthenticated', 'checkAdmin', 'checkOwnership']);
+const PREDICATE_LIKE_NAME =
+  /^(?:is|has|can|check|verify|validate|assert)[A-Z_$]/;
 function gateParamNames(paramsText) {
   return paramsText.split(',')
     .map((part) => (/^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(part) ||
       [])[1])
     .filter(Boolean);
 }
-function inertGateStatement(statement, name, params) {
-  const text = statement.trim();
-  if (!text) return true;
-  // Logging only: console.log('auth ok'); next(); checks nothing.
-  if (/^(?:console|logger|log)\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*\s*\(/.test(text) &&
-      text.endsWith(')')) return true;
-  const returned = /^return\b\s*([\s\S]*)$/.exec(text);
-  const expr = (returned ? returned[1] : text).trim()
-    .replace(/^await\s+/, '').replace(/^\(([\s\S]*)\)$/, '$1').trim();
-  // Unconditional next() (the next-like parameter, or a bare
-  // `next` identifier) with no error argument.
-  const nextCall = /^([A-Za-z_$][\w$]*)\s*\(\s*\)$/.exec(expr);
-  if (nextCall && (nextCall[1] === 'next' ||
-      params.includes(nextCall[1]))) return true;
-  if (/^(?:true|false|null|undefined|None|True|False|void\s+0|\d+(?:\.\d+)?)$/
-      .test(expr)) return true;
-  // A bare value return from middleware-shaped params is
-  // ignored by the framework and rejects nobody — unless the
-  // name is a boolean predicate, where return req.user?.isAdmin
-  // is the check itself. A zero-param factory returning a real
-  // gate (const requireAuth = () => realAuth) also stays.
-  if (returned && params.length >= 1 &&
-      !BOOLEAN_GATE_NAME_SET.has(name) &&
-      !/[()?:]|&&|\|\||=>/.test(expr)) return true;
-  // Assignment/declaration of a non-call value (req.user = {...})
-  // beside next() sets context without checking anything.
-  if (/^(?:(?:const|let|var)\s+)?[A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*\s*=(?![=>])[\s\S]*$/
-        .test(text) &&
-      !/[()]|=>|\?/.test(text.slice(text.indexOf('=') + 1))) {
-    return true;
-  }
-  return false;
-}
-function gateBodyIsNoop(name, params, body) {
-  // Any conditional/rejection machinery means the body may
-  // reject: never call it a no-op on name shape alone.
-  if (/\b(?:if|else|switch|case|while|for|try|catch|throw|yield)\b/
-        .test(body) ||
-      /&&|\|\||\?\?|(?:^|[^?])\?(?![?.])/.test(body) ||
-      /\b(?:res|response|reply)\s*(?:\?\.)?\s*\.\s*(?:status|send|json|end|sendStatus|redirect|render|download)\b/
-        .test(body) ||
-      /\bnext\s*\(\s*[^)\s]/.test(body)) return false;
-  const statements = [];
+function splitTopLevel(text, separator) {
+  const parts = [];
   let depth = 0;
   let start = 0;
-  for (let i = 0; i < body.length; i += 1) {
-    if ('([{'.includes(body[i])) depth += 1;
-    else if (')]}'.includes(body[i])) depth -= 1;
-    else if (body[i] === ';' && depth === 0) {
-      statements.push(body.slice(start, i));
+  for (let i = 0; i < text.length; i += 1) {
+    if ('([{'.includes(text[i])) depth += 1;
+    else if (')]}'.includes(text[i])) depth -= 1;
+    else if (text[i] === separator && depth === 0) {
+      parts.push(text.slice(start, i));
       start = i + 1;
     }
   }
-  statements.push(body.slice(start));
-  return statements.every((statement) =>
-    inertGateStatement(statement, name, params));
+  parts.push(text.slice(start));
+  return parts;
+}
+function stripOuterParens(expr) {
+  let text = expr.trim();
+  while (text.startsWith('(') &&
+      matchingClose(text, 0, '(', ')') === text.length - 1) {
+    text = text.slice(1, -1).trim();
+  }
+  return text;
+}
+// { value } for a literal constant, null otherwise. Strings
+// are masked to '' (content blanked) except 'false'/'true'/
+// 'admin', which the mask keeps.
+function constantValue(expr) {
+  const text = stripOuterParens(expr);
+  if (text === 'true' || text === 'True') return { value: true };
+  if (text === 'false' || text === 'False' || text === "'false'" ||
+      text === '"false"' || text === '`false`') return { value: false };
+  if (text === 'null' || text === 'None') return { value: null };
+  if (text === 'undefined' || text === 'void 0') {
+    return { value: undefined };
+  }
+  if (/^\d+(?:\.\d+)?$/.test(text)) return { value: Number(text) };
+  if (text === "''" || text === '""' || text === '``') {
+    return { value: '' };
+  }
+  return null;
+}
+const REAL_INFO = Object.freeze({ noop: false, kind: 'real' });
+function noopInfo(constant) {
+  return { noop: true, kind: 'noop', constant };
+}
+function nextNames(params) {
+  const names = new Set(['next']);
+  if (params && params[2]) names.add(params[2]);
+  return names;
+}
+function isNextCall(expr, params) {
+  const text = stripOuterParens(expr)
+    .replace(/^(?:await|void)\s+/, '');
+  const names = nextNames(params);
+  const direct = /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(\s*\)$/
+    .exec(text);
+  if (direct && names.has(direct[1])) return true;
+  const viaCall = new RegExp(
+    '^([A-Za-z_$][\\w$]*)\\s*(?:\\?\\.)?\\s*\\.\\s*(?:call|apply)' +
+    '\\s*\\(\\s*(?:null|undefined|this)\\s*\\)$').exec(text);
+  if (viaCall && names.has(viaCall[1])) return true;
+  const scheduled =
+    /^(?:queueMicrotask|setImmediate|process\s*\.\s*nextTick)\s*\(\s*([A-Za-z_$][\w$]*)\s*\)$/
+      .exec(text);
+  if (scheduled && names.has(scheduled[1])) return true;
+  const timed = /^setTimeout\s*\(\s*([A-Za-z_$][\w$]*)\s*(?:,\s*0\s*)?\)$/
+    .exec(text);
+  return Boolean(timed && names.has(timed[1]));
+}
+// Info for the callee of a call expression, or null when the
+// expression is not a plain identifier/member call.
+function calleeInfo(expr, getInfo) {
+  const match = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*(?:\?\.)?\s*\(/
+    .exec(stripOuterParens(expr).replace(/^await\s+/, ''));
+  if (!match) return null;
+  return getInfo(match[1].replace(/\s+/g, ''), true) || REAL_INFO;
+}
+function knownTruthiness(condition, params, getInfo) {
+  const text = stripOuterParens(condition).trim();
+  const constant = constantValue(text);
+  if (constant) return Boolean(constant.value);
+  if (/^!/.test(text)) {
+    const inner = knownTruthiness(text.slice(1), params, getInfo);
+    return inner === null ? null : !inner;
+  }
+  // A bare req/res/next parameter is always present.
+  if (/^[A-Za-z_$][\w$]*$/.test(text) && params.includes(text)) {
+    return true;
+  }
+  const call = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*(?:\?\.)?\s*\([\s\S]*\)$/
+    .exec(text);
+  if (call) {
+    const info = getInfo(call[1].replace(/\s+/g, ''), true);
+    if (info && info.kind === 'noop' && 'constant' in info) {
+      return Boolean(info.constant);
+    }
+  }
+  const compared =
+    /^([\s\S]+?)\s*(===|!==|==|!=)\s*(true|false)$/.exec(text);
+  if (compared) {
+    const inner = knownTruthiness(compared[1], params, getInfo);
+    if (inner !== null) {
+      const equal = inner === (compared[3] === 'true');
+      return compared[2].startsWith('!') ? !equal : equal;
+    }
+  }
+  return null;
+}
+function branchStatements(text) {
+  const trimmed = text.trim();
+  const body = trimmed.startsWith('{') &&
+      matchingClose(trimmed, 0, '{', '}') === trimmed.length - 1
+    ? trimmed.slice(1, -1) : trimmed;
+  return splitTopLevel(body.replace(/;\s*else\b/g, ' else'), ';');
+}
+function inertIfStatement(text, name, params, getInfo) {
+  const head = /^if\s*\(/.exec(text);
+  if (!head) return false;
+  const open = head[0].length - 1;
+  const close = matchingClose(text, open, '(', ')');
+  const condition = text.slice(open + 1, close);
+  let rest = text.slice(close + 1).trim();
+  let thenText;
+  let elseText = null;
+  if (rest.startsWith('{')) {
+    const end = matchingClose(rest, 0, '{', '}');
+    thenText = rest.slice(0, end + 1);
+    rest = rest.slice(end + 1).trim();
+  } else {
+    const elseAt = /\belse\b/.exec(rest);
+    thenText = elseAt ? rest.slice(0, elseAt.index) : rest;
+    rest = elseAt ? rest.slice(elseAt.index) : '';
+  }
+  if (/^else\b/.test(rest)) {
+    elseText = rest.replace(/^else\s*/, '');
+    if (/^if\b/.test(elseText)) {
+      const truth = knownTruthiness(condition, params, getInfo);
+      const thenInert = branchStatements(thenText).every((stmt) =>
+        inertGateStatement(stmt, name, params, getInfo));
+      return truth === true ? thenInert
+        : truth === false
+          ? inertIfStatement(elseText, name, params, getInfo)
+          : thenInert &&
+            inertIfStatement(elseText, name, params, getInfo);
+    }
+  }
+  const thenInert = branchStatements(thenText).every((stmt) =>
+    inertGateStatement(stmt, name, params, getInfo));
+  const elseInert = elseText === null ? null
+    : branchStatements(elseText).every((stmt) =>
+      inertGateStatement(stmt, name, params, getInfo));
+  const truth = knownTruthiness(condition, params, getInfo);
+  if (truth === true) return thenInert;
+  if (truth === false) return elseInert !== false;
+  return thenInert && elseInert === true;
+}
+function inertTryStatement(text, name, params, getInfo) {
+  const head = /^try\s*\{/.exec(text);
+  if (!head) return false;
+  const open = head[0].length - 1;
+  const close = matchingClose(text, open, '{', '}');
+  const tryBody = text.slice(open + 1, close);
+  let rest = text.slice(close + 1).trim();
+  let catchBody = null;
+  let finallyBody = null;
+  const catchHead = /^catch\s*(?:\([^)]*\))?\s*\{/.exec(rest);
+  if (catchHead) {
+    const catchOpen = catchHead[0].length - 1;
+    const catchClose = matchingClose(rest, catchOpen, '{', '}');
+    catchBody = rest.slice(catchOpen + 1, catchClose);
+    rest = rest.slice(catchClose + 1).trim();
+  }
+  const finallyHead = /^finally\s*\{/.exec(rest);
+  if (finallyHead) {
+    const finallyOpen = finallyHead[0].length - 1;
+    const finallyClose = matchingClose(rest, finallyOpen, '{', '}');
+    finallyBody = rest.slice(finallyOpen + 1, finallyClose);
+    rest = rest.slice(finallyClose + 1).trim();
+  }
+  if (rest) return false;
+  const inertBody = (body) => body === null ||
+    branchStatements('{' + body + '}').every((stmt) =>
+      inertGateStatement(stmt, name, params, getInfo));
+  if (!inertBody(catchBody) || !inertBody(finallyBody)) return false;
+  if (catchBody === null) {
+    // try/finally propagates a throw: inert only if the try
+    // body itself is inert.
+    return branchStatements('{' + tryBody + '}').every((stmt) =>
+      inertGateStatement(stmt, name, params, getInfo));
+  }
+  // A swallowed check gates nothing: whatever the try body
+  // called, a non-rejecting catch lets execution continue to
+  // the unconditional next() after it. A return/throw/response
+  // inside the try still exits, so those stay real.
+  return !/\b(?:return|throw|break|continue)\b/.test(tryBody) &&
+    !/\b(?:res|response|reply)\s*(?:\?\.)?\s*\./.test(tryBody) &&
+    !/\bnext\s*\(\s*[^)\s]/.test(tryBody);
+}
+function inertGateStatement(statement, name, params, getInfo) {
+  const text = statement.trim();
+  if (!text) return true;
+  if (/^(?:console|logger|log)\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*\s*\(/
+        .test(text) && text.endsWith(')')) return true;
+  if (/^if\b/.test(text)) {
+    return inertIfStatement(text, name, params, getInfo);
+  }
+  if (/^try\b/.test(text)) {
+    if (inertTryStatement(text, name, params, getInfo)) return true;
+    // try{...}catch{}next() arrives as one statement (the
+    // semicolons sit inside braces): judge the try construct
+    // and the trailing statement separately.
+    const head = /^try\s*\{/.exec(text);
+    if (!head) return false;
+    let end = matchingClose(text, head[0].length - 1, '{', '}') + 1;
+    let rest = text.slice(end).trimStart();
+    const catchHead = /^catch\s*(?:\([^)]*\))?\s*\{/.exec(rest);
+    if (catchHead) {
+      end = text.length - rest.length +
+        matchingClose(rest, catchHead[0].length - 1, '{', '}') + 1;
+      rest = text.slice(end).trimStart();
+    }
+    const finallyHead = /^finally\s*\{/.exec(rest);
+    if (finallyHead) {
+      end = text.length - rest.length +
+        matchingClose(rest, finallyHead[0].length - 1, '{', '}') + 1;
+      rest = text.slice(end).trimStart();
+    }
+    return inertTryStatement(text.slice(0, end), name, params,
+        getInfo) &&
+      inertGateStatement(rest, name, params, getInfo);
+  }
+  const returned = /^return\b\s*([\s\S]*)$/.exec(text);
+  const expr = stripOuterParens(
+    (returned ? returned[1] : text).trim()
+      .replace(/^await\s+/, ''));
+  if (isNextCall(expr, params)) return true;
+  if (constantValue(expr)) return true;
+  // Ternary whose branches are both inert (req ? next() :
+  // next()) proceeds either way.
+  const ternary = splitTernary(expr);
+  if (ternary) {
+    const truth = knownTruthiness(ternary[0], params, getInfo);
+    const branchInert = (branch) =>
+      inertGateStatement(
+        (returned ? 'return ' : '') + branch, name, params, getInfo);
+    if (truth === true) return branchInert(ternary[1]);
+    if (truth === false) return branchInert(ternary[2]);
+    return branchInert(ternary[1]) && branchInert(ternary[2]);
+  }
+  // Discarded call to a known no-op/predicate checks nothing:
+  // verifyToken(req); next(); with verifyToken = () => true
+  // (or a predicate returning the header) never rejects. A
+  // returned predicate call is the check itself, not inert.
+  const callee = calleeInfo(expr, getInfo);
+  if (callee && (callee.kind === 'noop' ||
+      (!returned && callee.kind === 'predicate'))) return true;
+  // Assignment/declaration of a non-call value (req.user =
+  // {...}) beside next() sets context without checking; an
+  // assigned known no-op/predicate result left unchecked
+  // (const ok = verifyToken(req); next();) checks nothing.
+  const assignment =
+    /^(?:(?:const|let|var)\s+)?[A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*\s*=(?![=>])([\s\S]*)$/
+      .exec(text);
+  if (assignment) {
+    const rhs = stripOuterParens(assignment[1].trim());
+    if (!/[()]|=>|\?/.test(rhs)) return true;
+    const rhsCallee = calleeInfo(rhs, getInfo);
+    if (rhsCallee && rhsCallee.kind !== 'real') return true;
+    if (constantValue(rhs) || isNextCall(rhs, params)) return true;
+  }
+  // A bare value return from middleware-shaped params is
+  // ignored by the framework and rejects nobody — unless the
+  // function is predicate-shaped (single param or predicate
+  // name), where return req.headers.authorization is the
+  // check itself.
+  if (returned && params.length >= 2 &&
+      !BOOLEAN_GATE_NAME_SET.has(name) &&
+      !PREDICATE_LIKE_NAME.test(name) &&
+      !/[()?:]|&&|\|\||=>/.test(expr)) return true;
+  return false;
+}
+function splitTernary(expr) {
+  let depth = 0;
+  let question = -1;
+  for (let i = 0; i < expr.length; i += 1) {
+    const char = expr[i];
+    if ('([{'.includes(char)) depth += 1;
+    else if (')]}'.includes(char)) depth -= 1;
+    else if (depth === 0 && char === '?' &&
+        expr[i + 1] !== '.' && expr[i + 1] !== '?') {
+      question = i;
+      break;
+    }
+  }
+  if (question === -1) return null;
+  depth = 0;
+  let nested = 0;
+  for (let i = question + 1; i < expr.length; i += 1) {
+    const char = expr[i];
+    if ('([{'.includes(char)) depth += 1;
+    else if (')]}'.includes(char)) depth -= 1;
+    else if (depth === 0 && char === '?' &&
+        expr[i + 1] !== '.' && expr[i + 1] !== '?') nested += 1;
+    else if (depth === 0 && char === ':') {
+      if (nested === 0) {
+        return [expr.slice(0, question),
+          expr.slice(question + 1, i), expr.slice(i + 1)];
+      }
+      nested -= 1;
+    }
+  }
+  return null;
+}
+function splitTopLevelOperator(expr, operators) {
+  let depth = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const char = expr[i];
+    if ('([{'.includes(char)) depth += 1;
+    else if (')]}'.includes(char)) depth -= 1;
+    else if (depth === 0) {
+      for (const operator of operators) {
+        if (expr.startsWith(operator, i)) {
+          return [expr.slice(0, i),
+            expr.slice(i + operator.length)];
+        }
+      }
+    }
+  }
+  return null;
+}
+function gateBodyStatements(body) {
+  return splitTopLevel(body.replace(/;\s*else\b/g, ' else'), ';');
+}
+function gateBodyIsNoop(name, params, body, getInfo) {
+  return gateBodyStatements(body).every((statement) =>
+    inertGateStatement(statement, name, params, getInfo));
 }
 // Parse a function/arrow at `start` in masked text. Returns
 // {params, body, expression} or null when the value there is
 // not a function literal (import, identifier, call, ...).
 function parseGateFunction(text, start, name) {
   let rest = text.slice(start);
-  const asyncPrefix = /^\s*async\s+(?=[\w$(])/.exec(rest);
+  const asyncPrefix =
+    /^\s*async(?=\s*(?:\(|function\b|[A-Za-z_$][\w$]*\s*=>))\s*/
+      .exec(rest);
   if (asyncPrefix) rest = rest.slice(asyncPrefix[0].length);
   const fn = /^\s*function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\(/.exec(rest);
   let params;
@@ -1303,154 +1597,636 @@ function parseGateFunction(text, start, name) {
   const end = expressionEnd(bodyText, 0);
   return { params, body: bodyText.slice(0, end), expression: true };
 }
-function gateFunctionIsNoop(name, parsed) {
-  if (!parsed) return false;
-  if (!parsed.expression) {
-    return gateBodyIsNoop(name, parsed.params, parsed.body);
-  }
-  const expr = parsed.body.trim();
-  // Factory returning a no-op middleware launders the same way
-  // when invoked: const requireAuth = () => (req,res,next)=>next();
-  const nested = parseGateFunction(expr, 0, name);
-  if (nested) return gateFunctionIsNoop(name, nested);
-  if (/^\{\s*\}$/.test(expr)) return true;
-  return inertGateStatement('return ' + expr, name, parsed.params);
+function factoryAuthShaped(name, parsed) {
+  return /auth|login|session|token|guard/i.test(name) ||
+    /\breq\s*\.\s*(?:user|session|headers)\b|authorization|\b40[13]\b|unauthorized|forbidden/i
+      .test(parsed.body);
 }
-// Binding state of every gate name in `text`, in source order:
-// true = bound to a falsy/no-op value (not a gate), false =
-// bound to anything else (import/real check: a gate again).
-function gateBindingStateBefore(text) {
-  const state = new Map();
+// Classify a function literal bound to `name`: no-op (never
+// rejects), predicate (returns the check, never rejects), or
+// real (may reject/throw, or unknown). A factory returning a
+// middleware carries factoryNoop/factoryReal (+factoryAuth
+// when the returned middleware is auth-shaped, so an anonymous
+// makeAuth() registration still classifies authenticated).
+function classifyGateFunction(name, parsed, getInfo) {
+  if (!parsed) return REAL_INFO;
+  const factoryFrom = (innerParsed) => {
+    const inner = classifyGateFunction(name, innerParsed, getInfo);
+    return {
+      noop: inner.noop,
+      kind: inner.noop ? 'noop' : 'real',
+      factoryNoop: inner.noop,
+      factoryReal: !inner.noop,
+      factoryAuth: !inner.noop &&
+        factoryAuthShaped(name, innerParsed),
+    };
+  };
+  if (parsed.expression) {
+    const expr = stripOuterParens(parsed.body.trim());
+    const nested = parseGateFunction(expr, 0, name);
+    if (nested) return factoryFrom(nested);
+    if (/^\{\s*\}$/.test(expr)) return noopInfo(undefined);
+    const constant = constantValue(expr);
+    if (constant) return noopInfo(constant.value);
+    if (isNextCall(expr, parsed.params)) return noopInfo(undefined);
+    const alias = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)$/
+      .exec(expr);
+    if (alias && parsed.params.includes(alias[1])) {
+      // Identity decorator: (f) => f checks nothing.
+      return noopInfo(undefined);
+    }
+    if (alias) {
+      // Factory returning a bound value: () => noop launders,
+      // () => realAuth stays a gate.
+      const target = getInfo(alias[1].replace(/\s+/g, ''), true);
+      if (target && target.noop) {
+        return { noop: true, kind: 'noop', factoryNoop: true,
+          factoryReal: false };
+      }
+      if (target && target.kind === 'predicate') {
+        return { noop: false, kind: 'predicate' };
+      }
+      return REAL_INFO;
+    }
+    const callee = calleeInfo(expr, getInfo);
+    if (callee && callee.kind === 'noop') {
+      return noopInfo(callee.constant);
+    }
+    if (callee && callee.kind === 'predicate') {
+      return { noop: false, kind: 'predicate' };
+    }
+    if (inertGateStatement('return ' + expr, name,
+        parsed.params, getInfo)) return noopInfo(undefined);
+    // Returning a check-shaped value (member, comparison,
+    // logical, unknown call) with no rejection machinery is a
+    // predicate: it gates only where its result is checked.
+    // A middleware-shaped body (res/next params) returning an
+    // unknown call may reject through it: real, not predicate.
+    if (parsed.params.length <= 1 ||
+        PREDICATE_LIKE_NAME.test(name) ||
+        BOOLEAN_GATE_NAME_SET.has(name)) {
+      return { noop: false, kind: 'predicate' };
+    }
+    return REAL_INFO;
+  }
+  const statements = gateBodyStatements(parsed.body)
+    .map((statement) => statement.trim()).filter(Boolean);
+  const returns = statements
+    .filter((statement) => /^return\b/.test(statement));
+  const others = statements
+    .filter((statement) => !/^return\b/.test(statement));
+  if (returns.length === 1 &&
+      others.every((statement) =>
+        inertGateStatement(statement, name, parsed.params, getInfo))) {
+    const expr = stripOuterParens(
+      returns[0].replace(/^return\b\s*/, '').trim());
+    const nested = parseGateFunction(expr, 0, name);
+    if (nested) return factoryFrom(nested);
+    const constant = constantValue(expr);
+    if (constant) return noopInfo(constant.value);
+    if (isNextCall(expr, parsed.params)) return noopInfo(undefined);
+    const alias = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)$/
+      .exec(expr);
+    if (alias && parsed.params.includes(alias[1])) {
+      // Identity decorator: function login_required(f) {
+      // return f; } checks nothing.
+      return noopInfo(undefined);
+    }
+    if (alias) {
+      const target = getInfo(alias[1].replace(/\s+/g, ''), true);
+      if (target && target.noop) {
+        return { noop: true, kind: 'noop', factoryNoop: true,
+          factoryReal: false };
+      }
+      if (target && target.kind === 'predicate') {
+        return { noop: false, kind: 'predicate' };
+      }
+      // Returning an unknown bound middleware is a factory
+      // whose product cannot be proven either way.
+      return REAL_INFO;
+    }
+    const callee = calleeInfo(expr, getInfo);
+    if (callee && callee.kind === 'noop') {
+      return noopInfo(callee.constant);
+    }
+    if (callee && callee.kind === 'predicate') {
+      return { noop: false, kind: 'predicate' };
+    }
+    if (parsed.params.length <= 1 ||
+        PREDICATE_LIKE_NAME.test(name) ||
+        BOOLEAN_GATE_NAME_SET.has(name)) {
+      return { noop: false, kind: 'predicate' };
+    }
+    if (inertGateStatement(returns[0], name, parsed.params,
+        getInfo)) return noopInfo(undefined);
+    return REAL_INFO;
+  }
+  if (gateBodyIsNoop(name, parsed.params, parsed.body, getInfo)) {
+    return noopInfo(undefined);
+  }
+  return REAL_INFO;
+}
+function gateFunctionIsNoop(name, parsed, getInfo) {
+  return classifyGateFunction(name, parsed,
+    getInfo || (() => null)).noop;
+}
+// Evaluate a bound value: function literal, alias chain,
+// member binding, .bind, ternary/logical selection, factory
+// call, falsy constant, or unknown (real).
+function evaluateGateValue(name, valueText, getInfo) {
+  const text = stripOuterParens(String(valueText).trim()
+    .replace(/^await\s+/, ''));
+  if (!text) return REAL_INFO;
+  const constant = constantValue(text);
+  if (constant) {
+    return constant.value ? REAL_INFO : noopInfo(constant.value);
+  }
+  const parsed = parseGateFunction(text, 0, name);
+  if (parsed) return classifyGateFunction(name, parsed, getInfo);
+  const lambda = /^lambda\s+([^:]*):([\s\S]*)$/.exec(text);
+  if (lambda) {
+    const params = gateParamNames(lambda[1]);
+    const expr = stripOuterParens(lambda[2].trim());
+    const lambdaConstant = constantValue(expr);
+    if (lambdaConstant) return noopInfo(lambdaConstant.value);
+    if (params.includes(expr) ||
+        params.includes(expr.split('(')[0].trim())) {
+      return noopInfo(undefined);
+    }
+    return { noop: false, kind: 'predicate' };
+  }
+  const ternary = splitTernary(text);
+  if (ternary) {
+    const branches = [evaluateGateValue(name, ternary[1], getInfo),
+      evaluateGateValue(name, ternary[2], getInfo)];
+    // Either branch may be the one that runs: a no-op branch
+    // launders the gate (DEV ? noop : real).
+    if (branches.some((branch) => branch.noop)) {
+      return noopInfo(undefined);
+    }
+    if (branches.every((branch) => branch.kind === 'predicate')) {
+      return { noop: false, kind: 'predicate' };
+    }
+    return REAL_INFO;
+  }
+  const logical = splitTopLevelOperator(text, ['||', '&&']);
+  if (logical) {
+    const sides = logical.map((side) =>
+      evaluateGateValue(name, side, getInfo));
+    if (sides.some((side) => side.noop)) return noopInfo(undefined);
+    return REAL_INFO;
+  }
+  const bind = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)\s*(?:\?\.)?\s*\.\s*bind\s*\(/
+    .exec(text);
+  if (bind) {
+    return getInfo(bind[1].replace(/\s+/g, ''), false) || REAL_INFO;
+  }
+  const alias = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)$/
+    .exec(text);
+  if (alias) {
+    return getInfo(alias[1].replace(/\s+/g, ''), false) || REAL_INFO;
+  }
+  const assignment = splitTopLevelOperator(text, ['=']);
+  if (assignment && /^[A-Za-z_$][\w$.]*$/.test(assignment[0].trim())) {
+    return evaluateGateValue(name, assignment[1], getInfo);
+  }
+  const callee = calleeInfo(text, getInfo);
+  if (callee) {
+    if (callee.factoryNoop) return noopInfo(undefined);
+    if (callee.factoryReal) return REAL_INFO;
+    const bareName = name.split('.').pop();
+    if (ALL_GATE_NAMES.includes(bareName) &&
+        callee.kind !== 'real') return noopInfo(callee.constant);
+    return REAL_INFO;
+  }
+  return REAL_INFO;
+}
+// Object-literal properties: { requireAuth: noop,
+// requireAuth(req,res,next){next()}, get requireAuth(){...} }.
+// Only the member binding (auth.requireAuth) is negated by
+// these, never the bare name.
+function objectLiteralProperties(text) {
+  const trimmed = stripOuterParens(text);
+  if (!trimmed.startsWith('{')) return null;
+  const close = matchingClose(trimmed, 0, '{', '}');
+  const inner = trimmed.slice(1, close);
+  const properties = [];
+  for (const part of splitTopLevel(inner, ',')) {
+    const prop = part.trim();
+    if (!prop || prop.startsWith('...')) continue;
+    const getter = /^get\s+([A-Za-z_$][\w$]*)\s*\(\s*\)\s*\{/.exec(prop);
+    if (getter) {
+      const open = getter[0].length - 1;
+      const body = prop.slice(open + 1,
+        matchingClose(prop, open, '{', '}'));
+      const returned = /^\s*return\b\s*([\s\S]*?);?\s*$/.exec(body);
+      properties.push({ name: getter[1],
+        valueText: returned ? returned[1] : '' });
+      continue;
+    }
+    const method = /^(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(prop);
+    if (method && !/^(?:if|for|while|switch|catch)$/.test(method[1])) {
+      const open = method[0].length - 1;
+      const paramsClose = matchingClose(prop, open, '(', ')');
+      const tail = prop.slice(paramsClose + 1).trim();
+      if (tail.startsWith('{')) {
+        properties.push({ name: method[1], parsed: {
+          params: gateParamNames(prop.slice(open + 1, paramsClose)),
+          body: tail.slice(1, matchingClose(tail, 0, '{', '}')),
+          expression: false } });
+        continue;
+      }
+    }
+    const pair = /^([A-Za-z_$][\w$]*)\s*:\s*([\s\S]*)$/.exec(prop);
+    if (pair) {
+      properties.push({ name: pair[1], valueText: pair[2] });
+      continue;
+    }
+    if (/^[A-Za-z_$][\w$]*$/.test(prop)) {
+      properties.push({ name: prop, valueText: prop });
+    }
+  }
+  return properties;
+}
+function classifyPythonFunction(name, params, bodyLines) {
+  // bodyLines: [{indent, text}] with blank lines removed.
+  if (!bodyLines.length) return REAL_INFO;
+  const directIndent = Math.min(...bodyLines.map((line) => line.indent));
+  const direct = bodyLines.filter((line) => line.indent === directIndent);
+  const inertLine = (line) =>
+    /^(?:pass|\.\.\.)$/.test(line) ||
+    /^return\s+(?:True|False|None|true|false|null|\d+)$/.test(line) ||
+    params.some((param) =>
+      new RegExp('^return\\s+' + param + '$').test(line));
+  const nestedAt = direct.findIndex((line) =>
+    /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(line.text));
+  if (nestedAt !== -1) {
+    const nestedName =
+      /^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/
+        .exec(direct[nestedAt].text)[1];
+    const others = direct.filter((_, index) => index !== nestedAt);
+    const returnsNested = others.some((line) =>
+      new RegExp('^return\\s+' + nestedName + '$').test(line.text));
+    const inner = bodyLines.filter((line) =>
+      line.indent > directIndent);
+    // Pass-through decorator: inner wrapper only calls the
+    // wrapped function (or passes/returns a constant), with
+    // no conditional, raise, or abort — it checks nothing.
+    const innerInert = inner.length > 0 && inner.every((line) =>
+      /^(?:pass|\.\.\.)$/.test(line.text) ||
+      /^return\s+(?:True|False|None|\d+)$/.test(line.text) ||
+      params.some((param) =>
+        new RegExp('^return\\s+' + param + '\\s*\\(')
+          .test(line.text) ||
+        new RegExp('^return\\s+' + param + '$').test(line.text)));
+    if (returnsNested && innerInert &&
+        others.every((line) =>
+          inertLine(line.text) ||
+          new RegExp('^return\\s+' + nestedName + '$')
+            .test(line.text))) {
+      return noopInfo(undefined);
+    }
+    return REAL_INFO;
+  }
+  if (direct.every((line) => inertLine(line.text))) {
+    const returned = direct
+      .map((line) => /^return\s+(\S+)$/.exec(line.text))
+      .filter(Boolean).map((match) => match[1]);
+    const constant = returned.length === 1
+      ? constantValue(returned[0]) : null;
+    return noopInfo(constant ? constant.value : undefined);
+  }
+  if (direct.some((line) =>
+      /^(?:if|elif|else|while|for|try|raise|assert)\b/.test(line.text) ||
+      /\babort\s*\(/.test(line.text))) return REAL_INFO;
+  const returns = direct.filter((line) => /^return\b/.test(line.text));
+  if (returns.length === 1 &&
+      direct.every((line) =>
+        inertLine(line.text) || /^return\b/.test(line.text) ||
+        /^[A-Za-z_]\w*\s*=[^=]/.test(line.text))) {
+    return { noop: false, kind: 'predicate' };
+  }
+  return REAL_INFO;
+}
+// Bound values can span lines (function bodies, ternaries);
+// a plain value ends at the newline unless the line clearly
+// continues (trailing operator, or a leading ./operator on
+// the next line). Without this, Python login_required = noop
+// would swallow the following decorator lines as its value.
+function trimBoundValue(valueText) {
+  const lines = String(valueText).split('\n');
+  let kept = lines[0];
+  for (let i = 1; i < lines.length; i += 1) {
+    const prev = kept.trimEnd();
+    const next = lines[i].trimStart();
+    const continues =
+      /(?:[?:+\-*/%&|^=<>,.(\[]|=>|\|\||&&)$/.test(prev) ||
+      /^(?:\.|\?|:|\|\||&&|=>)/.test(next) ||
+      /^[([{]/.test(prev.trimStart()) ||
+      /\b(?:function|async)\b[^}]*$/.test(prev) &&
+        !prev.includes('}');
+    if (!continues) break;
+    kept += '\n' + lines[i];
+  }
+  return kept;
+}
+// Binding analysis of every identifier/member in `text`, in
+// source order. Returns { state: Map key -> info, negated:
+// Set of gate keys bound to a no-op, factoryAuth: Set of keys
+// whose call produces a real auth middleware }.
+function bindingAnalysisBefore(text) {
   const events = [];
-  const names = ALL_GATE_NAMES.join('|');
   let match;
-  // Assignments/declarations (incl. TS-annotated) and object
-  // properties: NAME = <value> / { NAME: <value> }.
-  const assignment = new RegExp(
-    '\\b(' + names + ')\\s*(?::[^=;{]{0,80})?=(?![=>])', 'g');
-  while ((match = assignment.exec(text)) !== null) {
-    const before = text.slice(Math.max(0, match.index - 2),
-      match.index);
-    if (/[=!<>+\-*/%&|^]$/.test(before.trimEnd()) &&
-        !/\b(?:const|let|var)$/.test(before.trimEnd())) continue;
-    const valueStart = match.index + match[0].length;
-    const parsed = parseGateFunction(text, valueStart, match[1]);
-    if (parsed) {
-      events.push({ index: match.index, name: match[1],
-        noop: gateFunctionIsNoop(match[1], parsed) });
-      continue;
-    }
-    const value = text.slice(valueStart, valueStart + 40).trimStart();
-    events.push({ index: match.index, name: match[1],
-      noop: new RegExp('^' + NEGATED_VALUE + '(?![\\w$])')
-        .test(value) });
-  }
-  const property = new RegExp('\\b(' + names + ')\\s*:(?!=)', 'g');
-  while ((match = property.exec(text)) !== null) {
-    // Object-literal property only: { requireAuth: false }.
-    // A ternary/label/case colon binds nothing.
-    const before = text.slice(0, match.index).trimEnd();
-    if (!/[{,]$/.test(before)) continue;
-    const valueStart = match.index + match[0].length;
-    const parsed = parseGateFunction(text, valueStart, match[1]);
-    if (parsed) {
-      events.push({ index: match.index, name: match[1],
-        noop: gateFunctionIsNoop(match[1], parsed) });
-      continue;
-    }
-    const value = text.slice(valueStart, valueStart + 40).trimStart();
-    events.push({ index: match.index, name: match[1],
-      noop: new RegExp('^' + NEGATED_VALUE + '(?![\\w$])')
-        .test(value) });
-  }
-  // Function declarations (hoisted; also collected whole-file
-  // by hoistedNoopGateNames) and object/class method shorthand.
-  const declaration = new RegExp(
-    '\\b(?:async\\s+)?function\\s*\\*?\\s*(' + names + ')\\s*\\(', 'g');
+  // Function declarations (any name; hoisting is applied by
+  // the caller through whole-file analysis).
+  const declaration =
+    /\b(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/g;
   while ((match = declaration.exec(text)) !== null) {
+    const before = text.slice(0, match.index).trimEnd();
+    // A named function expression (const x = function
+    // requireAuth() {}) binds x, not requireAuth.
+    if (/[=(:,]$/.test(before) || /\breturn$/.test(before)) continue;
     const parsed = parseGateFunction(text,
       match.index + match[0].indexOf('function'), match[1]);
     if (parsed) {
-      events.push({ index: match.index, name: match[1],
-        noop: gateFunctionIsNoop(match[1], parsed) });
+      events.push({ index: match.index, key: match[1],
+        name: match[1], parsed });
     }
   }
-  const method = new RegExp(
-    '(?:^|[{\\n;,}]\\s*)(?:(?:public|private|protected|static|async|override)\\s+)*(' +
-    names + ')\\s*\\(', 'gm');
-  while ((match = method.exec(text)) !== null) {
-    const nameAt = match.index + match[0].lastIndexOf(match[1]);
-    const open = match.index + match[0].length - 1;
-    const close = matchingClose(text, open, '(', ')');
-    const tail = text.slice(close + 1);
-    const brace = /^\s*(?::[^=;{]{0,80})?\{/.exec(tail);
-    if (!brace) continue;
-    const bodyOpen = close + 1 + brace[0].length - 1;
-    const bodyClose = matchingClose(text, bodyOpen, '{', '}');
-    events.push({ index: nameAt, name: match[1],
-      noop: gateBodyIsNoop(match[1],
-        gateParamNames(text.slice(open + 1, close)),
-        text.slice(bodyOpen + 1, bodyClose)) });
+  // Imports bind real values.
+  const importNamed = /\bimport\s*\{([^}]*)\}\s*from\b/g;
+  while ((match = importNamed.exec(text)) !== null) {
+    for (const part of match[1].split(',')) {
+      const alias = /([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?/
+        .exec(part.trim());
+      if (alias) {
+        events.push({ index: match.index,
+          key: alias[2] || alias[1], name: alias[2] || alias[1],
+          info: REAL_INFO });
+      }
+    }
   }
-  // Python: def require_auth(...): pass / return True.
-  const pyDef = new RegExp(
-    '^[ \\t]*(?:async[ \\t]+)?def[ \\t]+(' + names +
-    ')[ \\t]*\\(([^)]*)\\)[ \\t]*(?:->[^:]*)?:[ \\t]*([^\\n]*)', 'gm');
+  const importDefault =
+    /\bimport\s+([A-Za-z_$][\w$]*)\s*(?:,|\s+from\b)/g;
+  while ((match = importDefault.exec(text)) !== null) {
+    events.push({ index: match.index, key: match[1],
+      name: match[1], info: REAL_INFO });
+  }
+  const importNamespace =
+    /\bimport\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\b/g;
+  while ((match = importNamespace.exec(text)) !== null) {
+    events.push({ index: match.index, key: match[1],
+      name: match[1], info: REAL_INFO });
+  }
+  // Destructuring: const { requireAuth } = { requireAuth:
+  // noop } / = auth / = require('./auth'); const [x] = [noop].
+  const destructure =
+    /\b(?:const|let|var)\s*\{([^}]*)\}\s*=(?![=>])/g;
+  while ((match = destructure.exec(text)) !== null) {
+    const valueStart = match.index + match[0].length;
+    events.push({ index: match.index, destructure: match[1],
+      valueText: text.slice(valueStart,
+        expressionEnd(text, valueStart)) });
+  }
+  const destructureArray =
+    /\b(?:const|let|var)\s*\[([^\]]*)\]\s*=(?![=>])/g;
+  while ((match = destructureArray.exec(text)) !== null) {
+    const valueStart = match.index + match[0].length;
+    events.push({ index: match.index, destructureArray: match[1],
+      valueText: text.slice(valueStart,
+        expressionEnd(text, valueStart)) });
+  }
+  // Assignments/declarations, bare and member. Object-literal
+  // values also bind their member properties.
+  const assignment = new RegExp(
+    '(?<![\\w$.])([A-Za-z_$][\\w$]*)' +
+    '(?:\\s*\\.\\s*([A-Za-z_$][\\w$]*))?' +
+    '\\s*(?::[^=;{]{0,80})?=(?![=>])', 'g');
+  while ((match = assignment.exec(text)) !== null) {
+    const name = match[2] || match[1];
+    if (!match[2] && ['const', 'let', 'var', 'function',
+      'return', 'if', 'else', 'for', 'while', 'switch', 'case',
+      'typeof', 'new', 'delete', 'void', 'in', 'of',
+      'instanceof', 'yield', 'await', 'async', 'class',
+      'extends', 'import', 'export', 'default', 'from', 'as',
+      'get', 'set', 'static', 'public', 'private', 'protected',
+      'readonly', 'abstract', 'def', 'lambda', 'pass', 'raise',
+      'with', 'try', 'except', 'finally', 'and', 'or', 'not',
+      'is', 'None', 'True', 'False'].includes(match[1])) continue;
+    const before = text.slice(Math.max(0, match.index - 2),
+      match.index).trimEnd();
+    if (/[=!<>+\-*/%&|^]$/.test(before) &&
+        !/\b(?:const|let|var)$/.test(before)) continue;
+    const valueStart = match.index + match[0].length;
+    events.push({ index: match.index,
+      key: match[2] ? match[1] + '.' + match[2] : match[1],
+      name,
+      valueText: text.slice(valueStart,
+        expressionEnd(text, valueStart)) });
+  }
+  // Python: def name(...): body (any name, so alias targets
+  // and pass-through decorators resolve).
+  const pyDef =
+    /^[ \t]*(?:async[ \t]+)?def[ \t]+([A-Za-z_]\w*)[ \t]*\(([^)]*)\)[ \t]*(?:->[^:]*)?:[ \t]*([^\n]*)/gm;
   while ((match = pyDef.exec(text)) !== null) {
-    const indent = /^[ \\t]*/.exec(match[0])[0].length;
-    const bodyLines = match[3].trim() ? [match[3]] : [];
+    const indent = /^[ \t]*/.exec(match[0])[0].length;
+    const bodyLines = match[3].trim()
+      ? [{ indent: indent + 1, text: match[3].trim() }] : [];
     if (!bodyLines.length) {
       for (const line of text.slice(match.index + match[0].length)
           .split('\n').slice(1)) {
         if (!line.trim()) continue;
-        if (/^[ \t]*/.exec(line)[0].length <= indent) break;
-        bodyLines.push(line.trim());
+        const lineIndent = /^[ \t]*/.exec(line)[0].length;
+        if (lineIndent <= indent) break;
+        bodyLines.push({ indent: lineIndent, text: line.trim() });
       }
     }
-    const noop = bodyLines.length > 0 && bodyLines.every((line) =>
-      /^(?:pass|\.\.\.)$/.test(line) ||
-      inertGateStatement(line, match[1],
-        gateParamNames(match[2])));
-    events.push({ index: match.index, name: match[1], noop });
+    events.push({ index: match.index, key: match[1],
+      name: match[1],
+      info: classifyPythonFunction(match[1],
+        gateParamNames(match[2]), bodyLines) });
   }
   events.sort((a, b) => a.index - b.index);
-  for (const event of events) state.set(event.name, event.noop);
-  return state;
+  const fold = (lookup) => {
+    const state = new Map();
+    const getInfo = (key, forFunctionBody) =>
+      state.get(key) ||
+      (forFunctionBody && lookup ? lookup.get(key) : null) || null;
+    for (const event of events) {
+      if (event.destructure !== undefined ||
+          event.destructureArray !== undefined) {
+        const rhs = stripOuterParens(
+          trimBoundValue(event.valueText).trim());
+        const properties = event.destructure !== undefined
+          ? objectLiteralProperties(rhs) : null;
+        const elements = event.destructureArray !== undefined &&
+            rhs.startsWith('[')
+          ? splitTopLevel(rhs.slice(1,
+              matchingClose(rhs, 0, '[', ']')), ',') : null;
+        const pattern = event.destructure !== undefined
+          ? event.destructure : event.destructureArray;
+        splitTopLevel(pattern, ',').forEach((part, position) => {
+          const piece = part.trim().replace(/^\.\.\./, '');
+          if (!piece) return;
+          const pair =
+            /^([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?(?:\s*=\s*([\s\S]*))?$/
+              .exec(piece);
+          if (!pair) return;
+          const bound = pair[2] || pair[1];
+          let info = null;
+          if (properties) {
+            const property = properties.find((candidate) =>
+              candidate.name === pair[1]);
+            if (property) {
+              info = property.parsed
+                ? classifyGateFunction(bound, property.parsed, getInfo)
+                : evaluateGateValue(bound, property.valueText,
+                    getInfo);
+            }
+          } else if (elements && elements[position]) {
+            info = evaluateGateValue(bound, elements[position],
+              getInfo);
+          } else if (/^[A-Za-z_$][\w$]*$/.test(rhs)) {
+            info = getInfo(rhs + '.' + pair[1], false);
+          }
+          if (!info && pair[3]) {
+            info = evaluateGateValue(bound, pair[3], getInfo);
+          }
+          state.set(bound, info || REAL_INFO);
+        });
+        continue;
+      }
+      if (event.info) {
+        state.set(event.key, event.info);
+        continue;
+      }
+      if (event.parsed) {
+        state.set(event.key,
+          classifyGateFunction(event.name, event.parsed, getInfo));
+        continue;
+      }
+      const value = stripOuterParens(
+        trimBoundValue(event.valueText).trim());
+      const properties = value.startsWith('{')
+        ? objectLiteralProperties(value) : null;
+      if (properties && !event.key.includes('.')) {
+        state.set(event.key, REAL_INFO);
+        for (const property of properties) {
+          state.set(event.key + '.' + property.name,
+            property.parsed
+              ? classifyGateFunction(property.name,
+                  property.parsed, getInfo)
+              : evaluateGateValue(property.name,
+                  property.valueText, getInfo));
+        }
+        continue;
+      }
+      state.set(event.key, evaluateGateValue(event.name,
+        trimBoundValue(event.valueText), getInfo));
+    }
+    return state;
+  };
+  // Second pass: function bodies resolve names at call time,
+  // so a wrapper defined before its no-op check still sees it.
+  const state = fold(fold(null));
+  const negated = new Set();
+  const factoryAuth = new Set();
+  for (const [key, info] of state) {
+    const bareName = key.split('.').pop();
+    if (info.noop && ALL_GATE_NAMES.includes(bareName)) {
+      negated.add(key);
+    }
+    if (info.factoryAuth) factoryAuth.add(key);
+  }
+  return { state, negated, factoryAuth };
+}
+// Binding state of every gate name in `text`: true = bound to
+// a falsy/no-op value (not a gate), false = bound to anything
+// else (import/real check: a gate again). Member keys
+// (auth.requireAuth) are included for gate property names.
+function gateBindingStateBefore(text) {
+  const { state } = bindingAnalysisBefore(text);
+  const result = new Map();
+  for (const [key, info] of state) {
+    if (ALL_GATE_NAMES.includes(key.split('.').pop())) {
+      result.set(key, info.noop);
+    }
+  }
+  return result;
 }
 function negatedGateNamesBefore(text) {
-  const negated = new Set();
-  for (const [name, noop] of gateBindingStateBefore(text)) {
-    if (noop) negated.add(name);
-  }
-  return negated;
+  return bindingAnalysisBefore(text).negated;
 }
 // A function declaration hoists over the whole file: a no-op
 // `function requireAuth(...)` below the route still replaces
 // the gate the route registered, unless an earlier binding
 // (import/assignment) already claimed the name.
 function hoistedNoopGateNames(text) {
-  const state = new Map();
+  const { state } = bindingAnalysisBefore(text);
+  const getInfo = (key) => state.get(key) || null;
+  const noop = new Set();
   const declaration = new RegExp(
     '\\b(?:async\\s+)?function\\s*\\*?\\s*(' +
     ALL_GATE_NAMES.join('|') + ')\\s*\\(', 'g');
   let match;
   while ((match = declaration.exec(text)) !== null) {
+    const before = text.slice(0, match.index).trimEnd();
+    if (/[=(:,]$/.test(before) || /\breturn$/.test(before)) continue;
     const parsed = parseGateFunction(text,
       match.index + match[0].indexOf('function'), match[1]);
-    if (parsed) {
-      state.set(match[1], gateFunctionIsNoop(match[1], parsed));
+    if (parsed &&
+        classifyGateFunction(match[1], parsed, getInfo).noop) {
+      noop.add(match[1]);
     }
   }
-  const noop = new Set();
-  for (const [name, isNoop] of state) if (isNoop) noop.add(name);
   return noop;
 }
 
 
 function stripGateNames(chunk, names) {
   if (!names || !names.size) return chunk;
+  // Member keys (auth.requireAuth) strip only that member
+  // occurrence, never a bare requireAuth beside it.
+  const alternatives = [...names]
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.split('.')
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('\\s*(?:\\?\\.)?\\s*\\.\\s*'));
   return chunk.replace(
-    new RegExp('\\b(?:' + [...names].join('|') + ')\\b', 'g'), ' ');
+    new RegExp('(?<![\\w$])(?:' + alternatives.join('|') +
+      ')(?![\\w$])', 'g'), ' ');
+}
+// Negated gate keys + real-auth factory keys for a position:
+// bindings before it, plus whole-file bindings (hoisted
+// function declarations, gate-after-route aliases) for names
+// not already bound before it.
+function gateKeysAt(beforeText, wholeAnalysis, hoistedNoop) {
+  const analysis = bindingAnalysisBefore(beforeText);
+  const negated = new Set(analysis.negated);
+  const factoryAuth = new Set(analysis.factoryAuth);
+  if (wholeAnalysis) {
+    for (const key of wholeAnalysis.negated) {
+      if (!analysis.state.has(key)) negated.add(key);
+    }
+    for (const key of wholeAnalysis.factoryAuth) {
+      if (!analysis.state.has(key)) factoryAuth.add(key);
+    }
+  }
+  for (const name of hoistedNoop || []) {
+    if (!analysis.state.has(name)) negated.add(name);
+  }
+  return { negated, factoryAuth };
+}
+function factoryAuthInChunk(chunk, factoryAuth, negated) {
+  for (const key of factoryAuth || []) {
+    if (negated && negated.has(key)) continue;
+    const pattern = key.split('.')
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('\\s*(?:\\?\\.)?\\s*\\.\\s*');
+    if (new RegExp('(?<![\\w$])' + pattern +
+        '\\s*(?:\\?\\.)?\\s*\\(').test(chunk)) return true;
+  }
+  return false;
 }
 const SENSITIVE = /(balance|export|admin|invoice|ledger|account|download|statement|transaction|profile|settings|token|secret|credential|billing|payment|wallet|user-data|personal|report|users|customers|orders|employees|sessions?)/i;
 // Sensitive singular/other reads judged on the route/tool NAME
@@ -1833,7 +2609,13 @@ function scopeCovers(scopes, routeName) {
 // if/else/for/while block opened on an earlier line. A
 // conditional gate is not a gate on the path.
 function gateIsConditional(lines, index, columnInLine) {
-  const before = (lines[index] || '').slice(0, columnInLine);
+  // Only the current statement segment counts: an if/ternary
+  // in an earlier closed statement on the same line (e.g. a
+  // factory definition before app.use(makeAuth())) does not
+  // make this registration conditional.
+  const maskedBefore = maskCommentsAndStrings(
+    (lines[index] || '').slice(0, columnInLine));
+  const before = maskedBefore.slice(maskedBefore.lastIndexOf(';') + 1);
   if (/\bif\s*\(/.test(before) || /&&|\|\|/.test(before) ||
       /(?:^|[^?])\?(?![?.])/.test(before)) return true;
   // Block context: track brace depth; a block opened by a
@@ -1871,9 +2653,12 @@ function gateIsConditional(lines, index, columnInLine) {
 // The gate must also be unconditional, not negated, and its
 // literal scope (if any) must cover the route. Gates after the
 // route do not cover it.
-function globalAuthBefore(lines, reg) {
-  const hoistedNoop = hoistedNoopGateNames(
-    maskCommentsAndStrings(lines.join('\n')));
+function globalAuthBefore(lines, reg, whole) {
+  const wholeText = maskCommentsAndStrings(lines.join('\n'));
+  const hoistedNoop = whole ? whole.hoistedNoop
+    : hoistedNoopGateNames(wholeText);
+  const wholeAnalysis = whole ? whole.analysis
+    : bindingAnalysisBefore(wholeText);
   const index = reg.index;
   const routeName = reg.name;
   if (!reg.receiver) return null;
@@ -1909,16 +2694,13 @@ function globalAuthBefore(lines, reg) {
       const beforeText = maskCommentsAndStrings(
         lines.slice(0, i).join('\n') + '\n' +
         rawLine.slice(0, match.index));
-      const bindingState = gateBindingStateBefore(beforeText);
-      const negated = new Set([...bindingState]
-        .filter(([, noop]) => noop).map(([name]) => name));
-      for (const name of hoistedNoop) {
-        if (!bindingState.has(name)) negated.add(name);
-      }
+      const { negated, factoryAuth } = gateKeysAt(
+        beforeText, wholeAnalysis, hoistedNoop);
       const probe = prepareGateChunk(argsMasked, negated, false);
       const admin = namedSignal(probe, ADMIN_SIGNAL, ADMIN_NAMES);
       const internal = namedSignal(probe, INTERNAL_SIGNAL, INTERNAL_NAMES);
-      const auth = namedSignal(probe, AUTH_SIGNAL, AUTH_NAMES);
+      const auth = namedSignal(probe, AUTH_SIGNAL, AUTH_NAMES) ||
+        factoryAuthInChunk(argsMasked, factoryAuth, negated);
       if (!admin && !internal && !auth) continue;
       if (gateIsConditional(lines, i, match.index)) continue;
       if (match[2] === 'use') {
@@ -2689,7 +3471,9 @@ function classify(chunk, context) {
       'swallow, optional call, gate after mutation)');
   }
   if (context.negatedNames && [...context.negatedNames].some((name) =>
-      new RegExp('\\b' + name + '\\b').test(chunk))) {
+      new RegExp('(?<![\\w$])' +
+        name.split('.').join('\\s*(?:\\?\\.)?\\s*\\.\\s*') +
+        '(?![\\w$])').test(chunk))) {
     evidence.push('gate name bound in-file to a falsy/no-op value ' +
       '(empty body, unconditional next(), or bare return with no ' +
       'rejection path) ignored; the name alone is not a gate');
@@ -2697,7 +3481,8 @@ function classify(chunk, context) {
   const admin = namedSignal(prepared, ADMIN_SIGNAL, ADMIN_NAMES);
   const owner = namedSignal(prepared, OWNER_SIGNAL, OWNER_NAMES);
   const internal = namedSignal(prepared, INTERNAL_SIGNAL, INTERNAL_NAMES);
-  const auth = namedSignal(prepared, AUTH_SIGNAL, AUTH_NAMES);
+  const auth = namedSignal(prepared, AUTH_SIGNAL, AUTH_NAMES) ||
+    Boolean(context.factoryAuth);
   const isPublic = PUBLIC_SIGNAL.test(prepared);
   const signed = context.kind === 'webhook' &&
     SIGNATURE_SIGNAL.test(prepared);
@@ -2705,6 +3490,10 @@ function classify(chunk, context) {
   if (owner) evidence.push('owner check visible at registration/handler');
   if (internal) evidence.push('internal/service gate visible');
   if (auth) evidence.push('auth gate visible at registration/handler');
+  if (context.factoryAuth) {
+    evidence.push('in-file factory returning a real auth ' +
+      'middleware visible at registration');
+  }
   if (isPublic) evidence.push('explicit public marker');
   if (signed) evidence.push('webhook signature verification visible');
   if (context.globalAuth) {
@@ -3962,8 +4751,13 @@ function scanFile(relative, text) {
   registrations.push(...deduped);
 
   const entries = [];
+  const wholeText = maskCommentsAndStrings(text);
   const hoistedNoop = isPython ? new Set()
-    : hoistedNoopGateNames(maskCommentsAndStrings(text));
+    : hoistedNoopGateNames(wholeText);
+  const whole = {
+    hoistedNoop,
+    analysis: bindingAnalysisBefore(wholeText),
+  };
   for (const reg of registrations) {
     const chunk = isPython
       ? maskPythonText(windowText(lines, reg, registrations), true)
@@ -4005,18 +4799,16 @@ function scanFile(relative, text) {
       stateChanging = true; // jobs exist to change state; assume so
     }
     const globalAuth = kind === 'job' ? null
-      : globalAuthBefore(lines, reg);
-    const bindingState = gateBindingStateBefore(
+      : globalAuthBefore(lines, reg, whole);
+    const { negated: negatedNames, factoryAuth } = gateKeysAt(
       maskCommentsAndStrings(
         lines.slice(0, reg.index).join('\n') + '\n' +
-        lines[reg.index].slice(0, reg.column || 0)));
-    const negatedNames = new Set([...bindingState]
-      .filter(([, noop]) => noop).map(([name]) => name));
-    for (const name of hoistedNoop) {
-      if (!bindingState.has(name)) negatedNames.add(name);
-    }
+        lines[reg.index].slice(0, reg.column || 0)),
+      whole.analysis, hoistedNoop);
     const verdict = classify(chunk,
       { kind, name: reg.name, globalAuth, negatedNames,
+        factoryAuth: factoryAuthInChunk(chunk, factoryAuth,
+          negatedNames),
         isPython });
     const label = kind === 'http-route' || kind === 'webhook'
       ? reg.method + ' ' + reg.name : reg.name;

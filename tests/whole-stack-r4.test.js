@@ -387,8 +387,12 @@ describe('r4 S5: eval earnsContext axes', () => {
       ? { ...r, triggered: true } : r);
     const report = ablation(evals, write(perfect, 'with-skill'),
       write(chatty, 'without-skill'));
-    assert.ok(report.delta.triggerRate > 0);
-    assert.ok(report.delta.passRate > 0);
+    // r30: without-skill trigger expectation is N/A, so a
+    // trigger-only difference manufactures no delta at all.
+    assert.equal(report.delta.triggerRate, null);
+    assert.equal(report.withoutSkill.triggerRate, null);
+    assert.equal(report.delta.passRate, 0);
+    assert.deepEqual(report.flips, []);
     assert.equal(report.delta.detectionRate, 0);
     assert.equal(report.earnsContext, false);
   });
@@ -402,7 +406,11 @@ describe('r4 S5: eval earnsContext axes', () => {
     const report = ablation(evals, write(chattyPerfect, 'with-skill'),
       write(missed, 'without-skill'));
     assert.ok(report.delta.detectionRate > 0);
-    assert.ok(report.delta.triggerRate < 0);
+    // r30: reported ΔtriggerRate is N/A (null); the gate
+    // still compares recorded engagement, so the regression
+    // (with-skill triggerRate below 1) blocks earning.
+    assert.equal(report.delta.triggerRate, null);
+    assert.ok(report.withSkill.triggerRate < 1);
     assert.equal(report.earnsContext, false);
     // Positive control: detection improvement, no regression.
     const good = ablation(evals, write(perfect, 'with-skill'),

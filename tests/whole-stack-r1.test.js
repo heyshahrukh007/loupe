@@ -477,7 +477,13 @@ describe('whole-stack r1: boundaries, eval, contract, fitness, lib', () => {
     const report = ablation(path.join(ROOT, 'evals'),
       write('with.json', 'with-skill'),
       write('without.json', 'without-skill'));
-    assert.equal(report.delta.passRate, 0);
+    // r30: identical rows, but the with-skill side alone
+    // carries the trigger expectation — triggering on the
+    // no-trigger case fails there and is N/A without the
+    // skill, so ΔpassRate is honestly negative, never a
+    // manufactured improvement.
+    assert.ok(report.delta.passRate < 0);
+    assert.equal(report.delta.triggerRate, null);
     assert.equal(report.earnsContext, false);
     const cli = run('eval-check.js', ['ablation',
       '--root', path.join(ROOT, 'evals'),

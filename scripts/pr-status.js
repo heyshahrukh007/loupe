@@ -419,18 +419,20 @@ function listIssueComments(owner, repo, number) {
 // marker comment would be PATCHed (overwritten) instead of
 // Loupe's own, and Loupe's real loader would duplicate. Require
 // the full Loupe signature structure buildBody emits (marker at
-// the start, Loupe headline) and, when the posting identity is
-// known, that the comment author is that identity.
+// the start, Loupe headline) AND that the comment author is
+// the posting identity. Fail closed when the identity is
+// unknown (currentGhLogin null — app/installation tokens may
+// not resolve /user): no comment is selected for PATCH, so a
+// forged marker+signature can never be overwritten or block
+// the real loader; upsertStatus creates Loupe's own comment
+// instead (a duplicate loader is the lesser failure).
 function findStatusComment(comments, expectedAuthor) {
-  return (comments || []).find((c) => {
-    if (typeof c.body !== 'string' ||
-        !c.body.startsWith(MARKER) ||
-        !c.body.includes('**Loupe**')) return false;
-    if (expectedAuthor) {
-      return Boolean(c.user) && c.user.login === expectedAuthor;
-    }
-    return true;
-  });
+  if (!expectedAuthor) return undefined;
+  return (comments || []).find((c) =>
+    typeof c.body === 'string' &&
+    c.body.startsWith(MARKER) &&
+    c.body.includes('**Loupe**') &&
+    Boolean(c.user) && c.user.login === expectedAuthor);
 }
 
 function currentGhLogin() {
@@ -438,8 +440,9 @@ function currentGhLogin() {
     const login = gh(['api', 'user', '--jq', '.login']).trim();
     return /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(login) ? login : null;
   } catch (_) {
-    // App/installation tokens may not resolve /user; the
-    // signature-structure check still applies on its own.
+    // App/installation tokens may not resolve /user; null
+    // fails closed in findStatusComment (create own, never
+    // PATCH a comment whose author cannot be verified).
     return null;
   }
 }
@@ -631,6 +634,8 @@ module.exports = {
   markImg,
   stageLine,
   findStatusComment,
+  currentGhLogin,
+  upsertStatus,
   collectCommentPages,
   isValidPrArg,
   boundedCount,

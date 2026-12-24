@@ -71,6 +71,14 @@ const SEPARATOR_REVOCATION_RES = [
     '(?:covered|included|coverage)\\?)\\b', 'i'),
 ];
 
+// Shared qualifier phrases (shut down, rolled back, dead
+// letter, wind/winding down, roll back, ...) revoke a
+// scope/confirmation although no single token qualifies.
+function hasQualifierPhrase(tokens) {
+  return QUALIFIER_PHRASES.some((phrase) =>
+    tokens.some((token, at) => phrase.every((word, offset) =>
+      tokens[at + offset] === word)));
+}
 const MODEL_NAME = 'SECURITY_MODEL.md';
 const SKIP_DIRS = skipDirs('vendor');
 const MAX_MODEL_BYTES = 1024 * 1024;
@@ -606,8 +614,10 @@ function exclusionScope(entry) {
     // negation fourteen tokens out; a 12-token window let the
     // long phrase escape. Bounded to the clause's last 2000
     // chars so a huge entry stays linear.
-    if (stripBenignClauses(clauseTokens(before.slice(-2000))
-        .slice(-32)).some(isNegToken)) return true;
+    const beforeJudged = stripBenignClauses(
+      clauseTokens(before.slice(-2000)).slice(-32));
+    if (beforeJudged.some(isNegToken) ||
+        hasQualifierPhrase(beforeJudged)) return true;
     const nextStart = index + 1 < mentions.length
       ? mentions[index + 1].start : text.length;
     const afterRaw = text.slice(mention.end, nextStart);
@@ -677,10 +687,12 @@ function exclusionScope(entry) {
         stripped.pop();
       }
       if (sawForward) {
-        return stripped.some(isNegToken);
+        return stripped.some(isNegToken) ||
+          hasQualifierPhrase(stripped);
       }
     }
-    return judgedAfter.some(isNegToken);
+    return judgedAfter.some(isNegToken) ||
+      hasQualifierPhrase(judgedAfter);
   };
   const positivePaths = new Set();
   const negatedPaths = new Set();
@@ -901,7 +913,14 @@ function isConfirmedText(text, today) {
         joined.includes(' dead letter ') ||
         joined.includes(' struck down ') ||
         joined.includes(' rolled back ') ||
+        joined.includes(' roll back ') ||
+        joined.includes(' rolling back ') ||
+        joined.includes(' rolls back ') ||
         joined.includes(' shut down ') ||
+        joined.includes(' shutting down ') ||
+        joined.includes(' wind down ') ||
+        joined.includes(' winding down ') ||
+        joined.includes(' wound down ') ||
         /\bno longer (valid|applies|in effect)\b/.test(joined)) {
       return true;
     }
@@ -1564,7 +1583,18 @@ function main(argv) {
     return 64;
   }
   try {
-    if (!fs.statSync(root).isDirectory()) throw new Error('--root is not a directory: ' + root);
+    // A symlinked --root is refused (64), like the other
+    // checkers: following it inspects a tree the caller did
+    // not name. Only the final component is refused — an
+    // intermediate symlinked component (the user's own
+    // /tmp or home layout) is their environment; pass the
+    // real directory as --root.
+    const stat = fs.lstatSync(root);
+    if (stat.isSymbolicLink()) {
+      throw new Error('--root is a symlink; refusing to follow ' +
+        'it (pass the real directory): ' + root);
+    }
+    if (!stat.isDirectory()) throw new Error('--root is not a directory: ' + root);
   } catch (error) {
     console.error(error.message);
     return 64;

@@ -12,21 +12,28 @@ const ROOT = path.join(__dirname, '..');
 const LOUPE_TEMPLATE = path.join(ROOT, 'hooks', 'cursor-hooks.json');
 const PONYTAIL_ROOT = path.join(ROOT, 'vendor', 'ponytail');
 const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json');
-// Only the script actually executed counts: node "<script>" as
-// the first argument. A loupe/ponytail path appearing as a later
-// argument (node evil.js "/old/loupe/hooks/loupe-activate.js")
-// or in an echo is someone else's hook and must survive. A
-// trailing shell suffix (; echo, && true) after our own hook
-// still recognises it.
+// Only the script actually executed counts, in exactly the
+// shape the templates install: bare node (or node.exe) plus a
+// double-quoted or unquoted script path as the first argument,
+// no extra arguments or environment. A loupe/ponytail path
+// appearing as a later argument (node evil.js
+// "/old/loupe/hooks/loupe-activate.js"), in an echo, behind a
+// pathed/quoted interpreter (/tmp/evil/node "...", "node"
+// "..."), or single-quoted/backslashed (spellings the template
+// never emits) is someone else's hook and must survive. A
+// trailing ';' suffix after our own hook still recognises it.
+// Residual: a plain moved-checkout spelling (node
+// "/anywhere/loupe[-rNN]/hooks/loupe-activate.js") is
+// indistinguishable from a foreign tree with that name; that
+// is the documented caveat of suffix ownership.
 function hookScriptPath(entry) {
   if (!entry || typeof entry.command !== 'string') return null;
-  const match = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&]+))/
+  const match = /^\s*(\S+)\s+(?:"([^"]+)"|([^\s;|&'"]+))/
     .exec(entry.command);
   if (!match) return null;
-  const exe = (match[1] || match[2] || match[3] || '')
-    .replace(/\\/g, '/').toLowerCase();
-  if (!/(^|\/)node(\.exe)?$/.test(exe)) return null;
-  const script = match[4] || match[5] || match[6] || '';
+  if (!/^node(\.exe)?$/i.test(match[1])) return null;
+  const script = match[2] || match[3] || '';
+  if (script.includes('\\')) return null;
   const rest = entry.command.slice(match[0].length).trim();
   // A trailing ';' suffix still recognises our own hook; every
   // other rest — an '&&'/'||'/'|' chain, a $(...) substitution,
@@ -69,11 +76,13 @@ function isPonytailHook(entry) {
     .replace(/\/$/, '')
     .replace(/^[A-Za-z]:/, (drive) => drive.toLowerCase());
   // Own vendored root, or loupe[-rNN]/vendor/ponytail/... from a
-  // moved checkout. A foreign vendor/ponytail tree (evil/vendor/
-  // ponytail) is someone else's and must survive.
+  // moved checkout, with a known template script name only:
+  // ponytail-evil.js in a loupe-shaped tree is not a hook the
+  // template installs. A foreign vendor/ponytail tree
+  // (evil/vendor/ponytail) is someone else's and must survive.
   return new RegExp('^' + root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
-      '/hooks/ponytail-[\\w-]+\\.js$').test(script) ||
-    /(^|\/)loupe(?:-r\d+)?\/vendor\/ponytail\/hooks\/ponytail-[\w-]+\.js$/
+      '/hooks/ponytail-(?:activate|mode-tracker)\\.js$').test(script) ||
+    /(^|\/)loupe(?:-r\d+)?\/vendor\/ponytail\/hooks\/ponytail-(?:activate|mode-tracker)\.js$/
       .test(script);
 }
 

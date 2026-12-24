@@ -469,7 +469,7 @@ function validateSchemaShape(schema, path, depth) {
         depth + 1);
     }
   }
-  for (const key of ['$defs', 'definitions']) {
+  for (const key of ['$defs', 'definitions', 'dependentSchemas']) {
     if (schema[key] !== undefined) {
       if (!isPlainObject(schema[key])) {
         throw new Invalid(key + ' at ' + path + ' must be an object');
@@ -478,6 +478,16 @@ function validateSchemaShape(schema, path, depth) {
         validateSchemaShape(sub, path + '.' + key + '.' + name,
           depth + 1);
       }
+    }
+  }
+  if (schema.dependentRequired !== undefined) {
+    if (!isPlainObject(schema.dependentRequired) ||
+        Object.values(schema.dependentRequired).some((deps) =>
+          !Array.isArray(deps) ||
+          deps.some((dep) => typeof dep !== 'string' || !dep) ||
+          new Set(deps).size !== deps.length)) {
+      throw new Invalid('dependentRequired at ' + path +
+        ' must be an object of arrays of distinct strings');
     }
   }
 }
@@ -590,11 +600,46 @@ function validateToolShape(tool, path) {
 // type union, enum/required order and duplicates. Only schema
 // positions recurse; enum/const/default values are data and
 // pass through untouched. oneOf branches sort but never
-// dedupe: oneOf [A, A] is not oneOf [A].
-function normalizeForCompare(schema, depth = 0) {
+// dedupe: oneOf [A, A] is not oneOf [A]. Also identity:
+// false compositions (allOf carrying false, anyOf/oneOf of
+// only false branches, false branches beside real anyOf/oneOf
+// branches), empty patternProperties/properties/
+// dependentSchemas maps, dependentRequired with only empty
+// dependency lists, and a lone if (no then/else) or
+// then/else (no if).
+//
+// Evaluated-annotation context: beside a non-vacuous
+// unevaluatedProperties/unevaluatedItems (here or at an
+// applicator ancestor — allOf/anyOf/oneOf/if/then/else/
+// dependentSchemas branches apply to the same instance), a
+// branch does more than accept: it marks properties/items
+// evaluated. Dropping a vacuous anyOf that carries a real
+// branch ({anyOf:[{properties:{a:{}}},{}],
+// unevaluatedProperties:false} accepts {a:1}; the spelling
+// without the anyOf rejects it), a vacuous
+// additionalProperties/items (they evaluate everything), a
+// vacuous unevaluated* under an ancestor's unevaluated*, or
+// a lone if/then/else is then unsound, so those drops are
+// inhibited in that context. Drops that mark nothing (a lone
+// {} anyOf/oneOf branch, {} in allOf, empty maps,
+// dependentRequired) stay identity in every context.
+function normalizeForCompare(schema, depth = 0, collects = null) {
   if (schema === true) return {};
   if (schema === false) return { not: {} };
   if (!isPlainObject(schema) || depth > MAX_DEPTH) return schema;
+  const ancestor = collects || { props: false, items: false };
+  const vacuousValue = (value) => value === true ||
+    (isPlainObject(value) &&
+     Object.keys(normalizeForCompare(value, depth + 1)).length === 0);
+  const effective = {
+    props: ancestor.props ||
+      ('unevaluatedProperties' in schema &&
+       !vacuousValue(schema.unevaluatedProperties)),
+    items: ancestor.items ||
+      ('unevaluatedItems' in schema &&
+       !vacuousValue(schema.unevaluatedItems)),
+  };
+  const collectsAny = effective.props || effective.items;
   const out = {};
   for (const [key, value] of Object.entries(schema)) {
     if (key === 'not' && value === false) continue;
@@ -613,13 +658,36 @@ function normalizeForCompare(schema, depth = 0) {
     if (key === 'maxContains' && !('contains' in schema)) continue;
     if (['uniqueItems', 'readOnly', 'writeOnly', 'deprecated']
         .includes(key) && value === false) continue;
+    // Empty maps and empty dependency lists mark nothing
+    // evaluated and constrain nothing, in any context.
+    if (['properties', 'patternProperties', 'dependentSchemas']
+        .includes(key) && isPlainObject(value) &&
+        Object.keys(value).length === 0) continue;
+    if (key === 'dependentRequired' && isPlainObject(value) &&
+        Object.values(value).every((deps) =>
+          Array.isArray(deps) && deps.length === 0)) continue;
+    // A lone if (no then/else) and then/else without if are
+    // inert — unless an unevaluated* collects annotations
+    // from them, where dropping is unprovable, so keep.
+    if (!collectsAny &&
+        ((key === 'if' && !('then' in schema) &&
+          !('else' in schema)) ||
+         ((key === 'then' || key === 'else') &&
+          !('if' in schema)))) continue;
+    // Vacuous applicator values: additionalProperties/items
+    // spelled true/{} evaluate every property/item, and a
+    // vacuous unevaluated* evaluates the rest, so beside a
+    // collecting unevaluated* they are not the default and
+    // must not drop. propertyNames marks nothing evaluated.
+    const vacuousDropInhibited =
+      (key === 'additionalProperties' && effective.props) ||
+      (key === 'items' && effective.items) ||
+      (key === 'unevaluatedProperties' && ancestor.props) ||
+      (key === 'unevaluatedItems' && ancestor.items);
     if (['additionalProperties', 'items', 'propertyNames',
       'unevaluatedProperties', 'unevaluatedItems']
-        .includes(key) &&
-        (value === true ||
-         (isPlainObject(value) &&
-          Object.keys(normalizeForCompare(value, depth + 1))
-            .length === 0))) continue;
+        .includes(key) && !vacuousDropInhibited &&
+        vacuousValue(value)) continue;
     if (key === 'type') {
       const set = typeSet(schema);
       if (set === null) continue; // full union ≡ absent
@@ -646,20 +714,47 @@ function normalizeForCompare(schema, depth = 0) {
     if (['allOf', 'anyOf', 'oneOf'].includes(key) &&
         Array.isArray(value)) {
       let branches = value.map((branch) =>
-        normalizeForCompare(branch, depth + 1));
+        normalizeForCompare(branch, depth + 1, effective));
+      const vacuousBranch = (branch) => isPlainObject(branch) &&
+        Object.keys(branch).length === 0;
+      const falseBranch = (branch) => isPlainObject(branch) &&
+        isPlainObject(branch.not) &&
+        Object.keys(branch.not).length === 0 &&
+        Object.keys(branch).every((branchKey) =>
+          branchKey === 'not' ||
+          ['title', 'description', 'examples', 'example',
+            '$comment', 'deprecated', 'readOnly', 'writeOnly']
+            .includes(branchKey));
+      // False compositions are false, siblings included:
+      // allOf carrying a false branch never accepts, and an
+      // anyOf/oneOf of only false branches never accepts —
+      // allOf:[false], anyOf:[false] and oneOf:[false] are
+      // each exactly false. A false branch beside real
+      // anyOf/oneOf branches never passes and marks nothing
+      // evaluated, so it drops.
+      if ((key === 'allOf' && branches.some(falseBranch)) ||
+          (key !== 'allOf' && branches.length > 0 &&
+           branches.every(falseBranch))) {
+        return { not: {} };
+      }
+      if (key !== 'allOf') {
+        branches = branches.filter((branch) => !falseBranch(branch));
+      }
       if (key === 'allOf') {
-        branches = branches.filter((branch) =>
-          !(isPlainObject(branch) &&
-            Object.keys(branch).length === 0));
+        branches = branches.filter((branch) => !vacuousBranch(branch));
       }
       // A {} branch accepts everything, so an anyOf carrying
       // one constrains nothing beside its siblings either:
       // anyOf:[{}] and anyOf:[{}, {type:string}] are both {}.
       // A lone-{} oneOf is the same; oneOf:[{}, A] is not
       // (values matching A match two branches and fail).
-      const vacuousBranch = (branch) => isPlainObject(branch) &&
-        Object.keys(branch).length === 0;
-      if ((key === 'anyOf' && branches.some(vacuousBranch)) ||
+      // Beside a collecting unevaluated*, the real branches
+      // of a vacuous anyOf still mark properties/items
+      // evaluated, so the anyOf must not drop unless every
+      // branch is vacuous (marks nothing). A lone {} oneOf
+      // marks nothing either and stays identity.
+      if ((key === 'anyOf' && branches.some(vacuousBranch) &&
+           (!collectsAny || branches.every(vacuousBranch))) ||
           (key === 'oneOf' && branches.length === 1 &&
            vacuousBranch(branches[0]))) {
         continue;
@@ -679,14 +774,21 @@ function normalizeForCompare(schema, depth = 0) {
     }
     if (['properties', 'patternProperties', '$defs', 'definitions',
         'dependentSchemas'].includes(key) && isPlainObject(value)) {
+      // dependentSchemas branches apply to this instance and
+      // inherit the evaluated-annotation context; property
+      // values and definitions are a nested instance level.
       out[key] = Object.fromEntries(Object.entries(value).map(
-        ([name, sub]) => [name, normalizeForCompare(sub, depth + 1)]));
+        ([name, sub]) => [name, normalizeForCompare(sub, depth + 1,
+          key === 'dependentSchemas' ? effective : null)]));
       continue;
     }
     if (['items', 'additionalProperties', 'propertyNames', 'not',
         'contains', 'if', 'then', 'else',
         'unevaluatedProperties', 'unevaluatedItems'].includes(key)) {
-      out[key] = normalizeForCompare(value, depth + 1);
+      // if/then/else apply to this instance; the rest apply
+      // to a nested value (or, for not, discard annotations).
+      out[key] = normalizeForCompare(value, depth + 1,
+        ['if', 'then', 'else'].includes(key) ? effective : null);
       continue;
     }
     out[key] = value;
@@ -1264,6 +1366,37 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   const normalizeSubschema = (value) =>
     value === undefined || value === true ? {}
       : value === false ? false : normalizeForCompare(value);
+  // Beside a non-vacuous unevaluatedProperties/Items, a
+  // vacuous additionalProperties/items is not absent: it
+  // evaluates every property/item, so adding it widens and
+  // removing it narrows the accepted set even though the
+  // subschema itself is {} either way.
+  const vacuousSubschema = (value) => value === true ||
+    (isPlainObject(value) &&
+     Object.keys(normalizeForCompare(value)).length === 0);
+  const collectingUnevaluated = (schema, key) =>
+    key in schema && !vacuousSubschema(schema[key]);
+  const evaluatedMarkingChange = (key, unevaluatedKey, kind) => {
+    const oldMarks = key in oldObj && vacuousSubschema(oldObj[key]);
+    const newMarks = key in newObj && vacuousSubschema(newObj[key]);
+    if (oldMarks === newMarks ||
+        !(collectingUnevaluated(oldObj, unevaluatedKey) ||
+          collectingUnevaluated(newObj, unevaluatedKey))) return;
+    const widened = newMarks;
+    push(changes,
+      (widened ? widenedBreaks(direction)
+        : narrowedBreaks(direction)) ? 'breaking' : 'compatible',
+      kind, path,
+      key + ' spelled true/{} beside ' + unevaluatedKey +
+      (widened ? ' added: it evaluates everything, widening ' +
+        'what the unevaluated constraint lets through'
+        : ' removed: properties/items it evaluated are now ' +
+        'subject to the unevaluated constraint'));
+  };
+  evaluatedMarkingChange('additionalProperties',
+    'unevaluatedProperties', 'evaluated-properties-changed');
+  evaluatedMarkingChange('items', 'unevaluatedItems',
+    'evaluated-items-changed');
   // false and {not: {}} both forbid everything: closed either way.
   const isClosed = (value) => value === false ||
     canonical(value) === '{"not":{}}';

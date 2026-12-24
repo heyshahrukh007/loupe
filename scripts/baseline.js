@@ -56,7 +56,8 @@ const {
   CONTROL_OR_BIDI, isRepoRelativePath, validCalendarDate,
   SEVERITY_RANK, skipDirs, isPlainObject, inside,
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
-  QUALIFIER_NEGATIONS, FORWARD_NEGATIONS, foldConfusables,
+  QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
+  foldConfusables,
   isPlaceholderText, controlNameAt, stripBenignClauses,
   benignClauseLength,
   cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
@@ -1641,7 +1642,23 @@ function scopeCovers(scope, file) {
       QUALIFIER_NEGATIONS.has(part) &&
       !['but', 'however', 'other', 'next', 'following']
         .includes(part);
+    // Qualifier PHRASES revoke in the scope clause exactly
+    // as in isConfirmedText (round 30): "src/a.js covered,
+    // shut down / rolled back / dead letter / wind down /
+    // winding down / roll back" covers nothing, although
+    // no single token of the phrase is a qualifier. The
+    // shared QUALIFIER_PHRASES list is consulted over the
+    // benign-stripped clause parts, so a benign trailing
+    // clause ("deprecated API removed", "stale cache
+    // checked", "denial paths tested", "expired sessions
+    // purged", "revoked tokens purged") still covers.
+    const phraseIn = (parts) => QUALIFIER_PHRASES.some(
+      (phrase) => parts.some((part, at) =>
+        phrase.every((word, offset) =>
+          parts[at + offset] === word)));
+    const clausePhraseNegated = phraseIn(clauseParts);
     const clauseNegated = !bindsForward && (
+      clausePhraseNegated ||
       (coveredAt !== -1 && clauseParts.slice(coveredAt + 1)
         .some(clauseQualifier)) ||
       (() => {
@@ -1690,6 +1707,7 @@ function scopeCovers(scope, file) {
     const negatedBefore = beforeParts
         .some((part) => SCOPE_NEGATIONS.has(part) ||
           part === 'n/a') ||
+      phraseIn(beforeParts) ||
       /\b(to be (covered|reviewed|checked|inspected|audited|confirmed)|will cover|intend to cover)\b/i
         .test(beforeTokens.join(' ')) ||
       /\b(by|before)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|next)\b/i

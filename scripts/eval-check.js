@@ -20,8 +20,11 @@
 // skill to trigger, so detection counts on the finding alone
 // (in-band verdict/severity); requiring triggered there would
 // zero the unaided baseline and manufacture a Δ=1 "improvement"
-// out of identical findings. Identical findings on both sides
-// therefore give Δdetection=0 and earn nothing. Ablation runs the
+// out of identical findings. Every metric is asymmetric the
+// same way: without-skill trigger expectation is N/A, so pass
+// ignores it and triggerRate/ΔtriggerRate are null. Identical
+// findings give Δdetection=0, ΔpassRate=0, no flips, no earn.
+// Ablation runs the
 // same cases with and without the skill
 // and reports the delta per axis: a skill earns its context only
 // when at least one effectiveness axis (detection, safe)
@@ -243,6 +246,22 @@ function validateExpected(caseId, kind, expected) {
 }
 
 function loadCases(root) {
+  // A final-component symlinked --root is refused (64), like
+  // the other checkers: eval cases are policy for what the
+  // skill must do, and policy must not be redirectable by
+  // passing a link as the root. Trailing slashes are stripped
+  // first so <link>/ does not follow the link through lstat.
+  const trimmedRoot = typeof root === 'string' && root.length > 1
+    ? root.replace(/\/+$/, '') : root;
+  try {
+    if (fs.lstatSync(trimmedRoot).isSymbolicLink()) {
+      throw new Invalid('eval root is a symlink; refusing to ' +
+        'follow it: ' + root);
+    }
+  } catch (error) {
+    if (error instanceof Invalid) throw error;
+    // Missing root: the readdir below reports it as invalid.
+  }
   let entries;
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
@@ -585,10 +604,15 @@ function sanitizeRun(run) {
   return out;
 }
 
-// requireTriggered: detection credit needs triggered: true only
-// where a skill is present to trigger (the with-skill side, and
-// a standalone score unless it records skillMode: without-skill).
-// The without-skill baseline detects on the finding alone.
+// requireTriggered: a skill is present to trigger (the
+// with-skill side, and a standalone score unless it records
+// skillMode: without-skill). Only then does detection credit
+// need triggered: true and the trigger expectation apply to
+// per-case pass / triggerRate. The without-skill baseline
+// detects on the finding alone and its trigger expectation is
+// N/A: triggered: false there is the absence of a skill, not
+// a failure, so it must not manufacture passRate/flips/
+// triggerRate improvement for identical findings.
 function scoreCases(cases, resultsData, requireTriggered = true) {
   const byCase = new Map(resultsData.results.map((r) => [r.caseId, r]));
   const missing = cases.filter((c) => !byCase.has(c.id)).map((c) => c.id);
@@ -600,7 +624,7 @@ function scoreCases(cases, resultsData, requireTriggered = true) {
       continue;
     }
     const reasons = [];
-    if (result.triggered !== c.expected.trigger) {
+    if (requireTriggered && result.triggered !== c.expected.trigger) {
       reasons.push('trigger: expected ' + c.expected.trigger +
         ', got ' + result.triggered);
     }
@@ -651,8 +675,15 @@ function scoreCases(cases, resultsData, requireTriggered = true) {
     missing,
     passed,
     passRate: rate(passed, cases.length),
-    // Separate claims, reported side by side, never averaged together.
-    triggerRate: { correct: triggerCorrect, of: scored.length, rate: rate(triggerCorrect, scored.length) },
+    // Separate claims, reported side by side, never averaged
+    // together. Without a skill the trigger claim is N/A:
+    // correct/rate are null, never a failing score.
+    triggerRate: requireTriggered
+      ? { correct: triggerCorrect, of: scored.length,
+          rate: rate(triggerCorrect, scored.length),
+          applicable: true }
+      : { correct: null, of: scored.length, rate: null,
+          applicable: false },
     effectiveness: {
       detected, findingCases: findingCases.length,
       detectionRate: rate(detected, findingCases.length),
@@ -702,6 +733,23 @@ function ablation(root, withFile, withoutFile) {
   const withoutSkill = scoreCases(cases, withoutData, false);
   const delta = (a, b) => (a === null || b === null
     ? null : Math.round((a - b) * 1000) / 1000);
+  // Reported triggerRate/ΔtriggerRate are asymmetric (without
+  // side N/A, above). The earnsContext gate additionally
+  // compares recorded engagement correctness on both sides,
+  // so a with-skill trigger regression against the unaided
+  // run's engagement still gates even when detection improves;
+  // a positive engagement delta alone earns nothing, because
+  // an effectiveness axis must improve.
+  const rawTriggerRate = (data) => {
+    const byCase = new Map(data.results.map((r) => [r.caseId, r]));
+    const scored = cases.filter((c) => byCase.has(c.id));
+    if (!scored.length) return null;
+    const correct = scored.filter(
+      (c) => byCase.get(c.id).triggered === c.expected.trigger).length;
+    return Math.round((correct / scored.length) * 1000) / 1000;
+  };
+  const rawTriggerDelta = delta(rawTriggerRate(withData),
+    rawTriggerRate(withoutData));
   const flips = cases.map((c) => {
     const w = withSkill.perCase.find((p) => p.caseId === c.id);
     const wo = withoutSkill.perCase.find((p) => p.caseId === c.id);
@@ -721,10 +769,17 @@ function ablation(root, withFile, withoutFile) {
       detectionRate: withoutSkill.effectiveness.detectionRate,
       safeRate: withoutSkill.effectiveness.safeRate,
     },
-    // Δ = with-skill minus without-skill, per axis. Earning its
-    // context (earnsContext below) needs an effectiveness
-    // improvement and no regression on trigger/detection/safe;
-    // passRate Δ is reported for context and never gates.
+    triggerRateNote: 'without-skill trigger expectation is ' +
+      'N/A (no skill to trigger): withoutSkill.triggerRate ' +
+      'and delta.triggerRate are null, never an improvement',
+    // Δ = with-skill minus without-skill, per axis (trigger
+    // Δ is null: the without side has no trigger expectation).
+    // Earning its context (earnsContext below) needs an
+    // effectiveness improvement and no regression on
+    // trigger/detection/safe; passRate Δ is reported for
+    // context and never gates. Per-case pass on the without
+    // side likewise ignores the trigger expectation, so flips
+    // and ΔpassRate cannot manufacture improvement either.
     delta: {
       passRate: delta(withSkill.passRate, withoutSkill.passRate),
       triggerRate: delta(withSkill.triggerRate.rate, withoutSkill.triggerRate.rate),
@@ -756,8 +811,7 @@ function ablation(root, withFile, withoutFile) {
           withoutSkill.effectiveness.safeRate),
       ].filter((value) => value !== null);
       const gating = [
-        delta(withSkill.triggerRate.rate,
-          withoutSkill.triggerRate.rate),
+        rawTriggerDelta,
         ...effectiveness,
       ].filter((value) => value !== null);
       return effectiveness.length > 0 &&
@@ -875,6 +929,16 @@ function selfTest() {
     ablSame.withoutSkill.detectionRate === 1 &&
     ablSame.delta.detectionRate === 0 &&
     ablSame.earnsContext === false);
+  // Residual asymmetry: flips/passRate/triggerRate must not
+  // manufacture improvement either — the without side fails
+  // no trigger expectation, so identical findings flip
+  // nothing, ΔpassRate is 0, and triggerRate/Δ are N/A (null).
+  check('identical findings: no flips, pass/trigger delta N/A',
+    ablSame.flips.length === 0 &&
+    ablSame.delta.passRate === 0 &&
+    ablSame.withoutSkill.passRate === 1 &&
+    ablSame.withoutSkill.triggerRate === null &&
+    ablSame.delta.triggerRate === null);
   // Control: triggered+finding with vs no finding without earns.
   check('triggered detection vs unaided miss earns context',
     abl.earnsContext === true && abl.delta.detectionRate > 0);

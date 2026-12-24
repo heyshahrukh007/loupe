@@ -168,10 +168,22 @@ Rules the checker enforces or the review follows:
   ruling/determination/safeguard/privilege/immunity/
   warranty/membership/key/password/user/role/verdict/grant
   — revokes however weak the trailing reporting verb
-  ("revoked approvals documented"); only a disposal verb
-  makes it a trailing fact ("expired sessions purged",
-  "revoked tokens purged", "invalid credentials
-  rejected" destroy the revoked artifacts). "Entered"/
+  ("revoked approvals documented"); only disposal of a
+  concrete artifact makes it a trailing fact ("expired
+  sessions purged", "revoked tokens purged", "invalid
+  credentials rejected", "stale tokens rotated weekly",
+  "old sessions terminated after timeout", "denied
+  requests logged for audit" are lifecycle facts about
+  sessions/tokens/credentials/requests). Disposal of an
+  abstract claim noun is the revocation itself ("revoked
+  approvals purged", "revoked decision deleted", "expired
+  coverage purged", "withdrawn consent removed", "invalid
+  confirmation destroyed" all revoke). Qualifier phrases
+  revoke in scope and confirmation alike ("covered, shut
+  down / rolled back / dead letter / wind down / winding
+  down / roll back" scopes and confirms nothing), while
+  benign trailing clauses ("deprecated API removed",
+  "stale cache checked", "denial paths tested") cover. "Entered"/
   "relying" alone are benign fragments ("data entered",
   "relying on guard"); they revoke inside phrases
   ("entered in error", "stop relying"). Headings may be ATX (`##`) or setext (underlined with
@@ -225,13 +237,12 @@ Rules the checker enforces or the review follows:
   starting 2027", "confirmed on 2027-01-01" when that date is
   still ahead) never read as confirmed. An owner containing any placeholder token
   anywhere is no owner; the full placeholder token set is
-  absent/account/acting/admin/administrator/anon/anonymous/any/anybody/anyone/appointed/automated/automation/awaiting/away/banned/blank/bot/candidate/changed/chosen/confirm/confirmed/deactivated/deceased/decided/default/demo/departed/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/fake/fired/former/formerly/future/generic/gone/guest/handoff/handover/hiring/inactive/incoming/interim/invalid/later/leave/left/localhost/locked/maybe/missing/moved/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/notice/null/offline/ooo/open/orphaned/ownerless/pending/placeholder/postmaster/previous/probably/proposed/provisional/pto/quit/reassign/reassigned/resigned/retired/revoked/root/rotating/sabbatical/sample/script/selected/service/shared/somebody/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/transfer/transferred/unallocated/unassigned/unavailable/unclaimed/unconfirmed/undecided/undefined/unfilled/unknown/unowned/unreachable/unresolved/unverified/user/users/vacant/vacation/webmaster/whoever/whomever/yet, plus an assign*
+  absent/account/acting/admin/administrator/anon/anonymous/any/anybody/anyone/appointed/assumed/automated/automation/awaited/awaiting/away/banned/blank/bot/candidate/changed/chosen/confirm/confirmed/deactivated/deceased/decided/default/defer/deferred/demo/departed/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/fake/fired/former/formerly/future/generic/gone/guest/handoff/handover/hiring/inactive/incoming/interim/invalid/later/leave/left/localhost/locked/maybe/missing/moved/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/notice/null/offline/ooo/open/orphaned/ownerless/pending/placeholder/postmaster/postponed/previous/probably/proposed/provisional/pto/quit/reassign/reassigned/resigned/retired/revoked/root/rotating/sabbatical/sample/script/selected/service/shared/skip/skipped/somebody/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/todo/transfer/transferred/unallocated/unassessed/unassigned/unaudited/unavailable/unchecked/unclaimed/unconfirmed/undecided/undefined/unevaluated/unexamined/unfilled/uninspected/unknown/unowned/unproven/unreachable/unresolved/unreviewed/untested/unvalidated/unverified/user/users/vacant/vacation/webmaster/whoever/whomever/wip/xx/xxx/xxxx/yet, plus an assign*
   form, a numeric-suffix stem
-  (tbd/tba/tbc/pending/placeholder/dummy/example/unconfirmed/
-  provisional/unknown/nobody/former/none followed by digits,
+  (tbd/tba/tbc/pending/placeholder/dummy/example/unconfirmed/provisional/unknown/nobody/former/none/todo/wip/xxx/xx/unreviewed/unchecked/skipped/deferred/assumed/postponed/untested/awaited/unvalidated followed by digits,
   e.g. `tbd123`), `t.b.d.`/`n/a`
   spellings, and "...". A bare role/team/org owner — an owner
-  made only of role words (admins/agencies/agency/and/app/approver/approvers/appsec/architect/architects/architecture/at/audit/backend/blue/board/boards/ceo/chief/ciso/cloud/commander/commanders/committee/committees/compliance/consultant/consultants/contractor/contractors/council/councils/cto/customer/data/department/departments/design/devops/director/directors/division/divisions/duty/employee/employees/enablement/engineer/engineering/engineers/external/finance/force/founder/founders/frontend/governance/group/groups/growth/helpdesk/hr/incident/infosec/infrastructure/internal/it/junior/lead/leads/legal/maintainer/maintainers/management/manager/managers/marketing/member/members/mobile/noc/of/office/officer/officers/oncall/operations/operator/operators/ops/org/owner/owners/partner/partners/people/personnel/platform/pod/pods/principal/privacy/product/program/project/qa/quality/red/release/research/responder/responders/reviewer/reviewers/risk/rotation/safety/sales/security/senior/soc/software/squad/squads/sre/staff/stakeholder/stakeholders/success/support/sysadmin/sysadmins/task/team/teams/tech/technical/the/trust/vendor/vendors/vp/web/working;
+  made only of role words (acme/admins/agencies/agency/and/apac/app/approver/approvers/appsec/architect/architects/architecture/at/audit/backend/blue/board/boards/capital/ceo/chief/ciso/cloud/co/com/commander/commanders/committee/committees/company/compliance/consultant/consultants/contractor/contractors/corp/corporation/council/councils/cto/customer/data/department/departments/design/dev/devops/director/directors/division/divisions/duty/emea/employee/employees/enablement/eng/engineer/engineering/engineers/enterprises/eu/executive/executives/external/finance/force/founder/founders/frontend/general/global/gmbh/governance/group/groups/growth/helpdesk/holdings/hr/inc/incident/industries/information/infosec/infrastructure/internal/international/it/junior/labs/lead/leads/legal/limited/llc/ltd/maintainer/maintainers/management/manager/managers/marketing/member/members/mobile/noc/of/office/officer/officers/oncall/operations/operator/operators/ops/org/owner/owners/partner/partners/payment/payments/people/personnel/platform/plc/pod/pods/president/presidents/principal/privacy/product/program/project/qa/quality/red/release/research/responder/responders/reviewer/reviewers/risk/rotation/safety/sales/sec/security/senior/soc/software/solutions/squad/squads/sre/staff/stakeholder/stakeholders/success/support/sysadmin/sysadmins/systems/task/team/teams/tech/technical/technologies/the/trust/uk/us/usa/vendor/vendors/ventures/vice/vp/web/working;
   e.g. Platform, InfoSec, Tech Lead, Working Group, Task
   Force, Incident commander, Security team, On-call
   rotation) — names nobody accountable, and a person in
@@ -242,12 +253,28 @@ Rules the checker enforces or the review follows:
   legal@company.com, blue-team@company.com, "Product Team
   (Acme)", "Blue Team at Acme", and @org/security-team are
   no owner, and neither is an absent person ("Alice
-  offline", "Alice changed teams"). A named person with an
-  affiliation ("Alice (Engineering)", "Alice - Security
-  team lead", "Alice (Blue Team)", "Alice (Office of the
-  CISO)", alice@company.com) is a real owner: role words
-  beside a name are affiliation. A
-  Unicode-letter name (CJK, accented) is a name. Acceptance without expiry is permanent
+  offline", "Alice changed teams"). Any team owner needs a
+  named person (sec-team, app-sec, dev-team, eng-team,
+  Payments Team, Acme Security Team, @acme/payments-team,
+  payments-team@company.com and payments-oncall@company.com
+  name a mailbox, not an owner), an org/company name alone
+  is no owner (Acme, Acme Corp/Inc/LLC/Ltd/GmbH, Acme
+  security team, sec@acme.com), and a role title alone is
+  no owner (Chief Information Security Officer, Vice
+  President, General Manager). Placeholder markers reject
+  anywhere (todo/wip/xxx, unreviewed/unchecked/skipped/
+  deferred/assumed/postponed/untested/awaited/unvalidated,
+  todo123/wip3/xxx123, "Jane todo"). A bare one-character
+  ASCII owner (x, a, j) names nobody; two-character
+  initials (jd, ab), an initial beside a name (J Chen),
+  and a single CJK surname character are names. A named
+  person with an affiliation ("Alice (Engineering)",
+  "Alice - Security team lead", "Alice (Blue Team)",
+  "Alice (Office of the CISO)", alice@company.com) is a
+  real owner: role words beside a name are affiliation,
+  including role-word surnames (Bob Sales, Henry Cloud). A
+  Unicode-letter name (CJK, accented, Persian ZWNJ, emoji
+  ZWJ sequences) is a name. Acceptance without expiry is permanent
   suppression, so a missing date is a problem and a passed date is
   surfaced on every incremental/baseline run until the owner
   re-decides; it never silently renews.
@@ -276,6 +303,21 @@ Rules the checker enforces or the review follows:
 - Hidden, control, or bidi characters in a model are problems, with
   line numbers and code points. `resolve` refuses to emit such a
   model: text a reviewer cannot see must not steer the review.
+- A symlinked `--root` is refused with exit 64, like the
+  other checkers: only the final path component is refused
+  (an intermediate symlinked component is the caller's own
+  environment and is allowed), so pass the real directory
+  as `--root` instead of a link to it. Secret-named
+  citations follow the bare-stem rule documented in the
+  README: a bare secret stem (credentials, passwords,
+  secret, token, passphrase, mnemonic, wallet, otp, jwt,
+  magic-link, recovery-codes, seed-phrase, auth, ...) on a
+  document/data/shell extension (`.md`, `.markdown`,
+  `.html`, `.htm`, `.css`, `.scss`, `.sql`, `.sh`, `.ps1`,
+  `.fish`, `.bat`, `.cmd`, `.txt`, `.yaml`, ...) is a data
+  dump and is never cited or read, while suffixed source
+  names stay citable and `token`/`tokens` on `.css`/`.scss`
+  only is a design-token stylesheet.
 - A symlinked `SECURITY_MODEL.md` (root or component) is refused and
   ignored (escaping symlinks are called out as such) and makes the
   check **incomplete (exit 10)**, never clean: policy must be a

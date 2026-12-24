@@ -225,6 +225,16 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   // CISO)" is a named owner; "out of office" rejects as a
   // phrase in validOwner.)
   'offline', 'changed',
+  // Round 30 placeholder markers anywhere, like tbd: todo /
+  // wip / xxx and the un-*/deferred family name work not
+  // done, not a person ("Jane todo", "Jane wip" included);
+  // numeric-suffixed stems (todo123, wip3, xxx123) reject
+  // via PLACEHOLDER_NUMERIC_STEMS below.
+  'todo', 'wip', 'xxx', 'xx', 'xxxx', 'unreviewed',
+  'unchecked', 'skipped', 'skip', 'deferred', 'defer',
+  'assumed', 'postponed', 'untested', 'awaited',
+  'unvalidated', 'uninspected', 'unexamined', 'unaudited',
+  'unassessed', 'unevaluated', 'unproven',
 ]);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
@@ -287,13 +297,35 @@ const ROLE_OWNER_TOKENS = new Set([
   'project', 'senior', 'junior', 'operator', 'operators',
   'responder', 'responders', 'app', 'org', 'office', 'of',
   'the', 'at',
+  // Round 30 role/team/org words: sec/dev/eng/payments
+  // team abbreviations (sec-team, app-sec, dev-team,
+  // eng-team, Payments Team), role titles alone (Chief
+  // Information Security Officer, Vice President, General
+  // Manager), and org/company words (Acme, Acme Corp/Inc/
+  // LLC/Ltd/GmbH, Acme security team, @acme/security-team,
+  // sec@acme.com, payments-team@company.com). A named
+  // person beside them is an affiliation and stays valid
+  // (Alice (Blue Team), Bob Sales, Henry Cloud: role-word
+  // surnames beside a first name are names).
+  'sec', 'dev', 'eng', 'payments', 'payment',
+  'information', 'vice', 'president', 'presidents',
+  'general', 'executive', 'executives', 'acme', 'corp',
+  'corporation', 'inc', 'llc', 'ltd', 'limited', 'gmbh',
+  'company', 'com', 'co', 'plc', 'holdings', 'labs',
+  'systems', 'solutions', 'technologies', 'global',
+  'international', 'industries', 'enterprises',
+  'ventures', 'capital', 'uk', 'us', 'usa', 'eu', 'emea',
+  'apac',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
 const PLACEHOLDER_NUMERIC_STEMS = [
   'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'dummy',
   'example', 'unconfirmed', 'provisional', 'unknown', 'nobody',
-  'former', 'none',
+  'former', 'none', 'todo', 'wip', 'xxx', 'xx',
+  'unreviewed', 'unchecked', 'skipped', 'deferred',
+  'assumed', 'postponed', 'untested', 'awaited',
+  'unvalidated',
 ];
 
 function ownerTokens(owner) {
@@ -319,6 +351,43 @@ function validOwner(owner) {
   if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
   const tokens = ownerTokens(owner);
   if (!tokens.length) return false;
+  // A bare one-character ASCII owner (x, a, j) names
+  // nobody accountable; initials of two or more characters
+  // (jd, ab) and an initial beside a name (J Chen) are a
+  // handle a reviewer can resolve, and a single CJK
+  // character is a full surname character, so only the
+  // bare ASCII single character rejects.
+  if (tokens.length === 1 && /^[a-z0-9]$/.test(tokens[0])) {
+    return false;
+  }
+  // A company legal suffix as the core tail is a company,
+  // not a person (Foobar Corp, Acme Inc/LLC/Ltd/GmbH),
+  // however name-like the word before it; a named person
+  // with a parenthesized company (Alice (Acme Inc)) keeps
+  // the person as the core and stays valid.
+  const coreForSuffix = ownerTokens(owner.split('(')[0]);
+  if (coreForSuffix.length >= 2 &&
+      ['corp', 'corporation', 'inc', 'llc', 'ltd',
+       'limited', 'gmbh', 'company', 'plc', 'sa', 'ag',
+       'bv', 'pty', 'srl'].includes(
+        coreForSuffix[coreForSuffix.length - 1])) {
+    return false;
+  }
+  // Any team owner needs a named person somewhere in it:
+  // Payments Team, Acme Security Team, sec-team and
+  // @acme/payments-team name a mailbox/rotation, while
+  // Alice (Blue Team) and Alice - Security team lead name
+  // Alice. A named token is a letter token that is neither
+  // a role/org word nor a placeholder.
+  if (tokens.some((token) => token === 'team' ||
+      token === 'teams')) {
+    const named = tokens.some((token) =>
+      /\p{L}/u.test(token) && token.length >= 2 &&
+      !ROLE_OWNER_TOKENS.has(token) &&
+      !PLACEHOLDER_OWNER_TOKENS.has(token) &&
+      token !== 'on' && token !== 'call');
+    if (!named) return false;
+  }
   // Bare role/team/org: every token is a role word, so no
   // person is named. A name beside role words is a named
   // owner with an affiliation and stays valid.

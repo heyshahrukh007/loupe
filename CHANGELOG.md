@@ -58,6 +58,63 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 30 (review round 30)
+
+- Group A: hard deferrals cannot be laundered by stuffed
+  nouns/verbs (needs proof ownership, awaiting approval
+  guard blocks reject; separator-delimited full-clause
+  evidence passes); placeholder/team/org/role-title
+  owners reject (todo, Payments Team, Acme Corp, CISO
+  spelled out; named affiliations and role-word
+  surnames stay valid; bare 1-char ASCII rejects);
+  scope revocation consults qualifier phrases (shut
+  down/rolled back/dead letter revoke); disposal verbs
+  benign only for concrete artifacts (revoked approvals
+  purged revokes, expired sessions purged covers);
+  redaction covers code/link/uri/url/key/auth operator,
+  bare, camel, plural and value forms plus list tails,
+  prose verbatim; secret names cover authdata/auth.txt/
+  auth-dir stores, 2facode, extended bare stems ×
+  doc/data/shell extensions, docker/config.yaml,
+  gh/hosts.json, percent-encoded spellings judged
+  decoded, with a design-token css/scss exception;
+  control citations reject .call/.apply aliases and
+  empty-string/NaN/for-init dead code, generator and
+  plain Go definitions accept; security-model refuses
+  symlinked --root; bare-stem and symlinked-root rules
+  documented in README/security-model docs. Regression
+  tests: `tests/whole-stack-r30a.test.js`.
+- Group B: contract-diff vacuous-branch dropping is
+  inhibited beside unevaluatedProperties/Items (real
+  breaking change no longer clean), empty
+  patternProperties/dependentRequired/properties, lone
+  if/then/else and false compositions are identity;
+  design accepted-tradeoff must link an accepted,
+  non-superseded ADR naming the finding, deferred-debt
+  requires a live debt-register entry, debt fields are
+  substantive/horizon-checked and past-due is overdue;
+  design/eval refuse symlinked --root; eval without-
+  skill trigger expectation is N/A across all metrics
+  (identical findings: all deltas 0, no flips); sync
+  counts CJK as words and refuses stub/lorem/fence-only
+  rulesets. Regression tests:
+  `tests/whole-stack-r30b.test.js`.
+- Group C: entry-points binding analysis downgrades
+  aliased/factory/wrapper/respelled no-op gates and
+  Python pass-through decorators to review-required
+  while real factories/predicates stay authenticated;
+  pr-ledger artifact exceptions cover only inert files
+  (source/secret/executable config inside artifact
+  trees are named gaps); install vendor scan covers
+  import/template/comment specifier forms and refuses
+  compound template commands; pre-check/check-deps/
+  pr-ledger/corpus refuse symlinked root/skill-dir;
+  semgrep API fully validates tripwire input;
+  cursor-hooks ownership requires exact template shape;
+  pr-status fails closed on unknown login instead of
+  PATCHing a forged marker. Regression tests:
+  `tests/whole-stack-r30c.test.js`.
+
 ### Whole-stack hardening round 29 (review round 29)
 
 - Group A: secret run-on/code/link siblings

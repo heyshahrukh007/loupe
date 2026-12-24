@@ -136,7 +136,7 @@ test('r26c M2/S2 ADR placeholder sections and revisit', () => {
     version: 1,
     debts: [{ id: 'D-1', title, interest: 'manual cleanup weekly',
       trigger: 'second writer', principal: 'S',
-      frequency: 'weekly', status: 'open' }],
+      frequency: 'weekly', status: 'open', findingIds: ['D-1'] }],
   });
   assert.ok(debt('Awaiting review').length > 0);
   assert.deepEqual(debt('Replace manual cleanup'), []);

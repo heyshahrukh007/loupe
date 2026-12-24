@@ -101,7 +101,13 @@ contradictory and invalid.
   non-triggered run is not the skill detecting anything. Without
   the skill there is nothing to trigger, so baseline detection
   counts on the finding alone. (A standalone `score` follows the
-  recorded `skillMode` the same way.)
+  recorded `skillMode` the same way.) The asymmetry covers every
+  report metric: on the without-skill side the trigger
+  expectation is N/A — `triggered: false` there is the absence
+  of a skill, not a failure — so per-case pass ignores it,
+  `triggerRate` is `null` (`applicable: false` in a standalone
+  score), and flips/`passRate` cannot manufacture improvement
+  for identical findings.
 
 These are never averaged into one score. A change can improve
 triggering while destroying precision, and the report must show that.
@@ -115,14 +121,23 @@ and compare:
 node scripts/eval-check.js ablation --with with.json --without without.json
 ```
 
-The report gives Δ (with minus without) for pass rate, trigger-rate,
-detection rate, and safe rate, plus the per-case flips. Because
-baseline detection needs no trigger (above), identical findings on
-both sides give Δdetection = 0: an unaided model that already finds
-everything proves the skill earns nothing, however the `triggered`
-flags differ. Demanding `triggered` on the without-skill side would
-zero that baseline and manufacture a Δ=1 improvement from
-nothing. The skill earns its context only when at least one effectiveness axis
+The report gives Δ (with minus without) for pass rate,
+detection rate, and safe rate, plus the per-case flips;
+`delta.triggerRate` is `null` with a `triggerRateNote`, because
+the without-skill side has no trigger expectation to delta
+against (trigger-rate is a with-skill claim, reported on that
+side only). Because baseline detection needs no trigger
+(above), identical findings on both sides give Δdetection = 0,
+ΔpassRate = 0, and no flips: an unaided model that already
+finds everything proves the skill earns nothing, however the
+`triggered` flags differ. Demanding `triggered` on the
+without-skill side would zero that baseline and manufacture a
+Δ=1 improvement from nothing. The `earnsContext` gate still
+compares recorded engagement correctness on both sides, so a
+with-skill trigger regression against the unaided run's
+engagement gates even when detection improves; a positive
+engagement delta alone earns nothing, because an effectiveness
+axis must improve. The skill earns its context only when at least one effectiveness axis
 (detection, safe) improves and no gating axis regresses: any
 negative Δ on trigger, detection or safe gates (exit 1) —
 including a trigger regression alongside a detection

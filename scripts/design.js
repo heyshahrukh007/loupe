@@ -36,7 +36,7 @@ const {
   CONTROL_OR_BIDI, isPlainObject,
   unknownKeyErrors: unknownKeyErrorsRaw, pickFields,
   writeGuarded, cliGate, isPlaceholderText, foldConfusables,
-  assertNotBackdated,
+  assertNotBackdated, expiryWithinHorizon,
 } = require('./lib');
 // Unknown field names are attacker-controlled text and may be
 // secret-shaped; report them by count, never echoed (the lib
@@ -367,6 +367,49 @@ function stripDetailsHidden(text) {
   }
 }
 
+// Placeholder-only or deferral-only text names no decision,
+// trigger, or cost: TBD sections, "See discussion", "Coming
+// soon", "when needed", "someday", "eventually", "if
+// required", "as needed", "when appropriate", lorem ipsum, a
+// bare "never". Bounded like the shared definition: long
+// prose merely mentioning a draft or a discussion stays real.
+function isPlaceholderOrDeferral(value) {
+  const lines = String(value || '').split('\n')
+    .map((line) => line.trim()).filter(Boolean);
+  const DEFERRALS = [
+    ['see', 'discussion'], ['see', 'the', 'discussion'],
+    ['coming', 'soon'], ['in', 'discussion'], ['draft'],
+    ['see', 'ticket'], ['see', 'the', 'ticket'],
+    ['when', 'needed'], ['someday'], ['eventually'],
+    ['if', 'required'], ['as', 'needed'],
+    ['when', 'appropriate'],
+  ];
+  return lines.length > 0 && lines.every((line) => {
+    if (isPlaceholderText(line)) return true;
+    const tokens = foldConfusables(line).toLowerCase()
+      .split(/[^a-z0-9]+/).filter(Boolean);
+    if ((tokens[0] === 'lorem' && tokens[1] === 'ipsum') ||
+        (tokens.length === 1 && tokens[0] === 'never')) {
+      return true;
+    }
+    return DEFERRALS.some((phrase) =>
+      tokens.length <= phrase.length + 2 &&
+      tokens.some((token, at) =>
+        phrase.every((word, offset) =>
+          tokens[at + offset] === word)));
+  });
+}
+
+// A debt title/interest/trigger must name something: at
+// least four alphanumeric characters and not placeholder or
+// deferral vocabulary ("x", "someday", "when needed" record
+// no debt). A short real word ("cost", "release") passes.
+function isSubstantiveText(value) {
+  return typeof value === 'string' &&
+    value.replace(/[^\p{L}\p{N}]/gu, '').length >= 4 &&
+    !isPlaceholderOrDeferral(value);
+}
+
 function parseAdr(fileName, text) {
   const errors = [];
   const label = fileName;
@@ -415,42 +458,11 @@ function parseAdr(fileName, text) {
       }
     }
   }
-  // Placeholder-only content is not a decision: TBD sections,
-  // a TBD Confirmation/Revisit trigger, or a future Date make
-  // the ADR invalid, never an accepted record.
-  const isPlaceholder = (value) => {
-    const lines = String(value || '').split('\n')
-      .map((line) => line.trim()).filter(Boolean);
-    // Deferral phrases name no decision/trigger either: "See
-    // discussion", "Coming soon", "In discussion", "Draft",
-    // "See ticket" as a section, and "when needed", "someday",
-    // "eventually", "if required", "as needed", "when
-    // appropriate" as a revisit trigger. Bounded like the
-    // shared definition: long prose merely mentioning a draft
-    // or a discussion stays a real section.
-    const DEFERRALS = [
-      ['see', 'discussion'], ['see', 'the', 'discussion'],
-      ['coming', 'soon'], ['in', 'discussion'], ['draft'],
-      ['see', 'ticket'], ['see', 'the', 'ticket'],
-      ['when', 'needed'], ['someday'], ['eventually'],
-      ['if', 'required'], ['as', 'needed'],
-      ['when', 'appropriate'],
-    ];
-    return lines.length > 0 && lines.every((line) => {
-      if (isPlaceholderText(line)) return true;
-      const tokens = foldConfusables(line).toLowerCase()
-        .split(/[^a-z0-9]+/).filter(Boolean);
-      if ((tokens[0] === 'lorem' && tokens[1] === 'ipsum') ||
-          (tokens.length === 1 && tokens[0] === 'never')) {
-        return true;
-      }
-      return DEFERRALS.some((phrase) =>
-        tokens.length <= phrase.length + 2 &&
-        tokens.some((token, at) =>
-          phrase.every((word, offset) =>
-            tokens[at + offset] === word)));
-    });
-  };
+  // Placeholder-only content is not a decision (see
+  // isPlaceholderOrDeferral): TBD/deferral sections, a
+  // TBD Confirmation/Revisit trigger, or a future Date
+  // make the ADR invalid, never an accepted record.
+  const isPlaceholder = isPlaceholderOrDeferral;
   const status = (fields.status || '').toLowerCase();
   if (!ADR_STATUSES.has(status)) {
     errors.push(label + ': Status must be one of ' +
@@ -680,7 +692,14 @@ function loadDecisions(dir, options = {}) {
   return { errors, adrs };
 }
 
-function validateDebtRegister(register) {
+// options.now pins the dueDate horizon clock; options.findingIds
+// (a Set/array of resolvable finding ids/fingerprints), when the
+// caller has the complete findings set, makes every debt's
+// findingIds resolve against it. Without it, findingIds are
+// still required and shape-checked; resolvability is then
+// enforced where a findings document is present (baseline
+// create/check, for the debts backing deferred findings).
+function validateDebtRegister(register, options = {}) {
   if (!isPlainObject(register)) {
     return ['debt register must be a JSON object'];
   }
@@ -708,8 +727,10 @@ function validateDebtRegister(register) {
     for (const field of ['id', 'title', 'interest', 'trigger']) {
       if (typeof debt[field] !== 'string' || !debt[field].trim() ||
           debt[field].length > 10000 || CONTROL_OR_BIDI.test(debt[field]) ||
-          (field !== 'id' && isPlaceholderText(debt[field]))) {
-        errors.push(label + ': ' + field + ' must be a non-empty string' +
+          (field !== 'id' && !isSubstantiveText(debt[field]))) {
+        errors.push(label + ': ' + field + ' must be a substantive ' +
+          'string (placeholder/deferral text like "x", "someday" ' +
+          'or "when needed" records no debt)' +
           (field === 'interest'
             ? ' (the observable recurring cost; unnameable interest ' +
               'is a note, not debt)' : ''));
@@ -729,16 +750,36 @@ function validateDebtRegister(register) {
     }
     if (debt.dueDate !== undefined && !isIsoDate(debt.dueDate)) {
       errors.push(label + ': dueDate must be an ISO date');
+    } else if (debt.dueDate !== undefined &&
+        !expiryWithinHorizon(debt.dueDate.slice(0, 10),
+          options.now || new Date())) {
+      // Same 2-year horizon as acceptance expiry: a dueDate
+      // in 9999 is forever wearing a date costume.
+      errors.push(label + ': dueDate is more than 2 years out; ' +
+        'a debt due that far away is suppression without a ' +
+        'review date');
     }
     if (debt.status === 'open' && debt.dueDate === undefined &&
         !debt.trigger) {
       errors.push(label + ': open debt needs a trigger or dueDate');
     }
-    if (debt.findingIds !== undefined &&
-        (!Array.isArray(debt.findingIds) || debt.findingIds.length > 100 ||
-         debt.findingIds.some((id) => typeof id !== 'string' ||
-           !/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(id)))) {
-      errors.push(label + ': findingIds must be an array of finding ids');
+    if (!Array.isArray(debt.findingIds) ||
+        debt.findingIds.length === 0 || debt.findingIds.length > 100 ||
+        debt.findingIds.some((id) => typeof id !== 'string' ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(id)) ||
+        new Set(debt.findingIds).size !== debt.findingIds.length) {
+      errors.push(label + ': findingIds must be a non-empty array ' +
+        'of distinct finding ids (a debt linked to no finding ' +
+        'backs no deferral)');
+    } else if (options.findingIds) {
+      const resolvable = options.findingIds instanceof Set
+        ? options.findingIds : new Set(options.findingIds);
+      for (const id of debt.findingIds) {
+        if (!resolvable.has(id)) {
+          errors.push(label + ': findingIds entry ' + id +
+            ' does not resolve to a finding');
+        }
+      }
     }
     if (typeof debt.id === 'string') {
       if (seen.has(debt.id)) errors.push(label + ': duplicate id');
@@ -748,48 +789,153 @@ function validateDebtRegister(register) {
   return errors;
 }
 
-// Overdue open debt is unfinished business, not a clean register:
-// an open debt whose dueDate has passed is incomplete (exit 10 in
-// decisions validate), exactly like an expired acceptance. Paid/
-// accepted/dropped debts are decided and do not count.
+// Overdue debt is unfinished business, not a clean register:
+// a debt whose dueDate has passed and which is not paid
+// (open, accepted, or dropped — none of those resolves it) is
+// incomplete (exit 10 in decisions validate), exactly like an
+// expired acceptance. Only paid debt is resolved.
 function overdueDebts(register, now = new Date()) {
   if (!register || !Array.isArray(register.debts)) return [];
   const today = now.toISOString().slice(0, 10);
   return register.debts.filter((debt) => debt &&
-    debt.status === 'open' && isIsoDate(debt.dueDate) &&
+    ['open', 'accepted', 'dropped'].includes(debt.status) &&
+    isIsoDate(debt.dueDate) &&
     debt.dueDate.slice(0, 10) < today);
 }
 
-// Accepted trade-offs must link an ADR that exists and is accepted.
-// Returns error strings (empty = every acceptance is backed).
-function decisionLinkErrors(root, doc, decisionsDir) {
-  // Every decisionRef must resolve; an accepted trade-off additionally
-  // needs the ADR itself to be accepted.
-  const accepted = designFindingsOf(doc)
+// Accepted trade-offs must link an ADR that exists, is
+// accepted, is not superseded, and names this finding in its
+// Findings: list — an accepted ADR about something else (or
+// naming a different finding, or none) suppresses nothing.
+// Deferred-debt findings must be backed by an open, not
+// overdue entry in the decision-debt register naming the
+// finding; deferring into a register that does not exist, or
+// that never heard of the finding, is suppression the same
+// way. Returns error strings (empty = every acceptance and
+// deferral is backed). options: {now, debtFile}.
+function decisionLinkErrors(root, doc, decisionsDir, options = {}) {
+  const findings = designFindingsOf(doc);
+  const accepted = findings
     .filter((finding) => finding.decisionRef !== undefined);
-  if (!accepted.length) return [];
+  const deferred = findings
+    .filter((finding) => finding.status === 'deferred-debt');
+  if (!accepted.length && !deferred.length) return [];
   const dir = decisionsDir || path.join(root, '.loupe', 'decisions');
-  const { errors, adrs, missing } = loadDecisions(dir, { root });
-  if (missing) {
-    return ['design finding(s) link ADRs but ' + dir +
-      ' does not exist; an acceptance without a decision record is ' +
-      'suppression'];
-  }
-  if (errors.length) return errors;
-  const byId = new Map(adrs.map((adr) => [adr.id, adr]));
   const linkErrors = [];
-  for (const finding of accepted) {
-    const ref = typeof finding.decisionRef === 'string'
-      ? 'ADR-' + String(Number(finding.decisionRef.slice(4))).padStart(4, '0')
-      : finding.decisionRef;
-    const adr = byId.get(ref);
-    if (!adr) {
-      linkErrors.push(finding.id + ': decisionRef ' + finding.decisionRef +
-        ' does not resolve to an ADR in ' + dir);
-    } else if (finding.status === 'accepted-tradeoff' &&
-        adr.status !== 'accepted') {
-      linkErrors.push(finding.id + ': ' + finding.decisionRef +
-        ' is ' + adr.status + ', not accepted');
+  if (accepted.length) {
+    const { errors, adrs, missing } = loadDecisions(dir, { root });
+    if (missing) {
+      linkErrors.push('design finding(s) link ADRs but ' + dir +
+        ' does not exist; an acceptance without a decision record is ' +
+        'suppression');
+    } else if (errors.length) {
+      linkErrors.push(...errors);
+    } else {
+      const byId = new Map(adrs.map((adr) => [adr.id, adr]));
+      for (const finding of accepted) {
+        const ref = typeof finding.decisionRef === 'string'
+          ? 'ADR-' + String(Number(finding.decisionRef.slice(4)))
+            .padStart(4, '0')
+          : finding.decisionRef;
+        const adr = byId.get(ref);
+        if (!adr) {
+          linkErrors.push(finding.id + ': decisionRef ' +
+            finding.decisionRef +
+            ' does not resolve to an ADR in ' + dir);
+        } else if (finding.status === 'accepted-tradeoff' &&
+            adr.status !== 'accepted') {
+          linkErrors.push(finding.id + ': ' + finding.decisionRef +
+            ' is ' + adr.status + ', not accepted');
+        } else if (finding.status === 'accepted-tradeoff' &&
+            adr.refs['superseded-by']) {
+          // Status: accepted beside a reciprocal
+          // Superseded-by is a superseded decision wearing an
+          // accepted label; it suppresses nothing.
+          linkErrors.push(finding.id + ': ' + finding.decisionRef +
+            ' is superseded by ' + adr.refs['superseded-by'] +
+            '; a superseded ADR cannot back an accepted trade-off');
+        } else if (finding.status === 'accepted-tradeoff' &&
+            !adr.findingIds.includes(finding.id) &&
+            !adr.findingIds.includes(designFingerprint(finding))) {
+          linkErrors.push(finding.id + ': ' + finding.decisionRef +
+            ' does not name this finding in its Findings: list' +
+            (adr.findingIds.length
+              ? ' (it names ' + adr.findingIds.join(', ') + ')'
+              : ' (it has no Findings: line)') +
+            '; an ADR about a different finding suppresses nothing');
+        }
+      }
+    }
+  }
+  if (deferred.length) {
+    const debtFile = options.debtFile || path.join(dir, 'debt.json');
+    let register = null;
+    const componentError = symlinkComponentError(root, debtFile,
+      debtFile);
+    if (componentError) {
+      linkErrors.push(componentError);
+    } else {
+      try {
+        register = readJsonFile(debtFile, 'debt register');
+      } catch (error) {
+        linkErrors.push('deferred-debt finding(s) ' +
+          deferred.map((finding) => finding.id).join(', ') +
+          ' have no readable decision-debt register at ' +
+          debtFile + ' (' + error.message + '); a deferral ' +
+          'without a debt record is suppression');
+      }
+    }
+    if (register) {
+      const registerErrors = validateDebtRegister(register,
+        { now: options.now });
+      if (registerErrors.length) {
+        linkErrors.push(...registerErrors.map((error) =>
+          debtFile + ': ' + error));
+      } else {
+        const now = options.now || new Date();
+        const resolvable = new Set(findings.flatMap((finding) =>
+          [finding.id, designFingerprint(finding)]));
+        for (const finding of deferred) {
+          const backing = register.debts.filter((debt) =>
+            debt.findingIds.includes(finding.id) ||
+            debt.findingIds.includes(designFingerprint(finding)));
+          if (!backing.length) {
+            linkErrors.push(finding.id + ': no debt register ' +
+              'entry names this finding in findingIds; a ' +
+              'deferral without a debt record is suppression');
+            continue;
+          }
+          // The backing entry's other findingIds must resolve
+          // against this document too: a register entry
+          // naming invented findings beside the real one is
+          // laundering. (Unrelated entries may name findings
+          // outside this document; only backing entries are
+          // resolved here.)
+          for (const debt of backing) {
+            for (const id of debt.findingIds) {
+              if (!resolvable.has(id)) {
+                linkErrors.push(finding.id + ': debt ' + debt.id +
+                  ' findingIds entry ' + id +
+                  ' does not resolve to a finding in this document');
+              }
+            }
+          }
+          const live = backing.filter((debt) =>
+            debt.status === 'open' &&
+            !overdueDebts({ debts: [debt] }, now).length);
+          if (!live.length) {
+            linkErrors.push(finding.id + ': debt register ' +
+              'entry backing this deferral is not open and ' +
+              'current (status ' +
+              backing.map((debt) => debt.status).join(', ') +
+              (backing.some((debt) =>
+                overdueDebts({ debts: [debt] }, now).length)
+                ? ', overdue' : '') +
+              '); paid/accepted/dropped or overdue debt backs ' +
+              'no deferral');
+          }
+        }
+      }
     }
   }
   return linkErrors;
@@ -838,11 +984,22 @@ function readJsonFile(file, label) {
 // baseline path, and never exit 10 (incomplete) from decisions
 // validate treating the missing root as zero records inspected.
 function assertRootDirectory(root) {
+  // A final-component symlinked --root is refused (64), like
+  // the other checkers: decision records and baselines are
+  // policy, and policy must not be redirectable by passing a
+  // link as the root. Trailing slashes are stripped first so
+  // <link>/ does not follow the link through lstat.
+  const trimmed = root.length > 1
+    ? root.replace(/\/+$/, '') : root;
   let stat;
   try {
-    stat = fs.statSync(root);
+    stat = fs.lstatSync(trimmed);
   } catch (_) {
     throw new Error('--root does not exist: ' + root);
+  }
+  if (stat.isSymbolicLink()) {
+    throw new Error('--root is a symlink; refusing to follow ' +
+      'it: ' + root);
   }
   if (!stat.isDirectory()) {
     throw new Error('--root is not a directory: ' + root);
@@ -867,7 +1024,7 @@ function baselineCommand(action, args) {
     return 64;
   }
   if (args.now) assertNotBackdated('--now', args.now);
-  const linkErrors = decisionLinkErrors(root, doc);
+  const linkErrors = decisionLinkErrors(root, doc, null, { now });
   if (linkErrors.length) {
     for (const error of linkErrors.slice(0, 50)) console.error(error);
     return 64;
@@ -986,7 +1143,7 @@ function decisionsCommand(args) {
     try {
       if (inside(root, debtFile)) assertNoSymlinkDirs(root, debtFile);
       debts = readJsonFile(debtFile, 'debt register');
-      errors.push(...validateDebtRegister(debts));
+      errors.push(...validateDebtRegister(debts, { now }));
     } catch (error) {
       errors.push(debtFile + ': ' + error.message);
     }
@@ -1016,10 +1173,11 @@ function decisionsCommand(args) {
     } : {}),
     ...(overdue.length ? {
       incomplete: true,
-      problems: overdue.map((debt) => 'open debt ' + debt.id +
-        ' is overdue (dueDate ' + debt.dueDate +
+      problems: overdue.map((debt) => debt.status + ' debt ' +
+        debt.id + ' is overdue (dueDate ' + debt.dueDate +
         '); pay it, re-decide it, or move the date with a reason ' +
-        'recorded — an overdue open debt does not validate clean'),
+        'recorded — an overdue debt that is not paid does not ' +
+        'validate clean'),
     } : {}),
   }, null, 2));
   return overdue.length ? 10 : 0;

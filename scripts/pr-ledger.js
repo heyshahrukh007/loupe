@@ -582,8 +582,9 @@ function analyzeLedger(doc, options = {}) {
       (ignoredAll.length > 20
         ? ' (+' + (ignoredAll.length - 20) + ' more)' : '') +
       '; convergence cannot be claimed over uninspected ' +
-      'ignored content (dependency/build artifact trees are ' +
-      'excluded; everything else ignored is named)');
+      'ignored content (only inert files inside dependency/' +
+      'build artifact trees are excluded; source/secret/' +
+      'executable-shaped files are named wherever they hide)');
   }
   if (dirtySubmodules.length) {
     gaps.push('submodule(s) with internal changes or ' +
@@ -777,6 +778,19 @@ function gitFiles(root, args) {
 // changed files elsewhere are invisible and the guard converges
 // over a partial view.
 function assertRepoToplevel(root) {
+  // A final-component symlinked --root is refused (64 via the
+  // CLI catch), like the other checkers: the realpath compare
+  // below would happily converge over a tree the caller did
+  // not name. Intermediate components stay allowed.
+  try {
+    if (fs.lstatSync(path.resolve(root)).isSymbolicLink()) {
+      throw new Error('--root is a symlink; refusing to follow ' +
+        'it (pass the real directory): ' + root);
+    }
+  } catch (error) {
+    if (/symlink/.test(error.message)) throw error;
+    // Missing root: the git check below reports it.
+  }
   let top;
   try {
     top = gitText(root, ['rev-parse', '--show-toplevel']).trim();
@@ -842,11 +856,17 @@ function changedFilesSince(root, base) {
 // ignored file inside (or outside) the declared scope escapes
 // the guard entirely. The guard cannot tell a pre-existing
 // ignored file from one modified during the drive, so ignored
-// files present are named as a gap — except dependency/build
-// artifact trees (node_modules, dist, ...), regenerated output
-// whose presence in every normal repo must not make convergence
-// permanently impossible, and .loupe/ drive state. Everything
-// else ignored (a stray .env, src/generated.js, debug.log) is
+// files present are named as a gap — except inert files inside
+// dependency/build artifact trees (node_modules, dist, ...),
+// regenerated output whose presence in every normal repo must
+// not make convergence permanently impossible, and .loupe/
+// drive state. The exception is per-file, never per-tree:
+// source/secret/executable-shaped files inside an artifact
+// tree (bin/deploy.js, dist/.env, src/out/handler.js,
+// .vscode/tasks.json) are still named, because a segment match
+// anywhere in the path hid exactly the files a drive must not
+// converge over. Everything else ignored (a stray .env,
+// src/generated.js, debug.log, a bare file named out) is
 // named: uninspected is incomplete, never clean.
 const IGNORED_ARTIFACT_DIRS = new Set([
   'node_modules', 'vendor', 'dist', 'build', 'coverage', '.next',
@@ -872,23 +892,68 @@ const IGNORED_ARTIFACT_FILES = new Set([
   '.ds_store', 'thumbs.db', 'ehthumbs.db', 'desktop.ini',
   '.directory',
 ]);
+// Dependency trees: source files there are installed packages,
+// expected and inert for scope purposes; only secret-shaped
+// or executable-config files inside them are named. Every
+// other artifact tree (build output, IDE state, caches) also
+// names source/script/native-executable-shaped files.
+const IGNORED_DEPENDENCY_DIRS = new Set([
+  'node_modules', 'vendor', 'Pods', '.venv', 'venv',
+]);
+const IGNORED_SOURCE_EXTS = new Set([
+  'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'mts', 'cts', 'py',
+  'rb', 'php', 'pl', 'pm', 'go', 'rs', 'java', 'kt', 'kts',
+  'scala', 'cs', 'fs', 'swift', 'c', 'h', 'cpp', 'cxx', 'cc',
+  'hpp', 'sh', 'bash', 'zsh', 'ksh', 'ps1', 'psm1', 'bat',
+  'cmd', 'com', 'exe', 'dll', 'so', 'dylib',
+]);
+function ignoredSecretShaped(base) {
+  // .env.example/.sample/.template are inert templates, not
+  // secrets; every other .env* is named wherever it hides.
+  if (/\.(example|sample|template)$/.test(base)) return false;
+  return base === '.env' || base.startsWith('.env.') ||
+    /\.(pem|key|p12|pfx|keystore)$/.test(base) ||
+    /^id_(rsa|ed25519|ecdsa|dsa)(\.|$)/.test(base) ||
+    base === 'credentials' || base.startsWith('credentials.') ||
+    ['.npmrc', '.pypirc', '.netrc'].includes(base) ||
+    /(^|[._-])secrets?([._-]|$)/.test(base);
+}
 function ignoredFiles(root) {
+  // No --directory collapse: a collapsed tree entry hides its
+  // contents, so bin/deploy.js and dist/.env converged unseen.
+  // Enumerate the ignored files and judge each one's shape.
   const entries = gitFiles(root, ['ls-files', '--others',
-    '--ignored', '--exclude-standard', '--directory', '-z']);
-  // --directory collapses fully-ignored trees to one entry, but
-  // also lists a directory whose only contents are ignored
-  // alongside those files; drop the redundant parent entry.
-  const files = entries.filter((entry) => !entry.endsWith('/'));
-  const kept = entries.filter((entry) =>
-    !(entry.endsWith('/') &&
-      files.some((file) => file.startsWith(entry))));
-  return kept.filter((entry) => {
+    '--ignored', '--exclude-standard', '-z']);
+  return entries.filter((entry) => {
     const parts = entry.split('/').filter(Boolean);
-    if (parts.some((part) => IGNORED_ARTIFACT_DIRS.has(part))) {
-      return false;
-    }
     const base = (parts[parts.length - 1] || '').toLowerCase();
-    return !IGNORED_ARTIFACT_FILES.has(base);
+    if (IGNORED_ARTIFACT_FILES.has(base)) return false;
+    // The artifact segment must be a directory component: a
+    // bare file named out/dist/bin is a file, not a tree, and
+    // is named like any other ignored file.
+    const artifactAt = parts.findIndex((part, index) =>
+      index < parts.length - 1 && IGNORED_ARTIFACT_DIRS.has(part));
+    if (artifactAt === -1) return true;
+    const tree = parts[artifactAt];
+    if (tree === '.loupe' || tree === '.git') return false;
+    if (ignoredSecretShaped(base)) return true;
+    // Executable IDE config: tasks/launch run commands.
+    if (base === 'tasks.json' || base === 'launch.json' ||
+        base.endsWith('.code-workspace')) return true;
+    if (IGNORED_DEPENDENCY_DIRS.has(tree)) return false;
+    const ext = base.includes('.')
+      ? base.slice(base.lastIndexOf('.') + 1) : '';
+    if (IGNORED_SOURCE_EXTS.has(ext)) return true;
+    // Extensionless executable in a build tree (bin/deploy):
+    // shape by mode, since the name carries no extension.
+    if (!base.includes('.')) {
+      try {
+        const stat = fs.lstatSync(path.join(root, entry));
+        if (stat.isSymbolicLink() ||
+            (stat.isFile() && (stat.mode & 0o111) !== 0)) return true;
+      } catch (_) { return true; }
+    }
+    return false;
   }).sort();
 }
 

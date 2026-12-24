@@ -53,7 +53,20 @@ const { writeFileAtomic } = require('./atomic-file');
 // secret-named, while suffixed source names (tokenValue.md,
 // password-policy.md, cookie-consent.css) and bare stems on
 // code extensions (src/token.rs, src/token.fish) stay
-// citable. Lowercase run-on suffixes (passwordtext,
+// citable. Round 30: the bare-stem stems also cover
+// passphrase/mnemonic/wallet/otp/jwt/magic-link/
+// recovery-codes/seed-phrase/auth and the extensions cover
+// document/data/shell kin (markdown/htm/ps1/fish/bat/cmd,
+// yaml/yml/txt/json/xml/...), so passphrase.md, auth.txt,
+// credentials.ps1 and a root token.fish are dumps, not
+// source. One design-token exception: token/tokens (and
+// design-token(s)) on .css/.scss only is a design-token
+// stylesheet (tokens.css, design-tokens.css), never a
+// credential; credentials.scss stays secret. A bare
+// password.html/credentials.html likewise stays secret: a
+// suffixed login page (password-login.html) is citable, the
+// bare stem is a saved dump. Percent-encoded spellings are
+// judged decoded in isSecretCitationPath. Lowercase run-on suffixes (passwordtext,
 // passworddump, passwordinfo, secretplain, keydump,
 // tokenfile, keytext) and code/link stems (passcode,
 // mfaCode, smsCode, magicLink, verificationLink, passkey,
@@ -65,16 +78,24 @@ const SOURCE_EXTS = 'js|mjs|cjs|jsx|ts|tsx|mts|cts|vue|svelte|' +
   'sh|bash|zsh|fish|ex|exs|erl|hrl|lua|pl|pm|hs|ml|dart|' +
   'groovy|clj|cljs|sql|sol|vb|r|jl|nim|zig|proto|graphql|' +
   'coffee|litcoffee|ps1|psm1|bat|cmd|m|mm|v|sv|cr|elm|hx|' +
-  'move|prisma|nix|ejs|erb|jsp|tcl|d|pas';
+  'move|prisma|nix|ejs|erb|jsp|tcl|d|pas|rkt|el|awk|hbs|pug|' +
+  'styl|purs|lean|f90|asm|scm|lisp|cl|vim|jinja2|mustache|twig|' +
+  'liquid|njk|idr|vhd|ada|cairo';
 // Bare secret stem on a document/data extension (see above).
-const BARE_STEM_DATA = '(.*[._-])?(credentials?|passwords?|' +
-  'secrets?|tokens?|api[_-]?keys?|apikeys?|passwd|htpasswd|' +
-  'private[_-]?keys?|access[_-]?tokens?|auth[_-]?tokens?|' +
-  'client[_-]?secrets?|session[_-]?keys?|passkeys?)\\.' +
-  '(md|mdx|html|css|scss|sass|less|sql|sh|bash|zsh)' +
+const BARE_STEM_DATA =
+  '(?!(?:design[_-])?tokens?\\.(?:css|scss)(?:[._-].*)?$)' +
+  '(.*[._-])?(credentials?|passwords?|secrets?|tokens?|' +
+  'api[_-]?keys?|apikeys?|passwd|htpasswd|private[_-]?keys?|' +
+  'access[_-]?tokens?|auth[_-]?tokens?|client[_-]?secrets?|' +
+  'session[_-]?keys?|passkeys?|passphrases?|mnemonics?|' +
+  'wallets?|otp|jwt|magic[_-]?links?|recovery[_-]?codes?|' +
+  'seed[_-]?phrases?|auth)\\.' +
+  '(md|mdx|markdown|html|htm|css|scss|sass|less|sql|sh|bash|' +
+  'zsh|fish|ps1|psm1|bat|cmd|txt|json|ya?ml|xml|toml|ini|cfg|' +
+  'conf|properties|rst|adoc)' +
   '([._-].*)?';
 const SECRET_NAME = new RegExp(
-  "^\\s*(" + BARE_STEM_DATA + "|\\.env([._-].*)?|.*\\.env([._-].*)?|\\.envrc.*|\\.npmrc.*|[._]?netrc.*|\\.git-credentials.*|\\.pypirc.*|(.*[._-])?auth\\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|auth[_-]?value|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar|auth[_-]?codes?|verification[_-]?codes?|security[_-]?codes?|access[_-]?codes?|login[_-]?codes?|pass[_-]?codes?|mfa[_-]?codes?|two[_-]?factor[_-]?codes?|sms[_-]?codes?|email[_-]?codes?|reset[_-]?codes?|confirmation[_-]?codes?|device[_-]?codes?|pairing[_-]?codes?|invite[_-]?codes?|activation[_-]?codes?|unlock[_-]?codes?|magic[_-]?links?|(verification|login|reset|invite|one[_-]?time)[_-]?links?|authenticator[_-]?codes?|phone[_-]?codes?|passkeys?|security[_-]?answers?|one[_-]?time[_-]?codes?|otp[_-]?codes?|otp|pin|cvv|jwt|psk|pre[_-]?shared[_-]?keys?|hmac[_-]?keys?)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|link|material|text|string|content|raw|backup|file|store|dump|info|details|detail|list|plain|full)|(?-i:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
+  "^\\s*(" + BARE_STEM_DATA + "|\\.env([._-].*)?|.*\\.env([._-].*)?|\\.envrc.*|\\.npmrc.*|[._]?netrc.*|\\.git-credentials.*|\\.pypirc.*|(.*[._-])?auth\\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|auth[_-]?(?:value|data|creds|store)|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar|auth[_-]?codes?|verification[_-]?codes?|security[_-]?codes?|access[_-]?codes?|login[_-]?codes?|pass[_-]?codes?|mfa[_-]?codes?|2fa[_-]?codes?|totp[_-]?codes?|two[_-]?factor[_-]?codes?|sms[_-]?codes?|email[_-]?codes?|reset[_-]?codes?|confirmation[_-]?codes?|device[_-]?codes?|pairing[_-]?codes?|invite[_-]?codes?|activation[_-]?codes?|unlock[_-]?codes?|magic[_-]?links?|(verification|login|reset|invite|one[_-]?time)[_-]?links?|authenticator[_-]?codes?|phone[_-]?codes?|passkeys?|security[_-]?answers?|one[_-]?time[_-]?codes?|otp[_-]?codes?|otp|pin|cvv|jwt|psk|pre[_-]?shared[_-]?keys?|hmac[_-]?keys?)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|link|material|text|string|content|raw|backup|file|store|dump|info|details|detail|list|plain|full)|(?-i:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
   '(?:' + SOURCE_EXTS + ')' +
   "~*$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow|gshadow)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|link|material|text|string|content|raw|backup|file|store|dump|info|details|detail|list|plain|full)|(?-i:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
   '(?:' + SOURCE_EXTS + ')' +
@@ -397,6 +418,10 @@ const BENIGN_CLAUSE_VERBS = new Set([
   // return forbidden".
   'retired', 'expired', 'works', 'return', 'returns',
   'rejected', 'destroyed', 'wiped',
+  // Routine lifecycle predicates (round 30): "stale cache
+  // entries are evicted hourly", "denied requests logged
+  // for audit", "old sessions terminated after timeout".
+  'evicted', 'logged', 'terminated',
 ]);
 // Disposal verbs: the ONLY predicates that make a clause
 // about a CLAIM noun benign. "Expired sessions purged",
@@ -412,6 +437,29 @@ const DISPOSAL_VERBS = new Set([
   'purged', 'rejected', 'removed', 'deleted', 'destroyed',
   'wiped', 'cleared',
 ]);
+// Round 30: disposal laundering through ABSTRACT claim
+// nouns is still a revocation — "revoked approvals purged",
+// "revoked decision deleted", "expired coverage purged",
+// "withdrawn consent removed", "invalid confirmation
+// destroyed" dispose of the claim itself, not of an
+// artifact. Only a concrete artifact head (sessions,
+// tokens, credentials, keys, passwords, certificates,
+// cookies, cache) makes a disposal/routine predicate a
+// trailing lifecycle fact ("expired sessions purged",
+// "stale tokens rotated weekly", "old sessions terminated
+// after timeout"); an abstract head (approval, decision,
+// coverage, consent, confirmation, control, guard, ...)
+// never does, however terminal the verb.
+const CONCRETE_ARTIFACTS = new Set([
+  'session', 'sessions', 'token', 'tokens', 'credential',
+  'credentials', 'key', 'keys', 'password', 'passwords',
+  'certificate', 'certificates', 'cookie', 'cookies',
+  'cache', 'secret', 'secrets',
+]);
+const ROUTINE_VERBS = new Set([
+  ...DISPOSAL_VERBS, 'rotated', 'evicted', 'terminated',
+  'logged',
+]);
 // Length of the benign clause starting at tokens[at], or 0.
 // The noun phrase may be multi-word ("deprecated API
 // endpoints removed", "stale cache entries checked",
@@ -423,7 +471,11 @@ const DISPOSAL_VERBS = new Set([
 // needs a disposal verb (DISPOSAL_VERBS above).
 function benignClauseLength(tokens, at) {
   const modifier = tokens[at];
-  if (!modifier || !QUALIFIER_NEGATIONS.has(modifier)) return 0;
+  // "old" is a routine-lifecycle modifier, not a qualifier:
+  // "old sessions terminated after timeout" is a trailing
+  // fact; the claim-head rules below still bind it.
+  if (!modifier || (!QUALIFIER_NEGATIONS.has(modifier) &&
+      modifier !== 'old')) return 0;
   const stop = ['of', 'the', 'a', 'an', 'to', 'in', 'on',
     'for', 'and', 'or', 'with', 'by', 'at', 'from', 'as'];
   for (let nouns = 1; nouns <= 3; nouns += 1) {
@@ -474,12 +526,14 @@ function benignClauseLength(tokens, at) {
     if (/^[a-z]+ly$/.test(tokens[verbAt] || '')) verbAt += 1;
     const verb = tokens[verbAt];
     if (!BENIGN_CLAUSE_VERBS.has(verb)) continue;
-    if (CLAIM_NOUNS.has(head) && !DISPOSAL_VERBS.has(verb)) {
+    if (CLAIM_NOUNS.has(head)) {
       const functionalPath =
         ['denial', 'withdrawal', 'expiry', 'expiration']
           .includes(modifier) &&
         ['path', 'paths'].includes(head);
-      if (!functionalPath) continue;
+      const concreteRoutine = CONCRETE_ARTIFACTS.has(head) &&
+        ROUTINE_VERBS.has(verb);
+      if (!functionalPath && !concreteRoutine) continue;
     }
     let length = verbAt - at + 1;
     // "denial paths return forbidden": the result word is
@@ -488,6 +542,21 @@ function benignClauseLength(tokens, at) {
         ['forbidden', 'denied', 'blocked', 'rejected']
           .includes(tokens[verbAt + 1])) {
       length += 1;
+    }
+    // Routine adjuncts are part of the benign predicate:
+    // "rotated weekly", "evicted hourly", "terminated after
+    // timeout", "logged for audit". The adjunct object must
+    // not itself be a qualifier or claim noun, so "purged
+    // after approval revoked" still leaves the revocation.
+    const afterVerb = tokens[at + length];
+    if (['weekly', 'hourly', 'daily', 'monthly',
+        'regularly', 'automatically'].includes(afterVerb)) {
+      length += 1;
+    } else if (['after', 'for', 'per', 'every']
+        .includes(afterVerb) && tokens[at + length + 1] &&
+        !QUALIFIER_NEGATIONS.has(tokens[at + length + 1]) &&
+        !CLAIM_NOUNS.has(tokens[at + length + 1])) {
+      length += 2;
     }
     return length;
   }
@@ -920,6 +989,27 @@ const PLACEHOLDER_PHRASES = (() => {
 // messages at all": no verb+object claim). TODO/tbd/wip/xxx
 // anywhere stay placeholders at any length: those markers
 // never open real evidence.
+// Round 30 placeholder laundering: a HARD deferral (needs
+// proof / awaiting approval / will check / must verify /
+// pending review / fake reason / evidence missing /
+// sign-off required / to be verified ...) cannot be
+// laundered by stuffing a concrete noun or a verb+noun pair
+// after it ("needs proof ownership", "awaiting approval
+// guard blocks", "to be verified guard blocks sink" are
+// placeholders, however concrete the stuffed tokens). A
+// hard deferral is rescued only by a separator-delimited
+// full clause in another segment — subject + verb + object,
+// at least six tokens ("awaiting review; guard rejects
+// cross-tenant requests in staging", "needs review;
+// middleware enforces tenant isolation on every route",
+// "awaiting signoff, rate limiter throttles login attempts
+// per account", unlisted verbs included by morphology) —
+// or by a copula defect sentence ("evidence missing from
+// logs is the defect"). Defect assertions (not checked
+// ownership, no check in handler, missing evidence in
+// audit log) and purpose phrases (to verify tenant
+// isolation) keep the short-evidence claim rule above:
+// they state a finding or a scoped check, not work owed.
 const EVIDENCE_VERBS = new Set([
   'verified', 'confirms', 'confirmed', 'blocks', 'blocked',
   'blocking', 'reaches', 'reached', 'checked', 'tested',
@@ -929,6 +1019,8 @@ const EVIDENCE_VERBS = new Set([
   'exposes', 'exposed', 'observed', 'reproduced', 'runs',
   'handled', 'consented', 'signed', 'fixed', 'pinned',
   'attached', 'traced', 'flows', 'handling',
+  'rejects', 'enforces', 'throttles', 'prevents',
+  'validates', 'verifies', 'checks', 'traces', 'handles',
 ]);
 const CONCRETE_NOUNS = new Set([
   'ownership', 'signature', 'tenant', 'isolation',
@@ -997,6 +1089,88 @@ function hasEvidenceClaim(remainder, totalTokens, defectOnly,
   }
   return false;
 }
+function isHardDeferral(phrase) {
+  const first = phrase[0];
+  const last = phrase[phrase.length - 1];
+  if (['needs', 'need', 'requires', 'require', 'waiting',
+      'await', 'awaiting', 'will', 'shall', 'must', 'should',
+      'pending', 'fake', 'mock', 'stub', 'example', 'sample',
+      'dummy', 'placeholder', 'insert', 'add', 'fill',
+      'enter', 'provide', 'being', 'still', 'lorem', 'none']
+      .includes(first)) return true;
+  if ((first === 'to' && phrase[1] === 'be') ||
+      (first === 'yet' && phrase[1] === 'to')) return true;
+  if (['under review', 'under consideration',
+      'under investigation', 'in progress', 'in review',
+      'on hold', 'held for review'].includes(phrase.join(' '))) {
+    return true;
+  }
+  if (['required', 'needed', 'outstanding', 'awaited',
+      'here'].includes(last)) return true;
+  // "<noun> missing/incomplete/insufficient" (evidence
+  // missing) is a deferral; "missing evidence" is a defect.
+  if (['missing', 'incomplete', 'insufficient'].includes(last) &&
+      !['missing', 'incomplete', 'insufficient'].includes(first)) {
+    return true;
+  }
+  return false;
+}
+const CLAUSE_NOUN_S = new Set([
+  'requests', 'attempts', 'records', 'logs', 'checks',
+  'inputs', 'parameters', 'permissions', 'credentials',
+  'sessions', 'tokens', 'cookies', 'accounts', 'users',
+  'roles', 'versions', 'endpoints', 'handlers', 'guards',
+  'traces', 'files', 'paths', 'codes', 'builds',
+  'artifacts', 'screenshots', 'responses', 'boundaries',
+  'policies', 'services', 'routes', 'callers', 'attackers',
+  'databases', 'passwords', 'owners',
+]);
+function isFullClause(tokens) {
+  if (tokens.length < 6) return false;
+  if (new Set(tokens).size < 5) return false;
+  const stop = new Set(['the', 'a', 'an', 'in', 'on', 'of',
+    'to', 'for', 'per', 'every', 'and', 'or', 'with',
+    'before', 'after', 'from', 'at', 'by']);
+  if (tokens.filter((token) => !stop.has(token)).length < 4) {
+    return false;
+  }
+  const defectLed = ['not', 'no', 'missing', 'unresolved']
+    .includes(tokens[0]);
+  const verbAt = tokens.findIndex((token) =>
+    EVIDENCE_VERBS.has(token) ||
+    (/^[a-z]{4,}(?:s|ed)$/.test(token) &&
+     !CLAUSE_NOUN_S.has(token) &&
+     !CONCRETE_NOUNS.has(token) &&
+     !GENERIC_NOUNS.has(token)));
+  if (verbAt === -1) return false;
+  // Subject (<=3 tokens) + verb + at least two object
+  // tokens; a defect-led segment ("not checked ownership
+  // before record returned to caller") may put its verb
+  // later because the defect phrase is its subject.
+  if (!defectLed && verbAt > 3) return false;
+  if (tokens.length - verbAt - 1 < 2) return false;
+  return tokens.slice(verbAt + 1).some((token) =>
+    CONCRETE_NOUNS.has(token) || GENERIC_NOUNS.has(token) ||
+    !stop.has(token));
+}
+function hasSeparatorClause(value) {
+  const segments = foldConfusables(value).toLowerCase()
+    .split(/[;,:\n]|\s[-\u2014\u2013]\s/);
+  if (segments.length < 2) return false;
+  return segments.some((segment) => {
+    const segTokens = segment.split(/[^a-z0-9]+/)
+      .filter(Boolean);
+    // The segment carrying the hard deferral cannot rescue
+    // itself by stuffing; another segment must state the
+    // evidence as a full clause.
+    const carriesHard = segTokens.some((token, at) =>
+      (PLACEHOLDER_BY_FIRST.get(token) || []).some((phrase) =>
+        isHardDeferral(phrase) &&
+        phrase.every((word, offset) =>
+          segTokens[at + offset] === word)));
+    return !carriesHard && isFullClause(segTokens);
+  });
+}
 function isPlaceholderText(value, options = {}) {
   if (typeof value !== 'string') return false;
   const tokens = foldConfusables(value).toLowerCase()
@@ -1064,6 +1238,19 @@ function isPlaceholderText(value, options = {}) {
   const absenceMarker = matches.some((match) =>
     match.length === 1 && ['unknown', 'pending',
       'undecided', 'later'].includes(match.phrase[0]));
+  if (matches.some((match) => isHardDeferral(match.phrase))) {
+    // Copula defect sentence: "evidence missing from logs
+    // is the defect" states where the evidence is missing
+    // and what that means; a stuffed noun ("evidence
+    // missing ownership") states neither.
+    const copulaDefect = remainder.length >= 5 &&
+      ['from', 'in', 'on', 'at'].includes(remainder[0]) &&
+      remainder.some((token) =>
+        ['is', 'are', 'was', 'were'].includes(token)) &&
+      remainder.some((token) => STRONG_NOUNS.has(token));
+    if (copulaDefect) return false;
+    return !hasSeparatorClause(value);
+  }
   return !hasEvidenceClaim(remainder, tokens.length,
     defectOnly, absenceMarker);
 }
@@ -1114,7 +1301,21 @@ function isSecretSegment(segment) {
 }
 function isSecretCitationPath(file) {
   if (typeof file !== 'string') return true;
-  const segments = file.split(/[/\\]/);
+  // Percent-encoded spellings judge as the name they decode
+  // to (src/%63redentials.json, src/cred%65ntials.json are
+  // credentials.json; a SARIF export of either is
+  // [redacted-path]). Decode bounded levels of %XX before
+  // segmenting, so an encoded separator/dot cannot hide a
+  // segment either; a literal % not followed by hex (the
+  // 100%.md filename) is left alone.
+  let decoded = file;
+  for (let level = 0; level < 3; level += 1) {
+    const next = decoded.replace(/%([0-9a-f]{2})/gi,
+      (match, hex) => String.fromCharCode(parseInt(hex, 16)));
+    if (next === decoded) break;
+    decoded = next;
+  }
+  const segments = decoded.split(/[/\\]/);
   // Credential-store path pairs whose parts are innocent
   // alone: the GitHub CLI store .config/gh/hosts.yml (and
   // the .yaml spelling, any gh/hosts.* tail), and the Docker
@@ -1131,19 +1332,50 @@ function isSecretCitationPath(file) {
   // docker/config.json<anything>, gh/hosts.y*ml<anything>.
   // Bare config.json/hosts.yaml elsewhere stay citable, as
   // does docker/readme.md: only the docker/gh pair matches.
+  // Round 30 pairs: docker/config.yaml|yml is the same
+  // registry-auth store in YAML spelling, and gh/hosts is
+  // the GitHub CLI store under any extension or none
+  // (gh/hosts.json, bare gh/hosts). An auth/ directory is a
+  // module (src/auth/session.ts citable), but auth/ plus a
+  // data filename (auth/value.txt, auth/config.json,
+  // auth/data.json, auth/creds.txt, auth/store.txt) is a
+  // credential store: the data stem on a non-source (or
+  // bare-stem-data) extension trips, source files under
+  // auth/ stay citable.
   const lower = segments.map((segment) =>
     foldConfusables(segment).trim().toLowerCase());
   for (let at = 0; at + 1 < lower.length; at += 1) {
     if (lower[at] === 'gh' &&
-        /^hosts\.ya?ml/.test(lower[at + 1])) {
+        /^hosts(?:[._-].*)?$/.test(lower[at + 1])) {
       return true;
     }
     if (['docker', '.docker'].includes(lower[at]) &&
-        lower[at + 1].startsWith('config.json')) {
+        /^config\.(?:json|ya?ml)/.test(lower[at + 1])) {
+      return true;
+    }
+    if (lower[at] === 'auth' &&
+        /^(?:value|values|config|data|creds|credentials?|store|secrets?|tokens?|passwords?|auth)(?:[._-].*)?$/
+          .test(lower[at + 1]) &&
+        !/\.(?:js|mjs|cjs|jsx|ts|tsx|mts|cts|py|rb|go|java|php|rs|cs|kt|swift|c|cpp|h)$/
+          .test(lower[at + 1])) {
       return true;
     }
   }
-  return segments.some(isSecretSegment);
+  // A token module inside the source tree (src/token.fish,
+  // src/token.ps1, and the long-form document/shell kin
+  // src/token.psm1/.htm/.markdown) is code discussing
+  // tokens and stays citable; the same bare stem at the
+  // repo root (token.fish, token.ps1) is a dump script and
+  // is secret-named by the bare-stem rule above. The
+  // exception is exactly that shape: no other stem, no
+  // other directory, no other extension (src/token.md and
+  // src/credentials.markdown stay secret).
+  const citableTokenModule = segments.length === 2 &&
+    lower[0] === 'src' &&
+    /^token\.(?:fish|ps1|psm1|htm|markdown)$/.test(lower[1]);
+  return segments.some((segment, at) =>
+    !(citableTokenModule && at === 1) &&
+    isSecretSegment(segment));
 }
 
 // A control citation names its control at its DEFINITION,
@@ -1230,6 +1462,13 @@ function codeOnlyLines(lines) {
         blank(at, line.length); at = line.length; continue;
       }
       if (char === "'" || char === '"' || char === '`') {
+        // An empty string literal is a falsy constant, not
+        // blank space: emit 0 (same width) so dead-code
+        // folding sees if ("") / if ('') / if (``) as dead,
+        // while a non-empty string blanks to unknown.
+        if (line[at + 1] === char) {
+          out += '0 '; at += 2; continue;
+        }
         state = char === '`' ? 'template' : char;
         blank(at, at + 1); at += 1; continue;
       }
@@ -1268,14 +1507,18 @@ function codeOnlyLines(lines) {
 }
 // Constant-expression folding for dead-code headers:
 // if (false || false), if (!!false), if (1 === 0),
-// if (true === false), switch (false) { case true: ... }
-// are dead however they are spelled. Only literals, !,
-// &&, ||, equality, and parentheses fold; anything else
-// is unknown (never dead).
+// if (true === false), if (""), if (NaN),
+// switch (false) { case true: ... } are dead however they
+// are spelled. Only literals (incl. NaN/Infinity and the
+// empty-string 0 marker from codeOnlyLines), !, &&, ||,
+// equality/comparison, and parentheses fold; anything
+// else is unknown (never dead). A for-loop condition folds
+// with its initializer substituted (for (let i = 0; i < 0;
+// i++) never runs).
 const CONST_UNKNOWN = Symbol('const-unknown');
 function constExprValue(expr) {
   const tokens = String(expr).match(
-    /===|!==|==|!=|&&|\|\||[()!]|[A-Za-z_$][\w$]*|\d+(?:\.\d+)?/g);
+    /===|!==|<=|>=|==|!=|&&|\|\||[()!<>-]|[A-Za-z_$][\w$]*|\d+(?:\.\d+)?/g);
   if (!tokens || tokens.join('') !==
       String(expr).replace(/\s+/g, '')) return CONST_UNKNOWN;
   let at = 0;
@@ -1301,7 +1544,8 @@ function constExprValue(expr) {
   };
   const parseEquality = () => {
     let value = parseUnary();
-    while (['===', '!==', '==', '!='].includes(tokens[at])) {
+    while (['===', '!==', '==', '!=', '<', '>', '<=', '>=']
+        .includes(tokens[at])) {
       const op = tokens[at];
       at += 1;
       const right = parseUnary();
@@ -1310,15 +1554,22 @@ function constExprValue(expr) {
       } else if (op === '===') value = value === right;
       else if (op === '!==') value = value !== right;
       else if (op === '==') value = value == right; // eslint-disable-line eqeqeq
-      else value = value != right; // eslint-disable-line eqeqeq
+      else if (op === '!=') value = value != right; // eslint-disable-line eqeqeq
+      else if (op === '<') value = value < right;
+      else if (op === '>') value = value > right;
+      else if (op === '<=') value = value <= right;
+      else value = value >= right;
     }
     return value;
   };
   const parseUnary = () => {
-    if (tokens[at] === '!') {
+    if (tokens[at] === '!' || tokens[at] === '-') {
+      const op = tokens[at];
       at += 1;
       const value = parseUnary();
-      return value === CONST_UNKNOWN ? CONST_UNKNOWN : !value;
+      if (value === CONST_UNKNOWN) return CONST_UNKNOWN;
+      return op === '!' ? !value
+        : typeof value === 'number' ? -value : CONST_UNKNOWN;
     }
     return parsePrimary();
   };
@@ -1335,6 +1586,8 @@ function constExprValue(expr) {
     if (token === 'false') return false;
     if (token === 'null') return null;
     if (token === 'undefined') return undefined;
+    if (token === 'NaN') return NaN;
+    if (token === 'Infinity') return Infinity;
     if (/^\d/.test(token || '')) return Number(token);
     return CONST_UNKNOWN;
   };
@@ -1345,6 +1598,17 @@ function headerCondition(header, keyword) {
   const match = new RegExp('\\b' + keyword +
     '\\s*\\((.*)\\)\\s*$').exec(header);
   return match ? constExprValue(match[1]) : CONST_UNKNOWN;
+}
+function forConditionValue(init, condition) {
+  const assigned = /^(?:let|var|const)?\s*([A-Za-z_$][\w$]*)\s*=\s*(-?\d+(?:\.\d+)?)$/
+    .exec(String(init).trim());
+  let cond = String(condition);
+  if (assigned) {
+    cond = cond.replace(
+      new RegExp('\\b' + assigned[1] + '\\b', 'g'),
+      assigned[2]);
+  }
+  return constExprValue(cond);
 }
 function controlDefinitionAt(code, name, following = '') {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1370,34 +1634,37 @@ function controlDefinitionAt(code, name, following = '') {
       '\\b\\s*(?::[^=;]+)?=\\s*' + aliasRhs),
     new RegExp('[\\w$.]+\\.' + escaped + '\\s*=\\s*' +
       aliasRhs),
-    new RegExp('\\bdeclare\\s+(?:async\\s+)?function\\s+\\*?\\s*' +
+    new RegExp('\\bdeclare\\s+(?:async\\s+)?function\\s*\\*?\\s*' +
       escaped + '\\b'),
     new RegExp('\\babstract\\s+(?:async\\s+)?' + escaped +
       '\\s*\\('),
-    // .bind alias: const NAME = guard.NAME.bind(guard) is
-    // the same mention as the bare member RHS, dressed as
-    // a call so the factory-call pattern would accept it.
+    // .bind/.call/.apply alias: const NAME =
+    // guard.NAME.bind(guard) / .call(guard) / .apply(guard)
+    // is the same mention as the bare member RHS, dressed
+    // as a call so the factory pattern would accept it. A
+    // factory call (makeGuard()) remains a definition.
     new RegExp('\\b(?:const|let|var)\\s+' + escaped +
       '\\b\\s*(?::[^=;]+)?=\\s*[A-Za-z_$][\\w$.]*' +
-      '\\.bind\\s*\\('),
+      '\\.(?:bind|call|apply)\\s*\\('),
     new RegExp('[\\w$.]+\\.' + escaped +
-      '\\s*=\\s*[A-Za-z_$][\\w$.]*\\.bind\\s*\\('),
+      '\\s*=\\s*[A-Za-z_$][\\w$.]*\\.(?:bind|call|apply)\\s*\\('),
   ];
   // Multiline openers are judged by what follows: a const
   // opener whose next line is a bare/member alias RHS (or a
-  // .bind alias) is a mention, and a function opener whose
+  // .bind/.call/.apply alias) is a mention, and a function
+  // opener whose
   // signature ends in ";" is an overload declaration, not a
   // definition — the opener line alone proves nothing.
   const constOpener = new RegExp('\\b(?:const|let|var)\\s+' +
     escaped + '\\b\\s*(?::[^=;]+)?=\\s*$').test(code);
   const functionOpener = new RegExp(
-    '\\b(?:function|func|fn|def)\\s+\\*?\\s*' + escaped +
+    '\\b(?:function|func|fn|def)\\s*\\*?\\s*' + escaped +
     '\\s*(?:<[^>]*>)?\\s*\\([^)]*$').test(code);
   if (constOpener) {
     const next = following.trim();
     if (!next ||
         new RegExp('^' + aliasRhs).test(next) ||
-        /^[A-Za-z_$][\w$.]*\.bind\s*\(/.test(next)) {
+        /^[A-Za-z_$][\w$.]*\.(?:bind|call|apply)\s*\(/.test(next)) {
       return -1;
     }
   }
@@ -1424,13 +1691,16 @@ function controlDefinitionAt(code, name, following = '') {
     'lambda\\b|<[^>]*>\\s*\\([^)]*\\)\\s*=>' +
     '|\\([^)]*\\)\\s*=>|[A-Za-z_$][\\w$]*\\s*=>)';
   const patterns = [
-    // function NAME(...) { / func NAME(...) { / fn NAME(...)
-    // { (body required: a signature ending ; is a
-    // declaration, not a definition), def NAME(...):,
-    // Go receiver method, C++ Class::NAME(...) {.
-    new RegExp('\\b(?:function|func|fn)\\s+\\*?\\s*' +
+    // function NAME(...) { / function* NAME(...) { (async
+    // generator too) / func NAME(...) bool { (plain Go
+    // return type) / fn NAME(...) { (body required: a
+    // signature ending ; is a declaration, not a
+    // definition), def NAME(...):, Go receiver method,
+    // C++ Class::NAME(...) {.
+    new RegExp('\\b(?:function|func|fn)\\s*\\*?\\s*' +
       escaped + '\\s*(?:<[^>]*>)?\\s*\\([^)]*\\)' +
-      '\\s*(?:->[^{;]+|:[^{;]+)?\\{'),
+      '\\s*(?:->[^{;]+|:[^{;]+|\\([^)]*\\)|' +
+      '[A-Za-z_$][\\w$.[\\]*]*)?\\s*\\{'),
     new RegExp('\\bdef\\s+' + escaped + '\\s*\\([^)]*\\)' +
       '\\s*(?:->[^:;]+)?:'),
     new RegExp('\\bfunc\\s*\\([^)]*\\)\\s*' + escaped +
@@ -1468,7 +1738,7 @@ function controlDefinitionAt(code, name, following = '') {
     new RegExp('^\\s*#define\\s+' + escaped + '\\s*\\('),
     // Multiline definition openers: params or RHS continue
     // on the next line (function NAME( / const NAME =).
-    new RegExp('\\b(?:function|func|fn|def)\\s+\\*?\\s*' +
+    new RegExp('\\b(?:function|func|fn|def)\\s*\\*?\\s*' +
       escaped + '\\s*\\([^)]*$'),
     new RegExp('\\b(?:const|let|var)\\s+' + escaped +
       '\\b\\s*(?::[^=;]+)?=\\s*$'),
@@ -1489,7 +1759,7 @@ function controlDefinitionAt(code, name, following = '') {
     // exception). Dead is final. Cross-line dead blocks
     // and unreachable statements are tracked by
     // controlNameAt's brace scanner.
-    const hoistedFn = /\bfunction\s+\*?\s*$/.test(before);
+    const hoistedFn = /\bfunction\s*\*?\s*$/.test(before);
     const deadCondition = [...before.matchAll(
       /\b(?:if|while)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g)]
       .some((match) => {
@@ -1498,7 +1768,7 @@ function controlDefinitionAt(code, name, following = '') {
       });
     const forDead = [...before.matchAll(
       /\bfor\s*\(([^;]*);([^;]*);/g)].some((match) => {
-        const value = constExprValue(match[2]);
+        const value = forConditionValue(match[1], match[2]);
         return value !== CONST_UNKNOWN && !value;
       });
     const switchDead = [...before.matchAll(
@@ -1556,7 +1826,7 @@ function controlNameAt(lines, start, end, name) {
     const forMatch = /\bfor\s*\(([^;]*);([^;]*);[^)]*\)\s*$/
       .exec(header);
     if (forMatch) {
-      const value = constExprValue(forMatch[2]);
+      const value = forConditionValue(forMatch[1], forMatch[2]);
       return value !== CONST_UNKNOWN && !value;
     }
     return false;

@@ -148,8 +148,14 @@ const PROSE_VALUE = '(?!(?:documented|documentation|' +
   'owner|lifetime|creation|usage|authentication|' +
   'authorization|verification|entry|token|secret|key|' +
   'configuration|parsing|bucket|algorithm|manager|' +
-  'adoption|timeout|attributes|renewal|cookie|' +
-  'the|a|an|and|or|for|to|in|on|of|is|are|was|were)\\b)';
+  'adoption|timeout|attributes|renewal|cookie|value|' +
+  // Discussion nouns (round 30): "master key ceremony
+  // notes", "session key derivation reviewed" are prose,
+  // not a value after the key name.
+  'ceremony|derivation|notes?|guide|manual|reference|' +
+  'overview|inventory|catalog|lifecycle|issuance|' +
+  'revocation|distribution|examples?|' +
+  'equals?|set|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\\b)';
 const OPERATOR = '(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])';
 // Adjacent single-char operators (token~<v>, token~~=,
 // token&<v>, token#<v>, token@<v>, token/<v>, token\\<v>,
@@ -158,25 +164,45 @@ const OPERATOR = '(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])';
 // via GENERIC_BARE_RE, token; <v> here) are assignments
 // too. Single-char operators must be adjacent, so prose
 // ("token & refresh") keeps its words; separator forms
-// keep the prose guard.
+// keep the prose guard, and so do adjacent single-char
+// forms ("token~rotation policy", "password/policy page"
+// are discussion, "token~<v>" / "password/<v>" redact).
 const OPERATOR_OR_SEPARATOR =
-  '(?:\\s*' + OPERATOR + '\\s*|~~=|[~&#@/\\\\]|' +
+  '(?:\\s*' + OPERATOR + '\\s*|~~=|[~&#@/\\\\]' +
+  PROSE_VALUE + '|' +
   '\\s*[;,.]\\s+' + PROSE_VALUE + ')';
 const KEYWORD_VALUE_RE = new RegExp(
   '["\'\\[]?\\b(' + KEYWORD + ')["\'\\]]?' +
   OPERATOR_OR_SEPARATOR + VALUE, 'gi');
+// Bare credential names (round 30): code/link/uri/url join
+// key/auth in every form — operator (code=<v>, link:<v>,
+// uri <v>, url=<v>), bare space (key <v>, auth <v>),
+// camel/digit suffixes (keyValue=, authValue=, codeValue=,
+// linkValue=, uriValue=, urlValue=, key2=), plurals
+// (codes:, keys=, urls=), and the space-spelled value form
+// ("key value <v>", "auth value <v>", "code value <v>").
+// Prose after the name ("code review policy", "key
+// rotation policy", "link expiry policy", "uri parsing
+// reviewed") keeps its words via PROSE_VALUE.
+const BARE_NAME = '(?:keys?|auths?|codes?|links?|uris?|urls?)';
 const KEY_AUTH_VALUE_RE = new RegExp(
-  '\\b(key|auth)' + OPERATOR_OR_SEPARATOR + VALUE, 'gi');
+  '\\b(' + BARE_NAME + '(?:value|data)?\\d*)' +
+  OPERATOR_OR_SEPARATOR + VALUE, 'gi');
+const BARE_NAME_VALUE_RE = new RegExp(
+  '\\b(' + BARE_NAME + '(?:value|data)?\\d*)\\s+' +
+  '(?:is\\s+)?' + PROSE_VALUE + VALUE, 'gi');
 // Word operators: "password is: <v>", "password is = <v>",
 // "password equals <v>", "password set to <v>",
 // "password is set to <v>", "password value is <v>",
 // "password value: <v>", "token is <v>".
 const KEYWORD_WORD_VALUE_RE = new RegExp(
-  '\\b(' + KEYWORD + ')\\s+(?:value\\s*(?:is\\s+|equals?\\s+|[:=]\\s*)|' +
+  '\\b(' + KEYWORD + ')\\s+(?:value\\s+(?:is\\s+|equals?\\s+|[:=]\\s*)?|' +
+  'value\\s*[:=]\\s*|' +
   'is\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
   'equals?\\s+|is\\s+)' + PROSE_VALUE + VALUE, 'gi');
 const KEY_AUTH_WORD_VALUE_RE = new RegExp(
-  '\\b(key|auth)\\s+(?:value\\s*(?:is\\s+|equals?\\s+|[:=]\\s*)|' +
+  '\\b(' + BARE_NAME + ')\\s+(?:value\\s+(?:is\\s+|equals?\\s+|[:=]\\s*)?|' +
+  'value\\s*[:=]\\s*|' +
   'is\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
   'equals?\\s+|is\\s+)' + PROSE_VALUE + VALUE, 'gi');
 
@@ -190,36 +216,39 @@ const CAMEL_BARE_RE = new RegExp('\\b([A-Za-z][A-Za-z0-9_-]*' +
       '(?:auth|recovery|verification|backup|security|access|' +
       'login|otp|totp|mfa|sms|email|reset|confirmation|device|' +
       'pairing|invite|activation|unlock)Code(?:Value|Data)?|' +
-      'magicLink|otpValue)\\s+(?:is\\s+)?' + PROSE_VALUE +
+      'magicLink|otpValue|' +
+      '(?:key|auth|code|link|uri|url)(?:Value|Data)|' +
+      '[A-Za-z][A-Za-z0-9_-]*(?:Url|Uri|Code|Link|Auth))' +
+      '\\s+(?:is\\s+)?' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
       '|[^\\s,;}\\]\\]]+)', 'g');
 const GENERIC_BARE_RE = new RegExp('\\b(aws\\s+secret\\s+access\\s+key|' +
       'secret\\s+access\\s+key|secret[_-]?access[_-]?key|' +
       'private\\s+key|private[_-]?key|privateKey|' +
       'client\\s+secret|client[_-]?secret|clientSecret|' +
-      'encryption[_-]?key|encryptionKey|signing[_-]?key|' +
-      'signingKey|account[\\s_-]?key|accountKey|master[_-]?key|' +
-      'masterKey|consumer[\\s_-]?key|subscription[\\s_-]?key|' +
-      'storage[\\s_-]?key|access[\\s_-]?key|' +
+      'encryption[_-]?keys?|encryptionKey|signing[_-]?keys?|' +
+      'signingKey|account[\\s_-]?keys?|accountKey|master[_-]?keys?|' +
+      'masterKey|consumer[\\s_-]?keys?|subscription[\\s_-]?keys?|' +
+      'storage[\\s_-]?keys?|access[\\s_-]?keys?|' +
       '(?:signing|encryption|master|session|database|db|' +
-      'service|tenant|client|user|hmac|pass)[\\s_-]key|' +
+      'service|tenant|client|user|hmac|pass)[\\s_-]keys?|' +
       'passkeys?|session[\\s_-]cookie|' +
-      'connection[\\s_-]?(?:string|uri|url)|' +
+      'connection[\\s_-]?(?:strings?|uris?|urls?)|' +
       'conn[\\s_-]?(?:string|str)|connectionstr|dsn|' +
-      'database[\\s_-]?(?:url|uri)|redis[\\s_-]?(?:url|uri)|' +
-      'mongodb[\\s_-]?(?:uri|url)|' +
-      '(?:mysql|amqp|jdbc|db)[\\s_-]url|' +
+      'database[\\s_-]?(?:urls?|uris?)|redis[\\s_-]?(?:urls?|uris?)|' +
+      'mongodb[\\s_-]?(?:uris?|urls?)|' +
+      '(?:mysql|amqp|jdbc|db)[\\s_-]urls?|' +
       'jwt[_-]?secret|jwtSecret|' +
       'jsessionid|phpsessid|connect\\.sid|db[_-]?pass|' +
-      'mysql[_-]?pwd|smtp[_-]?pass|x-api-key|api[_-]?key|' +
+      'mysql[_-]?pwd|smtp[_-]?pass|x-api-key|api[_-]?keys?|' +
       'access[_-]?token|refresh[_-]?token|auth[_-]?token|' +
-      'secret[_-]?key|session(?!\\s+id\\b)(?:[_-]?id)?|' +
+      'secret[_-]?keys?|session(?!\\s+id\\b)(?:[_-]?id)?|' +
       'credentials?|secret(?!\\s+(?:answer|phrase)\\b)|token)' +
       '(?:\\s*[;,.]\\s+|\\s+(?:is\\s+)?)' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
       '|[^\\s,;}\\]\\]]+)', 'gi');
-const KEY_AUTH_IS_RE = new RegExp('\\b(key|auth)\\s+is\\s+' +
-      PROSE_VALUE + '\\S+', 'gi');
+const KEY_AUTH_IS_RE = new RegExp('\\b(' + BARE_NAME +
+      ')\\s+is\\s+' + PROSE_VALUE + '\\S+', 'gi');
 
 function sanitizeText(value, max = MAX_MESSAGE) {
   if (typeof value !== 'string') return '';
@@ -425,7 +454,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // multi-word: redact the whole phrase, not one word
     // ("mnemonic is alpha bravo ...", "seed phrase: alpha
     // bravo ...", "recovery phrase alpha bravo ...").
-    .replace(/\b((?:mnemonic(?:\s+phrase|[-_]phrase|Phrase)?|(?:seed|recovery|backup|secret|pass)(?:\s+phrase|[-_]phrase|Phrase))(?:Value|Data)?\s*(?:[:=]\s*|\s+is\s+|\s+))(?!(?:policy|handling|rotation|documented|required|flow|page|management|reviewed|configuration|expiry|generation|verification|renewal|the|a|an)\b)(?:\"[^\"]*\"|'[^']*'|[^.;]+)/gi,
+    .replace(/\b((?:mnemonic(?:\s+phrase|[-_]phrase|Phrase)?|(?:seed|recovery|backup|secret|pass)(?:\s+phrase|[-_]phrase|Phrase))(?:Value|Data)?\s*(?:[:=]\s*|\s+is\s+|\s+))(?!(?:policy|handling|rotation|documented|required|flow|page|management|reviewed|configuration|expiry|generation|verification|renewal|length|ceremony|derivation|notes?|guide|manual|reference|overview|inventory|lifecycle|issuance|revocation|distribution|the|a|an)\b)(?:\"[^\"]*\"|'[^']*'|[^.;]+)/gi,
       '$1[redacted]')
     // Seed/recovery words, and bare seed/recovery word lists:
     // "seed words alpha bravo ...", "recovery words: alpha
@@ -471,8 +500,13 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // Key/value secrets, quoted or not: password=hunter2,
     // {"password":"hunter2"}, 'password':'hunter2',
     // AccountKey=..., aws_secret_access_key=..., key=..., auth=...
-    .replace(KEYWORD_VALUE_RE, '$1=[redacted]')
+    // Bare names first: "codes: <v>, <v2>" must redact the
+    // first value as codes' value before the keyword
+    // pattern can match a credential word inside <v> and
+    // eat the list separator as its operator.
     .replace(KEY_AUTH_VALUE_RE, '$1=[redacted]')
+    .replace(BARE_NAME_VALUE_RE, '$1 [redacted]')
+    .replace(KEYWORD_VALUE_RE, '$1=[redacted]')
     .replace(KEYWORD_WORD_VALUE_RE, '$1 [redacted]')
     .replace(KEY_AUTH_WORD_VALUE_RE, '$1 [redacted]')
     // Bare cookie/otp/pin/cvv/wallet and space-spelled key
@@ -499,6 +533,14 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(CAMEL_BARE_RE, '$1 [redacted]')
     .replace(GENERIC_BARE_RE, '$1 [redacted]')
     .replace(KEY_AUTH_IS_RE, '$1 is [redacted]')
+    // Credential value lists: "password: <v>; <v2>",
+    // "codes: <v>, <v2>", "token=<v>; <v2>" — the second
+    // list item is a value too. Only credential-shaped
+    // items (digit- or symbol-bearing, or quoted) are
+    // eaten, so "; rotation policy" prose after a redacted
+    // value stays.
+    .replace(/(\b(?:password|passwd|pwd|passphrase|token|secret|credentials?|codes?|keys?|auths?|links?|uris?|urls?|api[_-]?keys?)\s*(?:[:=]\s*|\s+)\[redacted\])(?:\s*[;,]\s*(?:"[^"]*"|'[^']*'|[^\s;,]*\d[^\s;,]*|[A-Za-z0-9]+[-_][A-Za-z0-9_-]{5,}))+/gi,
+      '$1')
     // Command-line credential shapes: curl -u user:pass,
     // curl --user user:pass, sshpass -p pass / -ppass.
     .replace(/(\bcurl\b[^\n]*?\s(?:-u|--user)(?:\s+|=))[^\s:]+:\S+/gi,

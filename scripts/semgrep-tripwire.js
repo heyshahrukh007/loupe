@@ -180,6 +180,15 @@ function validateTripwireInput(input) {
         (field === 'message' ? '' : ' (newline/tab allowed)'));
     }
   }
+  // A literal "undefined"/"null" pattern or message is the
+  // rendered form of a missing value, never a traced pattern.
+  for (const field of ['pattern', 'message']) {
+    if (typeof input[field] === 'string' &&
+        ['undefined', 'null'].includes(input[field].trim())) {
+      errors.push('--' + field + ' must not be the literal ' +
+        '"undefined"/"null" (a missing value rendered as text)');
+    }
+  }
   if (typeof input.pattern === 'string' &&
       /^\s*(?:patterns|pattern-either|pattern-not|metavariable-regex)\s*:/m
         .test(input.pattern)) {
@@ -195,8 +204,16 @@ function validateTripwireInput(input) {
   if (!SEVERITIES.has(input.severity || 'WARNING')) {
     errors.push('--severity must be one of ' + [...SEVERITIES].join(', '));
   }
-  if (input.cwe !== undefined && !CWE_ID.test(input.cwe)) {
+  if (input.cwe !== undefined &&
+      (typeof input.cwe !== 'string' || !CWE_ID.test(input.cwe))) {
     errors.push('--cwe must be a CWE-<n> id when present');
+  }
+  if (input.findingIds !== undefined &&
+      (!Array.isArray(input.findingIds) ||
+       input.findingIds.length > 1000 ||
+       input.findingIds.some((id) => typeof id !== 'string' ||
+         !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)))) {
+    errors.push('findingIds must be an array of finding id slugs');
   }
   for (const field of ['positive', 'negative']) {
     if (typeof input[field] === 'string' &&
@@ -234,17 +251,19 @@ function generateTripwire(input) {
     throw new Error('invalid languages: must be values from ' +
       [...LANGUAGES].join(', '));
   }
-  // Category/extra-field shape is enforced here too (the CLI
-  // runs full validation first): generating for an unknown
-  // category or with smuggled fields is never valid, while
-  // free-text quoting stays generate's own guarantee. Id and
-  // severity are interpolated into the YAML unquoted (and the
-  // id into fixture annotations/file names), so they are
-  // enforced here too: a direct API caller passing a newline
-  // in either must not inject YAML keys past the CLI's check.
-  const shapeErrors = validateTripwireInput(input)
-    .filter((error) =>
-      /unknown field|--category|--id|--severity/.test(error));
+  // Full input validation is enforced here too, not only in
+  // the CLI: a direct API caller passing pattern: undefined
+  // (rendered as the literal pattern "undefined"), a YAML-block
+  // pattern, a malformed CWE, or missing fixtures must not
+  // generate a rule the CLI would have refused. The one
+  // relaxation is message newlines: the message is emitted as
+  // a quoted YAML scalar, so a newline in it cannot inject a
+  // key and stays generate's own quoting guarantee (the CLI
+  // argv surface keeps its stricter single-line rule).
+  const shapeErrors = validateTripwireInput(
+    input && typeof input.message === 'string'
+      ? { ...input, message: input.message.replace(/\r\n|\r|\n/g, ' ') }
+      : input);
   if (shapeErrors.length) {
     throw new Error('invalid tripwire input: ' +
       shapeErrors.join('; '));
@@ -333,13 +352,45 @@ function validateTripwireYaml(yaml, id) {
   if (body.filter((line) => /^  - id: /.test(line)).length !== 1) {
     errors.push('rule YAML must contain exactly one rule');
   }
+  // Every body line must be a known generated shape, and the
+  // quoted scalars must carry valid values, not just parse:
+  // a malformed cwe ("CWE-abc"), an empty/"undefined" pattern
+  // or message, a YAML-block pattern, or an unknown category
+  // is invalid YAML for a tripwire however clean it looks.
+  const knownLine =
+    /^(?:rules:|  - id: [a-z][a-z0-9-]{2,80}|    languages: \[[a-z, ]+\]|    severity: (?:ERROR|WARNING|INFO)|    (?:message|pattern): ".*"|    metadata:|      loupe-tripwire: true|      (?:category|cwe|loupe-findings): ".*")$/;
   for (const line of body) {
-    if (/^    (message|pattern): /.test(line)) {
-      try {
-        JSON.parse(line.slice(line.indexOf(': ') + 2));
-      } catch (_) {
-        errors.push('quoted scalar does not parse: ' + line.slice(0, 60));
-      }
+    if (!knownLine.test(line)) {
+      errors.push('rule YAML has an unknown line: ' + line.slice(0, 60));
+    }
+    const scalar = /^ {4,6}(message|pattern|category|cwe|loupe-findings): (".*")$/
+      .exec(line);
+    if (!scalar) continue;
+    let value;
+    try {
+      value = JSON.parse(scalar[2]);
+    } catch (_) {
+      errors.push('quoted scalar does not parse: ' + line.slice(0, 60));
+      continue;
+    }
+    if (typeof value !== 'string' || !value.trim() ||
+        value === 'undefined' || value === 'null') {
+      errors.push('rule YAML ' + scalar[1] +
+        ' must be a non-empty string');
+    } else if (scalar[1] === 'pattern' &&
+        /^\s*(?:patterns|pattern-either|pattern-not|metavariable-regex)\s*:/m
+          .test(value)) {
+      errors.push('rule YAML pattern is a YAML block, not a ' +
+        'single Semgrep pattern');
+    } else if (scalar[1] === 'cwe' && !CWE_ID.test(value)) {
+      errors.push('rule YAML cwe must be a CWE-<n> id');
+    } else if (scalar[1] === 'category' &&
+        !CATEGORIES.has(value)) {
+      errors.push('rule YAML category must be a known category');
+    } else if (scalar[1] === 'loupe-findings' &&
+        value.split(',').some((findingId) =>
+          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(findingId))) {
+      errors.push('rule YAML loupe-findings must be finding id slugs');
     }
   }
   return errors;

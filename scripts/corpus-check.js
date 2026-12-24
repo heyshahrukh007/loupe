@@ -1887,6 +1887,19 @@ function main(argv) {
   }
   const skillDir = args.skillDir
     ? path.resolve(args.skillDir) : DEFAULT_SKILL_DIR;
+  // A final-component symlinked --skill-dir is invalid input
+  // (64), not an unreadable corpus (10): following it would
+  // validate/scan with a corpus the caller did not name.
+  // Intermediate components stay allowed.
+  if (args.skillDir) {
+    let skillStat = null;
+    try { skillStat = fs.lstatSync(skillDir); } catch (_) { /* below */ }
+    if (skillStat && skillStat.isSymbolicLink()) {
+      console.error('--skill-dir is a symlink; refusing to ' +
+        'follow it (pass the real directory): ' + skillDir);
+      return 64;
+    }
+  }
 
   if (args.command === 'validate' && (args.root || args.derivedPath)) {
     console.error('validate takes no --root/--derived\n' + USAGE);

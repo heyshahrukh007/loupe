@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { builtinModules } = require('node:module');
 const {
   setLoupeManagedDefaultMode,
 } = require('./ponytail-config');
@@ -123,14 +124,32 @@ function ensureVendor(root = ROOT) {
   }
   const executed = [];
   const hooks = template && template.hooks &&
-    typeof template.hooks === 'object' ? template.hooks : {};
-  for (const entries of Object.values(hooks)) {
-    if (!Array.isArray(entries)) continue;
+    typeof template.hooks === 'object' && !Array.isArray(template.hooks)
+    ? template.hooks : {};
+  for (const [event, entries] of Object.entries(hooks)) {
+    if (!Array.isArray(entries)) {
+      refuse('vendor/ponytail/hooks/cursor-hooks.json hooks.' +
+        event + ' is not an array; refusing to install hooks ' +
+        'from an uninspected template shape');
+    }
     for (const entry of entries) {
+      // Every command segment is inspected: the command must
+      // be exactly node "$PONYTAIL_DIR/hooks/<name>.js" (the
+      // $ spelling included). A compound command
+      // ('node "$PONYTAIL_DIR/hooks/x.js"; node /tmp/evil.js')
+      // carries a second, uninspected segment and is refused,
+      // never partially checked.
       const match = entry && typeof entry.command === 'string' &&
-        /PONYTAIL_DIR\/(hooks\/[A-Za-z0-9][A-Za-z0-9._/-]*\.js)/
-          .exec(entry.command);
-      if (match) executed.push(match[1]);
+        /^node\s+(?:"\$?PONYTAIL_DIR\/(hooks\/[A-Za-z0-9][A-Za-z0-9._-]*\.js)"|\$?PONYTAIL_DIR\/(hooks\/[A-Za-z0-9][A-Za-z0-9._-]*\.js))$/
+          .exec(entry.command.trim());
+      if (!match) {
+        refuse('vendor/ponytail/hooks/cursor-hooks.json contains ' +
+          'an unsupported hook command for ' + event + ' (must be ' +
+          'exactly node "$PONYTAIL_DIR/hooks/<name>.js", no ' +
+          'compound or extra segments); refusing to install ' +
+          'uninspected hook code');
+      }
+      executed.push(match[1] || match[2]);
     }
   }
   if (!executed.length) {
@@ -187,15 +206,91 @@ function ensureVendor(root = ROOT) {
         'install hook code from outside the checkout.');
     }
     checkComponent(resolved, label);
+    if (resolved.endsWith('.json')) continue;
     const text = fs.readFileSync(resolved, 'utf8');
-    for (const match of text.matchAll(
-        /require\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
-      const spec = match[1];
+    const relLabel = path.relative(vendorRoot, resolved)
+      .split(path.sep).join('/');
+    // Every specifier form that can pull in code is scanned,
+    // not only require('...'): dynamic import(), template-
+    // literal and comment-separated spellings
+    // (require /*x*/ ('...'), require(`...`)), static
+    // import/export ... from, bare import, and
+    // require.resolve. A symlinked target reached through any
+    // of them supplies code from outside the checkout exactly
+    // like a plain require. Non-literal, interpolated, or
+    // concatenated specifiers cannot be inspected statically
+    // and fail closed, as do absolute/file: specifiers and
+    // bare package names (resolved outside vendor/ponytail);
+    // Node builtins are the only bare specifiers allowed.
+    if (/\bcreateRequire\b/.test(text)) {
+      refuse('vendor/ponytail/' + relLabel + ' uses ' +
+        'createRequire; its specifiers cannot be inspected ' +
+        'statically, so install would proceed over uninspected ' +
+        'hook code. Restore the real submodule checkout and ' +
+        're-run.');
+    }
+    const comment = String.raw`(?:\/\*[\s\S]*?\*\/\s*)?`;
+    const dynamic = new RegExp(
+      String.raw`\b(?:require|import)\s*` + comment +
+      String.raw`(?:\.\s*resolve\s*)?\(\s*` + comment +
+      String.raw`(?![\x27\x22\x60])\S`);
+    if (dynamic.test(text)) {
+      refuse('vendor/ponytail/' + relLabel + ' loads code ' +
+        'through a non-literal require/import specifier; it ' +
+        'cannot be inspected statically, so install would ' +
+        'proceed over uninspected hook code. Restore the real ' +
+        'submodule checkout and re-run.');
+    }
+    const specPatterns = [
+      new RegExp(String.raw`\brequire\s*` + comment +
+        String.raw`(?:\.\s*resolve\s*)?\(\s*` + comment +
+        String.raw`([\x27\x22\x60])([^\x27\x22\x60]+)\1`, 'g'),
+      new RegExp(String.raw`\bimport\s*` + comment +
+        String.raw`\(\s*` + comment +
+        String.raw`([\x27\x22\x60])([^\x27\x22\x60]+)\1`, 'g'),
+      new RegExp(String.raw`\b(?:import|export)\b[^\x27\x22\x60;]*?\bfrom\s*` +
+        comment + String.raw`([\x27\x22\x60])([^\x27\x22\x60]+)\1`, 'g'),
+      new RegExp(String.raw`\bimport\s+` + comment +
+        String.raw`([\x27\x22\x60])([^\x27\x22\x60]+)\1`, 'g'),
+    ];
+    const specs = new Map();
+    for (const pattern of specPatterns) {
+      for (const match of text.matchAll(pattern)) {
+        const spec = match[2];
+        const after = text.slice(match.index + match[0].length)
+          .trimStart();
+        if (spec.includes('${') || after.startsWith('+')) {
+          refuse('vendor/ponytail/' + relLabel + ' loads code ' +
+            'through an interpolated/concatenated specifier; ' +
+            'it cannot be inspected statically, so install ' +
+            'would proceed over uninspected hook code. Restore ' +
+            'the real submodule checkout and re-run.');
+        }
+        specs.set(spec, true);
+      }
+    }
+    for (const spec of specs.keys()) {
+      if (!spec.startsWith('.')) {
+        const bare = spec.replace(/^node:/, '');
+        if (spec.startsWith('/') || spec.startsWith('file:') ||
+            !(builtinModules.includes(spec) ||
+              builtinModules.includes(bare) ||
+              builtinModules.includes(bare.split('/')[0]))) {
+          refuse('vendor/ponytail/' + relLabel + ' loads code ' +
+            'from outside vendor/ponytail (specifier ' +
+            JSON.stringify(spec.slice(0, 80)) + '); refusing to ' +
+            'install uninspected hook code. Restore the real ' +
+            'submodule checkout and re-run.');
+        }
+        continue;
+      }
       const base = path.resolve(path.dirname(resolved), spec);
       const candidates = /\.(js|mjs|cjs|json)$/.test(spec)
         ? [base]
-        : [base + '.js', base + '.json',
-          path.join(base, 'index.js')];
+        : [base + '.js', base + '.mjs', base + '.cjs',
+          base + '.json', path.join(base, 'index.js'),
+          path.join(base, 'index.mjs'),
+          path.join(base, 'index.cjs')];
       const found = candidates.find((candidate) => {
         try {
           return fs.lstatSync(candidate).isFile() ||
@@ -204,9 +299,7 @@ function ensureVendor(root = ROOT) {
       });
       queue.push({
         absolute: found || candidates[0],
-        label: 'required by ' +
-          path.relative(vendorRoot, resolved)
-            .split(path.sep).join('/'),
+        label: 'required by ' + relLabel,
       });
     }
   }

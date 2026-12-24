@@ -15,12 +15,36 @@ const { scanLines } = require('./pre-check');
 // write, in check mode too (never clean).
 const MAX_RULESET_BYTES = 1024 * 1024;
 // Body bar: at least two words and six alphanumeric characters
-// outside headings/comments, and not stub vocabulary alone.
+// outside headings/comments/code fences, and at least two
+// substantive words (six alphanumeric) once stub, deferral,
+// filler and lorem-ipsum vocabulary is removed — stub words
+// beside filler ("TODO fix later please", "Coming soon
+// folks", "Lorem ipsum dolor", "TODO placeholder xxxxxx")
+// record no rules and must not launder a stub source into
+// every adapter. A substantive ruleset that merely mentions
+// a TODO ("Never leave TODO comments; report evidence")
+// keeps enough substantive remainder and syncs.
 const MIN_BODY_WORDS = 2;
 const MIN_BODY_ALNUM = 6;
 const STUB_WORDS = new Set(['todo', 'tbd', 'tba', 'placeholder',
-  'lorem', 'ipsum', 'coming', 'soon', 'stub', 'draft', 'wip',
-  'under', 'construction']);
+  'lorem', 'ipsum', 'dolor', 'sit', 'amet', 'consectetur',
+  'adipiscing', 'elit', 'coming', 'soon', 'stub', 'stubs',
+  'draft', 'wip', 'under', 'construction', 'fix', 'later',
+  'please', 'folks', 'everyone', 'everybody', 'eventually',
+  'someday', 'pending', 'awaiting', 'write', 'writing',
+  'content', 'text', 'here', 'now', 'goes', 'add', 'adding',
+  'fill', 'insert', 'example', 'sample', 'dummy', 'fake',
+  'mock', 'progress', 'work']);
+// CJK scripts do not delimit words with spaces: each Han /
+// Hiragana / Katakana / Hangul character counts as a word,
+// so a substantive CJK ruleset is not refused for having
+// one whitespace-delimited token.
+const CJK_CHAR =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+function bodyWordTokens(text) {
+  return text.replace(CJK_CHAR, ' $& ')
+    .match(/[\p{L}\p{N}]+/gu) || [];
+}
 
 // Documented placeholder examples are not live keys: a token
 // whose every segment is placeholder/prefix vocabulary, digits
@@ -138,17 +162,27 @@ function sync(checkOnly, root = ROOT) {
   // tiny and heading-less rulesets sync; empty, whitespace,
   // heading-only and stub-vocabulary sources still refuse.
   const bodyText = body.replace(/<!--[\s\S]*?-->/g, '')
+    // A bare code fence (or fenced block alone) is not a
+    // ruleset body: fenced content does not count toward
+    // the substantive bar; prose around a fence still does.
+    .replace(/^\s*(?:```|~~~)[^\n]*\n[\s\S]*?(?:^\s*(?:```|~~~)\s*$|$)/gm,
+      '')
     .split('\n')
     .filter((line) => line.trim().length > 0 &&
       !/^\s{0,3}#{1,6}\s/.test(line) &&
       !/^\s*(?:=+|-+)\s*$/.test(line))
     .join('\n');
-  const bodyWords = bodyText.match(/[\p{L}\p{N}]+/gu) || [];
+  const bodyWords = bodyWordTokens(bodyText);
   const bodyAlnum = bodyText.replace(/[^\p{L}\p{N}]/gu, '').length;
+  const substantiveWords = bodyWords.filter((word) =>
+    !STUB_WORDS.has(word.toLowerCase()) &&
+    !/^x+$/i.test(word) && !/^\d+$/.test(word));
+  const substantiveAlnum = substantiveWords
+    .reduce((sum, word) => sum + word.length, 0);
   if (bodyWords.length < MIN_BODY_WORDS ||
       bodyAlnum < MIN_BODY_ALNUM ||
-      bodyWords.every((word) =>
-        STUB_WORDS.has(word.toLowerCase()))) {
+      substantiveWords.length < MIN_BODY_WORDS ||
+      substantiveAlnum < MIN_BODY_ALNUM) {
     throw new Error('content/ruleset.md is empty or not a ' +
       'substantive ruleset (needs meaningful body text beyond ' +
       'any heading); refusing to sync or report clean');

@@ -1900,6 +1900,15 @@ function checkDeps(root) {
     exitCode: errors.length ? 64 : problems.length ? 1
       : gaps.length ? 10 : 0,
   });
+  // A final-component symlinked root is refused (64), like the
+  // other checkers; intermediate components stay allowed.
+  try {
+    if (fs.lstatSync(resolvedRoot).isSymbolicLink()) {
+      errors.push('--root is a symlink; refusing to follow it ' +
+        '(pass the real directory): ' + resolvedRoot);
+      return finish(0);
+    }
+  } catch (_) { /* missing root: package.json check reports it */ }
   // package.json: bounded, symlink-refusing, shape-validated.
   // A null/array manifest is malformed input (64), not a crash.
   const pkgFile = path.join(resolvedRoot, 'package.json');
