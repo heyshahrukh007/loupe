@@ -171,27 +171,46 @@ function applicableModels(models, target) {
   });
 }
 
-// A negated policy heading ("Not exclusions", "Exclusions we
-// rejected", "No accepted risks", "Rejected exclusions") is
-// prose about policy that does NOT apply: it opens no section
-// and ends any live one, at any heading level.
+// A negated or not-yet-live policy heading ("Not exclusions",
+// "Exclusions we rejected", "No accepted risks", "Proposed /
+// draft / pending / inactive / disabled / suspended /
+// unconfirmed / formerly / expired exclusions", "We do not
+// accept exclusions") is prose about policy that does NOT
+// apply: it opens no section and ends any live one, at any
+// heading level. Numbering and appendix prefixes ("1. Draft
+// exclusions", "Appendix A — proposed exclusions") do not
+// launder the qualifier; a plain numbered/appendix heading
+// ("1. Exclusions", "Appendix: Exclusions") stays live.
+const POLICY_QUALIFIERS = 'proposed|draft|pending|inactive|' +
+  'disabled|suspended|unconfirmed|formerly|expired|tentative|' +
+  'provisional|planned|archived|superseded|obsolete|retired|' +
+  'paused|rejected|revoked|removed|withdrawn|denied|refused|' +
+  'invalid|void|unaccepted|deprecated|former|previous';
+function stripHeadingPrefix(text) {
+  let out = text;
+  for (let i = 0; i < 3; i += 1) {
+    const next = out.replace(
+      /^(?:\d+(?:\.\d+)*[.)]?|appendix(?:\s+[a-z0-9]+)?|annex(?:\s+[a-z0-9]+)?|section\s+\d+(?:\.\d+)*)\s*[:.\-\u2014\u2013)]?\s+/, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
 function isNegatedPolicyHeading(heading) {
-  const text = heading.toLowerCase()
-    .replace(/[*_`#]/g, ' ').replace(/\s+/g, ' ').trim();
+  const text = stripHeadingPrefix(heading.toLowerCase()
+    .replace(/[*_`#]/g, ' ').replace(/\s+/g, ' ').trim());
   const noun = '(?:invariants?|exclusions?|accepted\\s+risks?)';
-  if (new RegExp('^(?:not|no|never|non[- ]?|rejected|revoked|' +
-      'removed|former|previous|deprecated|withdrawn|denied|' +
-      'refused|invalid|void|unaccepted)\\b[^.]*\\b' + noun +
+  if (new RegExp('^(?:not|no|never|non[- ]?|we\\s+(?:do\\s+not|don.t|reject|refuse)|do\\s+not\\s+accept|' +
+      POLICY_QUALIFIERS + ')\\b[^.]*\\b' + noun +
       '\\b').test(text)) return true;
-  if (new RegExp('\\b' + noun + '\\b[^.]*\\b(?:rejected|revoked|' +
-      'removed|withdrawn|denied|refused|invalid|void|' +
-      'not accepted|no longer|we reject|we do not|not granted|' +
-      'not approved|do not accept|' +
+  if (new RegExp('\\b' + noun + '\\b[^.]*\\b(?:' +
+      POLICY_QUALIFIERS + '|not accepted|no longer|we reject|' +
+      'we do not|not granted|not approved|do not accept|' +
       "don't accept)\\b").test(text)) return true;
-  // A bare rejection subheading ("### Rejected") inside a live
-  // section ends it the same way.
-  return /^(?:rejected|revoked|removed|withdrawn|not accepted|no longer accepted|former|deprecated)$/
-    .test(text);
+  // A bare qualifier/rejection subheading ("### Draft",
+  // "### Expired") inside a live section ends it the same way.
+  return new RegExp('^(?:' + POLICY_QUALIFIERS +
+    '|not accepted|no longer accepted|on hold)$').test(text);
 }
 
 function sectionOf(heading) {
@@ -258,71 +277,203 @@ function fenceTransition(line, fence) {
   return undefined;
 }
 
-// HTML comments and <details> blocks are not policy: a
-// commented-out or collapsed exclusion must not resolve or
-// suppress, and a confirmation inside a comment confirms
-// nothing. Strip them line by line (state carries across
-// lines; nested <details> counts depth), fence-aware: comment
+// HTML comments and hidden/collapsed blocks are not policy: a
+// commented-out, collapsed (<details> without open), templated
+// (<template>), scripted (<script>/<style>), or hidden
+// (<div hidden>, display:none, aria-hidden) exclusion must not
+// resolve or suppress, and a confirmation inside one confirms
+// nothing. Visible markup is not policy either way: an open
+// <details open> and a plain <div> show their contents, and a
+// self-closing <details/> hides nothing after it. Tags may
+// span lines (<details\n hidden>), nest on one line, and a
+// close tag inside a comment or a code span/fence
+// (<!-- </details> -->, `</details>`) closes nothing — the
+// hidden block runs to its real close. Fence-aware: comment
 // markers inside a fenced code block are literal example
-// text, and a fence opener inside a comment/details block
-// opens nothing.
+// text, and a fence opener inside a comment opens nothing
+// (inside a hidden block it fences the hidden text, so a
+// fenced </details> example cannot end the block early).
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed',
+  'hr', 'img', 'input', 'link', 'meta', 'param', 'source',
+  'track', 'wbr']);
+function tagAttributes(inner) {
+  const attrs = new Map();
+  const pattern = /(?:^|\s)([A-Za-z_:][-A-Za-z0-9_:.]*)(\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
+  let match;
+  while ((match = pattern.exec(inner)) !== null) {
+    const raw = match[3] || '';
+    attrs.set(match[1].toLowerCase(),
+      raw.replace(/^["']|["']$/g, ''));
+  }
+  return attrs;
+}
+function isHiddenTag(tag, attrs) {
+  if (tag === 'template' || tag === 'script' || tag === 'style') {
+    return true;
+  }
+  if (attrs.has('hidden')) return true;
+  if (tag === 'details' && !attrs.has('open')) return true;
+  if ((attrs.get('aria-hidden') || '').toLowerCase() === 'true') {
+    return true;
+  }
+  const style = (attrs.get('style') || '').toLowerCase()
+    .replace(/\s+/g, '');
+  if (/display:none|visibility:hidden/.test(style)) return true;
+  const classes = (attrs.get('class') || '').toLowerCase()
+    .split(/\s+/);
+  return classes.includes('hidden') || classes.includes('invisible');
+}
 function visibleLines(lines) {
-  const state = { comment: false, details: 0 };
-  let fence = null;
+  const state = { comment: false, stack: [], pending: null,
+    codeRun: 0, fence: null, fenceHidden: false };
+  const isHidden = () => state.stack.some((entry) => entry.hidden);
+  const rawTag = () => {
+    const top = state.stack[state.stack.length - 1];
+    return top && top.raw ? top.tag : null;
+  };
   return lines.map((line) => {
-    if (fence) {
-      const transition = fenceTransition(line, fence);
-      if (transition !== undefined) fence = transition;
-      return line;
+    if (state.fence) {
+      const transition = fenceTransition(line, state.fence);
+      if (transition !== undefined) state.fence = transition;
+      return state.fenceHidden ? '' : line;
     }
-    let rest = line;
+    if (!line.trim() && state.codeRun && !state.comment &&
+        !state.pending) {
+      // A blank line ends the paragraph: an unmatched code-span
+      // delimiter before it was literal text, not an open span
+      // swallowing the policy below.
+      state.codeRun = 0;
+      return '';
+    }
+    if (!state.comment && !state.codeRun && !state.pending &&
+        !rawTag()) {
+      const transition = fenceTransition(line, null);
+      if (transition !== undefined) {
+        state.fence = transition;
+        state.fenceHidden = isHidden();
+        return state.fenceHidden ? '' : line;
+      }
+    }
+    let rest = state.pending ? state.pending + ' ' + line : line;
+    state.pending = null;
     let visible = '';
+    const emit = (text) => { if (!isHidden()) visible += text; };
     while (rest) {
       if (state.comment) {
-        const end = rest.indexOf('-->');
-        if (end === -1) { rest = ''; break; }
+        const close = /--!?>/.exec(rest);
+        if (!close) { rest = ''; break; }
         state.comment = false;
-        rest = rest.slice(end + 3);
-        continue;
-      }
-      if (state.details > 0) {
-        const open = /<details(?:\s[^>]*)?>/i.exec(rest);
-        const close = /<\/details\s*>/i.exec(rest);
-        if (!close) {
-          if (open) state.details += 1;
-          rest = '';
-          break;
-        }
-        if (open && open.index < close.index) {
-          state.details += 1;
-          rest = rest.slice(open.index + open[0].length);
-          continue;
-        }
-        state.details -= 1;
         rest = rest.slice(close.index + close[0].length);
         continue;
       }
-      const commentAt = rest.indexOf('<!--');
-      const detailsMatch = /<details(?:\s[^>]*)?>/i.exec(rest);
-      const detailsAt = detailsMatch ? detailsMatch.index : -1;
-      if (commentAt === -1 && detailsAt === -1) {
-        visible += rest;
-        rest = '';
-        break;
+      const raw = rawTag();
+      if (raw) {
+        const close = new RegExp('</' + raw + '(?:\\s[^>]*)?>', 'i')
+          .exec(rest);
+        if (!close) {
+          // A close tag split across lines (</script\n>) is
+          // still the close; carry the partial tag over.
+          const partial = new RegExp('</' + raw + '\\s*$', 'i')
+            .exec(rest);
+          if (partial) state.pending = partial[0];
+          rest = '';
+          break;
+        }
+        state.stack.pop();
+        rest = rest.slice(close.index + close[0].length);
+        continue;
       }
-      if (detailsAt !== -1 &&
-          (commentAt === -1 || detailsAt < commentAt)) {
-        visible += rest.slice(0, detailsAt);
-        state.details = 1;
-        rest = rest.slice(detailsAt + detailsMatch[0].length);
-      } else {
-        visible += rest.slice(0, commentAt);
+      if (state.codeRun) {
+        const runs = /`+/g;
+        let run;
+        let closed = false;
+        while ((run = runs.exec(rest)) !== null) {
+          if (run[0].length === state.codeRun) {
+            emit(rest.slice(0, run.index + run[0].length));
+            rest = rest.slice(run.index + run[0].length);
+            state.codeRun = 0;
+            closed = true;
+            break;
+          }
+        }
+        if (!closed) { emit(rest); rest = ''; }
+        continue;
+      }
+      const commentAt = rest.indexOf('<!--');
+      const tagMatch = /<\/?[A-Za-z][A-Za-z0-9-]*(?=[\s/>]|$)/
+        .exec(rest);
+      const codeMatch = /`+/.exec(rest);
+      const candidates = [
+        [commentAt, 'comment'],
+        [tagMatch ? tagMatch.index : -1, 'tag'],
+        [codeMatch ? codeMatch.index : -1, 'code'],
+      ].filter(([at]) => at !== -1)
+        .sort((a, b) => a[0] - b[0]);
+      if (!candidates.length) { emit(rest); rest = ''; break; }
+      const [at, kind] = candidates[0];
+      emit(rest.slice(0, at));
+      rest = rest.slice(at);
+      if (kind === 'code') {
+        const run = /^`+/.exec(rest)[0];
+        emit(run);
+        state.codeRun = run.length;
+        rest = rest.slice(run.length);
+        continue;
+      }
+      if (kind === 'comment') {
+        // Abrupt comment closes (<!--> and <!--->) end the
+        // comment immediately; what follows is visible policy.
+        if (rest.startsWith('<!-->')) { rest = rest.slice(5); continue; }
+        if (rest.startsWith('<!--->')) { rest = rest.slice(6); continue; }
         state.comment = true;
-        rest = rest.slice(commentAt + 4);
+        rest = rest.slice(4);
+        continue;
+      }
+      // A tag: find its end outside quoted attribute values; a
+      // tag with no end on this line continues on the next.
+      let end = -1;
+      let quote = null;
+      for (let i = 1; i < rest.length; i += 1) {
+        const char = rest[i];
+        if (quote) { if (char === quote) quote = null; }
+        else if (char === '"' || char === "'") quote = char;
+        else if (char === '>') { end = i; break; }
+      }
+      if (end === -1) { state.pending = rest; rest = ''; break; }
+      const tagText = rest.slice(0, end + 1);
+      rest = rest.slice(end + 1);
+      const parsed = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)([\s\S]*?)\/?>$/
+        .exec(tagText);
+      if (!parsed) continue;
+      const tag = parsed[2].toLowerCase();
+      if (parsed[1] === '/') {
+        // Close the matching open element (and anything left
+        // unclosed inside it); a stray close closes nothing.
+        for (let i = state.stack.length - 1; i >= 0; i -= 1) {
+          if (state.stack[i].tag === tag) {
+            state.stack.length = i;
+            break;
+          }
+        }
+        continue;
+      }
+      const selfClosing = /\/\s*>$/.test(tagText);
+      if (selfClosing || VOID_TAGS.has(tag)) continue;
+      const attrs = tagAttributes(parsed[3]);
+      state.stack.push({
+        tag,
+        hidden: isHiddenTag(tag, attrs),
+        raw: tag === 'script' || tag === 'style',
+      });
+    }
+    if (!state.fence && !state.comment && !state.codeRun &&
+        !state.pending && !isHidden()) {
+      const transition = fenceTransition(visible, null);
+      if (transition !== undefined) {
+        state.fence = transition;
+        state.fenceHidden = false;
       }
     }
-    const transition = fenceTransition(visible, fence);
-    if (transition !== undefined) fence = transition;
     return visible;
   });
 }
@@ -482,6 +633,11 @@ function isPathLike(span) {
     return bare.includes('/') &&
       (PATH_EXT.test(bare) || bare.endsWith('/'));
   }
+  // Extensionless well-known files are paths too: a scope of
+  // `Makefile` / `Dockerfile` must not drop to category-only.
+  if (/^(?:Makefile|makefile|GNUmakefile|Dockerfile|dockerfile|Containerfile|Jenkinsfile|Procfile|Gemfile|Rakefile|Podfile|Brewfile|Vagrantfile|LICENSE|LICENCE|NOTICE|README|CHANGELOG|AUTHORS|COPYING|INSTALL)$/
+      .test(bare)) return true;
+  if (/^\.[A-Za-z][A-Za-z0-9_-]*$/.test(bare)) return true;
   return bare.includes('/') || PATH_EXT.test(bare);
 }
 
@@ -741,9 +897,13 @@ function exclusionScope(entry) {
     .some((part) => SCOPE_NEGATIONS.has(part));
   const clauseTokens = (chunk) => chunk.toLowerCase()
     .replace(/[‘’]/g, "'").split(/[^a-z']+/).filter(Boolean);
-  // Collect every scope mention (backticked path, category list)
-  // with its span, so negation windows stop at neighbouring
-  // mentions instead of bleeding across them.
+  // Collect every scope mention (backticked path, bare Scope:
+  // value, category list) with its span, so negation windows
+  // stop at neighbouring mentions instead of bleeding across
+  // them. A bare scope name (`admin`, Scope: admin,
+  // Scope: Makefile, Scope: src/admin) is a path restriction:
+  // dropping it would widen the exclusion to category-only,
+  // suppressing that category across the whole tree.
   const mentions = [];
   const spanPattern = /`([^`\n]+)`/g;
   let spanMatch;
@@ -751,7 +911,17 @@ function exclusionScope(entry) {
     const span = spanMatch[1].trim();
     const broadSpan = ['.', './', '*', '**', '/', '**/*', './**']
       .includes(span);
-    if (!broadSpan && !isPathLike(span)) continue;
+    const bareName = /^[a-z][a-z0-9_-]*$/.test(span);
+    const beforeSpan = text.slice(0, spanMatch.index)
+      .split(/[.;\n]/).pop();
+    const afterSpan = text.slice(
+      spanMatch.index + spanMatch[0].length,
+      spanMatch.index + spanMatch[0].length + 60);
+    const inScopePosition = /\bscope\b/i.test(beforeSpan) ||
+      /^\s*(?:categor(?:y|ies)|owner|review[-\s]by|status)\b/i
+        .test(afterSpan);
+    if (!broadSpan && !isPathLike(span) &&
+        !(bareName && inScopePosition)) continue;
     mentions.push({
       kind: 'path',
       value: span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, ''),
@@ -759,14 +929,110 @@ function exclusionScope(entry) {
       end: spanMatch.index + spanMatch[0].length,
     });
   }
-  const categoryPattern =
-    /categor(?:y|ies)[:\s]+(\*\*?|[a-z][a-z0-9_-]*(?:\s*,\s*(?:not\s+)?[a-z][a-z0-9_-]*)*)/gi;
+  // Unbackticked Scope: values, up to the next field or the
+  // rationale dash. Backticked tokens are already mentions;
+  // quoted/bare tokens (admin, "admin", Makefile, src/admin)
+  // join them only in bare-value position — before the first
+  // backticked mention. Prose after a backticked path ("`a.js`
+  // is in no way covered", "`b.js` only, explicitly not
+  // `a.js`") is negation/qualifier text, never extra paths:
+  // minting it widened a negated scope back into a positive
+  // one. Prose/negation words are not paths — a negation word
+  // still negates the token after it via the mention window —
+  // and all/everything is a broad scope, never a dropped one,
+  // except in the "everything but/except X" construction,
+  // where the broad remainder is unscoped and only X negates.
+  const SCOPE_STOPWORDS = new Set(['only', 'and', 'or', 'plus',
+    'the', 'a', 'an', 'this', 'that', 'these', 'those', 'area',
+    'areas', 'surface', 'surfaces', 'module', 'modules',
+    'component', 'components', 'file', 'files', 'directory',
+    'directories', 'path', 'paths', 'tree', 'repo',
+    'repository', 'codebase', 'application', 'app', 'system',
+    'service', 'services', 'scope', 'category', 'categories',
+    'owner', 'status', 'review', 'covered', 'included',
+    'coverage', 'but', 'except', 'excluding',
+    'is', 'are', 'was', 'were', 'be', 'been', 'in', 'on', 'of',
+    'to', 'for', 'with', 'by', 'at', 'as', 'way', 'means',
+    'shape', 'form', 'entirely', 'explicitly', 'remains',
+    'remain', 'has', 'have', 'had', 'covering', 'outside',
+    'every', 'each', 'including', 'includes', 'include',
+    'limited', 'restricted', 'applies', 'apply']);
+  const scopeFieldPattern = /\bscope\s*[:=]\s*/gi;
+  let scopeField;
+  while ((scopeField = scopeFieldPattern.exec(text)) !== null) {
+    const valueStart = scopeField.index + scopeField[0].length;
+    let segment = text.slice(valueStart);
+    const boundary = /\b(?:categor(?:y|ies)|owner|review[-\s]by|expires?|status)\s*[:=]|\s[—–]\s|\s--\s|\.\s+(?=[A-Z*])/
+      .exec(segment);
+    if (boundary) segment = segment.slice(0, boundary.index);
+    const firstTick = segment.indexOf('`');
+    const bareTokens = [];
+    const tokenPattern = /[^\s,;]+/g;
+    let tokenMatch;
+    while ((tokenMatch = tokenPattern.exec(segment)) !== null) {
+      const raw = tokenMatch[0];
+      if (raw.includes('`')) continue;
+      for (const piece of raw.split('+')) {
+        const token = piece
+          .replace(/^["'([{<*_~#>|]+/, '')
+          .replace(/["')\]}>*_~!?….:;]+$/, '');
+        if (!token || !/[A-Za-z*]/.test(token)) continue;
+        bareTokens.push({ token, lower: token.toLowerCase(),
+          index: tokenMatch.index, rawLength: raw.length });
+      }
+    }
+    bareTokens.forEach((entry, position) => {
+      const { token, lower } = entry;
+      if (SCOPE_STOPWORDS.has(lower) || isNegToken(lower)) return;
+      const broadWord = ['all', 'everything', 'anywhere',
+        'entire', 'whole'].includes(lower);
+      if (broadWord) {
+        const prev = bareTokens[position - 1];
+        const next = bareTokens[position + 1];
+        // "everything but/except X" scopes nothing positively;
+        // "not everything" is a negated broad word, not a scope.
+        if ((prev && isNegToken(prev.lower)) ||
+            (next && isNegToken(next.lower))) return;
+      } else if (firstTick !== -1 && entry.index > firstTick) {
+        return;
+      }
+      mentions.push({
+        kind: 'path',
+        value: broadWord ? '*'
+          : token.replace(/:\d+(-\d+)?$/, '')
+            .replace(/^\.\//, ''),
+        start: valueStart + entry.index,
+        end: valueStart + entry.index + entry.rawLength,
+      });
+    });
+  }
+  // Category forms: category: authz, category=authz,
+  // category: `authz`, category: "authz", category: [authz,
+  // xss], and the empty/placeholder forms category="",
+  // category='', category: - — an empty category is a parsed
+  // restriction (broad/unresolved below), never a dropped one
+  // that widens the exclusion to path-only.
+  const categoryPattern = new RegExp(
+    'categor(?:y|ies)\\s*(?:[:=]\\s*|\\s+)(?:' +
+    '([`"\\\'])([^`"\\\']*)\\1|\\[([^\\]]*)\\]|\\(([^)]*)\\)|' +
+    '(\\*\\*?|-|\\u2014|\\u2013|' +
+    '[a-z][a-z0-9_-]*(?:\\s*,\\s*(?:not\\s+)?[a-z][a-z0-9_-]*)*))',
+    'gi');
   let categoryMatch;
   while ((categoryMatch = categoryPattern.exec(text)) !== null) {
+    const rawValue = categoryMatch[2] ?? categoryMatch[3] ??
+      categoryMatch[4] ?? categoryMatch[5] ?? '';
+    let items = rawValue.split(',').map((raw) => raw.trim()
+      .replace(/^["'`]+|["'`]+$/g, '').toLowerCase())
+      .filter((item) => item !== '');
+    if (!items.length || items.every((item) =>
+        ['-', '—', '–', 'owner', 'status', 'scope', 'review',
+          'expires'].includes(item))) {
+      items = [''];
+    }
     mentions.push({
       kind: 'category',
-      items: categoryMatch[1].split(',').map((raw) =>
-        raw.trim().toLowerCase()),
+      items,
       start: categoryMatch.index,
       end: categoryMatch.index + categoryMatch[0].length,
     });
@@ -900,7 +1166,7 @@ function exclusionScope(entry) {
     ['.', '', '*', '**', '/', '**/*'].includes(scopePath) ||
     !isSupportedGlob(scopePath) ||
     isWholeTreePattern(scopePath)) ||
-    categories.some((name) => ['*', '**', '.'].includes(name));
+    categories.some((name) => ['*', '**', '.', ''].includes(name));
   return {
     paths, categories, broad,
     negatedPaths: [...negatedPaths],

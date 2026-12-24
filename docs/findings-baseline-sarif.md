@@ -62,7 +62,7 @@ One document per audit/review run:
 | `evidenceLevel` | Optional: how far the evidence went — `source` (code read), `build` (built/harness run locally), `runtime` (observed deployed). A pass claim names its level; source evidence never proves runtime behaviour |
 | `id` `category` `title` `attackPath` `impact` `fix` | Required non-empty strings |
 | `verdict` | Second-check result `confirmed`/`unclear`/`conditional`/`refuted`; required at MEDIUM+, LOW/INFO may omit (treated as `unchecked`) |
-| `poc` | `poc.artifact` and `control.file` must never name secret/private paths (`.loupe/poc/credentials.json`, `src/id_rsa`, `.aws/credentials`, `secrets/poc.js`, `.npmrc`, `.env` are rejected). CRITICAL/HIGH `confirmed` requires a bounded PoC `{artifact, bounded: true, usesLiveCredentials: false, usesRealData: false, marker, reproducesOnBaseline: true}` (private `.loupe/poc/`, synthetic only) — or a `pocWaiver` |
+| `poc` | `poc.artifact` and `control.file` must never name secret/private paths (`.loupe/poc/credentials.json`, `src/id_rsa`, `.aws/credentials`, `secrets/poc.js`, `.npmrc`, `.env` are rejected). CRITICAL/HIGH `confirmed` requires a bounded PoC `{artifact, bounded: true, usesLiveCredentials: false, usesRealData: false, marker, reproducesOnBaseline: true}` (private `.loupe/poc/`, synthetic only) — or a `pocWaiver`. At `baseline.js create` the artifact must exist as a regular file in the repo, symlink-safely: missing, a symlink, or under a symlinked directory refuses the baseline (path redacted in the error) |
 | `pocWaiver` | `{reason}`: why no bounded PoC is possible. A waiver demotes confidence below `CONFIRMED` (LIKELY at best); `poc` and `pocWaiver` are alternatives, never both |
 | `trace` | MEDIUM/LOW `confirmed` requires `{source, sink, precondition}` naming the exact path |
 | `fixVerification` | Closure evidence for a baselined CRITICAL/HIGH finding: `{pocBefore, pocAfter, marker, variantsTried, siblingPathsChecked, regressionTest}`; absence never closes (see [poc-fix-verification.md](./poc-fix-verification.md)) |
@@ -70,7 +70,7 @@ One document per audit/review run:
 | `kind` | Optional finding kind; absent means security, `design` is the system-design envelope (see [design-findings.md](./design-findings.md)) — design findings never enter the security baseline |
 | `control` | `{file, lineStart, lineEnd?, name?}` citation of the control that refutes/mitigates; its content hash gates suppression, and `name` (when present) is verified at the cited lines |
 | `scannerEvidence` | Array of `{tool, ruleId, cwe?, file, lineStart, leadId?}` leads attached only after a Loupe trace; `leadId` is the `lead-<16 hex>` id from scanner-leads ingest (see [scanner-leads-fp-loop.md](./scanner-leads-fp-loop.md)) |
-| `variant_query` | Variant sweep record `{patterns, axes, filesScanned, outcome}` (≤40 files) |
+| `variant_query` | Variant sweep record `{patterns, axes, filesScanned, outcome}`; `filesScanned` is an integer **1–40** for either outcome — 0 is invalid (a sweep that scanned zero files is no sweep, `none_found` included) |
 | `variantOf` / `family` | Variant link to the original finding's fingerprint family |
 | `specVerdict` | `{verdict, requirement, source}` spec-to-code verdict; `undecidable` cannot be `confirmed` |
 | `standards.asvs` / `standards.cvss` / `standards.opencre` | Optional ASVS chapter tag (identifiers only, no conformance claim), evidence-justified CVSS v4.0 vector, OpenCRE ids — see [standards-coverage.md](./standards-coverage.md) and [fitness-supply-chain-structural.md](./fitness-supply-chain-structural.md) |
@@ -165,11 +165,31 @@ class (`src/a.js` → `src/b.js`) is the documented residual.
 Unknown fields in the baseline document (and in findings,
 coverage, ledger, snapshot, and report documents generally) are
 rejected, not ignored; `.git`, `node_modules`, `.loupe`, `dist`,
-`build`, `.next`, `coverage`, `.turbo`, and secret-named files such as
-`.env*`, `*.pem`, `*.key`, `credentials*`, `secrets*`,
-`service-account*` are not hashed — a finding in
-an unhashed file cannot be baselined, since its changes could never be
-detected). **Residual risk:** name-based exclusion cannot see a secret
+`build`, `.next`, `coverage`, `.turbo` are not walked. Secret-named
+files such as `.env*`, `*.pem`, `*.key`, `credentials*`, `secrets*`,
+`service-account*` are never content-hashed: each records a
+content-free `secret:present:<mode>` marker (e.g.
+`secret:present:600`), so adding/removing one and a chmod
+(`600` → `644` on a `.env`) are detected without any hash of secret
+content riding in the baseline. Directories are entries too:
+`dir:present:<mode>` per directory, so an added empty directory
+and a directory mode flip (`chmod 777 src/`) are detected changes,
+exactly like a file mode flip; special files record
+`special:present`. Directory/secret/special/link entries count
+toward the same file-count cap as hashed files. Validation
+enforces the marker invariants on a crafted baseline too: a
+secret path carrying a content hash, or a non-secret path
+carrying the `secret:present` marker (which would hide its
+content changes forever), is invalid, and file-map error
+messages redact the path. A finding in a file that is not
+content-hashed (skipped tree, secret, symlink, directory,
+outside a `--files` subset, or missing) cannot be baselined,
+since its changes could never be detected. **Upgrading:**
+baselines written before the mode markers record bare
+`secret:present` and no directory entries, so the first `check`
+after upgrading reports every directory as added and every
+secret marker as changed — one-time churn; re-create the
+baseline once instead of treating it as new findings. **Residual risk:** name-based exclusion cannot see a secret
 inside an innocuously named file (`config.js` with a hardcoded key is
 hashed like any source file — only its hash is stored, never its
 content, but treat the baseline as sensitive regardless). Plus each finding's stable

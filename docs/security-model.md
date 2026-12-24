@@ -81,13 +81,29 @@ Rules the checker enforces or the review follows:
   enforcement. Findings cite the invariant they break:
   `"invariants": ["INV-1"]` in findings.json, `Invariant: INV-1` in
   chat reports.
-- HTML comments and `<details>` blocks are not policy: a
-  commented-out or collapsed exclusion/invariant/accepted
-  risk resolves nothing and suppresses nothing, and a
-  confirmation inside a comment confirms nothing. A negated
+- HTML comments and hidden/collapsed blocks are not policy: a
+  commented-out, collapsed (`<details>` without `open`),
+  templated (`<template>`), scripted (`<script>`), or hidden
+  (`<div hidden>`, `display:none`) exclusion/invariant/
+  accepted risk resolves nothing and suppresses nothing, and
+  a confirmation inside one confirms nothing — including
+  multiline tags, nested blocks, and blocks whose apparent
+  close sits inside a comment or code span. An open
+  `<details open>`, a plain `<div>`, and a self-closing
+  `<details/>` hide nothing. A negated or not-yet-live
   heading ("Not exclusions", "Exclusions we rejected",
-  "No accepted risks") opens no policy section and ends a
-  live one. In a nested model a bare filename scope names
+  "No accepted risks", "Proposed/draft/pending/inactive/
+  disabled/suspended/unconfirmed/formerly/expired
+  exclusions", "We do not accept exclusions") opens no
+  policy section and ends a live one, numbered/appendix
+  prefixes included; plain "1. Exclusions" / "Appendix:
+  Exclusions" stay live. A bare scope name (`Scope: admin`,
+  `Scope: Makefile`, `Scope: Dockerfile`) is a path
+  restriction, never dropped to category-only, and category
+  forms `category=authz`, ``category=`authz` ``,
+  `category=""`, `category: -` parse as restrictions (an
+  empty category is unresolved, not path-only). In a nested
+  model a bare filename scope names
   the file beside the model (`auth.js` in
   `src/SECURITY_MODEL.md` is `src/auth.js`, never the root
   file); category names keep underscores (`category: auth_z`

@@ -57,7 +57,13 @@ Rules the validator enforces (`scripts/validate-findings.js`):
   hold. "Probably reachable" is not a trace.
 
 PoC artifacts live under `.loupe/poc/` (private, gitignored like the
-baseline — they are working exploits). They are never committed,
+baseline — they are working exploits). Baseline create refuses an
+empty artifact, one that does not contain its marker, and one under
+`node_modules/`/`dist/`/other ephemeral trees, and records the
+artifact hash in the baseline `files` map (even under `.loupe/`,
+which the tree hash skips) so deleting or editing the PoC after
+baselining is detected and un-knows the finding. They are
+never committed,
 never pasted into PR comments, and never exported: SARIF carries only
 the proof summary `{bounded, usesLiveCredentials, usesRealData,
 reproducesOnBaseline}` plus waiver reason, trace, and fix-verification

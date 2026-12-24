@@ -63,7 +63,7 @@ function supplyRoot({ pkg, lock, pnpmLock } = {}) {
         '': { name: 'fixture', version: '1.0.0' },
         'node_modules/express': { version: '4.18.2',
           resolved: 'https://registry.npmjs.org/express/-/express-4.18.2.tgz',
-          integrity: 'sha512-fixture' },
+          integrity: 'sha512-' + 'A'.repeat(86) + '==' },
       },
     }));
   }
@@ -147,7 +147,7 @@ const PNPM_BASE = [
   '        specifier: ^4.18.0', '        version: 4.18.2', '',
   'packages:', '',
   '  express@4.18.2:',
-  '    resolution: {integrity: sha512-fixture}',
+  '    resolution: {integrity: sha512-' + 'A'.repeat(86) + '==}',
   '    dev: false', '',
 ].join('\n');
 

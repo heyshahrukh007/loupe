@@ -631,14 +631,18 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // bare-space forms: client_assertion, code_verifier,
     // SAMLResponse, assertion, signature, psk, id_token
     // (camel clientAssertion/codeVerifier/idToken match the
-    // optional-separator spellings). Space forms keep prose
+    // optional-separator spellings). JSON-quoted names
+    // ({"client_assertion":"<v>"}, {'psk':'<v>'}) redact
+    // like the bare spelling. Space forms keep prose
     // ("signature verification policy"); XML element values
-    // (<saml:Assertion>...</...>) redact whole.
-    .replace(/<((?:[A-Za-z0-9_-]+:)?(?:SAMLResponse|Assertion|Signature))>[^<]+/gi,
-      '<$1>[redacted]')
-    .replace(/\b(client[_-]?assertion|code[_-]?verifier|saml[_-]?response|assertions?|signatures?|psk|id[_-]?token)(\s*(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*)(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+    // (<saml:Assertion>, <saml:EncryptedAssertion>,
+    // <ds:SignatureValue>, nested content included) redact
+    // whole.
+    .replace(/<((?:[A-Za-z0-9_-]+:)?(?:SAMLResponse|EncryptedAssertion|EncryptedData|Assertion|SignatureValue|Signature|CipherValue))(?:\s[^>]*)?>(?:[\s\S]*?<\/\1\s*>|[^<]+)/gi,
+      '<$1>[redacted]</$1>')
+    .replace(/["']?\b(client[_-]?assertion|code[_-]?verifier|saml[_-]?response|encrypted[_-]?assertion|signature[_-]?value|assertions?|signatures?|psk|id[_-]?token|oauth[_-]?token)["']?(\s*(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*)(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
       '$1$2[redacted]')
-    .replace(/\b(client[_-]?assertion|code[_-]?verifier|saml[_-]?response|assertions?|signatures?|psk|id[_-]?token)(\s+(?:is\s+)?)(?!(?:verification|handling|rotation|validation|policy|reviewed|management|required|flow|page|expiry|generation|renewal|configuration|parsing|attributes|timeout|format|length|creation|usage|use|based|only|scheme|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\b)(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+    .replace(/["']?\b(client[_-]?assertion|code[_-]?verifier|saml[_-]?response|encrypted[_-]?assertion|signature[_-]?value|assertions?|signatures?|psk|id[_-]?token|oauth[_-]?token)["']?(\s+(?:is\s+)?)(?!(?:verification|handling|rotation|validation|policy|reviewed|management|required|flow|page|expiry|generation|renewal|configuration|parsing|attributes|timeout|format|length|creation|usage|use|based|only|scheme|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\b)(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
       '$1$2[redacted]')
     .replace(KEY_AUTH_VALUE_RE, '$1=[redacted]')
     .replace(BARE_NAME_VALUE_RE, '$1 [redacted]')
@@ -693,14 +697,47 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(/(\bcurl\b[^\n]*?\s-u)[^\s:]+:\S+/gi, '$1[redacted]')
     .replace(/(\bsshpass\s+(?:-p\s+|-p|--password(?:\s+|=)))\S+/gi,
       '$1[redacted]')
-    // mysql/mariadb -p<pass> / -p <pass>, docker login -p,
-    // useradd/usermod -p (the account password hash): the
+    // mysql/mariadb/mysqldump/mongo/mongosh -p<pass> /
+    // -p <pass>, docker/podman login -p, helm repo add /
+    // registry login -p, useradd/usermod -p: the
     // value after -p is a credential. A bare -p followed by
     // another flag is the interactive prompt form and keeps
     // its flags ("mysql -p -u root" is prose, not a value).
-    // docker is login-only: docker run -p publishes a port.
-    .replace(/(\b(?:mysql|mariadb|docker\s+login|useradd|usermod)\b[^\n]*?\s-p)(?:(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
+    // docker/podman are login-only: run -p publishes a port;
+    // helm is repo-add/registry-login only.
+    .replace(/(\b(?:mysql|mariadb|mysqldump|mongo|mongosh|docker\s+login|podman\s+login|helm\s+(?:repo\s+add|registry\s+login)|useradd|usermod)\b[^\n]*?\s-p)(?:=|(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1[redacted]')
+    // redis-cli -a <pass> / -a<pass> / --pass <pass>,
+    // ldapsearch/ldapmodify/... -w <pass> / -w<pass>: the
+    // flag value is the credential. A bare flag followed by
+    // another flag is the prompt form and keeps its flags.
+    .replace(/(\bredis(?:-cli)?\b[^\n]*?\s(?:-a|--pass))(?:=|(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
+    .replace(/(\bldap(?:search|modify|add|delete|passwd|whoami|compare|modrdn)?\b[^\n]*?\s-w)(?:=|(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
+    // htpasswd batch mode: -b (alone or combined, -nb/-bn/-bB)
+    // takes the password as an argument — file user password,
+    // or user password with -n (stdout). Redact from the
+    // password argument on; without -b it prompts and there
+    // is no password argument to redact.
+    .replace(/\bhtpasswd\b[^\n;|&]*/gi, (command) => {
+      const tokens = command.split(/\s+/);
+      let flags = '';
+      let at = 1;
+      while (at < tokens.length && /^-\S/.test(tokens[at])) {
+        const flag = tokens[at].slice(1);
+        flags += flag;
+        at += 1;
+        // -C cost / -r rounds consume the next token.
+        if ((flag === 'C' || flag === 'r') && at < tokens.length) {
+          at += 1;
+        }
+      }
+      if (!flags.includes('b')) return command;
+      const passwordAt = at + (flags.includes('n') ? 1 : 2);
+      if (passwordAt >= tokens.length) return command;
+      return tokens.slice(0, passwordAt).join(' ') + ' [redacted]';
+    })
     // Bare secret-shaped blobs: long hex, and long base64 with mixed
     // case + digits. Over-redacting a hash in a lead message is fine;
     // storing a live secret in the leads file is not.
@@ -1109,11 +1146,18 @@ function discoverSarif(root) {
   } catch (_) {
     return [];
   }
-  return entries
+  const files = entries
     .filter((entry) => entry.isFile() && entry.name.endsWith('.sarif'))
     .map((entry) => path.join(dir, entry.name))
-    .sort()
-    .slice(0, 100);
+    .sort();
+  const capped = files.slice(0, 100);
+  // Flooding scanner-evidence/ past the cap must surface as
+  // an incomplete gap, never a silent clean ingest over the
+  // first 100 files.
+  if (files.length > capped.length) {
+    capped.truncated = files.length - capped.length;
+  }
+  return capped;
 }
 
 // Report-only PATH detection: is a known scanner installed? Loupe never
@@ -1153,14 +1197,19 @@ const CONFIG_FILES = [
 ];
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
-  { kind: 'exclusion', re: /^\s*["']?(?:[A-Za-z0-9_-]+\.)*(paths|exclude|excludes|excluded|excluded-paths|excluded[_-]paths|exclude[_-]paths|paths-ignore|ignore|ignores|ignored|ignored[_-]paths|ignore[_-]paths|skip|skip-path|skip[_-]paths|skip-check|skip-framework|whitelist|allow|allow[_-]list|bypass|exceptions|overrides|disabled[_-]rules|suppress(?:ions?)?)["']?\s*[:=]/i },
-  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(disable|disabled|skipped)["']?\s*[:=]\s*["']?(true|yes|1|\[)/i },
+  // One-line JSON ({"exclude":["**"]}, {"skip-dirs":["src/**"]})
+  // is the same exclusion as the YAML spelling: the key may
+  // follow { or , not only line start. skip-dirs/skip_dirs/
+  // skipDirs and the excluded/ignored-dirs kin are exclusion
+  // keys like skip-path.
+  { kind: 'exclusion', re: /(?:^|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(paths|exclude|excludes|excluded|excluded-paths|excluded[_-]paths|exclude[_-]paths|paths-ignore|ignore|ignores|ignored|ignored[_-]paths|ignore[_-]paths|skip|skip-path|skip[_-]paths|skip-check|skip-framework|skip[-_]?dirs?|skipdirs|excluded[-_]?dirs?|exclude[-_]?dirs?|ignored[-_]?dirs?|ignore[-_]?dirs?|skip[-_]?files?|excluded[-_]?files?|whitelist|allow|allow[_-]list|bypass|exceptions|overrides|disabled[_-]rules|suppress(?:ions?)?)["']?\s*[:=]/i },
+  { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(disable|disabled|skipped)["']?\s*[:=]\s*["']?(true|yes|1|\[)/i },
   // enabled:false/0 / active:false / severity:off|none /
   // mode:off|disabled|none / level:off / status|state:disabled
   // silence a rule wholesale, like disable:true (broad).
-  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(enabled|active)["']?\s*[:=]\s*["']?(false|no|off|0|none|disabled)\b/i },
-  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(severity|mode|level)["']?\s*[:=]\s*["']?(off|none|disabled)\b/i },
-  { kind: 'disabled-rule', re: /^\s*(?:-\s*)?["']?(?:[A-Za-z0-9_-]+\.)*(status|state)["']?\s*[:=]\s*["']?(disabled|off|none|inactive)\b/i },
+  { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(enabled|active)["']?\s*[:=]\s*["']?(false|no|off|0|none|disabled)\b/i },
+  { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(severity|mode|level)["']?\s*[:=]\s*["']?(off|none|disabled)\b/i },
+  { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(status|state)["']?\s*[:=]\s*["']?(disabled|off|none|inactive)\b/i },
   { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*=\s*"(?:GHSA|CVE|PYSEC|RUSTSEC)-/i },
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
@@ -1896,18 +1945,50 @@ function discoverCustomConfigs(root) {
   const knownBases = new Set(CONFIG_FILES.map((file) =>
     path.posix.basename(file)));
   const found = [];
+  // Cap flooding is a gap, never a silent truncation: a repo
+  // flooded with decoy configs/entries so the broad config
+  // sits past the cap must not ingest clean. The reasons ride
+  // on the returned array for auditScannerConfigs/ingest.
+  const truncated = [];
+  const capHit = (reason) => {
+    if (!truncated.includes(reason)) truncated.push(reason);
+  };
   let visited = 0;
   const walk = (dir, relative, depth) => {
-    if (depth > 3 || found.length >= 200 || visited > 5000) return;
+    if (depth > 4) return;
+    if (found.length >= 200) {
+      capHit('scanner config discovery cap reached (200 ' +
+        'configs); further configs were not inspected');
+      return;
+    }
+    if (visited > 5000) {
+      capHit('scanner config discovery cap reached (5000 ' +
+        'entries visited); further configs were not inspected');
+      return;
+    }
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (_) {
+      if (relative) {
+        capHit('scanner config discovery could not read a ' +
+          'directory; configs under it were not inspected');
+      }
       return;
     }
     for (const entry of entries) {
       visited += 1;
-      if (visited > 5000 || found.length >= 200) return;
+      if (visited > 5000) {
+        capHit('scanner config discovery cap reached (5000 ' +
+          'entries visited); further configs were not ' +
+          'inspected');
+        return;
+      }
+      if (found.length >= 200) {
+        capHit('scanner config discovery cap reached (200 ' +
+          'configs); further configs were not inspected');
+        return;
+      }
       const rel = relative ? relative + '/' + entry.name : entry.name;
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         if (!['.git', 'node_modules', '.loupe', 'dist', 'build',
@@ -1923,6 +2004,17 @@ function discoverCustomConfigs(root) {
       const scannerNamed =
         /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner)/.test(name) &&
         /\.(ya?ml|toml|json|ini|cfg|conf)$/.test(name);
+      // A scanner-named directory makes its config files
+      // scanner configs whatever they are called:
+      // tools/scanner/config.yml, tools/scanner/config,
+      // config/semgrep/main.yml, config/semgrep/main.
+      const segments = rel.toLowerCase().split('/');
+      const scannerDir = segments.slice(0, -1).some((segment) =>
+        /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner)/.test(segment));
+      const configLike = /\.(ya?ml|toml|json|ini|cfg|conf)$/
+          .test(name) ||
+        /^(?:config|main|rules?|settings|policy|ignore)$/
+          .test(name.replace(/\.[^.]*$/, ''));
       const knownBaseElsewhere = knownBases.has(entry.name);
       const rootConfig = depth <= 1 &&
         !rel.startsWith('.github/') &&
@@ -1933,14 +2025,16 @@ function discoverCustomConfigs(root) {
           !/^tsconfig.*\.json$/.test(name)));
       const ignoreNamed = /ignore$/.test(name) &&
         /(scanner|semgrep|gitleaks|trivy|checkov|snyk)/.test(name);
-      if (scannerNamed || knownBaseElsewhere || rootConfig ||
-          ignoreNamed) {
+      if (scannerNamed || (scannerDir && configLike) ||
+          knownBaseElsewhere || rootConfig || ignoreNamed) {
         found.push(rel);
       }
     }
   };
   walk(root, '', 0);
-  return found.sort();
+  found.sort();
+  found.truncated = truncated;
+  return found;
 }
 
 function auditScannerConfigs(root) {
@@ -1948,13 +2042,19 @@ function auditScannerConfigs(root) {
   // Index findings by file:line: a findings.some() scan per line
   // made config-audit quadratic on large configs.
   const seenLines = new Set();
+  let findingsCapped = false;
   const pushFinding = (finding) => {
+    // Findings flooding is a gap too: past the cap a broad
+    // entry could hide, so the audit reports incomplete
+    // instead of an unbounded (or silently truncated) list.
+    if (findings.length >= 1000) { findingsCapped = true; return; }
     findings.push(finding);
     seenLines.add(finding.file + ':' + finding.line);
   };
   const inspected = [];
-  for (const relative of [...CONFIG_FILES,
-    ...discoverCustomConfigs(root)]) {
+  const customConfigs = discoverCustomConfigs(root);
+  const gaps = [...(customConfigs.truncated || [])];
+  for (const relative of [...CONFIG_FILES, ...customConfigs]) {
     const absolute = path.join(root, relative);
     let text;
     try {
@@ -2001,7 +2101,11 @@ function auditScannerConfigs(root) {
       'paths-ignore', 'ignore', 'ignores', 'ignored',
       'ignored_paths', 'ignored-paths', 'ignore_paths',
       'skip', 'skip-path', 'skip_paths', 'skip-check',
-      'skip-framework', 'allowlist', 'allow_list', 'paths',
+      'skip-framework', 'skip-dirs', 'skip_dirs', 'skipdirs',
+      'skip-dir', 'skip_dir', 'excluded-dirs', 'excluded_dirs',
+      'exclude-dirs', 'ignore-dirs', 'ignored-dirs',
+      'skip-files', 'excluded-files',
+      'allowlist', 'allow_list', 'paths',
       'whitelist', 'allow', 'bypass', 'exceptions', 'overrides',
       'disabled_rules', 'disabled-rules',
       'suppress', 'suppression', 'suppressions',
@@ -2127,12 +2231,18 @@ function auditScannerConfigs(root) {
       }
     });
   }
+  if (findingsCapped) {
+    gaps.push('scanner config findings cap reached (1000); ' +
+      'further config entries were not inspected');
+  }
   return {
     inspected,
     findings,
+    gaps,
     notInspected: [
       'scanner configs outside the audited file list (custom paths, ' +
         'CI-embedded scanner flags) are not inspected',
+      ...gaps,
     ],
   };
 }
@@ -2487,25 +2597,36 @@ function ingest(root, sarifFiles) {
         'docs/scanner-leads-fp-loop.md).',
     },
   };
+  const notInspected = [];
   if (dropped.some((entry) => entry.incomplete)) {
-    report.coverage = {
-      not_inspected: [{
-        scope: 'scanner-evidence',
-        reason: 'scanner evidence was dropped or malformed (' +
-          dropped.filter((entry) => entry.incomplete).length +
-          ' item(s)); ingest is incomplete, not clean',
-      }],
-    };
+    notInspected.push({
+      scope: 'scanner-evidence',
+      reason: 'scanner evidence was dropped or malformed (' +
+        dropped.filter((entry) => entry.incomplete).length +
+        ' item(s)); ingest is incomplete, not clean',
+    });
+  }
+  if (sarifFiles.truncated) {
+    notInspected.push({
+      scope: 'scanner-evidence',
+      reason: 'scanner evidence cap reached (100 SARIF files); ' +
+        sarifFiles.truncated + ' file(s) were not inspected — ' +
+        'ingest is incomplete, not clean',
+    });
+  }
+  for (const gap of configAudit.gaps || []) {
+    notInspected.push({ scope: 'scanner-configs', reason: gap });
   }
   if (!sarifFiles.length) {
-    report.coverage = {
-      not_inspected: [{
-        scope: 'scanner-evidence',
-        reason: 'no scanner SARIF supplied (scanner-evidence/*.sarif or ' +
-          '--sarif); scanner coverage did not happen — this is a note, ' +
-          'not a blocker and not a clean scanner result',
-      }],
-    };
+    notInspected.push({
+      scope: 'scanner-evidence',
+      reason: 'no scanner SARIF supplied (scanner-evidence/*.sarif or ' +
+        '--sarif); scanner coverage did not happen — this is a note, ' +
+        'not a blocker and not a clean scanner result',
+    });
+  }
+  if (notInspected.length) {
+    report.coverage = { not_inspected: notInspected };
   }
   return report;
 }
@@ -2743,6 +2864,11 @@ function main(argv) {
       }
       if (report.scannerConfigAudit.findings
           .some((finding) => finding.broad)) return 1;
+      // Cap flooding (config discovery/findings, SARIF files)
+      // is incomplete, never silent 0 — --allow-no-evidence
+      // waives only the no-evidence note.
+      if ((report.scannerConfigAudit.gaps || []).length ||
+          sarifFiles.truncated) return 10;
       if (!sarifFiles.length) return args['allow-no-evidence'] ? 0 : 10;
       // Dropped/malformed/truncated evidence is incomplete.
       return report.dropped.some((entry) => entry.incomplete) ? 10 : 0;

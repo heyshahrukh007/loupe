@@ -1258,8 +1258,330 @@ const REAL_INFO = Object.freeze({ noop: false, kind: 'real' });
 // exit the caller, so deny(); next(); still proceeds.
 const RESPONSE_INFO = Object.freeze(
   { noop: false, kind: 'response' });
-function noopInfo(constant) {
-  return { noop: true, kind: 'noop', constant };
+function noopInfo(constant, proceeds) {
+  // proceeds: calling this value unconditionally calls
+  // next() (a helper h = () => next()), as opposed to a
+  // merely inert no-op (h = () => {}). The distinction
+  // matters after a fallthrough 401: h(); proceeds to the
+  // handler, an empty helper does not.
+  return proceeds
+    ? { noop: true, kind: 'noop', constant, proceeds: true }
+    : { noop: true, kind: 'noop', constant };
+}
+// Does a function body unconditionally call next()? The
+// proceeding statement must be reached through only inert
+// or fallthrough statements (a check/return/throw before
+// it, or a conditional next(), does not proceed). Local
+// helper definitions inside the body resolve too.
+function functionBodyProceeds(parsed, params, getInfo) {
+  const getter = getInfo || (() => null);
+  if (!parsed) return false;
+  if (parsed.expression) {
+    return isNextCall(parsed.body, params, getter) ||
+      statementProceeds(parsed.body, 'requireAuth', params,
+        getter);
+  }
+  const statements = gateBodyStatements(parsed.body);
+  const locals = new Map();
+  const localGetInfo = (key, forFunctionBody) =>
+    locals.get(key) || getter(key, forFunctionBody);
+  const localDefinitions = new Set();
+  for (const statement of statements) {
+    const text = statement.trim();
+    const declaration =
+      /^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([\s\S]*)$/
+        .exec(text);
+    const functionDeclaration =
+      /^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/
+        .exec(text);
+    if (declaration && !(params || []).includes(declaration[1])) {
+      locals.set(declaration[1], evaluateGateValue(
+        declaration[1], declaration[2], localGetInfo));
+      localDefinitions.add(statement);
+    } else if (functionDeclaration) {
+      const inner = parseGateFunction(text, 0,
+        functionDeclaration[1]);
+      if (inner) {
+        locals.set(functionDeclaration[1],
+          classifyGateFunction(functionDeclaration[1], inner,
+            localGetInfo));
+        localDefinitions.add(statement);
+      }
+    }
+  }
+  for (const statement of statements) {
+    if (localDefinitions.has(statement)) continue;
+    const text = statement.trim();
+    if (!text) continue;
+    if (isNextCall(text.replace(/^return\b\s*/, ''), params,
+        localGetInfo) ||
+        statementProceeds(statement, 'requireAuth', params,
+          localGetInfo) ||
+        statementDenyProceeds(statement, 'requireAuth',
+          params, localGetInfo)) return true;
+    if (inertGateStatement(statement, 'requireAuth', params,
+        localGetInfo) ||
+        fallthroughStatement(statement, 'requireAuth',
+          params, localGetInfo)) continue;
+    return false;
+  }
+  return false;
+}
+// A call to a known helper that proceeds: h() where
+// h = () => next() (closure), o.h() where the member
+// proceeds, or h(next) where h = (n) => n() invokes its
+// parameter. An empty/conditional helper does not proceed.
+function helperCallProceeds(text, params, getInfo) {
+  if (!getInfo) return false;
+  const stripped = stripOuterParens(String(text).trim()
+    .replace(/^return\b\s*/, '')
+    .replace(/^(?:await|void)\s+/, ''));
+  const call =
+    /^([A-Za-z_$][\w$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*)?)\s*(?:\?\.)?\s*\(/
+      .exec(stripped);
+  if (!call) return false;
+  const open = call[0].length - 1;
+  if (matchingClose(stripped, open, '(', ')') !==
+      stripped.length - 1) return false;
+  const info = getInfo(
+    call[1].replace(/\s+/g, '').replace(/\?\./g, '.'), true);
+  if (!info) return false;
+  if (info.proceeds) return true;
+  if (info.invokesParam !== undefined) {
+    const args = splitTopLevel(
+      stripped.slice(open + 1, -1), ',')
+      .map((arg) => stripOuterParens(arg.trim()));
+    const arg = args[info.invokesParam];
+    return Boolean(arg) &&
+      (nextNames(params).has(arg) ||
+        isNextCall(arg + '()', params, getInfo));
+  }
+  return false;
+}
+// Promise-chain settlement: 'resolves' (definitely),
+// 'rejects' (definitely), 'never' (never settles), or
+// 'unknown' (may resolve or reject). This decides which
+// next-callbacks proceed: .then(next) only on a definite
+// resolve (verify().then(next) is a real gate),
+// .catch(() => next()) on a possible rejection (the
+// denied path reaches the handler), .finally(next) on
+// any settlement (Promise.all([verify()]).finally(next)
+// proceeds whatever the check said). A catch on a
+// definitely-resolving promise never fires and stays a
+// real gate, as does a then on a rejecting/never one.
+function splitPromiseChain(text) {
+  const stripped = stripOuterParens(String(text).trim()
+    .replace(/^(?:await|void)\s+/, ''));
+  let depth = 0;
+  for (let i = 0; i < stripped.length; i += 1) {
+    const char = stripped[i];
+    if ('([{'.includes(char)) depth += 1;
+    else if (')]}'.includes(char)) depth -= 1;
+    else if (depth === 0 && char === '.') {
+      const head = /^\.(then|catch|finally)\s*\(/
+        .exec(stripped.slice(i)) ||
+        /^\?\.(then|catch|finally)\s*(?:\?\.)?\s*\(/
+          .exec(stripped.slice(i));
+      if (!head) continue;
+      const base = stripped.slice(0, i).trim();
+      if (!base) return null;
+      const methods = [];
+      let rest = stripped.slice(i);
+      while (rest) {
+        const method =
+          /^(?:\?\.|\.)\s*(then|catch|finally)\s*(?:\?\.)?\s*\(/
+            .exec(rest);
+        if (!method) return null;
+        const open = method[0].length - 1;
+        const close = matchingClose(rest, open, '(', ')');
+        if (close === -1) return null;
+        methods.push({ name: method[1],
+          argsText: rest.slice(open + 1, close) });
+        rest = rest.slice(close + 1).trim();
+      }
+      return { base, methods };
+    }
+  }
+  return null;
+}
+function promiseBaseSettlement(base) {
+  const text = stripOuterParens(String(base).trim()
+    .replace(/^(?:await|void)\s+/, ''));
+  const combinator =
+    /^Promise\s*\.\s*(resolve|reject|all|allSettled|any|race)\s*\(/
+      .exec(text);
+  if (combinator) {
+    const open = combinator[0].length - 1;
+    const close = matchingClose(text, open, '(', ')');
+    if (close !== text.length - 1) return 'unknown';
+    const arg = text.slice(open + 1, close).trim();
+    if (combinator[1] === 'resolve') {
+      if (!arg) return 'resolves';
+      const inner = promiseChainSettlement(arg);
+      return inner === 'unknown' &&
+          !/^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*$/
+            .test(stripOuterParens(arg))
+        ? 'unknown' : inner === 'never' ? 'resolves' : inner;
+    }
+    if (combinator[1] === 'reject') return 'rejects';
+    const elements = arg.startsWith('[') &&
+        matchingClose(arg, 0, '[', ']') === arg.length - 1
+      ? splitTopLevel(arg.slice(1, -1), ',')
+          .map((element) => element.trim()).filter(Boolean)
+      : null;
+    if (combinator[1] === 'allSettled') return 'resolves';
+    if (!elements) return 'unknown';
+    const settlements = elements.map((element) => {
+      const inner = promiseChainSettlement(element);
+      // A non-promise element (constant, identifier,
+      // member, literal) is wrapped as a resolved value.
+      return inner === 'never' ? 'resolves' : inner;
+    });
+    if (combinator[1] === 'all') {
+      if (settlements.includes('rejects')) return 'rejects';
+      return settlements.every((entry) =>
+        entry === 'resolves') ? 'resolves' : 'unknown';
+    }
+    if (combinator[1] === 'any') {
+      if (!settlements.length) return 'rejects';
+      if (settlements.includes('resolves')) return 'resolves';
+      return settlements.every((entry) =>
+        entry === 'rejects') ? 'rejects' : 'unknown';
+    }
+    // race: a single element decides; an empty race
+    // never settles; anything else is unknown.
+    if (!settlements.length) return 'never';
+    return settlements.length === 1
+      ? settlements[0] : 'unknown';
+  }
+  const executorHead = /^new\s+Promise\s*\(/.exec(text);
+  if (executorHead) {
+    const open = executorHead[0].length - 1;
+    const close = matchingClose(text, open, '(', ')');
+    if (close !== text.length - 1) return 'unknown';
+    const parsed = parseGateFunction(
+      text.slice(open + 1, close).trim(), 0, 'requireAuth');
+    if (!parsed) return 'unknown';
+    const [resolveName, rejectName] = parsed.params;
+    const callsName = (chunk, name) => Boolean(name) &&
+      new RegExp('^' + name +
+        '\\s*(?:\\?\\.)?\\s*\\([\\s\\S]*\\)$')
+        .test(stripOuterParens(chunk.trim()
+          .replace(/^return\b\s*/, '')));
+    const scheduledCall = (chunk, name) => Boolean(name) &&
+      new RegExp('^(?:(?:globalThis|window|global)\\s*\\.\\s*)?' +
+        '(?:queueMicrotask|setImmediate|setTimeout|setInterval|' +
+        'requestAnimationFrame|process\\s*\\.\\s*nextTick)' +
+        '\\s*\\(\\s*(?:' + name + '\\b|\\(?\\s*\\)?\\s*=>\\s*' +
+        '\\{?\\s*(?:return\\s+)?' + name + '\\s*\\()')
+        .test(chunk.trim());
+    const chunks = parsed.expression
+      ? [parsed.body]
+      : gateBodyStatements(parsed.body);
+    for (const chunk of chunks) {
+      const stmt = chunk.trim();
+      if (!stmt) continue;
+      if (callsName(stmt, resolveName) ||
+          scheduledCall(stmt, resolveName)) return 'resolves';
+      if (callsName(stmt, rejectName) ||
+          scheduledCall(stmt, rejectName) ||
+          /^throw\b/.test(stmt)) return 'rejects';
+      // A conditional/returning statement before any
+      // settle call means settlement is not unconditional.
+      if (/^(?:if|for|while|switch|try|return)\b/.test(stmt)) {
+        return 'never';
+      }
+    }
+    return 'never';
+  }
+  if (constantValue(text) || text.startsWith('[') ||
+      text.startsWith('{')) return 'never';
+  return 'unknown';
+}
+function promiseCallbackThrows(callback) {
+  const arg = stripOuterParens(String(callback || '').trim());
+  const parsed = parseGateFunction(arg, 0, 'requireAuth');
+  if (!parsed) return false;
+  return parsed.expression
+    ? /^throw\b/.test(parsed.body.trim())
+    : gateBodyStatements(parsed.body).some((stmt) =>
+        /^throw\b/.test(stmt.trim()));
+}
+function promiseChainSettlement(text) {
+  const chain = splitPromiseChain(text);
+  if (!chain) return promiseBaseSettlement(text);
+  let settlement = promiseBaseSettlement(chain.base);
+  for (const method of chain.methods) {
+    const args = splitTopLevel(method.argsText, ',')
+      .map((arg) => arg.trim()).filter(Boolean);
+    const callback = args[0];
+    const hasCallback = Boolean(callback) &&
+      !/^(?:null|undefined)$/.test(callback);
+    if (!hasCallback) continue;
+    const isFunction = Boolean(
+      parseGateFunction(callback, 0, 'requireAuth'));
+    const throws = promiseCallbackThrows(callback);
+    if (method.name === 'catch') {
+      // A catch converts a rejection into a resolution
+      // (unless it throws); a resolution passes through.
+      if (throws) {
+        settlement = settlement === 'resolves'
+          ? 'resolves' : settlement === 'rejects'
+            ? 'rejects' : 'unknown';
+      } else if (isFunction || settlement !== 'never') {
+        settlement = settlement === 'never'
+          ? 'never' : 'resolves';
+      }
+    } else if (method.name === 'then') {
+      if (throws) {
+        settlement = settlement === 'resolves'
+          ? 'rejects' : settlement === 'rejects'
+            ? 'rejects' : 'unknown';
+      } else if (!isFunction &&
+          !/^[A-Za-z_$][\w$]*$/.test(callback)) {
+        settlement = settlement === 'never'
+          ? 'never' : 'unknown';
+      }
+      // A plain function callback preserves settlement:
+      // resolve runs it and resolves, reject skips it.
+    }
+    // finally preserves settlement unless it throws.
+    if (method.name === 'finally' && throws &&
+        settlement !== 'never') {
+      settlement = 'rejects';
+    }
+  }
+  return settlement;
+}
+function promiseChainProceeds(text, callbackProceeds) {
+  const chain = splitPromiseChain(text);
+  if (!chain) return false;
+  let settlement = promiseBaseSettlement(chain.base);
+  for (let at = 0; at < chain.methods.length; at += 1) {
+    const method = chain.methods[at];
+    const args = splitTopLevel(method.argsText, ',')
+      .map((arg) => arg.trim());
+    const callback = args[0] || '';
+    if (method.name === 'then' &&
+        settlement === 'resolves' &&
+        callbackProceeds(callback, 'then')) return true;
+    if (method.name === 'then' && args[1] &&
+        (settlement === 'rejects' ||
+          settlement === 'unknown') &&
+        callbackProceeds(args[1], 'catch')) return true;
+    if (method.name === 'catch' &&
+        (settlement === 'rejects' ||
+          settlement === 'unknown') &&
+        callbackProceeds(callback, 'catch')) return true;
+    if (method.name === 'finally' &&
+        settlement !== 'never' &&
+        callbackProceeds(callback, 'finally')) return true;
+    settlement = promiseChainSettlement(
+      chain.base + chain.methods.slice(0, at + 1)
+        .map((entry) => '.' + entry.name + '(' +
+          entry.argsText + ')').join(''));
+  }
+  return false;
 }
 function nextNames(params) {
   const names = new Set(['next']);
@@ -1269,7 +1591,7 @@ function nextNames(params) {
   if (params) for (const param of params.slice(2)) names.add(param);
   return names;
 }
-function isNextCall(expr, params) {
+function isNextCall(expr, params, getInfo) {
   const text = stripOuterParens(expr)
     .replace(/^(?:await|void)\s+/, '');
   const names = nextNames(params);
@@ -1300,24 +1622,73 @@ function isNextCall(expr, params) {
   const callbackProceeds = (callback) => {
     const arg = stripOuterParens(String(callback).trim());
     if (names.has(arg)) return true;
-    if (isNextCall(arg + '()', params)) return true;
+    if (isNextCall(arg + '()', params, getInfo)) return true;
+    // A known proceeding helper as the callback:
+    // setTimeout(h, 0) / .then(h) with h = () => next().
+    if (getInfo && /^[A-Za-z_$][\w$]*$/.test(arg)) {
+      const info = getInfo(arg, true);
+      if (info && info.proceeds) return true;
+    }
     const parsed = parseGateFunction(arg, 0, 'requireAuth');
     if (!parsed) return false;
-    if (parsed.expression) {
-      return isNextCall(parsed.body, params) ||
-        statementProceeds(parsed.body, 'requireAuth', params,
-          () => null);
-    }
-    return gateBodyIsNoop('requireAuth', params, parsed.body,
-      () => null);
+    return functionBodyProceeds(parsed, params, getInfo);
   };
+  // Deferred next: setTimeout / setInterval /
+  // requestAnimationFrame / nextTick / queueMicrotask
+  // with next itself or a proceeding callback. An
+  // interval/rAF callback runs (repeatedly / next frame)
+  // exactly like a timeout for reaching the handler.
   const scheduled =
-    /^(?:(?:globalThis|window|global)\s*\.\s*)?(?:queueMicrotask|setImmediate|setTimeout|process\s*\.\s*nextTick)\s*\(([\s\S]*)\)$/
+    /^(?:(?:globalThis|window|global|self)\s*(?:\?\.|\.)\s*)?(?:queueMicrotask|setImmediate|setTimeout|setInterval|requestAnimationFrame|process\s*\.\s*nextTick)\s*(?:\?\.)?\s*\(([\s\S]*)\)$/
       .exec(text);
   if (scheduled &&
       callbackProceeds(splitTopLevel(scheduled[1], ',')[0])) {
     return true;
   }
+  // Object-literal member next: ({ n: next }).n(),
+  // ({ next }).next(), ({ n: () => next() }).n(), and the
+  // computed ({ n: next })['n']() spelling (the mask keeps
+  // identifier-shaped property strings). The member value
+  // is next itself (or a proceeding function), so calling
+  // it proceeds; a member holding anything else
+  // (({ n: verify }).n()) does not.
+  if (text.startsWith('(') && text[1] === '{') {
+    const objectClose = matchingClose(text, 1, '{', '}');
+    const rest = objectClose === -1 ? ''
+      : text.slice(objectClose + 1).trim();
+    const member =
+      /^\)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|\s*(?:\?\.)?\s*\[\s*(['"`])([A-Za-z_$][\w$]*)\2\s*\])\s*(?:\?\.)?\s*\(\s*\)$/
+        .exec(rest);
+    if (member) {
+      const property = member[1] || member[3];
+      const properties = objectLiteralProperties(
+        text.slice(1, objectClose + 1)) || [];
+      const found = properties.find((entry) =>
+        entry.name === property);
+      if (found) {
+        if (found.parsed) {
+          return functionBodyProceeds(found.parsed, params,
+            getInfo);
+        }
+        if (found.valueText &&
+            callbackProceeds(found.valueText)) return true;
+      }
+    }
+  }
+  // Promise chains: Promise.all([]).then(next),
+  // Promise.all([verify(req)]).finally(() => next()),
+  // verify(req).catch(() => next()),
+  // Promise.resolve().finally(next). Settlement decides
+  // (see promiseBaseSettlement): a then-next needs a
+  // definite resolve, a catch-next a possible rejection
+  // (bare next there receives the error, so .catch(next)
+  // is error handling, not a proceed), a finally-next
+  // any settlement.
+  if (promiseChainProceeds(text, (callback, method) => {
+    const arg = stripOuterParens(String(callback).trim());
+    if (names.has(arg)) return method !== 'catch';
+    return callbackProceeds(callback);
+  })) return true;
   const promisedCallback =
     /^Promise\s*\.\s*resolve\s*\([\s\S]*\)\s*\.\s*then\s*\(([\s\S]*)\)$/
       .exec(text);
@@ -1701,8 +2072,27 @@ function inertGateStatement(statement, name, params, getInfo) {
   const expr = stripOuterParens(
     (returned ? returned[1] : text).trim()
       .replace(/^await\s+/, ''));
-  if (isNextCall(expr, params)) return true;
+  if (isNextCall(expr, params, getInfo)) return true;
   if (constantValue(expr)) return true;
+  // An awaited (or discarded) definitely-resolving
+  // promise checks nothing beside a following next():
+  // await Promise.resolve(); next(),
+  // await Promise.all([]); next(),
+  // await Promise.allSettled([verify(req)]); next(), and
+  // await verify(req).catch(() => {}); next() (the catch
+  // swallows the rejection) all fall through to next().
+  // await verify(req); next() and await tick(); next()
+  // stay real: an unknown awaited call may reject.
+  if (promiseChainSettlement(expr) === 'resolves') {
+    return true;
+  }
+  // Scheduling alone does not block the next statement:
+  // setTimeout(() => {}, 0); next() and
+  // requestAnimationFrame(() => {}); next() proceed
+  // immediately (a proceeding callback is isNextCall
+  // above).
+  if (/^(?:(?:globalThis|window|global|self)\s*(?:\?\.|\.)\s*)?(?:queueMicrotask|setImmediate|setTimeout|setInterval|requestAnimationFrame)\s*(?:\?\.)?\s*\(/
+        .test(expr)) return true;
   // Ternary whose branches are both inert (req ? next() :
   // next()) proceeds either way.
   const ternary = splitTernary(expr);
@@ -1750,11 +2140,16 @@ function inertGateStatement(statement, name, params, getInfo) {
     /^(?:(?:const|let|var)\s+)?[A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*\s*=(?![=>])([\s\S]*)$/
       .exec(text);
   if (assignment) {
-    const rhs = stripOuterParens(assignment[1].trim());
+    const rhs = stripOuterParens(assignment[1].trim()
+      .replace(/^await\s+/, ''));
     if (!/[()]|=>|\?/.test(rhs)) return true;
     const rhsCallee = calleeInfo(rhs, getInfo);
     if (rhsCallee && rhsCallee.kind !== 'real') return true;
-    if (constantValue(rhs) || isNextCall(rhs, params)) return true;
+    if (constantValue(rhs) ||
+        isNextCall(rhs, params, getInfo) ||
+        promiseChainSettlement(rhs) === 'resolves') {
+      return true;
+    }
   }
   // A bare value return from middleware-shaped params is
   // ignored by the framework and rejects nobody — unless the
@@ -1936,7 +2331,11 @@ function branchProceeds(branchText, name, params, getInfo) {
 function statementProceeds(statement, name, params, getInfo) {
   const text = statement.trim().replace(/^return\b\s*/, '');
   if (!text) return false;
-  if (isNextCall(text, params)) return true;
+  if (isNextCall(text, params, getInfo)) return true;
+  // Helper call that proceeds: h() with h = () => next(),
+  // o.h() with a proceeding member, h(next) with
+  // h = (n) => n().
+  if (helperCallProceeds(text, params, getInfo)) return true;
   // Construct-headed statements first: an unbraced comma
   // then-branch (if (!req.user) res.status(401).send(),
   // next(); else next();) belongs to the if, not to a
@@ -2415,6 +2814,27 @@ function gateBodyIsNoop(name, params, body, getInfo) {
       const info = evaluateGateValue(declaration[1],
         declaration[2], localGetInfo);
       locals.set(declaration[1], info);
+      // Local object holding next: const o = { n: next };
+      // o.n(); proceeds exactly like ({ n: next }).n().
+      const rhsObject = stripOuterParens(declaration[2].trim());
+      if (rhsObject.startsWith('{')) {
+        for (const property of
+            objectLiteralProperties(rhsObject) || []) {
+          const proceeds = property.parsed
+            ? functionBodyProceeds(property.parsed, effective,
+                localGetInfo)
+            : Boolean(property.valueText) &&
+              (nextSet.has(stripOuterParens(
+                  property.valueText.trim())) ||
+                isNextCall(
+                  stripOuterParens(property.valueText.trim()) +
+                    '()', effective, localGetInfo));
+          if (proceeds) {
+            locals.set(declaration[1] + '.' + property.name,
+              noopInfo(undefined, true));
+          }
+        }
+      }
       if (info.kind === 'response' || info.noop ||
           info.kind === 'predicate' ||
           info.kind === 'constant' ||
@@ -2446,7 +2866,7 @@ function gateBodyIsNoop(name, params, body, getInfo) {
     if (localDefinitions.has(statement)) continue;
     const text = statement.trim()
       .replace(/^return\b\s*/, '');
-    if (isNextCall(text, effective)) return true;
+    if (isNextCall(text, effective, localGetInfo)) return true;
     if (statementProceeds(statement, name, effective,
         localGetInfo)) return true;
     if (statementDenyProceeds(statement, name, effective,
@@ -2551,6 +2971,43 @@ function classifyGateFunction(name, parsed, getInfo) {
       yielded: evaluateGateValue(name,
         yieldMatch[1].trim(), getInfo) };
   }
+  // Helper that invokes its parameter: h = (n) => n(),
+  // function h(cb) { cb(); }. Calling it with next
+  // (h(next)) proceeds; calling it with anything else is
+  // judged at the call site (helperCallProceeds). A check
+  // or conditional before the invocation means it does
+  // not unconditionally invoke, so it stays real/predicate.
+  if (parsed.params.length >= 1 && parsed.params.length <= 2) {
+    const paramCall = (chunk) => {
+      const call = /^([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*\(\s*\)$/
+        .exec(stripOuterParens(chunk.trim()
+          .replace(/^return\b\s*/, '')
+          .replace(/^(?:await|void)\s+/, '')));
+      return call && parsed.params.includes(call[1])
+        ? parsed.params.indexOf(call[1]) : undefined;
+    };
+    let invokesParam;
+    if (parsed.expression) {
+      invokesParam = paramCall(parsed.body);
+    } else {
+      for (const statement of gateBodyStatements(parsed.body)) {
+        const text = statement.trim();
+        if (!text) continue;
+        const found = paramCall(text);
+        if (found !== undefined) { invokesParam = found; break; }
+        if (/^(?:const|let|var|async\s+function|function)\b/
+              .test(text) ||
+            inertGateStatement(statement, name, parsed.params,
+              getInfo) ||
+            fallthroughStatement(statement, name,
+              parsed.params, getInfo)) continue;
+        break;
+      }
+    }
+    if (invokesParam !== undefined) {
+      return { noop: true, kind: 'noop', invokesParam };
+    }
+  }
   if (parsed.expression) {
     const expr = stripOuterParens(parsed.body.trim());
     const nested = parseGateFunction(expr, 0, name);
@@ -2559,7 +3016,10 @@ function classifyGateFunction(name, parsed, getInfo) {
     if (isResponseSend(expr)) return RESPONSE_INFO;
     const constant = constantValue(expr);
     if (constant) return noopInfo(constant.value);
-    if (isNextCall(expr, parsed.params)) return noopInfo(undefined);
+    if (isNextCall(expr, parsed.params, getInfo) ||
+        statementProceeds(expr, name, parsed.params, getInfo)) {
+      return noopInfo(undefined, true);
+    }
     const alias = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)$/
       .exec(expr);
     if (alias && parsed.params.includes(alias[1])) {
@@ -2581,7 +3041,7 @@ function classifyGateFunction(name, parsed, getInfo) {
     }
     const callee = calleeInfo(expr, getInfo);
     if (callee && callee.kind === 'noop') {
-      return noopInfo(callee.constant);
+      return noopInfo(callee.constant, callee.proceeds);
     }
     if (callee && callee.kind === 'predicate') {
       return { noop: false, kind: 'predicate' };
@@ -2640,7 +3100,14 @@ function classifyGateFunction(name, parsed, getInfo) {
         statement.replace(/^return\b\s*/, ''), getInfo);
       return callee && callee.kind === 'response';
     });
-  if (!referencesNext && sendsResponse &&
+  // A proceeding statement (h() with h = () => next()
+  // defined elsewhere, Promise.all([]).then(next)) is a
+  // no-op gate, not a response-only helper, even when the
+  // body never spells next literally.
+  const proceeds = statements.some((statement) =>
+    statementProceeds(statement, name, parsed.params,
+      getInfo));
+  if (!referencesNext && !proceeds && sendsResponse &&
       !/\bthrow\b/.test(parsed.body) &&
       statements.length > 0 &&
       statements.every((statement) =>
@@ -2725,7 +3192,11 @@ function classifyGateFunction(name, parsed, getInfo) {
     if (nested) return factoryFrom(nested, localGetInfo);
     const constant = constantValue(expr);
     if (constant) return noopInfo(constant.value);
-    if (isNextCall(expr, parsed.params)) return noopInfo(undefined);
+    if (isNextCall(expr, parsed.params, localGetInfo) ||
+        statementProceeds(expr, name, parsed.params,
+          localGetInfo)) {
+      return noopInfo(undefined, true);
+    }
     const alias = /^([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)?)$/
       .exec(expr);
     if (alias && parsed.params.includes(alias[1])) {
@@ -2748,7 +3219,7 @@ function classifyGateFunction(name, parsed, getInfo) {
     }
     const callee = calleeInfo(expr, localGetInfo);
     if (callee && callee.kind === 'noop') {
-      return noopInfo(callee.constant);
+      return noopInfo(callee.constant, callee.proceeds);
     }
     if (callee && callee.kind === 'predicate') {
       return { noop: false, kind: 'predicate' };
@@ -2783,7 +3254,8 @@ function classifyGateFunction(name, parsed, getInfo) {
     return REAL_INFO;
   }
   if (gateBodyIsNoop(name, parsed.params, parsed.body, getInfo)) {
-    return noopInfo(undefined);
+    return noopInfo(undefined,
+      functionBodyProceeds(parsed, parsed.params, getInfo));
   }
   return REAL_INFO;
 }
@@ -5678,6 +6150,7 @@ function maskCommentsAndStrings(text) {
       const propertyName =
         /^[A-Za-z_$][\w$]*$/.test(content) &&
         (/[A-Za-z_$][\w$]*\s*\[\s*$/.test(before) ||
+          /[)\]]\s*\[\s*$/.test(before) ||
           /['"`]\s*\+\s*$/.test(before) ||
           /(?:Reflect\s*\.\s*get|Object\s*\.\s*defineProperty|Reflect\s*\.\s*defineProperty)\s*\([^()]*,\s*$/
             .test(before) ||
@@ -8176,7 +8649,7 @@ function inventoryEntryPoints(root) {
       'A gate registered after the handler (app.post(path, handler, requireAdmin)), a predicate whose branch does not block (if (!isAdmin(req)) { console.log(...) } doPay()), and a discarded verification result (verifySignature(req); doCredit()) never classify an entry point as gated; checked forms (gate before handler, blocking branch, if (!verifySignature(req)) return 401, await verifyOrThrow) do.',
       'Ignored gate forms never classify as gated: assigned-then-unchecked results (const ok = isAdmin(req); doPay()), if (verifySignature(req)) {} with no blocking else, verifySignature(req) || doCredit(), requireAdmin(req) || doPay(), log-only ternary/&& checks, while/switch checks that break past the gate, try/catch and .catch(() => {}) that swallow the gate, optional calls (req.requireAdmin?.()), middleware-substring handler names (validateAndPay, sessionPay, authorCreate, uploadAvatar, cachePurge, auditExport, parseAndSave — camelCase tokens, verb token means handler), inline next-calling functions that mutate first, spread handler arrays (...[payHandler, requireAdmin]), and gates that run only after a recognisable mutation call (await doPay(); requireAdmin(req)). Mutation recognition is name-token based, so an opaquely named mutation before a gate can still be missed.',
       'Sensitive reads match name tokens including singular/other forms (/user/:id, /customer, /order, /employee, /patients, /salary, /payroll, /medical, /bank, /tax, /ssn, /passport, /messages, /emails, /contacts, /password, /children, /location, /kyc, /debug, /.env, /keys, /audit-log, /internal/metrics); MCP write tools include impersonate/reset/invoke/dispatch/trigger/upload/escalate/exec/sql/claim/redeem verbs, fetch/read tools (fetch_url, read_file) inventory as sensitive, and a recognisable body mutation (db.delete()) makes a neutral-named tool or a GET route state-changing. Plain non-sensitive reads remain out of scope.',
-      'Ignored/inverted gate forms never classify as gated: no-return res.sendStatus/json/next(err) fallthrough (including if/else and else-if sendStatus without return, ternary/&&/||/switch/comma send-then-next, writeHead+end, and response-only deny() fallthrough), binding laundering through Map/dict/getattr/vars/globals reads, eval/Function identity, Reflect.apply of a bound gate, Promise.resolve, Proxy, setPrototypeOf/__proto__, globalThis assignment, and optional/computed member spellings (auth?.requireAuth, auth[\'requireAuth\']), Python copy/wraps/next(iter)/staticmethod identity and discarded make_response/assert-or-True/try-except-pass/while-False gate bodies, destructured/member/object/array-assigned predicate results left unchecked, predicate .then/.finally, mutation in try-finally or catch (even with throw), .then(onOk, onErr) with a mutating error handler, .then().catch(mutate), Promise.allSettled/any/race and Promise.all().catch(swallow), a gate defined and never invoked, reassignment of the checked result (ok = true / ok = checkOther(req)), inverted assignments (const ok = !isAdmin(req) / === false checked as !ok), console.assert, and discarded console.log/!gate/gate === true/comma expressions. Predicate-scoped: throwing gates (requireAdmin) still count bare and through .then(success); checked controls (if (!ok) return 403) still classify.',
+      'Ignored/inverted gate forms never classify as gated: no-return res.sendStatus/json/next(err) fallthrough (including if/else and else-if sendStatus without return, ternary/&&/||/switch/comma send-then-next, writeHead+end, and response-only deny() fallthrough), binding laundering through Map/dict/getattr/vars/globals reads, eval/Function identity, Reflect.apply of a bound gate, Promise.resolve, Proxy, setPrototypeOf/__proto__, globalThis assignment, and optional/computed member spellings (auth?.requireAuth, auth[\'requireAuth\']), Python copy/wraps/next(iter)/staticmethod identity and discarded make_response/assert-or-True/try-except-pass/while-False gate bodies, destructured/member/object/array-assigned predicate results left unchecked, predicate .then/.finally, mutation in try-finally or catch (even with throw), .then(onOk, onErr) with a mutating error handler, .then().catch(mutate), Promise.allSettled/any/race and Promise.all().catch(swallow), a gate defined and never invoked, reassignment of the checked result (ok = true / ok = checkOther(req)), inverted assignments (const ok = !isAdmin(req) / === false checked as !ok), console.assert, and discarded console.log/!gate/gate === true/comma expressions. Deferred next after a fallthrough 401 also never gates: Promise.all([]).then(next), Promise.all([check]).finally/catch next, await Promise.resolve()/allSettled/swallowed-catch then next, a local helper h() that calls next (or h(next) invoking its parameter), ({n:next}).n(), and setInterval/requestAnimationFrame next. Predicate-scoped: throwing gates (requireAdmin) still count bare and through .then(success); checked controls (if (!ok) return 403) still classify.',
       'Django views.py view functions taking request inventory even without a decorator (routing lives in urls.py); route registrations in .mdx/.html/.coffee files are named gaps beside clean routes, never silent.',
       'Sensitive reads include GET /shell, /exec, /swagger, /phpinfo, /graphql, /terminal, /cmd, /run, /eval, /api-docs, /graphiql, /playground, /dump and percent-encoded forms (/%73hell); MCP http_get/query_db/search_web/browse/read and curl/wget/db_query/query/search/command/terminal/fs_read/request/api_call tools inventory as sensitive (search_products/query_products stay plain reads). Dynamic registration beside a clean route is never silent: app.post(path, handler) with a non-literal path, app[m](p, handler), registration inside routes.forEach(...), require(\'./routes\')(app) registrar invocations, spread route args, server.tool(name) and eval/Function registration are named gaps, while app["po"+"st"], (app.post)(), (0, app.post)(), destructured/aliased post, and bind/call/Reflect.apply/Reflect.get(app, \'post\') with a literal path inventory like direct calls. Secret paths (secrets/, .ssh/, shared isSecretCitationPath) are not read and are named gaps.',
       'Framework surfaces are inventoried beside routes: Remix action/loader in routes/, Lambda exports.handler/export handler, tRPC public/protected/admin/authed/authenticated/privateProcedure mutation/query, WebSocket connection/upgrade handlers, queue channel/queue consume (job/internal), Cloudflare export-default fetch and addEventListener(fetch), Bun.serve/Deno.serve, Vercel api/*.js default exports, Firebase onRequest, TanStack createServerFn, and GraphQL Mutation/Query/Subscription resolver maps. Dynamic/generated registration, SDL type definitions, resolvers/procedures assembled through variables or spread, and framework wrappers with other names can still be missed — trace the surface by hand when a framework is present but no such entry point appears.',

@@ -657,8 +657,8 @@ function validateOutcomeFields(finding, label, verdict, options = {}) {
     if (typeof finding.outcomeReason === 'string' &&
         finding.outcomeReason.trim() &&
         isPlaceholderText(finding.outcomeReason)) {
-      errors.push(label + ': outcomeReason is a placeholder ("' +
-        finding.outcomeReason.trim() + '"); a disposition needs ' +
+      errors.push(label + ': outcomeReason is a placeholder ' +
+        '(value redacted); a disposition needs ' +
         'a real reason a reviewer can check — a placeholder ' +
         'reason suppresses nothing');
     }
@@ -948,10 +948,19 @@ function validatePocFields(finding, label, verdict) {
         'marker', 'reproducesOnBaseline',
       ]), label + '.poc'));
       if (!isRepoRelativePath(poc.artifact) ||
-          isSecretCitationPath(poc.artifact)) {
+          isSecretCitationPath(poc.artifact) ||
+          // An artifact under node_modules/dist (or another
+          // skipped/ephemeral tree) is third-party or build
+          // output: it is not hashed, vanishes on reinstall,
+          // and proves nothing about this repo. .loupe/poc/
+          // is the private home; baseline records its hash.
+          poc.artifact.split('/').some((part) =>
+            ['.git', 'node_modules', 'dist', 'build', '.next',
+              'coverage', '.turbo'].includes(part.toLowerCase()))) {
         errors.push(label + ': poc.artifact must be a canonical ' +
           'repository-relative path (e.g. .loupe/poc/<id>.js), never a ' +
-          'secret-named file');
+          'secret-named file or under node_modules/dist/build ' +
+          '(ephemeral trees are not proof)');
       }
       if (poc.bounded !== true) {
         errors.push(label + ': poc.bounded must be true (the PoC stops ' +
@@ -968,9 +977,10 @@ function validatePocFields(finding, label, verdict) {
           '(seeded/synthetic data only)');
       }
       if (typeof poc.marker !== 'string' || !poc.marker.trim() ||
-          poc.marker.length > 200 || CONTROL_OR_BIDI.test(poc.marker)) {
+          poc.marker.length > 200 || CONTROL_OR_BIDI.test(poc.marker) ||
+          isPlaceholderText(poc.marker)) {
         errors.push(label + ': poc.marker must name the exact output ' +
-          'marker emitted on exploitation (<=200 chars)');
+          'marker emitted on exploitation (<=200 chars, not a placeholder)');
       }
       if (typeof poc.reproducesOnBaseline !== 'boolean') {
         errors.push(label + ': poc.reproducesOnBaseline must be a boolean ' +
@@ -992,8 +1002,8 @@ function validatePocFields(finding, label, verdict) {
       errors.push(label + ': pocWaiver must be {reason} with a non-empty ' +
         'reason <=1000 chars (why no bounded PoC is possible)');
     } else if (isPlaceholderText(waiver.reason)) {
-      errors.push(label + ': pocWaiver.reason is a placeholder ("' +
-        waiver.reason.trim() + '"); a waiver needs a real reason ' +
+      errors.push(label + ': pocWaiver.reason is a placeholder ' +
+        '(value redacted); a waiver needs a real reason ' +
         'no bounded PoC is possible, not a deferral');
     }
     if (poc !== undefined) {
@@ -1028,8 +1038,8 @@ function validatePocFields(finding, label, verdict) {
             ' must be a non-empty string <=1000 chars');
         } else if (isPlaceholderText(trace[field])) {
           errors.push(label + ': trace.' + field +
-            ' is a placeholder ("' + trace[field].trim() +
-            '"); a confirmed trace names the exact source, sink, ' +
+            ' is a placeholder (value redacted); a confirmed ' +
+            'trace names the exact source, sink, ' +
             'and precondition, not a deferral');
         }
       }
@@ -1152,8 +1162,8 @@ function validateFinding(finding, index, options = {}) {
     if (typeof finding.condition === 'string' &&
         finding.condition.trim() &&
         isPlaceholderText(finding.condition)) {
-      errors.push(label + ': condition is a placeholder ("' +
-        finding.condition.trim() + '"); a conditional verdict ' +
+      errors.push(label + ': condition is a placeholder ' +
+        '(value redacted); a conditional verdict ' +
         'states the real condition it depends on');
     }
   }
@@ -1162,8 +1172,8 @@ function validateFinding(finding, index, options = {}) {
     if (typeof finding.verdictReason === 'string' &&
         finding.verdictReason.trim() &&
         isPlaceholderText(finding.verdictReason)) {
-      errors.push(label + ': verdictReason is a placeholder ("' +
-        finding.verdictReason.trim() + '"); a refutation needs ' +
+      errors.push(label + ': verdictReason is a placeholder ' +
+        '(value redacted); a refutation needs ' +
         'a real reason a reviewer can check');
     }
   }

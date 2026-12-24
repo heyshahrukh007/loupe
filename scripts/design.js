@@ -635,7 +635,14 @@ function parseAdr(fileName, text) {
     }
   }
   // Prose acceptance: "This accepts finding D-1" (also
-  // "accepting findings D-1 and D-2"). A negated acceptance
+  // "accepting findings D-1 and D-2"). A questioned
+  // acceptance ("Should we accept finding D-1? No."), a
+  // denied claim ("the claim that this accepts finding
+  // D-1 is false", "it is false that this accepts..."),
+  // and a future/hypothetical one ("we will/would accept
+  // finding D-1") name nothing: only a present/past
+  // acceptance in a declarative sentence counts. A
+  // negated acceptance
   // names nothing, however long the negation runs: "does
   // not, under any circumstances whatsoever in this
   // release, accept finding D-1" and "will never, in any
@@ -679,6 +686,35 @@ function parseAdr(fileName, text) {
     clause = clause.replace(/\bnot only\b/g, '');
     if (/\b(?:not|never|no longer|cannot|can not)\b|n't\b|\b(?:refus\w*|declin\w*)\s+to\b/
         .test(clause)) continue;
+    // The rest of the sentence decides question/denied-
+    // claim forms whose marker trails the acceptance.
+    const tail = prose.slice(match.index + match[0].length);
+    const sentenceTail = tail.split(/[.!?;\n]/)[0].toLowerCase();
+    const sentenceEnd = tail[sentenceTail.length] || '';
+    if (sentenceEnd === '?') continue;
+    if (/^\s*(?:should|shall|can|could|would|will|do|does|did|is|are|was|were)\b/
+        .test(clause.trim())) continue;
+    // Future/hypothetical modal directly governing the
+    // acceptance verb ("will accept", "would gladly
+    // accept", "going to accept", "plan to accept").
+    if (/\b(?:will|would|shall|should|may|might|could|can)(?:\s+\w+ly)?\s*$/
+        .test(clause.trim()) ||
+        (/^accept\b/i.test(match[0]) &&
+         /\b(?:will|would|shall)\b[^.!?;]*,\s*$/
+           .test(clause.trim())) ||
+        /\b(?:going|plan|plans|planned|intend|intends|intended|propose|proposes|proposed)\s+to\s*$/
+          .test(clause.trim())) continue;
+    // Denied claim: a claim/assertion/allegation subject
+    // judged false/untrue in the same sentence, or a
+    // leading "it is false that".
+    const sentence = clause + ' ' + sentenceTail;
+    if (/\bit is (?:false|untrue|incorrect) that\b/.test(clause) ||
+        /\b(?:false|untrue|incorrect)\s+(?:claim|assertion|allegation)\b/
+          .test(clause) ||
+        (/\b(?:claim|assertion|allegation|statement)\b/
+          .test(sentence) &&
+         /\b(?:false|untrue|incorrect|not true)\b/
+           .test(sentenceTail))) continue;
     addFindingId(match[1]);
     if (match[2]) addFindingId(match[2]);
   }

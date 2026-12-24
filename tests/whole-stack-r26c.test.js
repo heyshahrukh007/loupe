@@ -204,7 +204,7 @@ function supplyRepo(mutate) {
     packages: { '': {}, 'node_modules/express': {
       version: '4.18.2',
       resolved: 'https://registry.npmjs.org/express/-/express-4.18.2.tgz',
-      integrity: 'sha512-x',
+      integrity: 'sha512-' + 'A'.repeat(86) + '==',
     } },
   }));
   write(root, 'node_modules/express/package.json', JSON.stringify(

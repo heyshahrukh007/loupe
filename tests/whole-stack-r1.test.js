@@ -471,7 +471,7 @@ describe('whole-stack r1: boundaries, eval, contract, fitness, lib', () => {
     const write = (name, skillMode) => {
       const file = path.join(dir, name);
       fs.writeFileSync(file, JSON.stringify(
-        { run: { skillMode }, results: flat }));
+        { run: { skillMode, model: 'fixture-model' }, results: flat }));
       return file;
     };
     const report = ablation(path.join(ROOT, 'evals'),

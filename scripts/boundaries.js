@@ -1452,7 +1452,10 @@ function parseSpecifiers(text, relative = '') {
   // spellings name the same module. Jest's ESM spelling
   // jest.unstable_mockModule and node:test's mock.module
   // (also t.mock.module on a test context) name the same
-  // module again. A domain file naming
+  // module again, in optional-chain spellings too
+  // (jest?.mock, mock?.module, t?.mock?.module,
+  // jest.mock?.(...)): the ?. changes nothing about which
+  // module is named. A domain file naming
   // ../infrastructure/db.js through any of them crosses a
   // domain->infrastructure rule exactly like an import; a
   // non-literal specifier is a named gap.
@@ -1462,9 +1465,9 @@ function parseSpecifiers(text, relative = '') {
     'unstable_mockModule',
   ]);
   const testMock =
-    /(?<![\w$])(?:jest|vi)\s*(?:\?\.)?\s*(?:\.\s*(mock|doMock|requireActual|importActual|requireMock|unmock|deepUnmock|setMock|unstable_mockModule)\b|\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+    /(?<![\w$])(?:jest|vi)(?:\s*(?:\?\.|\.)\s*(mock|doMock|requireActual|importActual|requireMock|unmock|deepUnmock|setMock|unstable_mockModule)\b|\s*(?:\?\.)?\s*\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
   const nodeMock =
-    /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?mock\s*(?:\?\.)?\s*(?:\.\s*(module)\b|\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+    /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)?mock(?:\s*(?:\?\.|\.)\s*(module)\b|\s*(?:\?\.)?\s*\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
   for (const [pattern, names] of [
     [testMock, testMockNames],
     [nodeMock, new Set(['module'])],
@@ -1479,6 +1482,167 @@ function parseSpecifiers(text, relative = '') {
       } else if (!/^\s*\)/.test(masked.slice(
           match.index + match[0].length))) {
         pushDynamic('test-mock', lineAt(match.index));
+      }
+    }
+  }
+  // Dependency-injection test loaders name modules the same
+  // way: proxyquire(path, stubs) / proxyquire.load /
+  // proxyquire.noCallThru()(path, stubs), rewire(path),
+  // mockRequire(path, stub) / mockRequire.reRequire(path),
+  // and testdouble's td.replace(path[, stub]) all load (or
+  // stub) the named module, so a cross-domain specifier
+  // through any of them is the same edge as an import, and
+  // a non-literal specifier is a named gap. proxyquire stub
+  // KEYS are edges too (proxyquire('./order',
+  // { '../infrastructure/db.js': stub }) names the infra
+  // module it replaces). Aliases bound from the packages
+  // (const pq = require('proxyquire'); pq(...),
+  // import td from 'testdouble'; td.replace(...)) carry
+  // the same meaning. td.replace(obj, 'method') is the
+  // object-method form and names no module, so it is
+  // ignored rather than gapped.
+  {
+    const loaderPackages = new Map([
+      ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
+      ['mock-require', 'mockRequire'],
+      ['testdouble', 'td'],
+    ]);
+    const bareLoaders = new Map([
+      ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
+      ['mockRequire', 'mockRequire'],
+    ]);
+    const replaceObjects = new Set(['td', 'testdouble']);
+    const aliasPattern =
+      /(?:\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:require\s*(?:\?\.)?\s*\(\s*|import\s*(?:\?\.)?\s*\(\s*)\u0001(\d+)\u0002|\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*\u0001(\d+)\u0002|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*require\s*(?:\?\.)?\s*\(\s*\u0001(\d+)\u0002)/g;
+    while ((match = aliasPattern.exec(masked)) !== null) {
+      const alias = match[1] || match[3] || match[5];
+      const pkg = (strings[Number(
+        match[2] || match[4] || match[6])] || {}).value;
+      const kind = loaderPackages.get(pkg);
+      if (!alias || !kind) continue;
+      if (kind === 'td') replaceObjects.add(alias);
+      else bareLoaders.set(alias, kind);
+    }
+    const callArgs = (openParen) => {
+      let depth = 0;
+      for (let i = openParen; i < masked.length; i += 1) {
+        if ('([{'.includes(masked[i])) depth += 1;
+        else if (')]}'.includes(masked[i])) {
+          depth -= 1;
+          if (depth === 0) return masked.slice(openParen + 1, i);
+        }
+      }
+      return masked.slice(openParen + 1);
+    };
+    const splitArgs = (argsText) => {
+      const args = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < argsText.length; i += 1) {
+        const char = argsText[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) depth -= 1;
+        else if (char === ',' && depth === 0) {
+          args.push(argsText.slice(start, i));
+          start = i + 1;
+        }
+      }
+      args.push(argsText.slice(start));
+      return args;
+    };
+    const literalIndex = (arg) => {
+      const found = /^\s*\u0001(\d+)\u0002\s*$/
+        .exec(String(arg || ''));
+      return found ? found[1] : null;
+    };
+    const loaderCall = (at, openParen, options) => {
+      const args = splitArgs(callArgs(openParen));
+      const first = (args[0] || '').trim();
+      if (!first) return;
+      const index = literalIndex(first);
+      if (index !== null) {
+        add(index, 'test-mock', at, false);
+      } else if (options.objectForm && args.length > 1) {
+        return; // td.replace(obj, 'method'): no module named
+      } else {
+        pushDynamic('test-mock', lineAt(at));
+      }
+      if (options.stubKeys && args[1]) {
+        // Stub-map keys at the top level of the object
+        // literal: { '../infrastructure/db.js': stub }.
+        const stubs = args[1].trim();
+        if (stubs.startsWith('{')) {
+          const topLevelAt = new Set();
+          let depth = 0;
+          for (let i = 0; i < stubs.length; i += 1) {
+            if ('([{'.includes(stubs[i])) depth += 1;
+            else if (')]}'.includes(stubs[i])) depth -= 1;
+            else if (depth === 1) topLevelAt.add(i);
+          }
+          const keyPattern = /\u0001(\d+)\u0002\s*:/g;
+          let key;
+          while ((key = keyPattern.exec(stubs)) !== null) {
+            if (topLevelAt.has(key.index)) {
+              add(key[1], 'test-mock', at, false);
+            }
+          }
+        }
+      }
+    };
+    const escapeName = (name) =>
+      name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    for (const [name, kind] of bareLoaders) {
+      const bare = new RegExp(
+        '(?<![\\w$.])' + escapeName(name) +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      while ((match = bare.exec(masked)) !== null) {
+        // A declaration (function proxyquire() {}) is not
+        // a loader call.
+        if (/\bfunction\s*$/.test(
+            masked.slice(0, match.index))) continue;
+        loaderCall(match.index,
+          match.index + match[0].length - 1,
+          { stubKeys: kind === 'proxyquire' });
+      }
+      // proxyquire.load(path, stubs) and the curried
+      // proxyquire.noCallThru()(path, stubs) spellings;
+      // mockRequire.reRequire/stop(path) name a module too.
+      const member = new RegExp(
+        '(?<![\\w$.])' + escapeName(name) +
+        '\\s*(?:\\?\\.|\\.)\\s*' +
+        '(load|noCallThru|callThru|preserveCache|reRequire|stop)' +
+        '\\b\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      while ((match = member.exec(masked)) !== null) {
+        const openParen = match.index + match[0].length - 1;
+        if (['load', 'reRequire', 'stop'].includes(match[1])) {
+          loaderCall(match.index, openParen,
+            { stubKeys: kind === 'proxyquire' &&
+                match[1] === 'load' });
+        } else {
+          const inner = callArgs(openParen);
+          const restAt = openParen + inner.length + 2;
+          const chained = /^\s*(?:\?\.)?\s*\(/
+            .exec(masked.slice(restAt));
+          if (chained) {
+            loaderCall(match.index,
+              restAt + chained[0].length - 1,
+              { stubKeys: kind === 'proxyquire' });
+          }
+        }
+      }
+    }
+    for (const name of replaceObjects) {
+      const replace = new RegExp(
+        '(?<![\\w$.])' + escapeName(name) +
+        '(?:\\s*(?:\\?\\.|\\.)\\s*replace\\b|' +
+        '\\s*(?:\\?\\.)?\\s*\\[\\s*\\u0001(\\d+)\\u0002\\s*\\])' +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      while ((match = replace.exec(masked)) !== null) {
+        if (match[1] && (strings[Number(match[1])] || {})
+            .value !== 'replace') continue;
+        loaderCall(match.index,
+          match.index + match[0].length - 1,
+          { objectForm: true });
       }
     }
   }

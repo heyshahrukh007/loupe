@@ -376,7 +376,7 @@ describe('r4 S5: eval earnsContext axes', () => {
       counter += 1;
       const file = path.join(dir, 'r' + counter + '.json');
       fs.writeFileSync(file, JSON.stringify(
-        { run: { skillMode: mode }, results }));
+        { run: { skillMode: mode, model: 'fixture-model' }, results }));
       return file;
     };
     return { evals, perfect, write };

@@ -60,6 +60,36 @@ const UNIT_ID = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
 // publish the secret into every report that prints the
 // validation error. Position/field only, value redacted.
 
+// FIXME is a placeholder marker exactly like TODO; the
+// shared isPlaceholderText does not know it, so the ledger
+// adds it locally (anywhere in the value, like TODO).
+function isPlaceholder(value, options) {
+  return isPlaceholderText(value, options) ||
+    (typeof value === 'string' && /\bfixme\b/i.test(value));
+}
+
+// A secret-shaped value pasted into a surface/method (a
+// live key, a bearer token, a credential assignment) must
+// not ride into the ledger or its exports. Ordinary prose
+// about secrets ("token refresh flow", "secret scanning",
+// "password reset") names a surface, not a credential,
+// and stays valid. Errors never echo the value.
+function secretShapedText(value) {
+  if (typeof value !== 'string') return false;
+  return /\bsk-(?:live|test|proj|ant)-[A-Za-z0-9_-]{8,}/.test(value) ||
+    /\bsk-[A-Za-z0-9_-]{20,}/.test(value) ||
+    /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/.test(value) ||
+    /\bgithub_pat_[A-Za-z0-9_]{20,}/.test(value) ||
+    /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/.test(value) ||
+    /\bxox[baprs]-[A-Za-z0-9-]{10,}/.test(value) ||
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(value) ||
+    /\bBearer\s+[A-Za-z0-9._-]{16,}/.test(value) ||
+    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value) ||
+    /\b(?:api[_-]?key|secret|token|password|passwd|credential)s?\s*[:=]\s*["']?[^\s"']{8,}/i
+      .test(value) ||
+    /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]{4,}@/i.test(value);
+}
+
 function checkString(errors, value, label, max = 10000) {
   if (typeof value !== 'string' || !value.trim()) {
     errors.push(label + ' must be a non-empty string');
@@ -85,10 +115,15 @@ function validateUnit(unit, index) {
   checkString(errors, unit.surface, label + ': surface', 500);
   checkString(errors, unit.trust_boundary, label + ': trust_boundary', 500);
   for (const field of ['surface', 'trust_boundary']) {
-    if (isPlaceholderText(unit[field])) {
+    if (isPlaceholder(unit[field])) {
       errors.push(label + ': ' + field +
         ' is a placeholder (value redacted); a coverage unit names ' +
         'a real surface and trust boundary, not a TODO');
+    }
+    if (secretShapedText(unit[field])) {
+      errors.push(label + ': ' + field +
+        ' carries a secret-shaped value (value redacted); ' +
+        'a coverage unit names a surface, never a credential');
     }
   }
   if (!isAttackClass(unit.attack_class)) {
@@ -100,7 +135,7 @@ function validateUnit(unit, index) {
   }
   if (REASON_REQUIRED.has(unit.status) || unit.reason !== undefined) {
     checkString(errors, unit.reason, label + ': reason');
-    if (isPlaceholderText(unit.reason, { terseReason: true })) {
+    if (isPlaceholder(unit.reason, { terseReason: true })) {
       errors.push(label + ': reason is a placeholder ' +
         '(value redacted); a decided-away / ' +
         'deferred / blocked unit needs a real reason a reviewer ' +
@@ -131,7 +166,7 @@ function validateUnit(unit, index) {
       // names no reviewed file.
       const base = file.split('/').pop() || '';
       const stem = base.replace(/\.[^.]*$/, '');
-      return isPlaceholderText(file) || isPlaceholderText(stem);
+      return isPlaceholder(file) || isPlaceholder(stem);
     })) {
       errors.push(label + ': reviewed_paths must not name ' +
         'placeholder paths (TODO, tbd.js); coverage over a ' +
@@ -153,11 +188,17 @@ function validateUnit(unit, index) {
         checkString(errors, check.invariant, checkLabel + ': invariant', 1000);
         checkString(errors, check.method, checkLabel + ': method', 1000);
         for (const field of ['invariant', 'method']) {
-          if (isPlaceholderText(check[field])) {
+          if (isPlaceholder(check[field])) {
             errors.push(checkLabel + ': ' + field +
               ' is a placeholder (value redacted); ' +
               'a covered check must name the real invariant ' +
               'and method, not a TODO');
+          }
+          if (secretShapedText(check[field])) {
+            errors.push(checkLabel + ': ' + field +
+              ' carries a secret-shaped value (value ' +
+              'redacted); a covered check names its method, ' +
+              'never a credential');
           }
         }
         if (!CHECK_RESULTS.has(check.result)) {
@@ -253,7 +294,7 @@ function validateCoverage(coverage) {
       // surface words ("token refresh flow", "GET /y") do
       // not.
       if (typeof entry.scope === 'string' && entry.scope.trim()) {
-        if (isPlaceholderText(entry.scope)) {
+        if (isPlaceholder(entry.scope)) {
           errors.push(label + ': scope is a placeholder ' +
             '(value redacted); a not_inspected entry ' +
             'names the real surface that was not inspected');
@@ -292,7 +333,7 @@ function validateCoverage(coverage) {
       // other: a placeholder ("awaiting review", "review
       // pending", "tbd") explains nothing about why the
       // surface was not inspected.
-      if (isPlaceholderText(entry.reason)) {
+      if (isPlaceholder(entry.reason)) {
         errors.push(label + ': reason is a placeholder ' +
           '(value redacted); a not_inspected ' +
           'entry needs a real reason a reviewer can check');
@@ -400,14 +441,14 @@ function partialReasons(doc, options = {}) {
   // "tbd" decided-away reason never reads as complete.
   if (units.some((unit) => unit && Array.isArray(unit.checks) &&
       unit.checks.some((check) => check &&
-        (isPlaceholderText(check.invariant) ||
-         isPlaceholderText(check.method))))) {
+        (isPlaceholder(check.invariant) ||
+         isPlaceholder(check.method))))) {
     reasons.push('placeholder_coverage_check');
   }
   if (units.some((unit) => unit &&
       ['not_applicable', 'out_of_scope', 'blocked', 'deferred']
         .includes(unit.status) &&
-      isPlaceholderText(unit.reason, { terseReason: true }))) {
+      isPlaceholder(unit.reason, { terseReason: true }))) {
     reasons.push('placeholder_decided_away_reason');
   }
   // Mirror validation: an empty or otherwise invalid ledger is

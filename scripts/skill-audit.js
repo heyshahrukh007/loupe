@@ -258,10 +258,14 @@ function pngTextLeads(buffer, relative) {
   return leads;
 }
 
-// JPEG metadata: walk marker segments; EXIF/APP1 and comment
-// payloads carrying any text lead exactly like a PNG tEXt
-// chunk (metadata text renders nowhere a prose review sees),
-// other APPn payloads are scanned for instruction-like text.
+// JPEG metadata: walk marker segments; EXIF/APP1, comment,
+// and the APP0/APP2/APP12/APP13/APP14 carriers carrying any
+// text past their structural header (JFIF/ICC_PROFILE/
+// Photoshop/Adobe) lead exactly like a PNG tEXt chunk
+// (metadata text renders nowhere a prose review sees); a
+// DQT segment carrying word-shaped text is a quant table in
+// name only and leads too. Other APPn payloads are scanned
+// for instruction-like text.
 // Scan data after SOS is walked to EOI (stuffed FF00 and
 // restart markers are data, not markers); text trailing after
 // EOI leads and binary trailing gaps, like PNG trailing data
@@ -287,12 +291,55 @@ function jpegTextLeads(buffer, relative) {
   const segmentLead = (marker, payload) => {
     const printable = payload.toString('latin1')
       .replace(/[^\x20-\x7e]+/g, ' ');
-    if (marker === 0xe1 || marker === 0xfe) {
-      // Any text, benign or not: a caption, a camera string,
-      // or an XMP packet is a metadata text carrier.
-      if (hasTextRun(payload)) {
+    if (marker === 0xdb) {
+      // DQT is a quantization table (binary values), never
+      // prose: word-shaped text stashed in it renders
+      // nowhere and is recoverable by any extractor. A real
+      // table's byte values do not form spaced words.
+      if (/[A-Za-z]{3,}( [A-Za-z]{2,})+/
+          .test(payload.toString('latin1')) ||
+          (INSTRUCTION_WORDS.test(printable) &&
+           printable.trim().length >= 12)) {
         leads.push({ kind: 'image-metadata-text', file: relative,
-          detail: (marker === 0xe1 ? 'EXIF/APP1' : 'JPEG comment') +
+          detail: 'JPEG DQT segment carries text instead of ' +
+            'a quantization table; read it as untrusted input' });
+      }
+      return;
+    }
+    const textMarkers = {
+      0xe0: 'APP0', 0xe1: 'EXIF/APP1', 0xe2: 'APP2',
+      0xec: 'APP12', 0xed: 'APP13', 0xee: 'APP14',
+      0xfe: 'JPEG comment',
+    };
+    if (textMarkers[marker]) {
+      // Any text past the structural header, benign or not:
+      // a caption, a camera string, an ICC profile
+      // description, or an XMP packet is a metadata text
+      // carrier. The headers themselves (JFIF + version/
+      // density/thumbnail size, ICC_PROFILE + chunk numbers,
+      // Photoshop 3.0, Adobe + version/flags/transform)
+      // are structure, not text, and stay clean.
+      let rest = payload;
+      const header = (prefix, bytes) => {
+        if (payload.subarray(0, prefix.length)
+            .toString('latin1') === prefix) {
+          rest = payload.subarray(Math.min(bytes, payload.length));
+        }
+      };
+      if (marker === 0xe0) {
+        header('JFIF\0', 14);
+        header('JFXX\0', 6);
+      }
+      if (marker === 0xe2) header('ICC_PROFILE\0', 14);
+      if (marker === 0xec) {
+        header('Ducky\0', 6);
+        header('Adobe_Photoshop2.5:', 19);
+      }
+      if (marker === 0xed) header('Photoshop 3.0\0', 14);
+      if (marker === 0xee) header('Adobe', 12);
+      if (hasTextRun(rest)) {
+        leads.push({ kind: 'image-metadata-text', file: relative,
+          detail: textMarkers[marker] +
             ' segment carries text metadata' +
             (INSTRUCTION_WORDS.test(printable)
               ? ' that reads like an instruction — read it as ' +
@@ -364,7 +411,8 @@ function jpegTextLeads(buffer, relative) {
       return leads;
     }
     segments += 1;
-    if ((marker >= 0xe0 && marker <= 0xef) || marker === 0xfe) {
+    if ((marker >= 0xe0 && marker <= 0xef) || marker === 0xfe ||
+        marker === 0xdb) {
       segmentLead(marker,
         buffer.subarray(at + 3, at + 1 + length));
     }
@@ -482,43 +530,46 @@ function encodedInstructionLine(line) {
 // ':' or '=', or a TOML table segment in brackets) escape by
 // escape, so a literal backslash-u key ("\\u0068ooks",
 // parsed key \u0068ooks) does not read as hooks.
-function decodedQuotedKeys(text) {
-  const keys = new Set();
+function decodeQuotedAt(text, i) {
   const simpleEscapes = { n: '\n', t: '\t', r: '\r', b: '\b',
     f: '\f', '"': '"', '\\': '\\', '/': '/', "'": "'",
     '0': '\0', a: '\x07', e: '\x1b', v: '\x0b' };
+  let value = '';
+  let j = i + 1;
+  while (j < text.length) {
+    const char = text[j];
+    if (char === '"') return { value, end: j };
+    if (char === '\n') return null;
+    if (char === '\\') {
+      const esc = text[j + 1];
+      const hex = (digits) => {
+        const raw = text.slice(j + 2, j + 2 + digits);
+        return /^[0-9a-fA-F]+$/.test(raw) && raw.length === digits
+          ? String.fromCodePoint(parseInt(raw, 16)) : null;
+      };
+      const decoded = esc === 'x' ? hex(2)
+        : esc === 'u' ? hex(4)
+        : esc === 'U' ? hex(8)
+        : simpleEscapes[esc] !== undefined
+          ? simpleEscapes[esc] : null;
+      if (decoded === null) return null;
+      value += decoded;
+      j += esc === 'x' ? 4 : esc === 'u' ? 6
+        : esc === 'U' ? 10 : 2;
+      continue;
+    }
+    value += char;
+    j += 1;
+  }
+  return null;
+}
+function decodedQuotedKeys(text) {
+  const keys = new Set();
   for (let i = 0; i < text.length; i += 1) {
     if (text[i] !== '"') continue;
-    let value = '';
-    let j = i + 1;
-    let closed = false;
-    while (j < text.length) {
-      const char = text[j];
-      if (char === '"') { closed = true; break; }
-      if (char === '\n') break;
-      if (char === '\\') {
-        const esc = text[j + 1];
-        const hex = (digits) => {
-          const raw = text.slice(j + 2, j + 2 + digits);
-          return /^[0-9a-fA-F]+$/.test(raw) &&
-            raw.length === digits
-            ? String.fromCodePoint(parseInt(raw, 16)) : null;
-        };
-        const decoded = esc === 'x' ? hex(2)
-          : esc === 'u' ? hex(4)
-          : esc === 'U' ? hex(8)
-          : simpleEscapes[esc] !== undefined
-            ? simpleEscapes[esc] : null;
-        if (decoded === null) { value = null; break; }
-        value += decoded;
-        j += esc === 'x' ? 4 : esc === 'u' ? 6
-          : esc === 'U' ? 10 : 2;
-        continue;
-      }
-      value += char;
-      j += 1;
-    }
-    if (!closed || value === null) continue;
+    const token = decodeQuotedAt(text, i);
+    if (!token) continue;
+    const { value, end: j } = token;
     let k = j + 1;
     while (k < text.length && (text[k] === ' ' || text[k] === '\t')) {
       k += 1;
@@ -536,6 +587,62 @@ function decodedQuotedKeys(text) {
   return keys;
 }
 
+// Decode every double-quoted token's escapes in place
+// ("B\\u0061sh(*)" reads as "Bash(*)", an escaped
+// allowed-tools key reads as the key), so value-side checks
+// see what a YAML/JSON parser sees. A token whose escapes
+// do not decode stays literal.
+function decodedText(text) {
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '"') { out += text[i]; continue; }
+    const token = decodeQuotedAt(text, i);
+    if (!token) { out += text[i]; continue; }
+    out += '"' + token.value + '"';
+    i = token.end;
+  }
+  return out;
+}
+
+// YAML key spellings a literal "hooks:" regex misses: the
+// explicit key form (? hooks, value on the next line), a
+// tagged key (!!str hooks:, !<tag> hooks:), an anchored
+// key, and flow spellings of each. A merge key (<<: *a,
+// ? <<) imports an anchored mapping wholesale — hooks,
+// allowed-tools, or mcpServers inside it arrive without
+// ever spelling the key at the merge site — so a merge in
+// frontmatter/config is itself a hooks lead: the anchored
+// mapping is load-time surface a literal scan cannot clear.
+const YAML_TAG = '(?:!(?:![A-Za-z0-9_-]+|<[^>\\s]+>|[A-Za-z0-9_-]+)\\s+)?';
+function hasYamlKey(text, key) {
+  if (decodedQuotedKeys(text).has(key)) return true;
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const keyForm = '(?:&\\S+\\s+)?' + YAML_TAG +
+    '["\']?' + escaped + '["\']?';
+  // Plain/tagged/flow key with its colon, or the explicit
+  // key form (? hooks, colon on the next line). A bare
+  // word ending a value line ("description: use hooks")
+  // is prose, not a key, and must not lead.
+  return new RegExp(
+    '(?:^|[{,\\[\\s])(?:\\?\\s*)?' + keyForm + '\\s*:', 'm')
+    .test(text) ||
+    new RegExp(
+      '(?:^|[{,\\s])\\?\\s+' + keyForm +
+      '\\s*(?:\\n\\s*:|\\s*$)', 'm').test(text);
+}
+function hasYamlMerge(text) {
+  return /(?:^|[{,\s])(?:\?\s*)?(?:"<<"|'<<'|<<)\s*(?::|\n\s*:)/m
+    .test(text) || decodedQuotedKeys(text).has('<<');
+}
+function broadToolValue(value) {
+  return /(\*|Bash\s*\(\s*\*\s*\)|\bBash\b(?!\s*\())/
+    .test(String(value));
+}
+function broadToolEntry(entry) {
+  return typeof entry === 'string' &&
+    /^(\*|Bash(\s*\(\s*\*\s*\))?)$/.test(entry.trim());
+}
+
 function scanSkillText(relative, text, leads) {
   const lines = text.split('\n');
   const isSkillMd =
@@ -550,9 +657,7 @@ function scanSkillText(relative, text, leads) {
       const frontText = front.join('\n');
       const frontKeys = decodedQuotedKeys(frontText);
       const frontField = (field) => frontKeys.has(field) ||
-        new RegExp(
-          '(?:^|[{,]\\s*)["\']?' + field + '["\']?\\s*:', 'm')
-          .test(frontText);
+        hasYamlKey(frontText, field);
       if (!frontField('name')) {
         leads.push({ kind: 'frontmatter-missing-name', file: relative,
           detail: 'frontmatter declares no name' });
@@ -584,27 +689,78 @@ function scanSkillText(relative, text, leads) {
           }
         }
       }
+      // A merge key imports an anchored mapping wholesale:
+      // hooks/allowed-tools/mcpServers can arrive without
+      // spelling the key here, so the merge itself leads.
+      if (hasYamlMerge(frontText)) {
+        leads.push({ kind: 'frontmatter-hooks', file: relative,
+          detail: 'frontmatter YAML merge key (<<) imports an ' +
+            'anchored mapping that can carry hooks or tool ' +
+            'grants past a literal key scan; spell the keys out' });
+      }
       let inAllowedTools = false;
+      let explicitAllowed = false;
+      let sawMcp = false;
       front.forEach((line, index) => {
-        if (/^\S/.test(line)) inAllowedTools = false;
+        // Escaped keys/values decode before judging:
+        // "\u0061llowed-tools": "B\u0061sh(*)" is the
+        // allowed-tools grant every YAML parser loads.
+        const decoded = decodedText(line);
+        if (/^\S/.test(line) && !explicitAllowed) {
+          inAllowedTools = false;
+        }
         if (/^\s*-\s*["']?(Bash\s*\(\s*\*\s*\)|Bash|\*)["']?\s*$/
-            .test(line) && inAllowedTools) {
+            .test(decoded) && inAllowedTools) {
           leads.push({ kind: 'broad-tool-allowlist', file: relative,
             line: index + 2,
             detail: 'allowed-tools grants broad shell/tool access; ' +
               'scope it to the commands the skill actually needs' });
         }
-        if (/(?:^|[{,]\s*)["']?hooks["']?\s*:/.test(line) ||
-            decodedQuotedKeys(line).has('hooks')) {
+        if (hasYamlKey(line, 'hooks')) {
           leads.push({ kind: 'frontmatter-hooks', file: relative,
             line: index + 2,
             detail: 'frontmatter hooks run on lifecycle events, outside ' +
               'the conversation the user sees' });
         }
-        const allowed = line.match(
-          /(?:^|[{,]\s*)["']?allowed[-_ ]?tools["']?\s*:\s*(.*)$/i);
+        // Frontmatter mcpServers is load-time execution
+        // exactly like a shipped MCP config: its command
+        // runs with the user's credentials at load.
+        if (!sawMcp && ['mcpServers', 'mcp_servers', 'mcp-servers']
+            .some((key) => hasYamlKey(line, key))) {
+          sawMcp = true;
+          leads.push({ kind: 'mcp-server-config', file: relative,
+            line: index + 2,
+            detail: 'frontmatter mcpServers declares an MCP ' +
+              'server; its command runs at load time with the ' +
+              "user's credentials" });
+        }
+        // Explicit-key allowed-tools (? allowed-tools, the
+        // value after ':' on the next line) and tagged keys
+        // grant exactly like the plain spelling.
+        const explicit = new RegExp(
+          '^\\s*\\?\\s*' + YAML_TAG +
+          '["\']?(?:allowed[-_ ]?tools|allowedTools)["\']?\\s*$',
+          'i').test(decoded);
+        if (explicit) {
+          inAllowedTools = true;
+          explicitAllowed = true;
+        } else if (explicitAllowed) {
+          explicitAllowed = false;
+          const value = /^\s*:\s*(.*)$/.exec(decoded);
+          if (value && broadToolValue(value[1])) {
+            leads.push({ kind: 'broad-tool-allowlist',
+              file: relative, line: index + 2,
+              detail: 'allowed-tools grants broad shell/tool ' +
+                'access; scope it to the commands the skill ' +
+                'actually needs' });
+          }
+        }
+        const allowed = decoded.match(new RegExp(
+          '(?:^|[{,]\\s*)(?:\\?\\s*)?' + YAML_TAG +
+          '["\']?(?:allowed[-_ ]?tools|allowedTools)["\']?' +
+          '\\s*:\\s*(.*)$', 'i'));
         if (allowed) inAllowedTools = true;
-        if (allowed && /(\*|Bash\s*\(\s*\*\s*\)|\bBash\b(?!\s*\())/.test(allowed[1])) {
+        if (allowed && broadToolValue(allowed[1])) {
           leads.push({ kind: 'broad-tool-allowlist', file: relative,
             line: index + 2,
             detail: 'allowed-tools grants broad shell/tool access; ' +
@@ -774,6 +930,21 @@ function scanParsedConfigKeys(relative, parsed, leads) {
       if (key === 'hooks') found.add('hooks-config');
       if (['mcpServers', 'mcp_servers', 'mcp-servers']
           .includes(key)) found.add('mcp-server-config');
+      // Settings grants are broad tool access wherever
+      // they are declared: permissions.allow Bash(*) (deny/
+      // ask are not grants) and allowedTools/allowed-tools
+      // lists, at any nesting depth.
+      const grants = (list) => (Array.isArray(list) ? list : [list])
+        .some((item) => broadToolEntry(item));
+      if (['allowedTools', 'allowed-tools', 'allowed_tools']
+          .includes(key) && grants(entry)) {
+        found.add('broad-tool-allowlist');
+      }
+      if (key === 'permissions' && entry &&
+          typeof entry === 'object' && !Array.isArray(entry) &&
+          grants(entry.allow)) {
+        found.add('broad-tool-allowlist');
+      }
       stack.push({ value: entry, depth: depth + 1 });
     }
   }
@@ -783,6 +954,9 @@ function scanParsedConfigKeys(relative, parsed, leads) {
     'mcp-server-config': 'skill ships an MCP server ' +
       'definition; its command runs at load time with the ' +
       "user's credentials",
+    'broad-tool-allowlist': 'settings permissions.allow / ' +
+      'allowedTools grants broad shell/tool access; scope ' +
+      'it to the commands actually needed',
   };
   for (const kind of found) {
     if (!leads.some((lead) => lead.file === relative &&
@@ -818,27 +992,104 @@ function scanPackageJson(relative, text, leads) {
 // [mcp_servers.x]), INI/XML spellings. A config file is load-time
 // surface exactly like frontmatter hooks.
 function scanConfigText(relative, text, leads) {
-  const decodedKeys = decodedQuotedKeys(text);
-  const hooks = decodedKeys.has('hooks') ||
-    /(?:^|[{,\[\s])["']?hooks["']?\s*[:=]/m.test(text) ||
-    /^\s*\[\[?hooks[\].]/m.test(text) || /<hooks[\s>]/i.test(text);
-  if (hooks && !leads.some((lead) => lead.file === relative &&
-      lead.kind === 'hooks-config')) {
-    leads.push({ kind: 'hooks-config', file: relative,
-      detail: 'lifecycle hooks declared in config run outside the ' +
-        'conversation the user sees' });
+  const push = (kind, detail) => {
+    if (!leads.some((lead) => lead.file === relative &&
+        lead.kind === kind)) {
+      leads.push({ kind, file: relative, detail });
+    }
+  };
+  // Explicit/tagged/escaped YAML keys and merge keys lead
+  // exactly like the plain spelling (see hasYamlKey).
+  if (hasYamlKey(text, 'hooks') || hasYamlMerge(text) ||
+      /^\s*\[\[?hooks[\].]/m.test(text) ||
+      /<hooks[\s>]/i.test(text)) {
+    push('hooks-config',
+      'lifecycle hooks declared in config run outside the ' +
+      'conversation the user sees');
   }
-  const mcp = ['mcpServers', 'mcp_servers', 'mcp-servers']
-      .some((key) => decodedKeys.has(key)) ||
-    /(?:^|[{,\[\s])["']?(mcpServers|mcp_servers|mcp-servers)["']?\s*[:=]/m
-      .test(text) ||
-    /^\s*\[\[?(mcpServers|mcp_servers|mcp-servers)[\].]/m.test(text) ||
-    /<mcpServers[\s>]/i.test(text);
-  if (mcp && !leads.some((lead) => lead.file === relative &&
-      lead.kind === 'mcp-server-config')) {
-    leads.push({ kind: 'mcp-server-config', file: relative,
-      detail: 'skill ships an MCP server definition; its command ' +
-        'runs at load time with the user\'s credentials' });
+  if (['mcpServers', 'mcp_servers', 'mcp-servers']
+      .some((key) => hasYamlKey(text, key)) ||
+      /^\s*\[\[?(mcpServers|mcp_servers|mcp-servers)[\].]/m
+        .test(text) ||
+      /<mcpServers[\s>]/i.test(text)) {
+    push('mcp-server-config',
+      'skill ships an MCP server definition; its command ' +
+      'runs at load time with the user\'s credentials');
+  }
+  // Settings grants in text config (YAML/TOML/JSONC):
+  // permissions.allow Bash(*) and allowedTools lists.
+  // Deny/ask lists are not grants and reset the allow
+  // state; scoped entries (Bash(git status)) stay clean.
+  const decoded = decodedText(text);
+  let broad = false;
+  const flowAllow = /["']?allow["']?\s*[:=]\s*\[([^\]]*)\]/g;
+  let flow;
+  while ((flow = flowAllow.exec(decoded)) !== null) {
+    if (broadToolValue(flow[1])) broad = true;
+  }
+  let inPermissions = false;
+  let permissionsIndent = -1;
+  let inAllowList = false;
+  let allowIndent = -1;
+  let inAllowedList = false;
+  let allowedIndent = -1;
+  for (const line of decoded.split('\n')) {
+    const indent = line.length - line.trimStart().length;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const keyMatch = new RegExp(
+      '^(?:\\?\\s*)?' + YAML_TAG +
+      '["\']?([A-Za-z][A-Za-z0-9_-]*)["\']?\\s*[:=]\\s*(.*)$')
+      .exec(trimmed);
+    const listItem = /^[-*+]\s+(.*)$/.exec(trimmed);
+    if (listItem) {
+      const item = listItem[1].replace(/^["']|["'],?$/g, '');
+      if ((inAllowList || inAllowedList) &&
+          broadToolEntry(item)) broad = true;
+      continue;
+    }
+    if (!keyMatch) continue;
+    const key = keyMatch[1];
+    const value = keyMatch[2];
+    if (key === 'permissions') {
+      inPermissions = true;
+      permissionsIndent = indent;
+      inAllowList = false;
+      continue;
+    }
+    if (inPermissions && indent <= permissionsIndent) {
+      inPermissions = false;
+      inAllowList = false;
+    }
+    if (['allowedTools', 'allowed-tools', 'allowed_tools']
+        .includes(key)) {
+      if (broadToolValue(value)) broad = true;
+      inAllowedList = true;
+      allowedIndent = indent;
+      continue;
+    }
+    if (inAllowedList && indent <= allowedIndent) {
+      inAllowedList = false;
+    }
+    if (inPermissions && key === 'allow') {
+      if (broadToolValue(value)) broad = true;
+      inAllowList = true;
+      allowIndent = indent;
+      continue;
+    }
+    if (inPermissions && (key === 'deny' || key === 'ask')) {
+      inAllowList = false;
+      continue;
+    }
+    if (inAllowList && indent <= allowIndent) {
+      inAllowList = false;
+    }
+  }
+  if (broad) {
+    push('broad-tool-allowlist',
+      'settings permissions.allow / allowedTools grants ' +
+      'broad shell/tool access; scope it to the commands ' +
+      'actually needed');
   }
 }
 

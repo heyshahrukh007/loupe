@@ -275,8 +275,8 @@ function validateStandards(standards, label, severity) {
           'vector (12-1000 chars, no control/bidi characters; a score ' +
           'without evidence is decoration)');
       } else if (isPlaceholderText(cvss.justification)) {
-        bad('justification is a placeholder ("' +
-          cvss.justification.trim() + '"); the vector needs ' +
+        bad('justification is a placeholder (value redacted); ' +
+          'the vector needs ' +
           'evidence a reviewer can check, not a deferral');
       }
       if (typeof cvss.baseScore !== 'number' ||

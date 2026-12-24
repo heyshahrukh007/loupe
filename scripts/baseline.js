@@ -370,6 +370,88 @@ function pickFixVerification(fv) {
   };
 }
 
+// A baselined PoC artifact must be real proof in this tree:
+// a regular, non-empty file containing its marker, outside
+// ephemeral/skipped trees (node_modules/dist/build/... —
+// third-party or build output that vanishes on reinstall and
+// is never hashed). .loupe/poc/ is the private home; create
+// records the artifact hash in baseline files explicitly
+// (hashTree skips .loupe/), so deleting or editing the PoC
+// after baselining is a detected change, not a silent loss
+// of the closure evidence.
+const POC_EPHEMERAL_DIRS = new Set(['.git', 'node_modules',
+  'dist', 'build', '.next', 'coverage', '.turbo']);
+function pocArtifactProblem(root, poc) {
+  const artifact = poc && poc.artifact;
+  if (typeof artifact !== 'string' ||
+      !isRepoRelativePath(artifact) ||
+      isSecretCitationPath(artifact)) {
+    return 'poc artifact is not a canonical repository-relative ' +
+      'path (path redacted)';
+  }
+  if (artifact.split('/').some((part) =>
+      POC_EPHEMERAL_DIRS.has(part.toLowerCase()))) {
+    return 'poc artifact is under an ephemeral tree ' +
+      '(node_modules/dist/build; path redacted) — third-party ' +
+      'or build output is not proof and is never hashed';
+  }
+  if (typeof poc.marker !== 'string' || !poc.marker.trim()) {
+    return 'poc marker is missing; an artifact with no marker ' +
+      'cannot be judged reproduced/blocked';
+  }
+  let stat;
+  try {
+    let current = path.resolve(root);
+    for (const part of artifact.split('/')) {
+      current = path.join(current, part);
+      if (fs.lstatSync(current).isSymbolicLink()) {
+        return 'poc artifact does not exist as a regular file ' +
+          'in the repository (missing, symlinked, or under a ' +
+          'symlinked directory; path redacted)';
+      }
+    }
+    stat = fs.lstatSync(path.join(root, artifact));
+  } catch (_) {
+    return 'poc artifact does not exist as a regular file in ' +
+      'the repository (missing, symlinked, or under a ' +
+      'symlinked directory; path redacted)';
+  }
+  if (!stat.isFile()) {
+    return 'poc artifact does not exist as a regular file in ' +
+      'the repository (missing, symlinked, or under a ' +
+      'symlinked directory; path redacted)';
+  }
+  if (stat.size === 0 || stat.size > MAX_BASELINE_BYTES) {
+    return 'poc artifact is empty or oversized; an empty PoC ' +
+      'reproduces nothing (path redacted)';
+  }
+  const content = fs.readFileSync(path.join(root, artifact));
+  if (!content.toString('utf8').trim()) {
+    return 'poc artifact is empty; an empty PoC reproduces ' +
+      'nothing (path redacted)';
+  }
+  if (!content.includes(Buffer.from(poc.marker))) {
+    return 'poc artifact does not contain its marker; the ' +
+      'recorded proof cannot emit the marker it is judged ' +
+      'by (path redacted)';
+  }
+  return null;
+}
+function currentPocHash(root, artifact) {
+  try {
+    let current = path.resolve(root);
+    for (const part of artifact.split('/')) {
+      current = path.join(current, part);
+      if (fs.lstatSync(current).isSymbolicLink()) return null;
+    }
+    const absolute = path.join(root, artifact);
+    if (!fs.lstatSync(absolute).isFile()) return null;
+    return hashFile(absolute);
+  } catch (_) {
+    return null;
+  }
+}
+
 function createBaseline(root, doc, options = {}) {
   const files = hashTree(root, options.files, options.excludeFile);
   if (options.files) {
@@ -390,36 +472,21 @@ function createBaseline(root, doc, options = {}) {
         'outside --files subset, or missing): ' + finding.file +
         ' — it could never be detected as changed');
     }
-    // A baselined PoC must exist at create time: a finding
-    // whose artifact is missing (or a symlink, or under a
-    // symlinked directory) can never reproduce on the
-    // baseline, so its closure evidence would be fiction.
+    // A baselined PoC must exist at create time as real proof:
+    // non-empty, containing its marker, outside ephemeral
+    // trees (pocArtifactProblem). Its hash is recorded in
+    // files even under .loupe/ (which hashTree skips), so a
+    // later deletion/edit is detected by compare.
     if (finding.poc !== undefined) {
-      const artifact = finding.poc && finding.poc.artifact;
-      let ok = typeof artifact === 'string' &&
-        isRepoRelativePath(artifact) &&
-        !isSecretCitationPath(artifact);
-      if (ok) {
-        try {
-          let current = path.resolve(root);
-          for (const part of artifact.split('/')) {
-            current = path.join(current, part);
-            if (fs.lstatSync(current).isSymbolicLink()) {
-              ok = false;
-              break;
-            }
-          }
-          if (ok && !fs.lstatSync(path.join(root, artifact))
-              .isFile()) ok = false;
-        } catch (_) {
-          ok = false;
-        }
-      }
-      if (!ok) {
-        throw new Error('poc artifact does not exist as a ' +
-          'regular file in the repository (missing, symlinked, ' +
-          'or under a symlinked directory; path redacted)');
-      }
+      const problem = pocArtifactProblem(root, finding.poc) ||
+        (options.excludeFile &&
+          finding.poc.artifact === options.excludeFile
+          ? 'poc artifact is the baseline output file; writing ' +
+            'the baseline would destroy the proof'
+          : null);
+      if (problem) throw new Error(problem);
+      files[finding.poc.artifact] =
+        hashFile(path.join(root, finding.poc.artifact));
     }
   }
   return {
@@ -663,6 +730,20 @@ function validateBaseline(baseline, options = {}) {
       // not store a CRITICAL/HIGH known finding with neither PoC nor
       // waiver, nor a waiver at CONFIRMED confidence.
       errors.push(...validatePocFields(finding, label, finding.verdict));
+      if (finding.poc !== undefined && isPlainObject(finding.poc) &&
+          typeof finding.poc.artifact === 'string') {
+        // The artifact hash rides in files (create records it
+        // even under .loupe/): a crafted baseline without it
+        // could delete the PoC undetected after baselining.
+        const recorded = baseline.files &&
+          baseline.files[finding.poc.artifact];
+        if (typeof recorded !== 'string' ||
+            !/^[0-9a-f]{64}(:[0-7]{3,4})?$/.test(recorded)) {
+          errors.push(label + ': poc artifact is not recorded ' +
+            'with a content hash in baseline files; its ' +
+            'deletion would go undetected');
+        }
+      }
       if (finding.outcome !== undefined &&
           (!['false-positive', 'accepted-risk', 'mitigated', 'used-in-tests']
             .includes(finding.outcome) ||
@@ -936,6 +1017,21 @@ function dispositionSuppresses(finding, now = new Date()) {
 // baselined but absent from a full findings document.
 function compareBaseline(root, baseline, doc, options = {}) {
   const currentFiles = hashTree(root, undefined, options.excludeFile);
+  // Recorded PoC artifacts (often under .loupe/, which
+  // hashTree skips) are re-hashed explicitly: a deleted or
+  // edited PoC then surfaces in removedFiles/changedFiles
+  // instead of silently losing the closure evidence. Only
+  // artifacts the baseline recorded are injected, so an
+  // unrecorded private PoC never appears as an added file.
+  for (const prior of baseline.findings || []) {
+    const artifact = prior.poc && prior.poc.artifact;
+    if (typeof artifact === 'string' && baseline.files &&
+        Object.hasOwn(baseline.files, artifact) &&
+        !Object.hasOwn(currentFiles, artifact)) {
+      const hash = currentPocHash(root, artifact);
+      if (hash) currentFiles[artifact] = hash;
+    }
+  }
   const addedFiles = baseline.scope === 'subset' ? []
     : Object.keys(currentFiles)
       .filter((file) => !Object.hasOwn(baseline.files, file)).sort();
@@ -1276,6 +1372,10 @@ function compareBaseline(root, baseline, doc, options = {}) {
     const reclassified = prior && prior.standards &&
       standardsSignature(finding.standards) !== standardsSignature(prior.standards);
     const escalated = prior && (
+      // The baselined PoC artifact itself was deleted or
+      // edited since baselining: the recorded proof no longer
+      // exists as baselined, so the finding un-knows.
+      (prior.poc && touched.has(prior.poc.artifact)) ||
       weakenedMitigations.has(id) ||
       SEVERITY_RANK[finding.severity] > SEVERITY_RANK[prior.severity] ||
       // Downgrade un-knows too: HIGH->MEDIUM (or confidence down)
@@ -1387,6 +1487,13 @@ function compareBaseline(root, baseline, doc, options = {}) {
       result.closurePending.push({
         id: prior.id, severity: prior.severity,
         reasons: closureGaps(prior, fv),
+      });
+    } else if (prior.poc && touched.has(prior.poc.artifact)) {
+      result.closurePending.push({
+        id: prior.id, severity: prior.severity,
+        reasons: ['poc artifact was deleted or changed since ' +
+          'baselining; absence does not close a finding whose ' +
+          'recorded proof is gone'],
       });
     } else if (['CRITICAL', 'HIGH'].includes(prior.severity)) {
       result.closurePending.push({

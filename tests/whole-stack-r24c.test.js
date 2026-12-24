@@ -358,7 +358,7 @@ test('r24c eval ablation missing results cannot earn context', () => {
       verdict: 'refuted', severity: 'NONE' },
   ];
   const results = (name, rows, mode) => write(root, name,
-    JSON.stringify({ run: { skillMode: mode }, results: rows }));
+    JSON.stringify({ run: { skillMode: mode, model: 'fixture-model' }, results: rows }));
   // Legit control: complete both sides, skill helps -> earns.
   const full = evalCheck.ablation(evals,
     results('with.json', perfect, 'with-skill'),

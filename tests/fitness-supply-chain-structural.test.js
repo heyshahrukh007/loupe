@@ -176,7 +176,7 @@ describe('supply-chain subset (P3-2)', () => {
         packages: { '': {},
           'node_modules/express': { version: '4.18.2',
             resolved: 'https://registry.npmjs.org/express/-/express-4.18.2.tgz',
-            integrity: 'sha512-fixture' } },
+            integrity: 'sha512-' + 'A'.repeat(86) + '==' } },
       }));
       write(root, 'osv.json', JSON.stringify({ vulns: [] }));
       // No node_modules metadata: publisher gap keeps it honest.
@@ -220,10 +220,10 @@ describe('supply-chain subset (P3-2)', () => {
         packages: { '': {},
           'node_modules/express': { version: '4.18.2',
             resolved: 'https://registry.npmjs.org/express/-/express-4.18.2.tgz',
-            integrity: 'sha512-fixture' },
+            integrity: 'sha512-' + 'A'.repeat(86) + '==' },
           'node_modules/transitive-dep': { version: '2.0.0',
             resolved: 'https://registry.npmjs.org/transitive-dep/-/transitive-dep-2.0.0.tgz',
-            integrity: 'sha512-fixture' } },
+            integrity: 'sha512-' + 'A'.repeat(86) + '==' } },
       }));
       write(root, 'node_modules/express/package.json', JSON.stringify({
         name: 'express', version: '4.18.2',
@@ -250,7 +250,7 @@ describe('supply-chain subset (P3-2)', () => {
         deps[name] = '1.0.0';
         packages['node_modules/' + name] = { version: '1.0.0',
           resolved: 'https://registry.npmjs.org/' + name + '/-/' +
-            name + '-1.0.0.tgz', integrity: 'sha512-fixture' };
+            name + '-1.0.0.tgz', integrity: 'sha512-' + 'A'.repeat(86) + '==' };
         write(root, 'node_modules/' + name + '/package.json',
           JSON.stringify({ name, version: '1.0.0',
             maintainers: [{ name: i < 6 ? 'one-publisher'

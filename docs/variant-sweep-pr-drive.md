@@ -32,8 +32,10 @@ audit, before finalizing — run a variant sweep:
 5. **Loop until nothing new.** A step that surfaces a new variant
    restarts at step 2 with that variant as a known bug. The sweep
    ends when a full pass over the axes finds nothing new.
-6. **Stay narrow.** One sweep inspects at most ~40 files
-   (`filesScanned` is validated ≤ 40). A wider hunt is split into
+6. **Stay narrow.** One sweep inspects 1–40 files
+   (`filesScanned` is validated as an integer 1–40; 0 is
+   invalid for either outcome — a sweep that scanned zero
+   files is no sweep). A wider hunt is split into
    further sweeps, each with its own recorded query — narrow and
    triaged beats broad and skimmed.
 
@@ -55,7 +57,8 @@ so anyone can re-run it:
   starting with `-`, so a recorded pattern cannot become a grep
   option when re-run). Re-run as `git grep -n -e '<pattern>' -- .`.
 - `axes`: each axis generalized, from the list in step 3.
-- `filesScanned`: integer 0–40.
+- `filesScanned`: integer **1–40** (0 is rejected whatever the
+  outcome; split a hunt wider than 40 into further sweeps).
 - `outcome`: `variants_found` | `none_found`. `none_found` with the
   recorded query is evidence; "we looked" without a query is not.
 

@@ -105,6 +105,17 @@ function normalizeLanguages(languages) {
 }
 const SEVERITIES = new Set(['ERROR', 'WARNING', 'INFO']);
 const RULE_ID = /^[a-z][a-z0-9-]{2,80}$/;
+// A finding id (or rule id) that is itself secret-shaped
+// (sk-live-..., ghp_..., AKIA..., a JWT) must never be
+// echoed into the generated YAML metadata, the fixture
+// annotations, or an error message: it is rejected with
+// the value redacted. Ordinary slugs (F-1, AUTH-001,
+// loupe-no-eval-user-input) are unaffected.
+const SECRET_SHAPED_ID =
+  /(?:^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}$|^(?:sk|rk)[-_](?:live|test)[-_][A-Za-z0-9_-]{8,}$|^sk-ant-[A-Za-z0-9_-]{20,}$|^sk-(?:proj-)?[A-Za-z0-9_-]{32,}$|^gh[pousr]_[A-Za-z0-9]{20,}$|^github_pat_[A-Za-z0-9_]{22,}$|^(?:AKIA|ASIA)[0-9A-Z]{16}$|^xox[baprs]-[A-Za-z0-9-]{10,}$|^AIza[0-9A-Za-z_-]{35}$|^glpat-[A-Za-z0-9_-]{20,}$|^npm_[A-Za-z0-9]{20,}$|^pypi-[A-Za-z0-9_-]{20,}$|^hf_[A-Za-z0-9]{16,}$|^SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}$)/;
+function isSecretShapedId(id) {
+  return typeof id === 'string' && SECRET_SHAPED_ID.test(id);
+}
 // Known finding categories: the review-pack domains plus the
 // insecure-defaults corpus categories. An unknown category can
 // never match recurring findings, so a tripwire for it would
@@ -171,6 +182,9 @@ function validateTripwireInput(input) {
   }
   if (!RULE_ID.test(input.id || '')) {
     errors.push('--id must be a lowercase slug (a-z, 0-9, -)');
+  } else if (isSecretShapedId(input.id)) {
+    errors.push('--id is secret-shaped (value redacted); ' +
+      'a rule id must not be a credential');
   }
   // Category is echoed into YAML metadata and matched against
   // findings: it must be a known category (an unknown one can
@@ -233,6 +247,13 @@ function validateTripwireInput(input) {
        input.findingIds.some((id) => typeof id !== 'string' ||
          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)))) {
     errors.push('findingIds must be an array of finding id slugs');
+  } else if (Array.isArray(input.findingIds) &&
+      input.findingIds.some((id) => isSecretShapedId(id))) {
+    // Count only, never the value: the id would otherwise
+    // land verbatim in the YAML loupe-findings metadata.
+    errors.push('findingIds contains a secret-shaped id ' +
+      '(value redacted); rename the finding before ' +
+      'generating a tripwire');
   } else if (Array.isArray(input.findingIds) &&
       new Set(input.findingIds).size !== input.findingIds.length) {
     errors.push('findingIds must not contain duplicates; a ' +
@@ -419,7 +440,8 @@ function validateTripwireYaml(yaml, id) {
     /^(?:rules:|  - id: [a-z][a-z0-9-]{2,80}|    languages: \[[a-z, ]+\]|    severity: (?:ERROR|WARNING|INFO)|    (?:message|pattern): ".*"|    metadata:|      loupe-tripwire: true|      (?:category|cwe|loupe-findings): ".*")$/;
   for (const line of body) {
     if (!knownLine.test(line)) {
-      errors.push('rule YAML has an unknown line: ' + line.slice(0, 60));
+      // No line echo: an unknown line may carry a secret.
+      errors.push('rule YAML has an unknown line (redacted)');
     }
     const scalar = /^ {4,6}(message|pattern|category|cwe|loupe-findings): (".*")$/
       .exec(line);
@@ -428,7 +450,7 @@ function validateTripwireYaml(yaml, id) {
     try {
       value = JSON.parse(scalar[2]);
     } catch (_) {
-      errors.push('quoted scalar does not parse: ' + line.slice(0, 60));
+      errors.push('quoted scalar does not parse (redacted)');
       continue;
     }
     if (typeof value !== 'string' || !value.trim() ||
@@ -451,6 +473,11 @@ function validateTripwireYaml(yaml, id) {
         value.split(',').some((findingId) =>
           !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(findingId))) {
       errors.push('rule YAML loupe-findings must be finding id slugs');
+    } else if (scalar[1] === 'loupe-findings' &&
+        value.split(',').some((findingId) =>
+          isSecretShapedId(findingId))) {
+      errors.push('rule YAML loupe-findings contains a ' +
+        'secret-shaped id (value redacted)');
     }
   }
   return errors;

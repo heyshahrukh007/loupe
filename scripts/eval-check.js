@@ -143,6 +143,19 @@ function checkFixture(caseDir, rel, caseId, caseFileInodes) {
     throw new Invalid(caseId + ': fixture must be a regular file: ' +
       safeName(rel));
   }
+  // A hardlink alias of a file outside the case directory
+  // (the skill's own SKILL.md/SPEC.md, any outside file)
+  // couples the fixture to content the case does not own:
+  // editing the skill rewrites the fixture, and the model
+  // is handed the skill text as its review target. Any
+  // second link name is that alias — in-case duplicates
+  // and other cases' files are the same defect — so a
+  // fixture must be the only name for its inode.
+  if (stat.nlink > 1) {
+    throw new Invalid(caseId + ': fixture is hardlinked to ' +
+      'another file (skill/outside/case file, same inode); ' +
+      'fixtures must be independent files: ' + safeName(rel));
+  }
   const caseStat = fs.lstatSync(path.join(caseDir, 'case.json'));
   if (stat.dev === caseStat.dev && stat.ino === caseStat.ino) {
     throw new Invalid(caseId + ': fixture is the case file itself ' +
@@ -793,10 +806,11 @@ function ablation(root, withFile, withoutFile) {
   // model change, not the skill. It is a named gap (10)
   // and earns no context, however positive the delta
   // looks. Model names are never echoed in the gap (run
-  // metadata is attacker-influenced). Both sides omitting
-  // the model keeps the legacy comparison; one side
-  // recording it and the other not is not a mismatch of
-  // record.
+  // metadata is attacker-influenced). A missing or empty
+  // model on either side is the same confound unrecorded:
+  // the delta may compare two models and nothing in the
+  // record proves otherwise, so it is a named gap and
+  // earns no context either.
   const modelOf = (data) => (data.run &&
       typeof data.run.model === 'string' &&
       data.run.model.trim()
@@ -805,6 +819,7 @@ function ablation(root, withFile, withoutFile) {
   const withoutModel = modelOf(withoutData);
   const modelMismatch = withModel !== null &&
     withoutModel !== null && withModel !== withoutModel;
+  const modelMissing = withModel === null || withoutModel === null;
   const withSkill = scoreCases(cases, withData, true);
   // No skill on this side, so nothing to trigger: baseline
   // detection counts on the finding alone (see header).
@@ -862,8 +877,13 @@ function ablation(root, withFile, withoutFile) {
         ? ['ablation model mismatch: with/without runs record ' +
            'different models; the delta is confounded and ' +
            'earns no context']
-        : []),
+        : modelMissing
+          ? ['ablation model missing: with/without runs must ' +
+             'both record a non-empty model; an unrecorded ' +
+             'model confounds the delta and earns no context']
+          : []),
     modelMismatch,
+    modelMissing,
     missing: { withSkill: withSkill.missing, withoutSkill: withoutSkill.missing },
     withSkill: {
       passRate: withPassRate, triggerRate: withSkill.triggerRate.rate,
@@ -908,7 +928,7 @@ function ablation(root, withFile, withoutFile) {
       // Missing results on either side: the delta compares
       // different case sets, so it cannot earn context however
       // positive it looks.
-      if (modelMismatch) return false;
+      if (modelMismatch || modelMissing) return false;
       if (withSkill.missing.length || withoutSkill.missing.length) {
         return false;
       }
@@ -972,7 +992,8 @@ function selfTest() {
   const writeResults = (name, results, skillMode) => {
     const file = path.join(root, name);
     fs.writeFileSync(file, JSON.stringify(
-      { run: { skillMode: skillMode || 'with-skill' }, results }));
+      { run: { skillMode: skillMode || 'with-skill',
+        model: 'self-test-model' }, results }));
     return file;
   };
   const checks = [];

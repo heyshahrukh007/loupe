@@ -404,7 +404,7 @@ describe('r2 S10/Q5: eval ceiling axis neutral', () => {
     const write = (name, skillMode, results) => {
       const file = path.join(dir, name);
       fs.writeFileSync(file, JSON.stringify(
-        { run: { skillMode }, results }));
+        { run: { skillMode, model: 'fixture-model' }, results }));
       return file;
     };
     const report = ablation(path.join(ROOT, 'evals'),

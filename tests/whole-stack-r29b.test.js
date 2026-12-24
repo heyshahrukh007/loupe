@@ -83,7 +83,8 @@ const perfectResults = [
 ];
 function writeResults(root, name, results, skillMode) {
   return write(root, name, JSON.stringify(
-    { run: { skillMode: skillMode || 'with-skill' }, results }));
+    { run: { skillMode: skillMode || 'with-skill',
+      model: 'fixture-model' }, results }));
 }
 
 test('r29 M5 identical findings: unaided detection is baseline', () => {

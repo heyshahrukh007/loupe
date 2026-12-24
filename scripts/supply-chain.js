@@ -1034,60 +1034,132 @@ function collectExtraDeclared(pkg) {
   return { entries, problems };
 }
 
-// Simple declared-range check: only provable mismatches flag
-// (exact, ^, ~, including partial spellings ^2, ~1.2, 2,
-// 1.2.x, against every locked version). Anything else
-// (compound ranges, tags, URLs) is undecidable here, never
-// provably mismatched.
-function overrideRangeMismatch(rangeText, locked) {
-  const match = /^([~^=]?)[vV]?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
-    .exec(String(rangeText).trim());
-  if (!match || !locked || !locked.length) return false;
-  const [, op, major, minorRaw, patchRaw, prerelease] = match;
+// Declared-range check: only provable mismatches flag.
+// Comparators (>=, <=, >, <, =, ^, ~, exact and x-ranges,
+// including partial spellings ^2, ~1.2, 2, 1.2.x), space-
+// separated AND sets, || alternatives, and hyphen ranges
+// (1.2.3 - 2.3.4, partial ends fill/widen like npm) are
+// decided against every locked version. Anything else
+// (tags, URLs, exotic spellings) is undecidable here,
+// never provably mismatched: an alternative with an
+// undecidable comparator cannot prove a mismatch.
+function parsePartialVersion(text) {
+  const match = /^[vV]?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+    .exec(String(text).trim());
+  if (!match) return null;
   const numeric = (part) => part !== undefined && /^\d+$/.test(part);
-  const minor = numeric(minorRaw) ? minorRaw : null;
-  const patch = numeric(patchRaw) ? patchRaw : null;
-  if (patch !== null && minor === null) return false;
-  const base = [major, minor || '0', patch || '0'].join('.') +
-    (prerelease ? '-' + prerelease : '');
+  const minor = numeric(match[2]) ? match[2] : null;
+  const patch = numeric(match[3]) ? match[3] : null;
+  if (patch !== null && minor === null) return null;
+  return { major: match[1], minor, patch,
+    prerelease: match[4] || null };
+}
+function partialBase(partial) {
+  return [partial.major, partial.minor || '0',
+    partial.patch || '0'].join('.') +
+    (partial.prerelease ? '-' + partial.prerelease : '');
+}
+function bumped(partial, component) {
+  const parts = [partial.major, partial.minor || '0',
+    partial.patch || '0'];
+  parts[component] =
+    (BigInt(parts[component]) + 1n).toString();
+  for (let i = component + 1; i < 3; i += 1) parts[i] = '0';
+  return parts.join('.');
+}
+// true = comparator satisfied, false = provably not,
+// null = undecidable spelling.
+function comparatorSatisfied(token, version) {
+  if (token === '*' || token === 'x' || token === 'X') return true;
+  const match = /^(>=|<=|>|<|=|~|\^)?(.+)$/.exec(token);
+  if (!match) return null;
+  const op = match[1] || '';
+  const partial = parsePartialVersion(match[2]);
+  if (!partial) return null;
+  if (!semverParts(version)) return null;
+  const cmp = (bound) => semverCompare(version, bound);
+  const base = partialBase(partial);
   const strip = (part) => part.replace(/^0+(?=\d)/, '');
-  return locked.every((pkg) => {
-    if (!pkg.version || semverCompare(pkg.version, base) === null) {
+  const core = semverParts(version).core;
+  if (op === '>' || op === '<=' || op === '>=' || op === '<') {
+    // Partial bounds widen like npm: >1.2 is >=1.3.0,
+    // <=1.2 is <1.3.0, <1.2 is <1.2.0, >=1.2 is >=1.2.0.
+    if (partial.patch !== null) {
+      const c = cmp(base);
+      return op === '>' ? c > 0 : op === '<=' ? c <= 0
+        : op === '>=' ? c >= 0 : c < 0;
+    }
+    const widen = partial.minor !== null ? 1 : 0;
+    if (op === '>') return cmp(bumped(partial, widen)) >= 0;
+    if (op === '<=') return cmp(bumped(partial, widen)) < 0;
+    if (op === '>=') return cmp(base) >= 0;
+    return cmp(base) < 0;
+  }
+  if (cmp(base) < 0) return false;
+  if (!op || op === '=') {
+    if (partial.patch !== null) {
+      return normalizeVersion(version) ===
+        normalizeVersion(base);
+    }
+    if (partial.minor !== null) {
+      return core[0] === strip(partial.major) &&
+        core[1] === strip(partial.minor);
+    }
+    return core[0] === strip(partial.major);
+  }
+  if (op === '~') {
+    // ~2 is <3.0.0; ~1.2 and ~1.2.3 are <1.3.0.
+    return cmp(bumped(partial,
+      partial.minor === null ? 0 : 1)) < 0;
+  }
+  // ^2 and ^2.0.0 are <3.0.0; ^0.2(.3) is <0.3.0;
+  // ^0.0.3 is <0.0.4; ^0 is <1.0.0; ^0.0 is <0.1.0.
+  if (strip(partial.major) !== '0' || partial.minor === null) {
+    return cmp(bumped(partial, 0)) < 0;
+  }
+  if (strip(partial.minor) !== '0' || partial.patch === null) {
+    return cmp(bumped(partial, 1)) < 0;
+  }
+  return cmp(bumped(partial, 2)) < 0;
+}
+function alternativeSatisfied(alternative, version) {
+  const text = alternative.trim();
+  if (!text) return true; // empty alternative is *
+  const hyphen = /^(\S+)\s+-\s+(\S+)$/.exec(text);
+  if (hyphen) {
+    const low = parsePartialVersion(hyphen[1]);
+    const high = parsePartialVersion(hyphen[2]);
+    if (!low || !high || !semverParts(version)) return null;
+    if (semverCompare(version, partialBase(low)) < 0) {
       return false;
     }
-    if (semverCompare(pkg.version, base) < 0) return true;
-    const core = semverParts(pkg.version).core;
-    const [lockedMajor, lockedMinor, lockedPatch] = core;
-    if (!op || op === '=') {
-      // Exact full version, or an x-range when partial:
-      // 2 is 2.x, 1.2 is 1.2.x.
-      if (patch !== null) {
-        return normalizeVersion(pkg.version) !==
-          normalizeVersion(base);
-      }
-      if (minor !== null) {
-        return lockedMajor !== strip(major) ||
-          lockedMinor !== strip(minor);
-      }
-      return lockedMajor !== strip(major);
+    // Full upper end is inclusive; a partial upper end
+    // widens (1.2.3 - 2.3 is <2.4.0, - 2 is <3.0.0).
+    if (high.patch !== null) {
+      return semverCompare(version, partialBase(high)) <= 0;
     }
-    if (op === '~') {
-      // ~2 is <3.0.0; ~1.2 and ~1.2.3 are <1.3.0.
-      return minor === null
-        ? lockedMajor !== strip(major)
-        : lockedMajor !== strip(major) ||
-          lockedMinor !== strip(minor);
-    }
-    // ^2 and ^2.0.0 are <3.0.0; ^0.2(.3) is <0.3.0;
-    // ^0.0.3 is exactly 0.0.3; ^0 is <1.0.0.
-    if (strip(major) !== '0' || minor === null) {
-      return lockedMajor !== strip(major);
-    }
-    if (strip(minor) !== '0' || patch === null) {
-      return lockedMajor !== '0' || lockedMinor !== strip(minor);
-    }
-    return lockedMajor !== '0' || lockedMinor !== '0' ||
-      lockedPatch !== strip(patch);
+    return semverCompare(version,
+      bumped(high, high.minor !== null ? 1 : 0)) < 0;
+  }
+  const tokens = text.replace(/(>=|<=|>|<|=|~|\^)\s+/g, '$1')
+    .split(/\s+/).filter(Boolean);
+  let undecidable = false;
+  for (const token of tokens) {
+    const result = comparatorSatisfied(token, version);
+    if (result === false) return false;
+    if (result === null) undecidable = true;
+  }
+  return undecidable ? null : true;
+}
+function overrideRangeMismatch(rangeText, locked) {
+  if (!locked || !locked.length) return false;
+  const alternatives = String(rangeText).split('||');
+  return locked.every((pkg) => {
+    if (!pkg.version || !semverParts(pkg.version)) return false;
+    // Mismatch only when every alternative is provably
+    // unsatisfied by this locked version.
+    return alternatives.every((alternative) =>
+      alternativeSatisfied(alternative, pkg.version) === false);
   });
 }
 
@@ -1123,14 +1195,31 @@ function resolvedIdentityMismatch(pkg) {
     : urlVersion !== pkg.version;
 }
 
-// Cheap integrity format sanity: an SRI hash list
-// (sha1/sha256/sha384/sha512-<base64>), nothing more. The
-// digest length is not judged; a value that is not even
-// hash-shaped records no integrity at all.
+// Integrity format sanity: an SRI hash list
+// (sha1/sha256/sha384/sha512-<base64>) whose decoded
+// digest is exactly the algorithm's length (20/32/48/64
+// bytes). A sha512 token carrying a 32-byte (or 3-byte)
+// digest records no usable integrity for the tarball,
+// however hash-shaped it looks; canonical base64 padding
+// is part of the shape.
 function malformedIntegrity(integrity) {
   if (!integrity) return false;
-  return String(integrity).trim().split(/\s+/).some((token) =>
-    !/^sha(1|256|384|512)-[A-Za-z0-9+/]+={0,2}(\?[^\s]*)?$/.test(token));
+  const lengths = { 1: 20, 256: 32, 384: 48, 512: 64 };
+  return String(integrity).trim().split(/\s+/).some((token) => {
+    const match = /^sha(1|256|384|512)-([A-Za-z0-9+/]+={0,2})(\?[^\s]*)?$/
+      .exec(token);
+    if (!match) return true;
+    const digest = match[2];
+    if (digest.length % 4 !== 0) return true;
+    let decoded;
+    try {
+      decoded = Buffer.from(digest, 'base64');
+    } catch (_) {
+      return true;
+    }
+    return decoded.length !== lengths[match[1]] ||
+      decoded.toString('base64') !== digest;
+  });
 }
 
 function scanSupplyChain(root, options = {}) {
@@ -2328,13 +2417,13 @@ function selfTest() {
         '': { name: 'fixture', version: '1.0.0' },
         'node_modules/express': { version: '4.18.2',
           resolved: 'https://registry.npmjs.org/express/-/express-4.18.2.tgz',
-          integrity: 'sha512-fixture' },
+          integrity: 'sha512-BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==' },
         'node_modules/leftpad': { version: '1.0.0',
           resolved: 'https://registry.npmjs.org/leftpad/-/leftpad-1.0.0.tgz',
-          integrity: 'sha512-fixture', hasInstallScript: true },
+          integrity: 'sha512-BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==', hasInstallScript: true },
         'node_modules/transitive-dep': { version: '2.0.0',
           resolved: 'https://registry.npmjs.org/transitive-dep/-/transitive-dep-2.0.0.tgz',
-          integrity: 'sha512-fixture' },
+          integrity: 'sha512-BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==' },
       },
     }));
     fs.writeFileSync(path.join(root, 'osv.json'), JSON.stringify({
@@ -2357,10 +2446,10 @@ function selfTest() {
       '        specifier: ^4.18.0', '        version: 4.18.2', '',
       'packages:', '',
       '  express@4.18.2:',
-      '    resolution: {integrity: sha512-fixture}',
+      '    resolution: {integrity: sha512-BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==}',
       '    dev: false', '',
       '  native-thing@1.0.0:',
-      '    resolution: {integrity: sha512-fixture}',
+      '    resolution: {integrity: sha512-BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==}',
       '    requiresBuild: true', '',
     ].join('\n'));
     const checks = [

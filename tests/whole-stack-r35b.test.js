@@ -286,7 +286,7 @@ test('M3 JPEG trailing after SOS/EOI leads; plain JPEG clean', () => {
 
 function supplyFixture({ name = 'foo', declared = '^1.0.0',
     locked = '1.2.0', resolved = null,
-    integrity = 'sha512-fixture' } = {}) {
+    integrity = 'sha512-' + 'A'.repeat(86) + '==' } = {}) {
   const root = tmp();
   const unscoped = name.split('/').pop();
   write(root, 'package.json', JSON.stringify({

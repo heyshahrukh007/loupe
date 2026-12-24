@@ -345,7 +345,12 @@ describe('M8 DoS bounds', () => {
         () => 'exclude: ["src/generated/**"]').join('\n') + '\n');
     const start = Date.now();
     const audit = auditScannerConfigs(root);
-    assert.equal(audit.findings.length, 30000);
+    // r36: findings are capped at 1000 and the overflow is a
+    // named gap (cap flooding must not read as clean), while
+    // the scan itself stays linear — not quadratic on 30k.
+    assert.equal(audit.findings.length, 1000);
+    assert.ok(audit.gaps.some((gap) => /cap.*1000/.test(gap)),
+      JSON.stringify(audit.gaps));
     assert.ok(Date.now() - start < 8000, 'config-audit too slow');
   });
 });

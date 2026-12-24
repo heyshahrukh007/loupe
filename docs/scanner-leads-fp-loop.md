@@ -200,6 +200,42 @@ to judge. Rules that follow from this:
   unknown fields in findings, controls, and lead records are
   rejected, not ignored.
 
+Custom configs are discovered too, not just the audited list
+above: a broad exclusion in `custom-scanner.yml`,
+`config/semgrep.yml`, or `tools/.gitleaks.toml` silences the
+scanner exactly like one in `.semgrep.yml`, so `config-audit`
+audits them and `ingest` exits 1 when a broad entry is found in
+any of them. Discovery is bounded and symlink-safe (symlinked
+directories are not followed; a symlinked config itself is a
+broad `symlinked-config` finding, and a config over 1 MiB is a
+broad `oversized-config` finding to audit by hand). A file is
+discovered when, within three directory levels of the root, it
+is any of:
+
+- scanner-named — the filename contains `semgrep`, `gitleaks`,
+  `trufflehog`, `trivy`, `snyk`, `codeql`, `checkov`, `zizmor`,
+  `osv`, or `scanner` with a `.yml`/`.yaml`/`.toml`/`.json`/
+  `.ini`/`.cfg`/`.conf` extension (or is a scanner-named
+  `*ignore` file);
+- an audited-list basename in a subdirectory (e.g.
+  `tools/.gitleaks.toml`);
+- a root- or one-level-down YAML/TOML config of any name
+  (except under `.github/`), or a root-level JSON config other
+  than package/composer/jsconfig/tsconfig manifests.
+
+CI workflows and package manifests are not swept in by name
+alone. The walk skips `.git`, `node_modules`, `.loupe`, `dist`,
+`build`, `coverage`, `vendor`, and `.next`, and stops after 200
+discovered configs / 5000 visited entries. **Workaround for a
+config outside that scope** (deeper than three levels, inside a
+skipped tree, or scanner flags embedded in CI YAML): it is not
+inspected — move or rename it into a discovered shape (a
+scanner-named file within three levels, or an audited basename),
+or audit it by hand and record it in the coverage ledger's
+`not_inspected`. Either way `config-audit` keeps its named
+not-inspected gap and exits **10**, never clean, because
+CI-embedded flags are always outside the audit.
+
 - A scanner-config change inside a PR is a **policy change**: an
   allowlist added in that PR does not suppress that PR's leads without
   owner confirmation outside the PR (same rule as `SECURITY_MODEL.md`

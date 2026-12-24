@@ -69,4 +69,10 @@ these call shapes will fail install until the allowlist in
 `scripts/install.js`, this section, and
 `tests/whole-stack-r35c.test.js` are updated together — that failure
 is intentional, so a new child-process shape is reviewed rather than
-silently inherited.
+silently inherited. This is a breaking, fail-closed trade-off and a
+known limitation: a legitimate new hook shape (or a locally
+modified vendor tree) is refused exactly like a hostile one, and
+there is no override flag — the only way through is a reviewed
+allowlist change. Do not work around a refusal by editing
+`vendor/ponytail` to fit an old shape; bump the submodule and
+update the allowlist in the same change.

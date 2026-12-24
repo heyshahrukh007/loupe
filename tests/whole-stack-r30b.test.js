@@ -441,7 +441,8 @@ const perfectResults = [
 ];
 function writeResults(root, name, results, skillMode) {
   return write(root, name, JSON.stringify(
-    { run: { skillMode: skillMode || 'with-skill' }, results }));
+    { run: { skillMode: skillMode || 'with-skill',
+      model: 'fixture-model' }, results }));
 }
 
 test('r30 S4 identical findings manufacture no metric improvement', () => {

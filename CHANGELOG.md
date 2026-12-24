@@ -98,6 +98,57 @@ below can change exit codes or invalidate previously accepted input:
 - **pr-ledger canonical exception** is a closed grammar:
   suspicious-token or non-canonical files inside artifact
   trees are named gaps even under `dist/`/`build/`.
+- **Baseline markers and PoC existence**: secret files now
+  record `secret:present:<mode>` (was `secret:present`) and
+  every directory records a `dir:present:<mode>` entry, so
+  a chmod on a secret file or directory — and an added
+  empty directory — is a detected change. A crafted
+  baseline that puts a content hash on a secret path, or
+  the secret marker on a non-secret path, is invalid.
+  `baseline.js create` refuses a finding whose `poc`
+  artifact does not exist as a regular file in the repo
+  (missing, symlinked, or under a symlinked directory;
+  the path is redacted in the error), and
+  `variant_query.filesScanned` must be an integer 1–40
+  for either outcome (0 was accepted; a sweep that scanned
+  zero files is no sweep). **One-time re-baseline churn:**
+  the first `check` against a pre-upgrade baseline reports
+  every directory as added and every secret marker as
+  changed; re-create the baseline once after upgrading
+  instead of treating that churn as new findings.
+- **Install child-process allowlist is exact**: vendored
+  hook code may spawn only the exact command spellings,
+  argv templates, and spawn options in
+  `docs/vendor-ponytail.md` (git/ps/cp/powershell.exe/
+  `process.execPath` shapes). A Ponytail bump — or a
+  locally modified vendor tree — that changes any call
+  shape is refused at install until the allowlist, that
+  doc, and its tests are updated together; there is no
+  override flag.
+- **Scanner custom configs are audited**: `config-audit`
+  and `ingest` now also discover custom scanner configs
+  (scope and workaround in
+  `docs/scanner-leads-fp-loop.md`); a broad exclusion in
+  one (e.g. `custom-scanner.yml`) trips the gate
+  (exit 1) exactly like one in `.semgrep.yml`.
+- **Security-model policy parsing**: exclusions, invariants,
+  and accepted risks inside HTML comments or `<details>`
+  blocks, and under negated headings ("Not exclusions"),
+  are not policy and suppress nothing; in a nested model
+  a bare filename scope resolves beside the model
+  (`auth.js` in `src/SECURITY_MODEL.md` is `src/auth.js`,
+  not the root file); an anchored glob scope
+  (`src/admin/**`) matches, an unanchored glob (`**/*.js`)
+  is unresolved. Models relying on the old reading lose
+  that suppression on upgrade. Details:
+  `docs/security-model.md`.
+- **Eval fixtures and ablation model**: a fixture
+  hardlinked to another fixture (same case or another
+  case) or to a `case.json` is invalid (exit 64) —
+  fixtures must be independent files. An ablation whose
+  with/without runs record different `run.model` values
+  is a named gap (exit 10) and earns no context, however
+  positive the delta; re-run both sides on one model.
 
 ### Whole-stack hardening round 33 (review round 33)
 
@@ -215,6 +266,36 @@ below can change exit codes or invalidate previously accepted input:
 - Known limitations add: entry-points heuristic growth
   (8k lines) false-positive/maintainability risk.
 
+### Whole-stack hardening round 36 (review round 36)
+
+- Security-model hidden template/script/hidden-div and
+  multiline/nested details are not policy; proposed/
+  draft/pending/formerly headings closed; bare path and
+  category-form scope restrictions parse, empty category
+  unresolved; baseline PoC must be non-empty, contain
+  its marker, live outside ephemeral trees, hash recorded
+  so deletion/edit un-knows; placeholder errors redact
+  everywhere; sanitize JSON/XML/CLI credential forms;
+  scanner discovery scanner-named dirs, one-line JSON,
+  skip-dirs keys, cap flooding gaps exit 10.
+- pr-status fused credential params and secret-shaped
+  values invalid/redacted; entry Promise/helper/interval
+  deferred next; boundaries optional-chain/proxyquire/
+  rewire/mockRequire/testdouble loaders; sync deno/bun/
+  env/import/setTimeout/powershell/npx download-exec;
+  semgrep secret finding IDs rejected redacted.
+- skill-audit YAML merge/explicit/tagged hooks, escaped
+  allowed-tools, permission grants, frontmatter MCP;
+  JPEG APPn/DQT text leads; supply comparator/or/hyphen
+  ranges and integrity digest lengths; design ADR
+  question/denied/future acceptance; eval missing model
+  earns nothing, any fixture hardlink invalid; coverage
+  FIXME and secret-shaped fields.
+- Breaking/docs disclosure for baseline PoC/mode
+  markers and re-baseline churn, install allowlist,
+  scanner discovery, security-model and eval contracts.
+  Tests: whole-stack-r36a/b/b2.
+
 ### Known limitations (backlog, not release blockers)
 
 - pr-ledger canonical grammar false-positives on some
@@ -240,6 +321,16 @@ below can change exit codes or invalidate previously accepted input:
   (consolidation deferred, not behavior-neutral).
 - entry-points.js heuristic is ~8k lines; split/ceiling
   deferred, false positives fail closed to review.
+- Install's exact child-process allowlist will refuse a
+  legitimate future Ponytail hook shape until a maintainer
+  reviews and allowlists it (deliberate fail-closed
+  trade-off; no override flag, see
+  `docs/vendor-ponytail.md`).
+- Scanner custom-config discovery is bounded (depth,
+  caps, skipped trees — see
+  `docs/scanner-leads-fp-loop.md`); configs outside that
+  scope and CI-embedded scanner flags stay uninspected,
+  so `config-audit` remains exit 10, never clean.
 - Plain `/evil/loupe/hooks/…` (and vendor Ponytail)
   commands are
   indistinguishable from a moved checkout and are

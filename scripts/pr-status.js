@@ -79,21 +79,55 @@ function sanitizeInline(value, maxChars) {
 // One-time / recovery credentials refuse in every spelling:
 // totp, mfa_code, recovery_code, backup_code (and their
 // camelCase/fused forms), plus fused authkey/sessionkey.
+// The fused one-time-code spellings refuse too (authcode,
+// totpcode, verificationcode, logincode, resetcode,
+// securitycode, accesscode, passcode), as do passphrase,
+// seed_phrase, mnemonic, csrf, xsrf, saml_response, 2fa,
+// two_factor_code, backup_codes, recovery_codes, user_pass
+// and bare pass. A secret-shaped VALUE (JWT, sk-live-...,
+// ghp_..., AKIA..., and the other live-key shapes) refuses
+// under any name, benign included (?page=<jwt>,
+// #page=sk-live-...): the name being innocent does not make
+// publishing the value safe.
 // Benign look-alikes stay valid: page, author, monkey,
-// keyboard, secretary (fused words, not components).
+// keyboard, secretary (fused words, not components), and
+// recovery_page / backup_status / code_review (a recovery,
+// backup or code word beside a non-credential word).
 // Query pairs split on ';' as well as '&' (?a=1;token=... is a
 // credential pair, not a value of a), for validation and for
 // redaction alike; an encoded %3B is a value, not a separator.
 const CREDENTIAL_PARAM =
-  /^(access[-_]?token|api[-_]?key|api[-_]?secret|assertion|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|code[-_]?verifier|cookie|cookies|credential|credentials|id[-_]?token|jwt|key|magic[-_]?link|otp|otp[-_]?code|passwd|totp|mfa[-_]?code|recovery[-_]?code|backup[-_]?code|authkey|sessionkey|password|pat|pin|private|private[-_]?key|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|set[-_]?cookie|sid|sig|signature|ticket|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature)$/i;
+  /^(access[-_]?token|api[-_]?key|api[-_]?secret|assertion|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|code[-_]?verifier|cookie|cookies|credential|credentials|id[-_]?token|jwt|key|magic[-_]?link|otp|otp[-_]?code|passwd|totp|mfa[-_]?code|recovery[-_]?codes?|backup[-_]?codes?|authkey|sessionkey|password|pat|pin|private|private[-_]?key|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|set[-_]?cookie|sid|sig|signature|ticket|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature|authcode|totpcode|verificationcode|logincode|resetcode|securitycode|accesscode|passcode|passphrase|seed[-_]?phrase|mnemonic|csrf|xsrf|saml[-_]?response|2fa|two[-_]?factor(?:[-_]?code)?|user[-_]?pass|pass)$/i;
 const CREDENTIAL_COMPONENTS = new Set([
   'token', 'tokens', 'secret', 'secrets', 'password',
   'passwords', 'passwd', 'pwd', 'credential', 'credentials',
   'session', 'bearer', 'jwt', 'otp', 'totp', 'mfa',
   'signature', 'sig',
   'auth', 'authorization', 'cookie', 'cookies', 'pin', 'pat',
-  'ticket', 'assertion',
+  'ticket', 'assertion', 'csrf', 'xsrf', 'mnemonic',
+  'passphrase', 'passcode', '2fa',
 ]);
+// Live-key value shapes, whatever the parameter is called.
+// Deliberately the well-known prefixed shapes (plus JWT),
+// not generic entropy: a benign slug or id must stay valid.
+const SECRET_VALUE =
+  /(?:\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b|\b(?:sk|rk)[-_](?:live|test)[-_][A-Za-z0-9_-]{8,}\b|\bsk-ant-[A-Za-z0-9_-]{20,}\b|\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\bpypi-[A-Za-z0-9_-]{20,}\b|\bhf_[A-Za-z0-9]{16,}\b|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b)/;
+function isSecretShapedValue(value) {
+  let text = String(value == null ? '' : value);
+  // Percent-encoding must not launder the shape
+  // (?page=%73k-live-...): decode (twice, for double
+  // encoding) before matching, keeping the raw spelling
+  // in the candidate set as well.
+  const candidates = [text];
+  for (let round = 0; round < 2; round += 1) {
+    try {
+      text = decodeURIComponent(text.replace(/\+/g, ' '));
+    } catch (_) { break; }
+    candidates.push(text);
+  }
+  return candidates.some((candidate) =>
+    SECRET_VALUE.test(candidate));
+}
 function isCredentialParamName(key) {
   let decoded = String(key == null ? '' : key);
   try {
@@ -112,21 +146,40 @@ function isCredentialParamName(key) {
   // a lone "key" is already exact-matched above, and fused
   // look-alikes (monkey, keyboard) are one component, not key.
   if (parts.length > 1 && parts.includes('key')) return true;
-  if (parts.includes('code') && parts.some((part) =>
-      ['oauth', 'auth', 'access', 'verification', 'otp',
-        'totp', 'mfa', 'recovery', 'backup',
-        'login'].includes(part))) return true;
-  // magic_link is a login link; neither word alone is a
-  // credential (a bare link parameter stays benign), the
-  // consecutive pair is.
-  if (parts.some((part, at) =>
-      part === 'magic' && parts[at + 1] === 'link')) return true;
+  // <qualifier>_code(s): verification/reset/security/access/
+  // login/auth/totp/mfa/otp/recovery/backup code, and the
+  // plural backup_codes / recovery_codes. code_review has
+  // no credential qualifier and stays benign, as do
+  // recovery_page and backup_status (no code word at all).
+  if ((parts.includes('code') || parts.includes('codes')) &&
+      parts.some((part) =>
+        ['oauth', 'auth', 'access', 'verification', 'otp',
+          'totp', 'mfa', 'recovery', 'backup', 'login',
+          'reset', 'security', 'pass', 'factor']
+          .includes(part))) return true;
+  // Consecutive credential pairs where neither word alone
+  // is one: magic_link (login link), seed_phrase (wallet
+  // seed), saml_response, two_factor, user_pass. A trailing
+  // pass component (login_pass, admin_pass) is a password
+  // abbreviation; bare pass is exact-matched above.
+  const PAIRS = [['magic', 'link'], ['seed', 'phrase'],
+    ['saml', 'response'], ['saml', 'assertion'],
+    ['two', 'factor'], ['user', 'pass']];
+  if (parts.some((part, at) => PAIRS.some(([first, second]) =>
+      part === first && parts[at + 1] === second))) return true;
+  if (parts.length > 1 && parts[parts.length - 1] === 'pass') {
+    return true;
+  }
   // Fused suffix spellings with no separator (accesstoken,
-  // clientsecret, sessionid, apikey): suffix, not substring,
-  // so secretary/author/monkey stay benign.
+  // clientsecret, sessionid, apikey, authcode, totpcode,
+  // verificationcode, logincode, resetcode, securitycode,
+  // accesscode, passcode, passphrase, seedphrase,
+  // samlresponse, twofactorcode, backupcodes,
+  // recoverycodes, userpass): suffix, not substring, so
+  // secretary/author/monkey stay benign.
   const joined = parts.join('');
-  return /(?:token|tokens|secret|secrets|password|passwd|credential|credentials|sessionid|apikey|secretkey|accesskey|privatekey|cookie|cookies|pincode|magiclink|ticket|assertion|totp|mfacode|recoverycode|backupcode|authkey|sessionkey)$/
-    .test(joined);
+  return /(?:token|tokens|secret|secrets|password|passwd|credential|credentials|sessionid|apikey|secretkey|accesskey|privatekey|cookie|cookies|pincode|magiclink|ticket|assertion|totp|mfacode|recoverycodes?|backupcodes?|authkey|sessionkey|authcode|totpcode|verificationcode|logincode|resetcode|securitycode|accesscode|passcode|passphrase|seedphrase|mnemonic|csrf|xsrf|samlresponse|twofactorcode|userpass)$/
+    .test(joined) || joined === 'pass' || joined === '2fa';
 }
 // Raw pair text split on '&' and ';', separators preserved so
 // redaction rewrites only the credential values in place.
@@ -136,14 +189,21 @@ function paramPairs(text) {
 function hasCredentialParams(text) {
   return paramPairs(text).some((chunk, at) =>
     at % 2 === 0 && chunk !== '' &&
-    isCredentialParamName(chunk.split(/[=:]/)[0]));
+    (isCredentialParamName(chunk.split(/[=:]/)[0]) ||
+      // Secret-shaped value under a benign name, or a bare
+      // secret-shaped chunk with no name at all.
+      isSecretShapedValue(chunk)));
 }
 function redactParams(text) {
   return paramPairs(text).map((chunk, at) => {
     if (at % 2 === 1 || chunk === '') return chunk;
     const pair = /^([^=:]+)([=:])/.exec(chunk);
     const key = pair ? pair[1] : chunk;
-    if (!isCredentialParamName(key)) return chunk;
+    // A secret-shaped key is itself the credential: redact
+    // the whole chunk rather than echoing the key.
+    if (isSecretShapedValue(key)) return 'REDACTED';
+    if (!isCredentialParamName(key) &&
+        !isSecretShapedValue(chunk)) return chunk;
     return key + (pair ? pair[2] : '=') + 'REDACTED';
   }).join('');
 }
@@ -160,10 +220,12 @@ function fragmentParts(hash) {
 }
 function fragmentHasCredential(hash) {
   const raw = String(hash || '').replace(/^#/, '');
-  if (/^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./.test(raw)) {
-    return true;
-  }
-  return hasCredentialParams(fragmentParts(hash).text);
+  // Bare secret-shaped fragment (a JWT, sk-live-..., ghp_...,
+  // AKIA... with no parameter name), including one riding
+  // in a fragment path segment (#/callback/<secret>), as
+  // well as the pair-shaped forms.
+  return isSecretShapedValue(raw) ||
+    hasCredentialParams(fragmentParts(hash).text);
 }
 function isValidReviewUrl(value) {
   if (typeof value !== 'string' || !value ||
@@ -172,6 +234,9 @@ function isValidReviewUrl(value) {
   try {
     const url = new URL(value);
     if (url.username || url.password) return false;
+    // A secret-shaped path segment publishes exactly like a
+    // query value, so it refuses too.
+    if (isSecretShapedValue(url.pathname)) return false;
     if (hasCredentialParams(url.search.replace(/^\?/, ''))) {
       return false;
     }
@@ -190,19 +255,23 @@ function redactReviewUrl(value) {
     const url = new URL(value);
     url.username = '';
     url.password = '';
+    if (isSecretShapedValue(url.pathname)) {
+      url.pathname = url.pathname.split('/').map((segment) =>
+        isSecretShapedValue(segment) ? 'REDACTED' : segment)
+        .join('/');
+    }
     if (url.search) {
       url.search = '?' +
         redactParams(url.search.replace(/^\?/, ''));
     }
     if (fragmentHasCredential(url.hash)) {
-      const raw = url.hash.replace(/^#/, '');
-      if (/^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./
-          .test(raw)) {
-        url.hash = 'REDACTED';
-      } else {
-        const parts = fragmentParts(url.hash);
-        url.hash = parts.prefix + redactParams(parts.text);
-      }
+      const parts = fragmentParts(url.hash);
+      // Pair-shaped fragments redact pair by pair (benign
+      // pairs survive); a bare secret-shaped fragment has
+      // no pair to keep, so the whole fragment redacts.
+      url.hash = hasCredentialParams(parts.text)
+        ? parts.prefix + redactParams(parts.text)
+        : 'REDACTED';
     }
     return url.href;
   } catch (_) {
