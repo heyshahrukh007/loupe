@@ -1193,7 +1193,7 @@ function scanSpecifiers(text) {
                   ['paths', 'children', 'globalPaths']
                     .includes(memberName)) &&
                 (['push', 'unshift', 'splice', 'fill', 'pop', 'shift',
-                    'sort', 'reverse']
+                    'sort', 'reverse', 'copyWithin']
                     .includes(last) ||
                  /^\s*(\[[^\]]*\]\s*)?(?:\?\?|\|\||&&|[+\-*/%])?=(?![=>])/
                    .test(text.slice(cursor, cursor + 200)) ||
@@ -1206,7 +1206,7 @@ function scanSpecifiers(text) {
                      '_resolveFilename', '_findPath',
                      '_nodeModulePaths', '_resolveLookupPaths',
                      'builtinModules'].includes(memberName))) ||
-                (['parent', 'filename', 'id', 'loaded']
+                (['parent', 'filename', 'id', 'loaded', 'path']
                     .includes(last) &&
                  /^\s*(?:\?\?|\|\||&&|[+\-*/%])?=(?![=>])/
                    .test(text.slice(cursor, cursor + 20)) ||
@@ -1256,6 +1256,21 @@ function scanSpecifiers(text) {
             specs.push(NON_LITERAL_SPECIFIER);
           }
         }
+        if (!memberAccess && moduleAliases.has(name)) {
+          const destructureFrom = /\{([^}]*)\}\s*=\s*\(?\s*$/
+            .exec(text.slice(0, i));
+          if (destructureFrom &&
+              /\b(_load|register|registerHooks)\b/
+                .test(destructureFrom[1])) {
+            specs.push(NON_LITERAL_SPECIFIER);
+          }
+          const moduleFrom = destructureFrom &&
+            /\bModule\s*(?::\s*([A-Za-z_$][\w$]*))?/
+              .exec(destructureFrom[1]);
+          if (moduleFrom) {
+            moduleAliases.add(moduleFrom[1] || 'Module');
+          }
+        }
         if (!memberAccess && moduleAliases.has(name) &&
             !new RegExp('function\\s*\\w*\\s*\\([^)]*\\b' +
               name + '\\b[^)]*\\)\\s*\\{[^}]*$')
@@ -1272,7 +1287,8 @@ function scanSpecifiers(text) {
           if (member && ['_load', 'register', 'registerHooks',
               '_extensions', '_cache', '_pathCache', 'globalPaths',
               '_compile', 'load', '_resolveFilename', '_findPath',
-              '_nodeModulePaths', '_resolveLookupPaths', 'wrap']
+              '_nodeModulePaths', '_resolveLookupPaths', 'wrap',
+              'builtinModules']
               .includes(member.name)) {
             const end = scanCall(member.end, false);
             if (end === null) specs.push(NON_LITERAL_SPECIFIER);
@@ -1403,10 +1419,15 @@ function scanSpecifiers(text) {
             if (captured.value === 'node:module' ||
                 captured.value === 'module') {
               const beforeText = text.slice(0, quoteAt);
-              const alias = /\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*$/
+              const alias = /\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s*(?:,|from\s*$)/
                 .exec(beforeText);
-              if (alias) moduleAliases.add(alias[1]);
-              const destructure = /\bimport\s*\{([^}]*)\}\s*from\s*$/
+              if (alias && /\bimport\b[^;]*$/.test(beforeText)) {
+                moduleAliases.add(alias[1]);
+              }
+              const namespace = /\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*$/
+                .exec(beforeText);
+              if (namespace) moduleAliases.add(namespace[1]);
+              const destructure = /\{([^}]*)\}\s*from\s*$/
                 .exec(beforeText);
               if (destructure) {
                 if (/\b(_load|register|registerHooks)\b/

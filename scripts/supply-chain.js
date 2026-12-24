@@ -260,64 +260,42 @@ function parseOsv(text) {
   else if (doc && Array.isArray(doc.vulns)) vulns = doc.vulns;
   else if (doc && Array.isArray(doc.results)) {
     for (const result of doc.results) {
-      if (result && Array.isArray(result.vulns)) vulns.push(...result.vulns);
+      if (!result || !Array.isArray(result.vulns)) {
+        throw new Invalid('OSV results entry has no vulns array');
+      }
+      vulns.push(...result.vulns);
     }
   } else {
     throw new Invalid('OSV file must be {vulns: [...]}, an array, or ' +
       '{results: [{vulns: [...]}]}');
   }
   if (vulns.length > 20000) throw new Invalid('OSV file has too many vulns');
-  for (const vuln of vulns) {
-    if (!vuln || typeof vuln !== 'object') continue;
-    const affected = Array.isArray(vuln.affected)
-      ? vuln.affected : [];
-    if (affected.length > 100) {
-      throw new Invalid('OSV advisory has too many affected ' +
-        'entries; refusing to truncate');
-    }
-    for (const entry of affected) {
-      if (entry && Array.isArray(entry.versions) &&
-          entry.versions.length > 1000) {
-        throw new Invalid('OSV advisory has too many versions; ' +
-          'refusing to truncate');
-      }
-      if (entry && Array.isArray(entry.ranges)) {
-        if (entry.ranges.length > 20) {
-          throw new Invalid('OSV advisory has too many ranges; ' +
-            'refusing to truncate');
-        }
-        for (const range of entry.ranges) {
-          if (range && Array.isArray(range.events) &&
-              range.events.length > 50) {
-            throw new Invalid('OSV range has too many events; ' +
-              'refusing to truncate');
-          }
-        }
-      }
-    }
+  if (vulns.some((vuln) => !vuln || typeof vuln !== 'object')) {
+    throw new Invalid('OSV vuln entry is not an object');
   }
-  return vulns.filter((vuln) => vuln && typeof vuln === 'object')
+  return vulns
     .map((vuln) => ({
       id: cleanText(vuln.id || 'unknown'),
       aliases: Array.isArray(vuln.aliases)
-        ? vuln.aliases.slice(0, 10).map(cleanText) : [],
-      affected: (Array.isArray(vuln.affected) ? vuln.affected : [])
-        .slice(0, 100).map((entry) => ({
+        ? vuln.aliases.map(cleanText) : [],
+      affected: (Array.isArray(vuln.affected) ? vuln.affected
+        : vuln.affected === undefined ? [] : [null])
+        .map((entry) => ({
           name: entry && entry.package && typeof entry.package.name ===
             'string' ? entry.package.name : null,
           ecosystem: entry && entry.package &&
             typeof entry.package.ecosystem === 'string'
             ? entry.package.ecosystem : null,
           versions: entry && Array.isArray(entry.versions)
-            ? entry.versions.slice(0, 1000).map(String) : null,
+            ? entry.versions.map(String) : null,
           ranges: entry && Array.isArray(entry.ranges)
-            ? entry.ranges.slice(0, 20).map((range) => ({
+            ? entry.ranges.map((range) => ({
               type: range && typeof range.type === 'string'
                 ? range.type : null,
               events: range && Array.isArray(range.events)
-                ? range.events.slice(0, 50) : [],
+                ? range.events : [],
             })) : [],
-        })).filter((entry) => entry.name),
+        })),
     }));
 }
 
@@ -423,7 +401,9 @@ const KNOWN_ECOSYSTEMS = new Set([
 function osvMatches(vuln, pkg) {
   let undecidable = false;
   for (const affected of vuln.affected) {
-    if (affected.name !== pkg.name) continue;
+    if (!affected.name) { undecidable = true; continue; }
+    if (affected.name.trim().toLowerCase() !==
+        pkg.name.trim().toLowerCase()) continue;
     // Ecosystem is identity: a PyPI "requests" advisory says nothing
     // about npm "requests". Trim/case-normalize first ("npm " is
     // npm, not a foreign ecosystem to skip clean); a missing or
@@ -436,8 +416,14 @@ function osvMatches(vuln, pkg) {
       undecidable = true;
       continue;
     }
-    if (affected.versions && pkg.version &&
-        affected.versions.includes(pkg.version)) return true;
+    if (affected.versions && pkg.version) {
+      const normalized = affected.versions.map((version) =>
+        version.trim().replace(/^v(?=\d)/, ''));
+      if (normalized.includes(pkg.version)) return true;
+      if (normalized.some((version) => !semverParts(version))) {
+        undecidable = true;
+      }
+    }
     if (!affected.ranges.length) {
       if (!affected.versions) undecidable = true;
       continue;

@@ -151,7 +151,7 @@ describe('r8 S1: scopeCovers modal window and attached synonyms', () => {
     // round 10; assertive scopes still cover.
     assert.equal(scopeCovers('src/a.js will be covered',
       'src/a.js'), false);
-    for (const scope of ['src/a.js must be covered',
+    for (const scope of ['src/a.js is covered',
       'src/a.js is covered']) {
       assert.equal(scopeCovers(scope, 'src/a.js'), true, scope);
     }

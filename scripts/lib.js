@@ -13,7 +13,7 @@ const { writeFileAtomic } = require('./atomic-file');
 // credentials(.json), secrets(.json), service-account* as well as the
 // classic .env/key material names. Secret-named files are never read
 // for content by any checker.
-const SECRET_NAME = /^(\.env(\..*)?|.*\.env(\..*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa).*|credentials.*|secrets?.*|service-account.*|.*\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)(\..*)?)$/i;
+const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|(.*[._-])?(credentials?|secrets?|client[_-]?secret|service[_-]?account|private[_-]?key|token)([._-].*)?|kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|terraform\.tfstate.*|.*\.keytab.*|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|.*\.key($|\.(?!js$|ts$|mjs$|cjs$).*))$/i;
 
 // Control, bidi-override, zero-width and Unicode tag characters
 // (U+E0000-E007F): invisible text that can hide instructions or
@@ -332,8 +332,9 @@ const TREE_NAMES = [
 
 // Expand {a,b} brace groups (bounded); a pattern with no braces
 // expands to itself.
-function expandBraces(pattern, cap = 64) {
+function expandBraces(pattern, cap = 4096, nesting = 0) {
   const value = String(pattern);
+  if (nesting > 32 || value.length > 100000) return null;
   const open = value.indexOf('{');
   if (open === -1) return [value];
   let depth = 0;
@@ -362,7 +363,8 @@ function expandBraces(pattern, cap = 64) {
   const out = [];
   for (const part of parts) {
     const expansions = expandBraces(
-      value.slice(0, open) + part + value.slice(close + 1), cap);
+      value.slice(0, open) + part + value.slice(close + 1),
+      cap, nesting + 1);
     if (expansions === null) return null;
     for (const expanded of expansions) {
       out.push(expanded);

@@ -958,6 +958,8 @@ const SCOPE_NEGATIONS = new Set([
   'reportedly', 'pipeline', 'roadmap', 'following',
   'presumably', 'probably', 'likely', 'maybe', 'hopefully',
   'perhaps', 'caveats', 'exceptions', 'draft', 'review',
+  'temporarily', 'unverified', 'assumed', 'believed', 'looks',
+  'half', 'afaik', 'must',
   'taken', 'kept', 'aside', 'off',
 ]);
 
@@ -1047,7 +1049,7 @@ function scopeCovers(scope, file) {
         /^a$/i.test(tokens[after + 2] || '') &&
         /^(week|month|day)$/i.test(tokens[after + 3] || '')) ||
        /^except$/i.test(tokens[after + 1] || '') ||
-       /^(partially|mostly|largely|pending|tbd|planned|todo|after|upon|when|once|eventually|someday|theory|paper|principle|subject|contingent|depending|assuming|provided|barring|tentatively|provisionally|theoretically|hypothetically|nominally|allegedly|supposedly|reportedly|pipeline|roadmap|following|not|if|with|post-)/i
+       /^(partially|mostly|largely|pending|tbd|planned|todo|after|upon|when|once|eventually|someday|theory|paper|principle|subject|contingent|depending|assuming|provided|barring|tentatively|provisionally|theoretically|hypothetically|nominally|allegedly|supposedly|reportedly|pipeline|roadmap|following|not|if|with|presumably|draft|wip|temporarily|unverified|assumed|believed|half|afaik|post-)/i
          .test(tokens[after + 1] || '') ||
        (/^by$/i.test(tokens[after + 1] || '') &&
         /^\d{4}$/.test(tokens[after + 2] || '')) ||
@@ -1086,6 +1088,10 @@ function scopeCovers(scope, file) {
          ['coverage', 'inclusion', 'covering', 'review',
            'audit'].includes(token)));
     const negatedAfter = uncertain || coveredLater ||
+      /\b(sort of|as far as|to be confirmed)\b/i
+        .test(tokens.slice(index + 1, index + 8).join(' ')) ||
+      /\b(sort of|as far as)\b/i
+        .test(tokens.slice(0, index).join(' ')) ||
       /-ish$/i.test(tokens[after] || '') ||
       windowNegated ||
       (isNegation(tokens[after]) && !bindsForward);

@@ -759,13 +759,11 @@ function isBroadPattern(token, depth = 0) {
   // essentially every realistic path.
   const alphabet = /^(?:\^|\\A)?(?:\[[^\]]+\][*+]\/)?\[([^\]]+)\](?:[*+]|\{\d+,\d*\})\$?$/
     .exec(value);
-  if (/\[\[:(alnum|alpha|word|print|graph):\][^\]]*\][*+]/
-      .test(value) &&
-      (value.includes('/') || /\[\[:(print|graph):\]\][*+]/
-        .test(value))) return true;
-  if (/\\p\{[LN]\}/.test(value) && value.includes('/')) {
-    return true;
-  }
+  if (/\[\[:(alnum|alpha|word|print|graph):\][^\]]*\/[^\]]*\][*+]/
+      .test(value) ||
+      /^\[\[:(print|graph):\]\][*+]$/.test(value)) return true;
+  if (/\[[^\]]*\\p\{[LN][^}]*\}[^\]]*\/[^\]]*\][*+]/
+      .test(value)) return true;
   if (/^\[!([^\]]+)\][*+]$/.test(value)) return true;
   if (alphabet && alphabet[1].includes('/') &&
       (alphabet[1].includes('\\w') ||
@@ -792,6 +790,27 @@ function isBroadPattern(token, depth = 0) {
   if (['.', './', '/'].includes(value)) return true;
   // A simple multi-member class still matches each member:
   // [sS]rc/**, s[rc]c/** spell src/**.
+  if (/^(?:\[\^\/\]|\[\\w\]|\[a-z\]|\[A-Za-z\]|\[\[:alpha:\]\])[*+](?:\/.*)?$/
+      .test(value) && /\]\s*[*+]\//.test(value)) return true;
+  const classSegment = /^([^/]*?)\[(\[:[a-z]+:\][^\]]*|[^\]]+)\]([^/]*)(\/.*)$/
+    .exec(value);
+  if (classSegment) {
+    const body = classSegment[2];
+    const canMatch = (char) => {
+      if (body.startsWith('^')) return !body.slice(1).includes(char);
+      if (body.includes('[:alpha:]') || body.includes('[:lower:]') ||
+          body.includes('[:alnum:]') || body.includes('[:word:]') ||
+          body.includes('\\w') || body.includes('\\p{L')) return true;
+      const range = /([a-zA-Z])-([a-zA-Z])/.exec(body);
+      if (range && range[1] <= char && char <= range[2]) return true;
+      return body.includes(char);
+    };
+    for (const char of 'abcdefghijklmnopqrstuvwxyz') {
+      if (canMatch(char) && isBroadPattern(
+          classSegment[1] + char + classSegment[3] +
+          classSegment[4])) return true;
+    }
+  }
   const rangeClass = /\[([a-z])-([a-z])\]/.exec(value);
   if (rangeClass && rangeClass.index <= 1 &&
       /[A-Za-z]/.test(value[rangeClass.index +

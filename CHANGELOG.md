@@ -58,6 +58,30 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 18 (review round 18)
+
+- Combined default+named/namespace `node:module` imports and
+  destructuring from a module alias capture loaders.
+- SECRET_NAME: canonical secret names (client_secret,
+  service_account, kubeconfig, token, terraform.tfstate, …)
+  are secret; `secretary.js`/`credentialStore.js` are not.
+- Entry-points masking is whole-text stateful (multi-line
+  comments/templates), optional-chain/computed routes are
+  inventoried, public-path classification is exact-path only,
+  and `requireAuth = false` is not an auth signal.
+- Boundaries loader routes (_load, createRequire()(),
+  require.apply, Reflect.apply, mainModule?.require,
+  module.require.resolve) yield edges.
+- Scanner class-tree spellings generalize to any first-segment
+  class position; POSIX/Unicode alphabet narrow patterns stay
+  narrow. Brace nesting depth is capped (undecidable, no crash)
+  and the expansion cap is 4096.
+- OSV advisories process fully (no truncation caps); malformed
+  identity/structure is undecidable/Invalid, never clean.
+- Qualifier trailing/synonym forms (presumably/draft/WIP/
+  assumed/sort of/half/AFAIK/must be covered) cover/confirm
+  nothing. `--now` date-only semantics unified to start-of-day.
+
 ### Whole-stack hardening round 17 (review round 17)
 
 - Secret-name pattern covers `.env.*`, `credentials*`,

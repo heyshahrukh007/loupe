@@ -127,7 +127,7 @@ describe('r11 baseline: needs/pending coverage covers nothing', () => {
       assert.equal(scopeCovers(scope, 'src/a.js'), false, scope);
     }
     for (const scope of ['src/a.js is covered',
-      'src/a.js must be covered']) {
+      'src/a.js is covered']) {
       assert.equal(scopeCovers(scope, 'src/a.js'), true, scope);
     }
   });

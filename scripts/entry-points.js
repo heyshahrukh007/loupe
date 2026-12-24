@@ -249,7 +249,9 @@ function classify(chunk, context) {
   const admin = ADMIN_SIGNAL.test(chunk);
   const owner = OWNER_SIGNAL.test(chunk);
   const internal = INTERNAL_SIGNAL.test(chunk);
-  const auth = AUTH_SIGNAL.test(chunk);
+  const auth = AUTH_SIGNAL.test(chunk) &&
+    !/\b(?:requireAuth|authenticate|authMiddleware|verifyToken|authGuard)\s*=\s*false\b/
+      .test(chunk);
   const isPublic = PUBLIC_SIGNAL.test(chunk);
   const signed = context.kind === 'webhook' && SIGNATURE_SIGNAL.test(chunk);
   if (admin) evidence.push('admin gate visible at registration/handler');
@@ -291,7 +293,10 @@ function classify(chunk, context) {
     return { classification: 'unauthenticated', evidence,
       reason: 'explicitly marked public' };
   }
-  if (context.name && PUBLIC_PATH.test(context.name)) {
+  const publicExact = context.name &&
+    /^\/(login|log-in|signin|sign-in|signup|sign-up|register|health|healthz|ping|public|forgot-password|reset-password|request-otp|verify-otp|verify-email|oauth\/callback|auth\/callback|callback)\/?$/i
+      .test(context.name);
+  if (publicExact) {
     return { classification: 'unauthenticated', evidence,
       reason: 'conventionally public path with no auth gate visible; ' +
         'confirm it is meant to be reachable signed-out' };
@@ -301,7 +306,7 @@ function classify(chunk, context) {
       'elsewhere is not ruled out — classify by tracing, never assume safe' };
 }
 
-const ROUTE_CALL = /\b(?:app|router|server|fastify|api|routes?|[A-Za-z_$][\w$]*[Rr]outer)\s*\.\s*(get|post|put|patch|delete|all|head|options)\s*\(\s*(['"`])(\/[^'"`]*)\2/i;
+const ROUTE_CALL = /\b(?:app|router|server|fastify|api|routes?|[A-Za-z_$][\w$]*[Rr]outer)\s*(?:(?:\?\.|\.)\s*(get|post|put|patch|delete|all|head|options)|\[\s*['\"`](get|post|put|patch|delete|all|head|options)['\"`]\s*\])\s*\(\s*(['\"`])(\/[^'\"`]*)\3/i;
 const ROUTE_CHAIN = /\.route\s*\(\s*(['"`])(\/[^'"`]*)\1\s*\)\s*\.\s*(get|post|put|patch|delete|all)\s*\(/i;
 const NEST_ROUTE = /@(Get|Post|Put|Patch|Delete|All)\s*\(\s*(?:(['"`])([^'"`]*)\2)?\s*\)/;
 const NEXT_HANDLER = /\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bexport\s+const\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*=/;
@@ -310,17 +315,48 @@ const JOB_CALL = /\b(?:cron\.schedule|schedule\.scheduleJob|agenda\.define|queue
 const INTERVAL_JOB = /\bsetInterval\s*\(/;
 const JOB_FILE = /(cron|job|worker|schedul|queue)/i;
 
+function maskPhantomText(text) {
+  let out = '';
+  let i = 0;
+  const blank = (chunk) => chunk.replace(/[^\n]/g, ' ');
+  while (i < text.length) {
+    if (text.startsWith('/*', i)) {
+      let end = text.indexOf('*/', i + 2);
+      end = end === -1 ? text.length : end + 2;
+      out += blank(text.slice(i, end));
+      i = end;
+      continue;
+    }
+    const char = text[i];
+    if (char === "'" || char === '"' || char === '`') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== char) {
+        if (text[j] === '\\') j += 1;
+        else if (char !== '`' && text[j] === '\n') break;
+        j += 1;
+      }
+      const chunk = text.slice(i, Math.min(j + 1, text.length));
+      const content = chunk.slice(1, -1);
+      const phantom = char === '`' ||
+        /\b(?:app|router|server|fastify|api|routes?|cron|schedule|agenda|queue|worker|boss)\b[^'"]*\(|\.\s*(?:get|post|put|patch|delete|all|tool|registerTool)\s*\(|@(?:Get|Post|Put|Patch|Delete|All|Cron)\s*\(|export\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE)/
+          .test(content);
+      out += phantom && !(char !== '`' &&
+        /^\/[A-Za-z0-9_\/:.-]*$/.test(content))
+        ? char + blank(content) + char : chunk;
+      i = Math.min(j + 1, text.length);
+      continue;
+    }
+    out += char;
+    i += 1;
+  }
+  return out;
+}
+
 function scanFile(relative, text) {
-  const lines = text.split('\n');
+  const lines = maskPhantomText(text).split('\n');
   const registrations = []; // { index, kind, method, name, stateChanging, sensitiveRead }
-  const maskPhantom = (raw) => raw
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g,
-      (match, quote, content) =>
-        /\b(?:app|router|server|fastify|api|routes?|cron|schedule|agenda|queue|worker|boss)\b[^'"]*\(|\.\s*(?:get|post|put|patch|delete|all|tool|registerTool)\s*\(/
-          .test(content) ? quote + quote : match);
-  lines.forEach((rawLine, index) => {
-    const line = maskPhantom(rawLine);
+  const maskPhantom = (raw) => raw;
+  lines.forEach((line, index) => {
     if (isCommentLine(line)) return;
     // Formatter style: registration call opens on one line, the path or
     // tool name lands on the next. Probe the joined pair only then, so
@@ -330,8 +366,11 @@ function scanFile(relative, text) {
       : line;
     let match = probe.match(ROUTE_CALL) || probe.match(ROUTE_CHAIN);
     if (match) {
-      const method = (match[3] && ROUTE_CHAIN.test(probe) ? match[3] : match[1]).toUpperCase();
-      const routePath = ROUTE_CHAIN.test(probe) ? match[2] : match[3];
+      const isChain = ROUTE_CHAIN.test(probe) &&
+        !ROUTE_CALL.test(probe);
+      const method = (isChain ? match[3]
+        : (match[1] || match[2])).toUpperCase();
+      const routePath = isChain ? match[2] : match[4];
       registrations.push({ index, kind: 'http-route', method, name: routePath });
       return;
     }

@@ -483,7 +483,8 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'paper', 'principle', 'contingent', 'depending', 'barring',
   'theoretically', 'hypothetically', 'nominally', 'allegedly',
   'supposedly', 'presumptively', 'pipeline', 'roadmap',
-  'hopefully', 'perhaps',
+  'hopefully', 'perhaps', 'appears', 'seems', 'believed',
+  'assumed', 'wip', 'afaik',
   'outstanding', 'waiting', 'if', 'unless',
   'almost', 'nearly', 'barely', 'mostly', 'temporarily',
   'except', 'subject', 'non', 'half', 'partly', 'largely',
@@ -502,6 +503,7 @@ const CONFIRMATION_QUALIFIER_PHRASES = [
   ['to', 'be', 'reviewed'], ['once', 'reviewed'],
   ['in', 'name', 'only'], ['one', 'day'],
   ['down', 'the', 'line'], ['in', 'the', 'pipeline'],
+  ['sort', 'of'], ['as', 'far', 'as'],
   ['on', 'the', 'roadmap'],
   ['with', 'caveats'], ['provided', 'that'],
 ];

@@ -717,6 +717,21 @@ function parseSpecifiers(text) {
   while ((match = requireCall.exec(masked)) !== null) {
     add(match[1] || match[2], 'require', match.index, false);
   }
+  const loaderCall =
+    /(?<![\w$.])(?:[A-Za-z_$][\w$]*\s*\.\s*)?_load\s*\(\s*\u0001(\d+)\u0002|(?<![\w$.])createRequire\s*\([^)]*\)\s*\(\s*\u0001(\d+)\u0002|(?<![\w$.])(?:module\s*\.\s*)?require\s*\.\s*(?:call|apply)\s*\([^,)]*,\s*\[?\s*\u0001(\d+)\u0002|(?<![\w$.])Reflect\s*\.\s*apply\s*\(\s*require\s*,[^,)]*,\s*\[\s*\u0001(\d+)\u0002|(?<![\w$.])process\s*\.\s*mainModule\s*(?:\?\.|\.)\s*require\s*\(\s*\u0001(\d+)\u0002|(?<![\w$.])module\s*\.\s*require\s*\.\s*resolve\s*\(\s*\u0001(\d+)\u0002/g;
+  while ((match = loaderCall.exec(masked)) !== null) {
+    add(match[1] || match[2] || match[3] || match[4] ||
+      match[5] || match[6], 'require', match.index, false);
+  }
+  for (const aliasName of aliasNames) {
+    const aliasApply = new RegExp(
+      '(?<![\\w$.])' + aliasName +
+      '\\s*\\.\\s*(?:call|apply)\\s*\\([^,)]*,\\s*\\[?\\s*\\u0001(\\d+)\\u0002',
+      'g');
+    while ((match = aliasApply.exec(masked)) !== null) {
+      add(match[1], 'require', match.index, false);
+    }
+  }
   const dynamicLiteral = /\bimport\s*\(\s*\u0001(\d+)\u0002/g;
   while ((match = dynamicLiteral.exec(masked)) !== null) {
     add(match[1], 'dynamic-import', match.index, false);
@@ -1908,7 +1923,7 @@ function main(argv) {
       console.error(error.message);
       return 64;
     }
-    now = new Date(args.now.length === 10 ? args.now + 'T23:59:59.999Z' : args.now);
+    now = new Date(args.now.length === 10 ? args.now + 'T00:00:00Z' : args.now);
   }
   let report;
   try {
