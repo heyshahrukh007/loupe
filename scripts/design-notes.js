@@ -117,9 +117,30 @@ function findSection(list, pattern, level = 2) {
 }
 
 function bullets(body) {
-  return body.split('\n')
-    .filter((line) => /^\s*[-*]\s+\S/.test(line))
-    .map((line) => line.replace(/^\s*[-*]\s+/, '').trim());
+  // Fenced bullets are examples, not fields: a fenced duplicate
+  // "- Mode: tracked" must neither count nor downgrade the entry.
+  const out = [];
+  let inFence = false;
+  for (const line of body.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    if (/^\s*[-*]\s+\S/.test(line)) {
+      out.push(line.replace(/^\s*[-*]\s+/, '').trim());
+    }
+  }
+  return out;
+}
+
+// Strip HTML comments and fenced blocks (line-preserving) so a
+// Status inside <!-- ... --> or a fence is not the ADR status.
+function stripCommentsAndFences(text) {
+  const noComments = text.replace(/<!--[\s\S]*?-->/g,
+    (match) => match.replace(/[^\n]/g, ' '));
+  let inFence = false;
+  return noComments.split('\n').map((line) => {
+    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return ''; }
+    return inFence ? '' : line;
+  }).join('\n');
 }
 
 function isJustifiedNa(text) {
@@ -192,6 +213,12 @@ function validateC4(label, text, titlePattern, errors) {
       '(flowchart/graph/C4Context/C4Container)');
   }
   for (const name of ['Elements', 'Relationships', 'Modelling uncertainty']) {
+    const matches = list.filter((sec) => sec.level === 2 &&
+      new RegExp('^' + name + '$', 'i').test(sec.heading));
+    if (matches.length > 1) {
+      errors.push(label + ': duplicate "## ' + name +
+        '" section; the second copy would be silently ignored');
+    }
     const section = findSection(list, new RegExp('^' + name + '$', 'i'));
     const content = sectionContent(errors, label, section, name);
     if (!content || content.na) continue;
@@ -447,6 +474,10 @@ function acceptedAdrs(root, errors) {
   const dir = path.join(root, '.loupe', 'decisions');
   let entries;
   try {
+    if (fs.lstatSync(path.join(root, '.loupe')).isSymbolicLink()) {
+      errors.push('.loupe must not be a symlink');
+      return null;
+    }
     if (fs.lstatSync(dir).isSymbolicLink()) {
       errors.push('.loupe/decisions must not be a symlink');
       return null;
@@ -468,10 +499,22 @@ function acceptedAdrs(root, errors) {
       errors.push('.loupe/decisions/' + entry.name + ' exceeds size cap');
       continue;
     }
-    const text = fs.readFileSync(path.join(dir, entry.name), 'utf8');
-    const status = /^Status:\s*(\S+)\s*$/im.exec(text);
-    adrs.set('ADR-' + match[1],
-      status ? status[1].toLowerCase() : 'unknown');
+    const text = stripCommentsAndFences(
+      fs.readFileSync(path.join(dir, entry.name), 'utf8'));
+    const statuses = [...text.matchAll(/^Status:\s*(\S+)\s*$/gim)];
+    if (statuses.length > 1) {
+      errors.push('.loupe/decisions/' + entry.name +
+        ': duplicate Status field');
+    }
+    const adrId = 'ADR-' + match[1];
+    if (adrs.has(adrId)) {
+      errors.push('.loupe/decisions/' + entry.name +
+        ': duplicate ADR number ' + adrId +
+        '; the second record must not overwrite the first');
+      continue;
+    }
+    adrs.set(adrId,
+      statuses.length === 1 ? statuses[0][1].toLowerCase() : 'unknown');
   }
   return adrs;
 }
@@ -516,7 +559,16 @@ function parseFitness(root, text, options = {}) {
     const fields = {};
     for (const line of bullets(section.body)) {
       const field = /^([A-Za-z]+):\s*(.+)$/.exec(line);
-      if (field) fields[field[1].toLowerCase()] = field[2].trim();
+      if (!field) continue;
+      const key = field[1].toLowerCase();
+      if (key in fields) {
+        // A duplicate Mode/Check/Protects must not silently
+        // downgrade blocking -> tracked (last-wins).
+        errors.push(label + ': ' + id + ' duplicate field "' +
+          field[1] + '"; one value per field');
+        continue;
+      }
+      fields[key] = field[2].trim();
     }
     const mode = (fields.mode || '').toLowerCase();
     if (!['blocking', 'tracked'].includes(mode)) {
@@ -669,9 +721,11 @@ function parseFitness(root, text, options = {}) {
           }
         }
       }
-    } else if (options.runFitness) {
-      // Referenced, never executed: arbitrary shell from a registry
-      // file is not something a validator runs.
+    } else {
+      // Unknown command shape (curl ... | sh, make ...): its
+      // existence/shape cannot be validated like node/npm checks,
+      // so it is a named gap (not-executed, exit 10) with or
+      // without --run-fitness — never a referenced clean pass.
       entry.status = 'not-executed';
     }
   }
@@ -765,9 +819,9 @@ function validateNotes(root, options = {}) {
     ? fitness.entries.filter((e) => e.status === 'not-executed')
     : [];
   for (const entry of notExecuted) {
-    gaps.push('fitness ' + entry.id + ' check was not executed (' +
-      entry.check + '); --run-fitness executes only ' +
-      'command: node <script> checks');
+    gaps.push('fitness ' + entry.id + ' check was not executed or ' +
+      'validated (' + entry.check + '); only command: node <script> ' +
+      'and npm script checks are shape-validated');
   }
   return {
     ok: errors.length === 0 && gaps.length === 0 && findings.length === 0,
@@ -1047,7 +1101,9 @@ function main(argv) {
     if (report.findings.length > 0) return 10;
     if (report.fitness && report.fitness.entries
       .some((e) => e.status === 'not-executed')) return 10;
-    if (!report.complete) return allowPartial ? 0 : 10;
+    if (!report.complete) {
+      return allowPartial && report.inspected.length > 0 ? 0 : 10;
+    }
     return 0;
   } catch (error) {
     if (error instanceof Invalid) {

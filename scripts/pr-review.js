@@ -51,11 +51,19 @@ function parseArgs(argv) {
     round: 1,
     commentsFile: '',
   };
+  if (out.cmd !== 'post' || !out.pr || out.pr.startsWith('--')) {
+    return { error: true, exitCode: 64 };
+  }
   for (let i = 2; i < args.length; i++) {
     const a = args[i];
-    if (a === '--findings') out.findings = Number(args[++i]);
-    else if (a === '--round') out.round = Number(args[++i]);
-    else if (a === '--comments-file') out.commentsFile = args[++i];
+    if (a === '--findings' || a === '--round') {
+      const value = args[++i];
+      if (!/^\d+$/.test(String(value)) ||
+          (a === '--round' && Number(value) < 1)) {
+        return { error: true, exitCode: 64 };
+      }
+      out[a.slice(2)] = Number(value);
+    } else if (a === '--comments-file') out.commentsFile = args[++i];
     else return { error: true, exitCode: 64 };
   }
   return out;

@@ -192,8 +192,13 @@ node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json
   not escalated (severity/verdict/confidence/condition), their file is
   untouched, and no file in the same directory changed. A
   re-found issue in a changed file, or an escalated one, is **new**
-  again. Only confirmed/conditional findings are baselined; unclear
-  findings never become known.
+  again. Changing or dropping a baselined disposition (outcome,
+  reason, scope, expiry, or cited control) also un-knows it — a
+  fresh scope that no longer covers the file (`exclude src/a.js`)
+  is a new decision, not the baselined one. Only
+  confirmed/conditional findings are baselined; unclear findings
+  never become known and make the document incomplete (exit 10 in
+  validate, SARIF export, baseline create/check, and the gate).
 - Incremental audit: run files-only `check` first, re-review only
   `changedFiles` + `addedFiles`; findings in untouched files carry
   over (`carryOver`) — merge carried-over findings into the next
@@ -215,7 +220,8 @@ node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json
 `--fail-on-unclear` also gates on unclear findings. Subset baselines
 warn in check output: changes outside the subset are unobservable.
 - A findings document recording incomplete coverage (`gaps`,
-  `not_inspected`, or unfinished ledger units) cannot create a
+  `not_inspected`, unfinished ledger units, or an unclear verdict)
+  cannot create a
   baseline (exit 10) unless `--allow-incomplete` is passed
   (`--allow-gaps` still works): baselining an incomplete audit would
   mark uninspected surfaces as known.
@@ -227,8 +233,10 @@ warn in check output: changes outside the subset are unobservable.
   [standards-coverage.md](./standards-coverage.md).
 - If the repo has a `SECURITY_MODEL.md`, `check` also reports policy
   state in its JSON (`securityModel`): expired accepted risks,
-  unresolved exclusions (which suppress nothing), and model problems
-  such as stale references. Expired risks or model problems exit 10 —
+  unresolved exclusions (which suppress nothing), model warnings,
+  and model problems such as stale references. Expired risks,
+  unresolved exclusions, symlinked-model warnings, or model
+  problems exit 10 —
   overdue policy review is incomplete, not clean. See
   [security-model.md](./security-model.md).
 
@@ -254,9 +262,17 @@ run's `properties.loupeCoverageGaps`, the coverage summary in
 `properties.loupeCoverage`, and either makes the export exit 10
 (exported, but incomplete). Outcome findings (false-positive /
 accepted-risk / mitigated / used-in-tests) export with a SARIF
-`suppressions[]` entry only while `outcomeExpiresAt` is in the future;
-an expired outcome exports **unsuppressed** — expiry means the
-suppression decision is due for review, not silently renewed. See
+`suppressions[]` entry only while `outcomeExpiresAt` is in the future
+**and** `outcomeScope` (when present) actually covers the finding's
+file; an expired outcome, or a negated/other-file scope, exports
+**unsuppressed** — the decision is due for review, not silently
+renewed or widened. `outcomeScope` rides in result `properties` and
+in the suppression justification. Duplicate JSON keys in findings,
+baseline, SARIF, or controls documents are invalid (64): parsers
+disagree on which value wins, so Loupe refuses to guess. Git checks
+run with repo-config execution neutralized (`core.fsmonitor`,
+`core.hooksPath`, pager, and `ext::` transport disabled), so a
+crafted `.git/config` cannot execute code during a check. See
 [standards-coverage.md](./standards-coverage.md). findings.json and the
 SARIF file contain attack paths — keep both under `.loupe/` (private)
 like the baseline; publish SARIF only to code scanning you control.

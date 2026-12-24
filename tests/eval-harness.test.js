@@ -252,11 +252,15 @@ describe('stack classification', () => {
 
   it('CLI exit codes: classified 0, incomplete 10, usage 64, self-test 0', () => {
     assert.equal(run('stack-classify.js', ['--self-test']).code, 0);
-    assert.equal(run('stack-classify.js', ['--root', ROOT]).code, 0);
+    // Own repo root has skipped trees (.git/.loupe/vendor): named gaps,
+    // incomplete — never a complete clean classification (round 20).
+    assert.equal(run('stack-classify.js', ['--root', ROOT]).code, 10);
     assert.equal(run('stack-classify.js', ['--root', tmpDir()]).code, 10);
     assert.equal(run('stack-classify.js', []).code, 64);
     const json = run('stack-classify.js', ['--root', ROOT, '--json']);
-    assert.equal(JSON.parse(json.stdout).complete, true);
+    const parsed = JSON.parse(json.stdout);
+    assert.equal(parsed.complete, false);
+    assert.ok(parsed.gaps.some((g) => /skip/i.test(g)));
   });
 });
 

@@ -62,7 +62,7 @@ function classifyPath(relative) {
         .test(name) ||
       (lowerRel.startsWith('.loupe/') &&
         !['.loupe/boundaries.json', '.loupe/controls.json',
-          '.loupe/guidance.md'].includes(lowerRel))) {
+          '.loupe/guidance.md', '.loupe/fitness.md'].includes(lowerRel))) {
     return 'excluded';
   }
   return 'included';
@@ -84,7 +84,39 @@ const KEY_PATTERNS = [
   ['jwt', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
 ];
 const GENERIC_SECRET = /\b(?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*['"`]([^'"`\s]{16,})['"`]/gi;
-const PLACEHOLDER = /example|fake|placeholder|xxxx|your[-_]|changeme|redacted|\$\{|process\.env|test[-_]?key|dummy|sample/i;
+// Placeholder detection is anchored to the value's whole shape,
+// never a substring: exampleX9f8... and fake-but-real-<random>
+// contain a placeholder word and are still live-shaped secrets.
+// A value is a placeholder only when every separator-delimited
+// token is placeholder vocabulary, digits, or an x-run
+// (example-secret-value-99, your-token-here-123456), or it is an
+// env lookup / template reference, a repeated-character run, or
+// the exact documented AWS example key id.
+const PLACEHOLDER_TOKENS = new Set([
+  'example', 'fake', 'placeholder', 'dummy', 'sample', 'changeme',
+  'change', 'me', 'redacted', 'your', 'yours', 'here', 'token',
+  'secret', 'password', 'passwd', 'key', 'api', 'access', 'private',
+  'public', 'test', 'testing', 'demo', 'mock', 'stub', 'todo',
+  'insert', 'replace', 'enter', 'value', 'values', 'credential',
+  'credentials', 'auth', 'bearer', 'session', 'cookie', 'user',
+  'username', 'admin', 'default', 'dev', 'development', 'staging',
+  'local', 'none', 'null', 'undefined', 'empty', 'missing',
+  'required', 'config', 'my', 'the', 'a', 'an', 'this', 'is',
+  'not', 'realkey', 'apikey', 'testkey', 'examplekey',
+]);
+function isPlaceholder(value) {
+  const text = String(value);
+  if (text.includes('${') || /process\.env/.test(text)) return true;
+  if (text === 'AKIAIOSFODNN7EXAMPLE') return true;
+  if (/^(.)\1{7,}$/.test(text)) return true;
+  const tokens = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!tokens.length) return true;
+  return tokens.every((token) =>
+    PLACEHOLDER_TOKENS.has(token) || /^\d+$/.test(token) ||
+    /^x+$/.test(token) ||
+    /^(example|fake|dummy|sample|placeholder|changeme|redacted|testkey)\d+$/
+      .test(token));
+}
 
 function keyFindingsInLine(file, lineNo, text) {
   const findings = [];
@@ -92,7 +124,7 @@ function keyFindingsInLine(file, lineNo, text) {
     pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(text)) !== null) {
-      if (!PLACEHOLDER.test(match[0])) {
+      if (!isPlaceholder(match[0])) {
         findings.push({ file, line: lineNo, kind, check: 'live-key' });
       }
     }
@@ -103,7 +135,7 @@ function keyFindingsInLine(file, lineNo, text) {
     const value = generic[1];
     // A long mixed alphanumeric literal assigned to a secret-named
     // variable. Env lookups and placeholders never match the shape.
-    if (!PLACEHOLDER.test(value) && /[0-9]/.test(value) &&
+    if (!isPlaceholder(value) && /[0-9]/.test(value) &&
         /[A-Za-z]/.test(value) &&
         !KEY_PATTERNS.some(([, pattern]) => {
           pattern.lastIndex = 0;
@@ -420,25 +452,42 @@ function resolveGuidance(root, forPath) {
   let total = 0;
   for (const dir of dirs) {
     const rel = (dir ? dir + '/' : '') + '.loupe/guidance.md';
-    const loupeDir = path.join(root, dir, '.loupe');
     const absolute = path.join(root, rel);
-    let dirStat;
-    try {
-      dirStat = fs.lstatSync(loupeDir);
-    } catch (_) {
+    // Walk every component: a symlinked intermediate directory
+    // (repo/src -> outside, outside/.loupe/guidance.md) must not
+    // redirect guidance outside the repo. A missing component
+    // means no guidance here; a symlink on the path to an
+    // existing guidance file is refused by name.
+    const parts = rel.split('/');
+    let current = root;
+    let symlinked = null;
+    let stat = null;
+    let missing = false;
+    for (let i = 0; i < parts.length; i += 1) {
+      current = path.join(current, parts[i]);
+      let component;
+      try {
+        component = fs.lstatSync(current);
+      } catch (_) {
+        missing = true;
+        break;
+      }
+      if (component.isSymbolicLink() && !symlinked) {
+        symlinked = parts.slice(0, i + 1).join('/');
+      }
+      if (i < parts.length - 1 && !component.isDirectory() &&
+          !component.isSymbolicLink()) {
+        missing = true;
+        break;
+      }
+      stat = component;
+    }
+    if (missing) continue;
+    if (symlinked) {
+      problems.push({ file: rel, problem: 'guidance path contains a symlink (' + symlinked + '); refused, never followed outside the repo' });
       continue;
     }
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      problems.push({ file: rel, problem: '.loupe is a symlink or not a directory; guidance refused' });
-      continue;
-    }
-    let stat;
-    try {
-      stat = fs.lstatSync(absolute);
-    } catch (_) {
-      continue;
-    }
-    if (stat.isSymbolicLink() || !stat.isFile()) {
+    if (!stat || !stat.isFile()) {
       problems.push({ file: rel, problem: 'guidance is a symlink or not a regular file; refused, never followed' });
       continue;
     }
@@ -488,7 +537,12 @@ function resolveGuidance(root, forPath) {
 // verifies the patch applies to the working tree without touching
 // it). Unsafe paths and binary patches are refused; sensitive paths
 // are named for the panel and make the result incomplete.
-const SENSITIVE_PATCH_PATH = /(^|\/)(\.github\/workflows|\.loupe|hooks)(\/|$)|(^|\/)(package\.json|SECURITY_MODEL\.md)$/;
+// Auto-executing configs are sensitive too: .vscode/tasks.json
+// (runOn folderOpen), .yarnrc.yml (yarnPath), .husky/ hooks,
+// .devcontainer/ lifecycle commands, .pre-commit-config.yaml,
+// Makefile/justfile recipes, and .npmrc (registry/script config)
+// all run code or redirect installs when the repo is opened.
+const SENSITIVE_PATCH_PATH = /(^|\/)(\.github\/workflows|\.loupe|hooks|\.vscode|\.husky|\.devcontainer)(\/|$)|(^|\/)(package\.json|SECURITY_MODEL\.md|\.yarnrc\.ya?ml|\.pre-commit-config\.ya?ml|(?:GNU)?[Mm]akefile|[Jj]ustfile|\.npmrc)$/;
 function checkPatch(root, patchFile) {
   const problems = [];
   const stat = fs.lstatSync(patchFile);
@@ -533,7 +587,10 @@ function checkPatch(root, patchFile) {
   let applies = false;
   if (!problems.length) {
     try {
-      execFileSync('git', ['-C', root, 'apply', '--check', '--whitespace=nowarn',
+      execFileSync('git', ['-c', 'core.fsmonitor=', '-c',
+        'core.hooksPath=', '-c', 'core.pager=cat', '-c',
+        'protocol.ext.allow=never', '-C', root, 'apply', '--check',
+        '--whitespace=nowarn',
         path.resolve(patchFile)], { stdio: 'pipe', maxBuffer: MAX_PATCH_BYTES });
       applies = true;
     } catch (error) {
@@ -667,6 +724,27 @@ function main(argv) {
     } else args._.push(arg);
   }
   const root = path.resolve(args.root || '.');
+  // Strict per-command surface: stray positionals and flags that
+  // do not belong to the command are invalid (64), never ignored
+  // (guidance --staged, guidance --root . stray).
+  const allowedFlags = {
+    diff: ['staged', 'base', 'diff-file'],
+    files: [],
+    guidance: ['for'],
+    'patch-check': [],
+  }[command];
+  if (allowedFlags) {
+    for (const flag of ['staged', 'base', 'diff-file', 'for']) {
+      if (args[flag] !== undefined && !allowedFlags.includes(flag)) {
+        console.error(command + ' does not take --' + flag + '\n' + USAGE);
+        return 64;
+      }
+    }
+    if ((command === 'guidance') && args._.length) {
+      console.error('guidance takes no positional arguments\n' + USAGE);
+      return 64;
+    }
+  }
   try {
     if (!fs.statSync(root).isDirectory()) {
       throw new Error('--root is not a directory: ' + root);
@@ -685,8 +763,11 @@ function main(argv) {
         }
         diffText = fs.readFileSync(args['diff-file'], 'utf8');
       } else {
-        const gitArgs = ['-C', root, 'diff', '--no-color', '--unified=0',
-          '--no-textconv', '--no-ext-diff'];
+        const gitArgs = ['-c', 'core.fsmonitor=', '-c',
+          'core.hooksPath=', '-c', 'core.pager=cat', '-c',
+          'protocol.ext.allow=never', '-C', root, 'diff',
+          '--no-color', '--unified=0', '--no-textconv',
+          '--no-ext-diff'];
         if (args.staged) gitArgs.push('--cached');
         if (args.base) {
           if (!/^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/.test(args.base) ||

@@ -43,8 +43,13 @@ const {
 } = require('./findings');
 const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath, unknownKeyErrors,
-  cliGate,
+  cliGate, isMatchAllPattern,
 } = require('./lib');
+
+const CONTROL_OR_BIDI_GLOBAL = new RegExp(CONTROL_OR_BIDI.source, 'gu');
+function cleanName(value) {
+  return String(value).replace(CONTROL_OR_BIDI_GLOBAL, '\ufffd');
+}
 
 const STATUSES = new Set(['open', 'fixed', 'rejected', 'deferred']);
 const SEVERITIES = new Set([
@@ -126,8 +131,18 @@ function globToRegExp(glob) {
   return new RegExp(source + '$');
 }
 
+// Compiled once per glob, not once per file: 200 globs x 20000
+// files recompiling was ~11s of pure regex construction.
+const globCache = new Map();
+function compiledGlob(glob) {
+  if (!globCache.has(glob)) {
+    if (globCache.size >= 1000) globCache.clear();
+    globCache.set(glob, globToRegExp(glob));
+  }
+  return globCache.get(glob);
+}
 function matchGlob(glob, file) {
-  return globToRegExp(glob).test(file);
+  return compiledGlob(glob).test(file);
 }
 
 function validateEntry(entry, index, maxRound) {
@@ -442,10 +457,13 @@ function analyzeLedger(doc, options = {}) {
     }
   }
   const scopeGlobs = doc.scope ? doc.scope.globs : null;
+  const scopeRegexes = scopeGlobs ? scopeGlobs.map(compiledGlob) : [];
   const scopeViolations = changedFiles && scopeGlobs
     ? changedFiles.filter((file) =>
-        !scopeGlobs.some((glob) => matchGlob(glob, file))).sort()
+        !scopeRegexes.some((regex) => regex.test(file)))
+      .map(cleanName).sort()
     : [];
+  const hiddenFiles = (options.hiddenFiles || []).map(cleanName).sort();
   const openBlocking = doc.entries
     .filter((entry) => entry.status === 'open' && entry.blocking)
     .map((entry) => entry.id);
@@ -459,11 +477,11 @@ function analyzeLedger(doc, options = {}) {
       entry.history.some((step) => step.status === 'fixed'))
     .map((entry) => entry.id);
   const gaps = [];
-  // Broad = matches everything: segments all wildcards (**, **/**,
-  // **/*, *, */**). A scope guard that cannot fail is not a guard.
+  // Broad = matches everything, lib semantics: every segment
+  // wild (*, **, ?*, *?, **/?*, **/*? ...), any brace
+  // alternative. A scope guard that cannot fail is not a guard.
   const broadScope = scopeGlobs
-    ? scopeGlobs.filter((glob) => glob.split('/')
-      .every((part) => part === '*' || part === '**'))
+    ? scopeGlobs.filter((glob) => isMatchAllPattern(glob))
     : [];
   if (broadScope.length) {
     gaps.push('scope glob "' + broadScope.join('", "') + '" matches ' +
@@ -476,6 +494,16 @@ function analyzeLedger(doc, options = {}) {
   } else if (!scopeGlobs) {
     gaps.push('no declared scope globs — scope guard cannot pass');
   }
+  if (hiddenFiles.length) {
+    gaps.push('skip-worktree/assume-unchanged file(s) hide ' +
+      'working-tree modifications from the scope guard: ' +
+      hiddenFiles.slice(0, 20).join(', ') +
+      (hiddenFiles.length > 20
+        ? ' (+' + (hiddenFiles.length - 20) + ' more)' : '') +
+      '; clear the bit (git update-index --no-skip-worktree / ' +
+      '--no-assume-unchanged) and re-run — convergence cannot ' +
+      'be claimed over files git was told not to look at');
+  }
   if (options.ledgerTracked) {
     escalations.push({
       detector: 'ledger-tracked',
@@ -486,6 +514,7 @@ function analyzeLedger(doc, options = {}) {
   const converged = currentRound > 0 && latestBlocking === 0 &&
     !openBlocking.length && !openNonBlocking.length &&
     !escalations.length && !scopeViolations.length &&
+    !hiddenFiles.length &&
     changedFiles !== null && Boolean(scopeGlobs) && !broadScope.length;
   const capped = !converged && currentRound >= maxRounds;
   const partial = Boolean(deferred.length || waivers.length || gaps.length ||
@@ -516,6 +545,7 @@ function analyzeLedger(doc, options = {}) {
     latestBlocking,
     escalations,
     scopeViolations,
+    hiddenFiles,
     changedFiles: changedFiles ? changedFiles.length : null,
     openBlocking,
     openNonBlocking,
@@ -547,16 +577,83 @@ function loadLedger(file) {
   return { doc, errors: validateLedger(doc) };
 }
 
+// The reviewed repo's .git/config is attacker-controlled input:
+// core.fsmonitor / core.hooksPath in a crafted config execute on
+// stock git diff/ls-files. Neutralize the dangerous config keys
+// on every invocation and scrub environment that could redirect
+// git at another repo/index/config. System config is ignored;
+// the user's global config is left alone (their environment).
+const GIT_SAFE_CONFIG = [
+  '-c', 'core.fsmonitor=',
+  '-c', 'core.hooksPath=',
+  '-c', 'core.pager=cat',
+  '-c', 'protocol.ext.allow=never',
+  '-c', 'diff.external=',
+  '-c', 'core.sshCommand=',
+  '-c', 'core.untrackedCache=false',
+];
+function gitEnv() {
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0' };
+  for (const key of Object.keys(env)) {
+    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+|NAMESPACE|PREFIX)$/
+      .test(key)) delete env[key];
+  }
+  return env;
+}
+function gitText(root, args) {
+  return execFileSync('git', [...GIT_SAFE_CONFIG, '-C', root, ...args],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
+}
 function gitFiles(root, args) {
-  const out = execFileSync('git', ['-C', root, ...args],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  return out.split('\0').filter(Boolean);
+  return gitText(root, args).split('\0').filter(Boolean);
+}
+
+// --root must be the repository toplevel: from a subdirectory,
+// git diff/ls-files only see that subtree, so untracked or
+// changed files elsewhere are invisible and the guard converges
+// over a partial view.
+function assertRepoToplevel(root) {
+  let top;
+  try {
+    top = gitText(root, ['rev-parse', '--show-toplevel']).trim();
+  } catch (error) {
+    throw new Error('--root is not inside a git repository: ' +
+      error.message);
+  }
+  const real = (value) => {
+    try { return fs.realpathSync(value); } catch (_) {
+      return path.resolve(value);
+    }
+  };
+  if (real(top) !== real(root)) {
+    throw new Error('--root must be the repository toplevel (' +
+      top + '), not a subdirectory; files outside the ' +
+      'subdirectory would be invisible to the scope guard');
+  }
+  return top;
+}
+
+// skip-worktree (S) and assume-unchanged (lowercase flag in
+// ls-files -v) files: git diff does not report their
+// modifications, so the scope guard cannot see them.
+function hiddenIndexFiles(root) {
+  const entries = gitFiles(root, ['ls-files', '-v', '-z']);
+  const hidden = [];
+  for (const entry of entries) {
+    const flag = entry[0];
+    if (flag === 'S' || (flag >= 'a' && flag <= 'z')) {
+      hidden.push(entry.slice(2));
+    }
+  }
+  return hidden.sort();
 }
 
 // Changed = committed on the branch, staged, unstaged, and untracked
 // (residue included — a stray scratch file is a scope violation until
 // it is declared or deleted). The gitignored ledger never appears.
 function changedFilesSince(root, base) {
+  assertRepoToplevel(root);
   // --name-status so a rename contributes BOTH paths: renaming a file
   // out of scope (or into it) must not escape the scope guard.
   const raw = gitFiles(root, ['diff', '--name-status', '-z',
@@ -576,6 +673,13 @@ function changedFilesSince(root, base) {
   const untracked = gitFiles(root,
     ['ls-files', '--others', '--exclude-standard', '-z']);
   return [...new Set([...diff, ...untracked])].sort();
+}
+
+function scopeState(root, base) {
+  return {
+    changedFiles: changedFilesSince(root, base),
+    hiddenFiles: hiddenIndexFiles(root),
+  };
 }
 
 function ledgerIsTracked(root, file) {
@@ -692,6 +796,7 @@ function main(argv) {
     return 0;
   }
   let changedFiles = null;
+  let hiddenFiles = [];
   let ledgerTracked = false;
   if (root && base) {
     if (!BASE_REF.test(base) || base.includes('..') || base.includes('//') ||
@@ -702,7 +807,7 @@ function main(argv) {
     try {
       const stat = fs.statSync(root);
       if (!stat.isDirectory()) throw new Error('--root is not a directory');
-      changedFiles = changedFilesSince(root, base);
+      ({ changedFiles, hiddenFiles } = scopeState(root, base));
       // The ledger itself is private drive state, not a scope change
       // (it is gitignored in a set-up repo, but the guard must not
       // flag its own record when it is not). A *tracked* ledger still
@@ -717,7 +822,8 @@ function main(argv) {
       return 64;
     }
   }
-  const result = analyzeLedger(doc, { changedFiles, ledgerTracked });
+  const result = analyzeLedger(doc,
+    { changedFiles, hiddenFiles, ledgerTracked });
   console.log(JSON.stringify(result, null, 2));
   return result.exitCode;
 }
@@ -730,6 +836,9 @@ module.exports = {
   isScopeGlob,
   loadLedger,
   changedFilesSince,
+  scopeState,
+  hiddenIndexFiles,
+  assertRepoToplevel,
   main,
 };
 

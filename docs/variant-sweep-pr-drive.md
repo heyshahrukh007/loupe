@@ -197,9 +197,18 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   start from the PR's intent; widening it mid-drive is a decision to
   name in chat, not a silent edit. Out-of-scope files include
   residue (below). A scope glob matching everything (`**`, `**/**`,
-  `*/**`, `*`) is a gap and never converges, glob star counts are
-  bounded against ReDoS-shaped patterns, and unknown ledger fields
-  are rejected, not ignored.
+  `*/**`, `*`, and wild-segment spellings like `**/?*` / `**/*?`)
+  is a gap and never converges, glob star counts are bounded
+  against ReDoS-shaped patterns, and unknown ledger fields are
+  rejected, not ignored. `--root` must be the repository
+  toplevel (a subdirectory root would hide files outside it;
+  exit 64), skip-worktree / assume-unchanged files are named
+  gaps because `git diff` cannot see their modifications, scope
+  violation filenames are bidi-sanitized in output, and git is
+  invoked with dangerous repo config (`core.fsmonitor`,
+  `core.hooksPath`, external diff/pager, `ext::` transport)
+  neutralized — a crafted `.git/config` must not execute during
+  the check.
 - **Converged** only when the latest round reports zero blocking, no
   entry is open, no detector fired, and the scope guard ran clean.
   Deferrals and fix-pin waivers make a converged drive **partial**

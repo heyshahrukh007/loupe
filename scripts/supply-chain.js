@@ -208,6 +208,20 @@ function parsePnpmLock(text) {
     if (!current) continue;
     const integrity = /integrity:\s*['"]?([^'"},\s]+)/.exec(line);
     if (integrity) current.integrity = integrity[1];
+    // Non-registry resolution sources: resolution: {tarball: <url>},
+    // {type: git, repo: <url>, commit: ...}, {directory: <path>},
+    // or the same keys on following indented lines. Recorded as
+    // `resolved` so the non-registry flag below sees them exactly
+    // like a package-lock resolved URL (a registry tarball URL
+    // stays clean; anything else flags).
+    const resolution = /(?:tarball|repo|directory)\s*:\s*['"]?([^'"},\s]+)/
+      .exec(line);
+    if (resolution && /resolution\s*:|tarball\s*:|repo\s*:|directory\s*:/.test(line)) {
+      current.resolved = cleanText(resolution[1]);
+    } else if (/\btype\s*:\s*['"]?(git|directory)\b/.test(line) &&
+        /resolution\s*:/.test(line) && !current.resolved) {
+      current.resolved = /git/.test(line) ? 'git:' : 'directory:';
+    }
     if (/^dev:\s*true$/.test(line)) current.dev = true;
     if (/^requiresBuild:\s*true$/.test(line)) {
       current.hasInstallScript = true;
@@ -227,6 +241,7 @@ function parsePnpmLock(text) {
       target.hasInstallScript = target.hasInstallScript ||
         pkg.hasInstallScript;
       target.integrity = target.integrity || pkg.integrity;
+      target.resolved = target.resolved || pkg.resolved;
       target.dev = target.dev || pkg.dev;
     }
   }
@@ -291,13 +306,18 @@ function parseOsv(text) {
                 String(version).trim().replace(/^v(?=\d)/, '')))]
             : entry && entry.versions !== undefined ? 'malformed'
             : null,
+          // Non-array ranges (an object, a string) are malformed,
+          // not absent: undecidable, never clean — same rule as
+          // malformed versions above.
           ranges: entry && Array.isArray(entry.ranges)
             ? entry.ranges.map((range) => ({
               type: range && typeof range.type === 'string'
                 ? range.type : null,
               events: range && Array.isArray(range.events)
-                ? range.events : [],
-            })) : [],
+                ? range.events : 'malformed',
+            }))
+            : entry && entry.ranges !== undefined ? 'malformed'
+            : [],
         })),
     }));
 }
@@ -346,6 +366,8 @@ function semverCompare(a, b) {
 // subset cannot decide (non-semver, exotic range) — undecidable is
 // reported, never treated as safe.
 function rangeMatches(range, version) {
+  if (!range || range.events === 'malformed' ||
+      !Array.isArray(range.events)) return null;
   if (range.type && range.type !== 'SEMVER' && range.type !== 'ECOSYSTEM') {
     return null; // GIT and friends: undecidable in this subset
   }
@@ -428,6 +450,10 @@ function osvMatches(vuln, pkg) {
         undecidable = true;
       }
     }
+    if (affected.ranges === 'malformed') {
+      undecidable = true;
+      continue;
+    }
     if (!affected.ranges.length) {
       if (!affected.versions || affected.versions === 'malformed' ||
           !affected.versions.length || !pkg.version) {
@@ -453,8 +479,12 @@ function installedMetadata(root, packages) {
   } catch (_) {
     return meta;
   }
-  const names = [...new Set(packages.map((pkg) => pkg.name))]
-    .slice(0, MAX_META);
+  const versionsByName = new Map();
+  for (const pkg of packages) {
+    if (!versionsByName.has(pkg.name)) versionsByName.set(pkg.name, new Set());
+    if (pkg.version) versionsByName.get(pkg.name).add(pkg.version);
+  }
+  const names = [...versionsByName.keys()].slice(0, MAX_META);
   for (const name of names) {
     if (!/^(@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i.test(name)) continue;
     // No dot segments: ../@../.. must not escape node_modules.
@@ -474,6 +504,15 @@ function installedMetadata(root, packages) {
       if (stat.isSymbolicLink() || !stat.isFile() ||
           stat.size > 1024 * 1024) continue;
       const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+      // Metadata for a different name/version than the lockfile
+      // measured is not evidence about the measured package: a
+      // stale node_modules tree must not satisfy publisher or
+      // install-script measurement. Ignored here, so the
+      // publisher gap names it not_inspected instead.
+      if (!doc || typeof doc !== 'object' ||
+          (typeof doc.name === 'string' && doc.name !== name) ||
+          typeof doc.version !== 'string' ||
+          !versionsByName.get(name).has(doc.version)) continue;
       const scripts = doc && doc.scripts && typeof doc.scripts === 'object'
         ? INSTALL_SCRIPTS.filter((key) => typeof doc.scripts[key] ===
           'string') : [];
@@ -576,8 +615,17 @@ function scanSupplyChain(root, options = {}) {
   // Declared direct dependencies + pinning, from package.json.
   const declared = new Map();
   try {
-    const pkg = JSON.parse(readBounded(
-      path.join(root, 'package.json'), 1024 * 1024, 'package.json'));
+    let pkg;
+    try {
+      pkg = JSON.parse(readBounded(
+        path.join(root, 'package.json'), 1024 * 1024, 'package.json'));
+    } catch (error) {
+      if (error instanceof Invalid) throw error;
+      throw new Invalid('package.json is not valid JSON: ' + error.message);
+    }
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+      throw new Invalid('package.json must be a JSON object');
+    }
     for (const field of ['dependencies', 'devDependencies',
       'optionalDependencies']) {
       const deps = pkg && pkg[field];
@@ -599,12 +647,25 @@ function scanSupplyChain(root, options = {}) {
 
   const { imported, filesInspected } = importedPackages(root);
   if (options.boundariesReport) {
-    const report = JSON.parse(readBounded(
-      path.isAbsolute(options.boundariesReport)
-        ? options.boundariesReport
-        : path.join(root, options.boundariesReport),
-      MAX_OSV_BYTES, 'boundaries report'));
-    if (report && Array.isArray(report.externalDependencies)) {
+    let report;
+    try {
+      report = JSON.parse(readBounded(
+        path.isAbsolute(options.boundariesReport)
+          ? options.boundariesReport
+          : path.join(root, options.boundariesReport),
+        MAX_OSV_BYTES, 'boundaries report'));
+    } catch (error) {
+      if (error instanceof Invalid) throw error;
+      throw new Invalid(
+        'boundaries report is not valid JSON: ' + error.message);
+    }
+    if (!report || typeof report !== 'object' || Array.isArray(report) ||
+        (report.externalDependencies !== undefined &&
+         !Array.isArray(report.externalDependencies))) {
+      throw new Invalid('boundaries report must be a JSON object ' +
+        'with an externalDependencies array');
+    }
+    if (Array.isArray(report.externalDependencies)) {
       for (const name of report.externalDependencies) {
         if (typeof name === 'string') imported.add(name);
       }
@@ -963,7 +1024,7 @@ function main(argv) {
     }
     return report.exitCode;
   } catch (error) {
-    if (error instanceof Invalid) {
+    if (error instanceof Invalid || error instanceof SyntaxError) {
       console.error('supply-chain: invalid: ' + error.message);
       return 64;
     }

@@ -84,7 +84,13 @@ Rules the checker enforces or the review follows:
 - **Exclusions (`EXC-n`)** suppress a finding only when resolved:
   `Status: confirmed`, a named `Owner:`, an unexpired
   `Review by:` date, and a scope (backticked paths and/or
-  `category: <name>`) that matches the finding. An unresolved
+  `category: <name>`) that matches the finding. Scope parsing
+  respects negation: "Scope: `src/b.js` only, explicitly not
+  `src/a.js`" scopes b, not a, and "Not category: authz;
+  category: injection" scopes injection, not authz. Multiple
+  distinct review-by/expires dates (one superseded the other)
+  are ambiguous and resolve nothing until the stale date is
+  removed. An unresolved
   exclusion — missing any of those, marked unresolved, or expired —
   **suppresses nothing**. It is an open question for the owner, and
   the finding is reported normally.
@@ -114,7 +120,7 @@ Rules the checker enforces or the review follows:
   waiting/if/unless/almost/nearly/
   barely/mostly/temporarily/except/subject/non/half/partly/
   largely/mainly/hardly/caveats/assuming/provided/excluding/
-  exceptions/exception plus contraction
+  exceptions/exception/needed/awaited/unreviewed plus contraction
   stems isn/hasn/haven/wasn/weren/ain/don/won/couldn/shouldn/
   wouldn, the phrases "in progress" / "under review" / "to
   follow" / "subject to" / "in principle" / "except for" /
@@ -124,7 +130,10 @@ Rules the checker enforces or the review follows:
   "down the line" / "in the pipeline" / "on the roadmap" /
   "sort of" / "as far as" /
   "for now" / "in part" / "with exceptions" / "with caveats" /
-  "provided that", a "?" in the same sentence, and
+  "provided that", "review needed", "review required",
+  "signoff awaited", "sign off awaited",
+  "awaiting signoff", "awaiting review", a "?" in the same
+  sentence, and
   be/being/get/gets
   immediately before it. Ordinary words are in the set on
   purpose: may/after/next/when/if/unless within ten tokens void
@@ -186,18 +195,21 @@ Rules the checker enforces or the review follows:
 - Hidden, control, or bidi characters in a model are problems, with
   line numbers and code points. `resolve` refuses to emit such a
   model: text a reviewer cannot see must not steer the review.
-- A symlinked `SECURITY_MODEL.md` is refused and ignored (escaping
-  symlinks are called out as such): policy must be a regular file in
-  the tree it governs, so a committed link cannot import policy from
-  outside the repository. Referenced paths that are escaping symlinks
-  are likewise reported.
-- Duplicate invariant ids, accepted risks without a review-by date,
-  expired accepted risks, and suspected invariant breaks recorded as
-  accepted risks are problems. Unresolved exclusions, invariants
+- A symlinked `SECURITY_MODEL.md` (root or component) is refused and
+  ignored (escaping symlinks are called out as such) and makes the
+  check **incomplete (exit 10)**, never clean: policy must be a
+  regular file in the tree it governs, so a committed link cannot
+  import policy from outside the repository. Referenced paths that
+  are escaping symlinks are likewise reported.
+- Duplicate invariant ids, accepted risks without a review-by date
+  **or without an owner**, expired accepted risks, and suspected
+  invariant breaks recorded as accepted risks (including "might
+  already be broken") are problems. Unresolved exclusions, invariants
   naming no enforcing path, and risks expiring within 30 days are
   warnings.
-- References inside fenced code blocks are examples and are not
-  checked; hidden characters are flagged everywhere, fences included.
+- References and entries inside fenced code blocks are examples and
+  are not checked (fence-length aware: a ```` fence containing ```
+  does not close at the inner fence); hidden characters are flagged everywhere, fences included.
   Models inside generated or vendored directories (`.git`,
   `node_modules`, `.loupe`, `dist`, `build`, `.next`, `coverage`,
   `.turbo`, `vendor`) and under symlinked directories are not

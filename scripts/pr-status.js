@@ -71,7 +71,8 @@ function buildChrome(opts) {
 
   let headline;
   if (opts.state === 'complete') {
-    const n = opts.findings != null ? Number(opts.findings) : 0;
+    const parsed = opts.findings != null ? Number(opts.findings) : 0;
+    const n = Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
     headline =
       n === 0
         ? '**Loupe** · Complete — no findings · round ' + round
@@ -221,24 +222,44 @@ function parseArgs(argv) {
   const cmd = args[0];
   const pr = args[1];
   const out = { cmd, pr, round: 1, stage: 'source', findings: 0, reviewUrl: '', message: '' };
+  if (!['start', 'stage', 'complete', 'fail'].includes(cmd) ||
+      !pr || pr.startsWith('--')) {
+    return { error: true, exitCode: 64 };
+  }
+  // Numeric flags are validated as integers here: --findings abc
+  // must be invalid usage (64), never NaN in the GitHub body.
+  const nonNegativeInt = (value) =>
+    /^\d+$/.test(String(value)) ? Number(value) : null;
+  const seen = new Set();
   for (let i = 2; i < args.length; i++) {
     const a = args[i];
-    if (a === '--round') {
-      out.round = Number(args[++i]);
-    } else if (a === '--findings') {
-      out.findings = Number(args[++i]);
+    if (a === '--round' || a === '--findings') {
+      const value = nonNegativeInt(args[++i]);
+      if (value === null || (a === '--round' && value < 1)) {
+        return { error: true, exitCode: 64 };
+      }
+      if (a === '--findings' && cmd !== 'complete') {
+        return { error: true, exitCode: 64 };
+      }
+      out[a.slice(2)] = value;
     } else if (a === '--review-url') {
+      if (cmd !== 'complete') return { error: true, exitCode: 64 };
       out.reviewUrl = args[++i];
     } else if (a === '--message') {
+      if (cmd !== 'fail') return { error: true, exitCode: 64 };
       out.message = args[++i];
     } else if (STAGES.includes(a)) {
+      if (cmd !== 'stage' || seen.has('stage')) {
+        return { error: true, exitCode: 64 };
+      }
+      seen.add('stage');
       out.stage = a;
     } else {
       return { error: true, exitCode: 64 };
     }
   }
-  if (cmd === 'stage' && args[2] && STAGES.includes(args[2])) {
-    out.stage = args[2];
+  if (cmd === 'stage' && !seen.has('stage')) {
+    return { error: true, exitCode: 64 };
   }
   return out;
 }

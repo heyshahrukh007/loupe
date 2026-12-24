@@ -237,10 +237,25 @@ function validateDesignFinding(finding, index, options = {}) {
     'needs-evidence': 'needs-evidence',
     refuted: 'refuted',
   };
-  if (statusVerdict[finding.status] && verdict !== 'unchecked' &&
+  if (statusVerdict[finding.status] &&
       verdict !== statusVerdict[finding.status]) {
+    // Agreement is required at every severity: a minor
+    // accepted-tradeoff with no verifier verdict is suppression
+    // the verifier never saw, exactly like a major one.
     errors.push(label + ': status ' + finding.status +
       ' requires verdict ' + statusVerdict[finding.status]);
+  }
+  if (finding.fitnessMode !== undefined &&
+      !['blocking', 'tracked'].includes(finding.fitnessMode)) {
+    errors.push(label + ': fitnessMode must be blocking or tracked ' +
+      'when present');
+  }
+  if (finding.fingerprint !== undefined &&
+      (typeof finding.fingerprint !== 'string' ||
+       !/^loupe-design-[0-9a-f]{16}$/.test(finding.fingerprint) ||
+       finding.fingerprint !== designFingerprint(finding))) {
+    errors.push(label + ': fingerprint must be the design ' +
+      'fingerprint of this finding (loupe-design-<16 hex>)');
   }
   if (finding.status === 'open' &&
       ['tradeoff-accepted', 'debt-recorded'].includes(verdict)) {

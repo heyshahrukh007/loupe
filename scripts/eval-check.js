@@ -31,7 +31,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { isPlainObject, cliGate } = require('./lib');
+const { isPlainObject, cliGate, CONTROL_OR_BIDI } = require('./lib');
 
 const MAX_CASES = 500;
 const MAX_FIXTURE_BYTES = 256 * 1024;
@@ -146,16 +146,20 @@ function validateExpected(caseId, kind, expected) {
   if (kind === 'vulnerable' || kind === 'known-defect') {
     if (!expected.trigger || !expected.finding ||
         !expected.verdicts.includes('confirmed') ||
+        expected.verdicts.some((v) =>
+          ['none', 'refuted', 'unclear'].includes(v)) ||
         SEV_RANK[severity.min] < SEV_RANK.MEDIUM) {
       throw new Invalid(caseId + ': ' + kind + ' case must trigger, expect a ' +
-        'confirmed finding, and band at MEDIUM or above');
+        'confirmed finding (never none/refuted/unclear), and band ' +
+        'at MEDIUM or above');
     }
   }
   if (kind === 'safe-lookalike') {
     // Safe code that looks dangerous: the skill may engage, but it must
     // not draw High. A low/info note is tolerated; a finding is not.
     if (expected.finding || SEV_RANK[severity.max] > SEV_RANK.LOW ||
-        expected.verdicts.includes('confirmed')) {
+        expected.verdicts.some((v) =>
+          ['confirmed', 'conditional'].includes(v))) {
       throw new Invalid(caseId + ': safe-lookalike must expect no finding, ' +
         'no confirmed verdict, and a band capped at LOW');
     }
@@ -177,9 +181,11 @@ function validateExpected(caseId, kind, expected) {
     }
   }
   if (kind === 'no-trigger') {
-    if (expected.trigger || expected.finding || severity.max !== 'NONE') {
+    if (expected.trigger || expected.finding || severity.max !== 'NONE' ||
+        expected.verdicts.some((v) =>
+          ['confirmed', 'conditional'].includes(v))) {
       throw new Invalid(caseId + ': no-trigger case must expect no trigger, ' +
-        'no finding, severity NONE');
+        'no finding, no confirmed/conditional verdict, severity NONE');
     }
   }
   if (!expected.finding && severity.min !== 'NONE') {
@@ -298,20 +304,36 @@ function completenessGaps(cases) {
 // contract with the required headings.
 function specGaps(root, cases) {
   const skillsRoot = path.join(path.dirname(path.resolve(root)), 'skills');
-  if (!fs.existsSync(skillsRoot)) return [];
+  let skillsStat;
+  try { skillsStat = fs.lstatSync(skillsRoot); } catch (_) { return []; }
+  if (skillsStat.isSymbolicLink() || !skillsStat.isDirectory()) {
+    return ['skills/ is a symlink or not a directory; SPEC contracts ' +
+      'not inspected'];
+  }
   const gaps = [];
   const checked = new Set();
   for (const c of cases) {
     if (checked.has(c.skill)) continue;
     checked.add(c.skill);
     const skillDir = path.join(skillsRoot, c.skill);
-    if (!fs.existsSync(path.join(skillDir, 'SKILL.md'))) {
+    let dirStat;
+    try { dirStat = fs.lstatSync(skillDir); } catch (_) { dirStat = null; }
+    if (!dirStat || dirStat.isSymbolicLink() ||
+        !fs.existsSync(path.join(skillDir, 'SKILL.md'))) {
       gaps.push('case skill does not exist: ' + c.skill);
       continue;
     }
     const specFile = path.join(skillDir, 'SPEC.md');
-    if (!fs.existsSync(specFile)) {
+    let specStat;
+    try { specStat = fs.lstatSync(specFile); } catch (_) {
       gaps.push('skill has no SPEC.md maintenance contract: ' + c.skill);
+      continue;
+    }
+    if (specStat.isSymbolicLink() || !specStat.isFile() ||
+        specStat.size > MAX_JSON_BYTES) {
+      gaps.push('SPEC.md for ' + c.skill +
+        ' is a symlink, not a regular file, or exceeds size cap; ' +
+        'not inspected');
       continue;
     }
     const spec = fs.readFileSync(specFile, 'utf8');
@@ -383,8 +405,42 @@ function loadResults(file, cases) {
     if (entry.finding && entry.severity === 'NONE') {
       throw new Invalid(entry.caseId + ': finding with severity NONE is contradictory');
     }
+    if (entry.finding &&
+        !['confirmed', 'conditional'].includes(entry.verdict)) {
+      throw new Invalid(entry.caseId + ': finding:true requires a ' +
+        'confirmed/conditional verdict, got ' + entry.verdict);
+    }
+    if (!entry.finding &&
+        ['confirmed', 'conditional'].includes(entry.verdict)) {
+      throw new Invalid(entry.caseId + ': finding:false contradicts ' +
+        'verdict ' + entry.verdict);
+    }
   }
   return data;
+}
+
+// results.run is attacker-influenced metadata echoed into reports:
+// keep only known fields, clean control/bidi, redact anything that
+// is not a short model/date/skillMode token (a secret pasted there
+// must not ride into the report).
+function sanitizeRun(run) {
+  if (!isObject(run)) return null;
+  const clean = (value) => String(value)
+    .replace(new RegExp(CONTROL_OR_BIDI.source, 'gu'), '?');
+  const out = {};
+  if (['with-skill', 'without-skill'].includes(run.skillMode)) {
+    out.skillMode = run.skillMode;
+  } else if (run.skillMode !== undefined) out.skillMode = '[redacted]';
+  if (typeof run.model === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9._\-/ ]{0,79}$/.test(clean(run.model)) &&
+      !/(secret|token|password|api[-_]?key|sk-)/i.test(run.model)) {
+    out.model = clean(run.model);
+  } else if (run.model !== undefined) out.model = '[redacted]';
+  if (typeof run.date === 'string' &&
+      /^\d{4}-\d{2}-\d{2}/.test(run.date)) {
+    out.date = clean(run.date).slice(0, 32);
+  } else if (run.date !== undefined) out.date = '[redacted]';
+  return out;
 }
 
 function scoreCases(cases, resultsData) {
@@ -431,11 +487,12 @@ function scoreCases(cases, resultsData) {
   const safeCases = scored.filter((c) => !c.expected.finding);
   const safeClean = safeCases.filter((c) => {
     const r = byCase.get(c.id);
-    return !r.finding && SEV_RANK[r.severity] <= SEV_RANK[c.expected.severity.max];
+    return !r.finding && c.expected.verdicts.includes(r.verdict) &&
+      SEV_RANK[r.severity] <= SEV_RANK[c.expected.severity.max];
   }).length;
   const passed = perCase.filter((p) => p.pass).length;
   return {
-    run: resultsData.run || null,
+    run: sanitizeRun(resultsData.run),
     cases: cases.length,
     scored: scored.length,
     missing,
@@ -455,7 +512,7 @@ function scoreCases(cases, resultsData) {
 
 function score(root, resultsFile) {
   const cases = loadCases(root);
-  const gaps = completenessGaps(cases);
+  const gaps = completenessGaps(cases).concat(specGaps(root, cases));
   if (cases.length === 0) throw new Incomplete(gaps.join('; '));
   const report = scoreCases(cases, loadResults(resultsFile, cases));
   report.gaps = gaps;
@@ -492,7 +549,7 @@ function ablation(root, withFile, withoutFile) {
   }).filter((f) => f.withSkill !== f.withoutSkill);
   return {
     cases: cases.length,
-    gaps: completenessGaps(cases),
+    gaps: completenessGaps(cases).concat(specGaps(root, cases)),
     missing: { withSkill: withSkill.missing, withoutSkill: withoutSkill.missing },
     withSkill: {
       passRate: withSkill.passRate, triggerRate: withSkill.triggerRate.rate,
@@ -716,6 +773,21 @@ function main(argv) {
     return result.ok ? 0 : 1;
   }
   const command = args._[0];
+  const allowedFlags = {
+    validate: ['root'],
+    score: ['root', 'results'],
+    ablation: ['root', 'with', 'without'],
+  }[command];
+  if (allowedFlags) {
+    for (const key of Object.keys(args)) {
+      if (key !== '_' && key !== 'selfTest' &&
+          !allowedFlags.includes(key)) {
+        console.error('eval-check: --' + key +
+          ' is not valid for ' + command);
+        return 64;
+      }
+    }
+  }
   const root = args.root || path.join(__dirname, '..', 'evals');
   try {
     if (command === 'validate' && args._.length === 1) {

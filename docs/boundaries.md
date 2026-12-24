@@ -71,8 +71,12 @@ not be redirectable.
 ```
 
 - Patterns are glob-ish: `*` stays within a path segment, `**`
-  crosses segments, `?` is one non-separator character, `{a,b}`
-  alternates. A pattern also matches everything under it
+  crosses segments (as a whole segment only), `?` is one
+  non-separator character, `{a,b}` alternates. Patterns must be
+  spelled canonically: `./src/domain/**`, `src//domain/**`,
+  `src/./domain/**`, `src/domain/` and `src/domain//` are config
+  errors (exit 64), because the loose spellings match nothing and
+  would silently disable the rule they declare. A pattern also matches everything under it
   (`src/domain` covers `src/domain/order.js`), and a slash-free
   pattern matches that segment anywhere (`domain` covers
   `src/domain/order.js`).
@@ -172,9 +176,14 @@ carried in every report:
   `exports` maps are not resolved; monorepo aliases may read as
   external dependencies. Per-package tsconfigs in a monorepo are not
   read (root config only).
-- Type-only imports (`import type`, `export type … from`) count as
-  boundary edges but are excluded from cycle detection — they are
-  erased at runtime.
+- Type-only imports (`import type`, `export type … from`,
+  `typeof import(...)`) count as boundary edges but are excluded
+  from cycle detection — they are erased at runtime.
+- An edge to a target that exists but was not inspected (a skip
+  directory such as `fixtures/`, include/exclude narrowing, a
+  secret/decl name) is a named gap (exit 10), never a silent
+  drop; a concatenated specifier
+  (`require('../infra/' + 'db.js')`) is a non-literal gap.
 - `node_modules`, vendored code, build output, `fixtures/`,
   declaration files, and secret-named files are not inspected;
   symlinks are never followed (a symlinked directory is a named

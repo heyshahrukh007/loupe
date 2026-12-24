@@ -37,7 +37,11 @@ Plain non-sensitive reads are out of scope. **Sensitive reads** are in
 scope: `GET` routes and MCP read tools whose path/name/handler matches
 balance, export, admin, invoice, ledger, account, download, statement,
 transaction, profile, settings, token, secret, billing, payment,
-wallet, or report keywords.
+wallet, credential, or report keywords. A gate name assigned
+`false` (`isAdmin: false`, `requireAdmin: false`,
+`internalOnly: false`) is not a gate, and a write-named MCP tool
+(`purge_records`) cannot hide behind its own
+`readOnlyHint: true` annotation.
 
 Each entry point is classified by the auth signal visible at the
 registration site (including a file-level gate registered before it,
@@ -69,10 +73,16 @@ items fails incomplete, never passes.
 
 The JSON carries a `limits` array; in short: this is a heuristic over
 source text, not a parser. Dynamic or generated registration can be
-missed (including Fastify `route({ method, url })` objects, routes
+missed (including dynamic Fastify `route({ method, url })`
+objects — literal method/url objects are detected — routes
 registered through project-specific wrappers, and MCP write tools
-whose names carry no write verb or annotation); Nest `@Controller()`
-prefixes are not resolved into paths; auth enforced in another file
+whose names carry no write verb or annotation); Nest
+`@Controller()` literal prefixes are resolved from the last
+prefix seen in the file (dynamic prefixes and controller-level
+guards in another file are not); multiline registrations
+(`router.route('/x')` chained on the next line, a receiver split
+across lines) and bare `scheduleJob(...)` are detected; auth
+enforced in another file
 is invisible; test files, fixtures, vendored/build output, symlinked
 directories, and secret-named files are not inspected; sensitive
 reads match a keyword list. Treat the inventory as the starting map

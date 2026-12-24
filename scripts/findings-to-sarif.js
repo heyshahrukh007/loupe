@@ -30,8 +30,9 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete } =
-  require('./findings');
+const { loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete,
+  gitInvocation } = require('./findings');
+const { scopeCovers } = require('./baseline');
 const {
   cweIdsOf, cweName, standardsSignature,
   OWASP_TOP10_2025, OWASP_API_TOP10_2023, OWASP_LLM_TOP10_2025,
@@ -198,6 +199,10 @@ const SUPPRESSING_OUTCOMES = new Set([
 
 function suppressionOf(finding, now = new Date()) {
   if (!SUPPRESSING_OUTCOMES.has(finding.outcome)) return undefined;
+  // A scope that does not cover this finding's file (negated, or
+  // naming another file) suppresses nothing here.
+  if (finding.outcomeScope !== undefined &&
+      !scopeCovers(finding.outcomeScope, finding.file)) return undefined;
   // An expired outcome suppresses nothing: it exports unsuppressed so
   // code scanning re-raises it for a fresh decision.
   if (typeof finding.outcomeExpiresAt === 'string' &&
@@ -207,6 +212,7 @@ function suppressionOf(finding, now = new Date()) {
   finding.control
     ? 'control ' + finding.control.file + ':' + finding.control.lineStart
     : '',
+  finding.outcomeScope ? 'scope ' + finding.outcomeScope : '',
   finding.outcomeExpiresAt ? 'expires ' + finding.outcomeExpiresAt : '']
     .filter(Boolean).join('; ');
   return [{ kind: 'external', status: 'accepted', justification }];
@@ -315,6 +321,8 @@ function toSarif(doc, version, options = {}) {
           ...(finding.outcome ? {
             outcome: finding.outcome,
             outcomeReason: finding.outcomeReason,
+            ...(finding.outcomeScope
+              ? { outcomeScope: finding.outcomeScope } : {}),
             outcomeExpiresAt: finding.outcomeExpiresAt,
             ...(finding.control ? { control: pickFields(finding.control,
               ['file', 'lineStart', 'lineEnd', 'name']) } : {}),
@@ -469,9 +477,11 @@ function main(argv) {
   let allowUnignored = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === '--out') out = args[++i];
-    else if (arg === '--force') force = true;
-    else if (arg === '--allow-unignored') allowUnignored = true;
+    if (arg === '--out' && out === null) out = args[++i];
+    else if (arg === '--force' && !force) force = true;
+    else if (arg === '--allow-unignored' && !allowUnignored) {
+      allowUnignored = true;
+    }
     else if (arg.startsWith('--') || file) {
       console.error(USAGE);
       return 64;
@@ -507,8 +517,10 @@ function main(argv) {
         }
         if (inRepo) {
           try {
-            execFileSync('git', ['-C', ancestor, 'check-ignore', '-q', path.resolve(out)],
-              { stdio: 'ignore' });
+            const invocation = gitInvocation(ancestor,
+              ['check-ignore', '-q', '--', path.resolve(out)]);
+            execFileSync(invocation.command, invocation.args,
+              { stdio: 'ignore', env: invocation.env });
           } catch (error) {
             throw new Error(out + ' is inside a git repo and not gitignored; ' +
               'SARIF contains attack paths — write under .loupe/ or pass --allow-unignored');
@@ -528,4 +540,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv);
 
-module.exports = { toSarif, ruleId, designRun, main };
+module.exports = { toSarif, ruleId, designRun, suppressionOf, main };

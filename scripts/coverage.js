@@ -72,8 +72,9 @@ function main(argv) {
   let gate = false;
   let allowNoCovered = false;
   for (const arg of args.slice(1)) {
-    if (arg === '--gate') gate = true;
-    else if (arg === '--allow-no-covered') allowNoCovered = true;
+    if (arg === '--gate' && !gate) gate = true;
+    else if (arg === '--allow-no-covered' && !allowNoCovered &&
+        command === 'validate') allowNoCovered = true;
     else if (!arg.startsWith('--') && !file) file = arg;
     else {
       console.error(USAGE);

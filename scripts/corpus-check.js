@@ -523,6 +523,200 @@ function hasSequentialQuantifiers(regex, ci = false) {
   return false;
 }
 
+
+// Unquantified repetition of an ambiguous alternation is the same
+// exponential shape with the quantifier spelled out:
+// (?:a|aa)(?:a|aa)...(28 times)b partitions a run of a's 2^28 ways
+// on failure, yet no group is quantified and no two unbounded
+// quantifiers overlap. Bound it conservatively: more than four
+// ambiguous-alternation groups in one run (separated only by
+// optional atoms or by required atoms that overlap the branches,
+// which pin nothing) reject. A required separator disjoint from
+// the branches (?:a|aa)x(?:a|aa)x... pins each group and resets
+// the run. Ambiguous = two branches can start on the same
+// character (a|aa, a|a, \w|\d, [a-z]|a, an empty branch) —
+// disjoint branches like (admin|owner) never count.
+const MAX_AMBIGUOUS_ALTERNATION_RUN = 4;
+function branchFirstAtom(branch) {
+  const text = branch.replace(/^\^/, '');
+  if (!text) return { kind: 'empty' };
+  if (text[0] === '\\') {
+    const esc = text[1] || '';
+    if (ESCAPE_CATS[esc]) return { kind: 'escape', value: esc };
+    if (esc === 'b' || esc === 'B') return branchFirstAtom(text.slice(2));
+    return { kind: 'lit', value: { n: '\n', r: '\r', t: '\t',
+      f: '\f', v: '\v', 0: '\0' }[esc] || esc };
+  }
+  if (text[0] === '[') return parseClassAtom(text, 0).atom;
+  if (text[0] === '.') return { kind: 'dot' };
+  if (text[0] === '(') return { kind: 'group', body: text };
+  return { kind: 'lit', value: text[0] };
+}
+function hasRepeatedAmbiguousAlternation(regex, ci = false) {
+  if (/\(\?[a-z]*i/.test(regex)) ci = true;
+  const norm = (char) => ci ? char.toLowerCase() : char;
+  const newFrame = () => ({ branches: [''], run: 0, maxRun: 0,
+    runChars: new Set(), lookahead: false });
+  const stack = [newFrame()];
+  const frame = () => stack[stack.length - 1];
+  const append = (text) => {
+    const f = frame();
+    f.branches[f.branches.length - 1] += text;
+  };
+  const atomDisjointFromRun = (atom, runChars) => {
+    if (!runChars.size) return true;
+    if (atom.kind === 'dot' || atom.kind === 'group') return false;
+    if (atom.kind === 'lit') return !runChars.has(norm(atom.value));
+    if (atom.kind === 'escape') {
+      return ![...runChars].some((char) => catMatches(atom.value, char));
+    }
+    if (atom.kind === 'class') {
+      if (atom.negated || atom.wildcard) return false;
+      return ![...runChars].some((char) =>
+        [...atom.chars].some((c) => norm(c) === char) ||
+        [...atom.cats].some((cat) => catMatches(cat, char)));
+    }
+    return false;
+  };
+  const readQuantifierAt = (i) => {
+    const char = regex[i];
+    let quantifier = null;
+    let end = i;
+    if (char === '*') { quantifier = { min: 0 }; end = i + 1; }
+    else if (char === '+') { quantifier = { min: 1 }; end = i + 1; }
+    else if (char === '?') { quantifier = { min: 0 }; end = i + 1; }
+    else if (char === '{') {
+      const match = /^\{(\d+)(?:,(\d*))?\}/.exec(regex.slice(i));
+      if (match) {
+        quantifier = { min: Number(match[1]) };
+        end = i + match[0].length;
+      }
+    }
+    if (quantifier && regex[end] === '?') end += 1;
+    return { quantifier, end };
+  };
+  // A required atom/group disjoint from the run pins it; an
+  // optional one pins nothing.
+  const noteSeparator = (atom, quantifier) => {
+    const f = frame();
+    if (quantifier && quantifier.min === 0) return;
+    if (atomDisjointFromRun(atom, f.runChars)) {
+      f.run = 0;
+      f.runChars = new Set();
+    }
+  };
+  let i = 0;
+  while (i < regex.length) {
+    const char = regex[i];
+    if (char === '(') {
+      const prefix = /^\((?:\?<[A-Za-z_$][\w$]*>|\?<[=!]|\?[:=!]|\?[a-z]+[:)])/
+        .exec(regex.slice(i));
+      if (prefix && prefix[0].endsWith(')')) {
+        append(prefix[0]);
+        i += prefix[0].length;
+        continue;
+      }
+      append('(');
+      const child = newFrame();
+      child.lookahead = Boolean(prefix) && /^\(\?[=!<]/.test(prefix[0]);
+      stack.push(child);
+      i += prefix ? prefix[0].length : 1;
+      continue;
+    }
+    if (char === ')') {
+      const done = stack.length > 1 ? stack.pop() : frame();
+      i += 1;
+      const { quantifier, end } = readQuantifierAt(i);
+      i = end;
+      append(')');
+      if (done.lookahead) continue;
+      let ambiguous = false;
+      const branchChars = new Set();
+      if (done.branches.length > 1) {
+        const firsts = done.branches.map(branchFirstAtom);
+        for (const branch of done.branches) {
+          for (const c of branch.replace(/\\(.)/g, '$1')) {
+            if (/[A-Za-z0-9]/.test(c)) branchChars.add(norm(c));
+          }
+        }
+        for (let a = 0; a < firsts.length && !ambiguous; a += 1) {
+          for (let b = a + 1; b < firsts.length; b += 1) {
+            if (firsts[a].kind === 'empty' ||
+                firsts[b].kind === 'empty' ||
+                atomOverlap(firsts[a], firsts[b], ci)) {
+              ambiguous = true;
+              break;
+            }
+          }
+        }
+      }
+      // A group wrapping an ambiguous alternation ((a|aa))
+      // repeated is the same shape one level down.
+      if (!ambiguous && (done.run > 0 || done.maxRun > 0)) {
+        ambiguous = true;
+        for (const c of done.runChars) branchChars.add(c);
+      }
+      if (ambiguous && !(quantifier && quantifier.min === 0 &&
+          done.branches.some((branch) => branch === ''))) {
+        const f = frame();
+        f.run += 1;
+        f.maxRun = Math.max(f.maxRun, f.run);
+        for (const c of branchChars) f.runChars.add(c);
+        if (f.run > MAX_AMBIGUOUS_ALTERNATION_RUN) return true;
+      } else if (!ambiguous) {
+        // A plain group is a required separator when its literal
+        // body is disjoint from the run; approximate with its
+        // first branch atom.
+        noteSeparator(branchFirstAtom(done.branches[0] || ''),
+          quantifier);
+      }
+      continue;
+    }
+    if (char === '|') {
+      frame().branches.push('');
+      frame().run = 0;
+      frame().runChars = new Set();
+      i += 1;
+      continue;
+    }
+    if (char === '^' || char === '$') { append(char); i += 1; continue; }
+    let atom;
+    let raw;
+    if (char === '\\') {
+      const esc = regex[i + 1] || '';
+      raw = regex.slice(i, i + 2);
+      if (esc === 'b' || esc === 'B') { append(raw); i += 2; continue; }
+      atom = ESCAPE_CATS[esc]
+        ? { kind: 'escape', value: esc }
+        : { kind: 'lit', value: { n: '\n', r: '\r', t: '\t',
+            f: '\f', v: '\v', 0: '\0' }[esc] || esc };
+      i += 2;
+    } else if (char === '[') {
+      const parsed = parseClassAtom(regex, i);
+      atom = parsed.atom;
+      raw = regex.slice(i, parsed.end);
+      i = parsed.end;
+    } else if (char === '.') {
+      atom = { kind: 'dot' };
+      raw = char;
+      i += 1;
+    } else if (char === '*' || char === '+' || char === '?') {
+      append(char);
+      i += 1;
+      continue;
+    } else {
+      atom = { kind: 'lit', value: char };
+      raw = char;
+      i += 1;
+    }
+    const { quantifier, end } = readQuantifierAt(i);
+    append(raw + regex.slice(i, end));
+    i = end;
+    noteSeparator(atom, quantifier);
+  }
+  return false;
+}
+
 // Reject the classic catastrophic shapes: a quantified group whose
 // body contains, at any nesting depth, a quantifier ((a+)+,
 // ((a+))+, (a?)+, (\w+\s?)*) or an alternation ((a|aa)+, (a|a)+ —
@@ -537,6 +731,7 @@ function hasSequentialQuantifiers(regex, ci = false) {
 // alternation out of the repetition, or bound the repetition).
 function hasNestedQuantifier(regex, ci = false) {
   if (hasSequentialQuantifiers(regex, ci)) return true;
+  if (hasRepeatedAmbiguousAlternation(regex, ci)) return true;
   const stack = [];
   let inClass = false;
   // A ? is a quantifier only when it does not open a group prefix

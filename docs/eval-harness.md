@@ -56,7 +56,13 @@ pass — a harness that inspected nothing proves nothing. A set missing
 a kind, or a pair missing its safe half, is incomplete with the gap
 named. When `evals/` sits next to `skills/` (the shipped layout),
 validation also requires each case's skill to exist and carry a
-`SPEC.md` with the maintenance-contract headings.
+`SPEC.md` with the maintenance-contract headings — and `score` /
+`ablation` carry those SPEC gaps too (exit 10), never scoring past
+them. Kind invariants forbid `none`/`refuted`/`unclear` verdicts
+on vulnerable/known-defect cases and confirmed/conditional
+verdicts on no-trigger cases; results must be internally
+consistent (`finding: true` needs a confirmed/conditional verdict);
+`results.run` metadata is sanitized/redacted before echo.
 
 A results file records one run, produced by whoever ran the model
 (Loupe does not run models in CI; fixture CI must not claim to):
@@ -145,8 +151,10 @@ that routed them, and a covers / doesn't-cover matrix for **every**
 pack. Unselected packs carry the caveat that absence of signal is
 not absence of surface: a hand-rolled auth module with an unusual
 name still needs `review-authz`, routed manually. Zero files, no
-signals, a malformed manifest, symlinks, or scan bounds are named
-gaps and exit 10 — classification that inspected nothing must not
+signals, a malformed manifest, symlinks, skipped trees
+(`dist/`, `node_modules/`, `vendor/`, ... — surface there is
+invisible to routing), or scan bounds are named
+gaps and exit 10 (`complete: false`) — classification that inspected nothing must not
 look like "nothing to review". Signals are leads for routing, with
 evidence shown so a human can override; they are not findings.
 

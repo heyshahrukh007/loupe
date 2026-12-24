@@ -41,6 +41,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   loadFindings, verdictOf, isIncomplete, CWE_ID, SEVERITIES,
+  parseJsonStrict,
 } = require('./findings');
 const {
   CONTROL_OR_BIDI, SEVERITY_RANK, isPlainObject, isRepoRelativePath,
@@ -48,7 +49,7 @@ const {
   writeGuarded, cliGate, inside, isWholeTreePattern,
   isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
 } = require('./lib');
-const { assertNoSymlinkDirs } = require('./baseline');
+const { assertNoSymlinkDirs, scopeCovers } = require('./baseline');
 
 const MAX_SARIF_BYTES = 10 * 1024 * 1024;
 const MAX_RUNS = 50;
@@ -94,9 +95,18 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1[redacted]')
     .replace(/\bglpat-[A-Za-z0-9_-]{15,}\b/g, '[redacted-token]')
     .replace(/\bnpm_[A-Za-z0-9]{30,}\b/g, '[redacted-token]')
+    .replace(/\bwhsec_[A-Za-z0-9]{12,}\b/g, '[redacted-token]')
+    .replace(/\bSG\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g,
+      '[redacted-token]')
+    .replace(/\b(?:bot)?\d{8,10}:[A-Za-z0-9_-]{30,}\b/g,
+      '[redacted-token]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [redacted]')
-    .replace(/\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+/gi,
+    .replace(/\b((?:set-)?cookie\s*:\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
+      '$1[redacted]')
+    .replace(/\b(password|passwd|pwd|client[_-]?secret|secret[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?id|secret|api[_-]?key|token)\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1=[redacted]')
+    .replace(/\b(password|passwd|pwd|secret|token|api[_-]?key)\s+is\s+\S+/gi,
+      '$1 is [redacted]')
     // Bare secret-shaped blobs: long hex, and long base64 with mixed
     // case + digits. Over-redacting a hash in a lead message is fine;
     // storing a live secret in the leads file is not.
@@ -177,17 +187,31 @@ function leadsFromSarif(doc, options = {}) {
   const leads = [];
   const dropped = [];
   const tools = [];
+  // Dropped/malformed evidence is incomplete (exit 10 at ingest),
+  // never a clean zero: only legitimate non-lead results (kind
+  // pass/notApplicable/informational) drop without incompleteness.
+  const drop = (entry) => dropped.push({ incomplete: true, ...entry });
   if (!isPlainObject(doc) || !Array.isArray(doc.runs)) {
-    return { leads, dropped: [{ reason: 'not a SARIF document (no runs array)' }], tools };
+    return { leads,
+      dropped: [{ reason: 'not a SARIF document (no runs array)',
+        incomplete: true }],
+      tools };
   }
-  if (doc.version !== undefined && doc.version !== '2.1.0') {
-    dropped.push({ reason: 'unsupported SARIF version: ' +
+  if (doc.version !== '2.1.0') {
+    drop({ reason: 'unsupported or missing SARIF version: ' +
       sanitizeText(String(doc.version), 50) });
+  }
+  if (doc.runs.length === 0) {
+    drop({ reason: 'SARIF runs array is empty; no scanner evidence' });
   }
   let resultCount = 0;
   for (const run of doc.runs.slice(0, MAX_RUNS)) {
     if (!isPlainObject(run)) {
-      dropped.push({ reason: 'run is not an object' });
+      drop({ reason: 'run is not an object' });
+      continue;
+    }
+    if (!Array.isArray(run.results)) {
+      drop({ reason: 'run has no results array' });
       continue;
     }
     const driver = run.tool && run.tool.driver;
@@ -196,22 +220,27 @@ function leadsFromSarif(doc, options = {}) {
       'unknown';
     tools.push(tool);
     const rules = new Map();
+    const rulesByIndex = [];
     if (driver && Array.isArray(driver.rules)) {
+      if (driver.rules.length > 5000) {
+        drop({ reason: 'rule cap exceeded (5000); rules truncated' });
+      }
       for (const rule of driver.rules.slice(0, 5000)) {
+        rulesByIndex.push(rule);
         if (isPlainObject(rule) && typeof rule.id === 'string') {
           rules.set(rule.id, rule);
         }
       }
     }
-    const results = Array.isArray(run.results) ? run.results : [];
+    const results = run.results;
     for (const result of results) {
       resultCount += 1;
       if (resultCount > MAX_RESULTS) {
-        dropped.push({ reason: 'result cap exceeded (' + MAX_RESULTS + ')' });
+        drop({ reason: 'result cap exceeded (' + MAX_RESULTS + ')' });
         break;
       }
       if (!isPlainObject(result)) {
-        dropped.push({ reason: 'result is not an object' });
+        drop({ reason: 'result is not an object' });
         continue;
       }
       if (['pass', 'notApplicable', 'informational'].includes(result.kind)) {
@@ -220,56 +249,82 @@ function leadsFromSarif(doc, options = {}) {
         });
         continue;
       }
+      const ruleIndex = Number.isInteger(result.ruleIndex)
+        ? result.ruleIndex
+        : (result.rule && Number.isInteger(result.rule.index)
+          ? result.rule.index : null);
+      const indexedRule = ruleIndex !== null &&
+        ruleIndex >= 0 && ruleIndex < rulesByIndex.length
+        ? rulesByIndex[ruleIndex] : null;
       const ruleId = sanitizeText(
         typeof result.ruleId === 'string' ? result.ruleId
           : (result.rule && typeof result.rule.id === 'string'
-            ? result.rule.id : ''), 200);
+            ? result.rule.id
+            : (indexedRule && typeof indexedRule.id === 'string'
+              ? indexedRule.id : '')), 200);
       if (!ruleId) {
-        dropped.push({ reason: 'result without a ruleId' });
+        drop({ reason: 'result without a resolvable ruleId' });
         continue;
       }
-      const location = Array.isArray(result.locations)
-        ? result.locations[0] : undefined;
-      const physical = location && location.physicalLocation;
-      const uri = physical && physical.artifactLocation &&
-        physical.artifactLocation.uri;
-      const file = normalizeUri(uri, options.root);
-      if (!file) {
-        dropped.push({
-          reason: 'location is not a canonical repo-relative path',
-          ruleId,
-        });
-        continue;
-      }
-      const region = isPlainObject(physical.region) ? physical.region : {};
-      const lineStart = Number.isInteger(region.startLine) &&
-        region.startLine >= 1 && region.startLine <= 10000000
-        ? region.startLine : 1;
       const message = sanitizeText(
         result.message && typeof result.message.text === 'string'
           ? result.message.text : '');
-      const cwe = cweFromRule(rules.get(ruleId) ||
-        rules.get(result.ruleId), ruleId);
-      // A suppression recorded by the scanner (or planted in hostile
-      // SARIF) is noted, never trusted: the lead still needs triage.
+      const cwe = cweFromRule(rules.get(ruleId) || indexedRule, ruleId);
+      // A suppression recorded by the scanner is noted, never
+      // trusted; a REJECTED suppression suppresses nothing.
       const suppressed = Array.isArray(result.suppressions) &&
-        result.suppressions.length > 0;
-      leads.push({
-        tool,
-        ruleId,
-        ...(cwe ? { cwe } : {}),
-        file,
-        lineStart,
-        ...(message ? { message } : {}),
-        level: ['error', 'warning', 'note', 'none'].includes(result.level)
-          ? result.level : 'warning',
-        state: suppressed ? 'scanner-suppressed' : 'untriaged',
-        sources: [{ tool, ruleId }],
-      });
+        result.suppressions.some((suppression) =>
+          isPlainObject(suppression) &&
+          suppression.status !== 'rejected');
+      const locations = Array.isArray(result.locations)
+        ? result.locations : [];
+      if (!locations.length) {
+        drop({ reason: 'result without locations', ruleId });
+        continue;
+      }
+      if (locations.length > 20) {
+        drop({ reason: 'result has more than 20 locations; ' +
+          'extra locations truncated', ruleId });
+      }
+      // Every location is evidence: one lead per location, invalid
+      // ones dropped and counted, never silently lost.
+      for (const location of locations.slice(0, 20)) {
+        const physical = location && location.physicalLocation;
+        const uri = physical && physical.artifactLocation &&
+          physical.artifactLocation.uri;
+        const normalized = normalizeUri(uri, options.root);
+        if (!normalized) {
+          drop({
+            reason: 'location is not a canonical repo-relative path',
+            ruleId,
+          });
+          continue;
+        }
+        // The file path itself can carry a secret (src/ghp_...js):
+        // sanitize it like every other stored field.
+        const file = sanitizeText(normalized, 500);
+        const region = isPlainObject(physical.region)
+          ? physical.region : {};
+        const lineStart = Number.isInteger(region.startLine) &&
+          region.startLine >= 1 && region.startLine <= 10000000
+          ? region.startLine : 1;
+        leads.push({
+          tool,
+          ruleId,
+          ...(cwe ? { cwe } : {}),
+          file,
+          lineStart,
+          ...(message ? { message } : {}),
+          level: ['error', 'warning', 'note', 'none']
+            .includes(result.level) ? result.level : 'warning',
+          state: suppressed ? 'scanner-suppressed' : 'untriaged',
+          sources: [{ tool, ruleId }],
+        });
+      }
     }
   }
   if (doc.runs.length > MAX_RUNS) {
-    dropped.push({ reason: 'run cap exceeded (' + MAX_RUNS + ')' });
+    drop({ reason: 'run cap exceeded (' + MAX_RUNS + ')' });
   }
   return { leads, dropped, tools };
 }
@@ -318,7 +373,7 @@ function loadSarifFile(file) {
   if (stat.size > MAX_SARIF_BYTES) {
     throw new Error('SARIF exceeds ' + MAX_SARIF_BYTES + ' bytes: ' + file);
   }
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  return parseJsonStrict(fs.readFileSync(file, 'utf8'));
 }
 
 // Default evidence location: scanner-evidence/*.sarif at the repo root
@@ -375,7 +430,8 @@ const CONFIG_FILES = [
 ];
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
-  { kind: 'exclusion', re: /^\s*(paths|exclude|excluded-paths|ignore|ignored|skip)\s*[:=]/i },
+  { kind: 'exclusion', re: /^\s*(paths|exclude|excluded-paths|paths-ignore|ignore|ignored|skip|skip-path|skip-check|skip-framework)\s*[:=]/i },
+  { kind: 'disabled-rule', re: /^\s*(disable|disabled)\s*[:=]\s*(true|yes|\[)/i },
   { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*=\s*"(?:GHSA|CVE|PYSEC|RUSTSEC)-/i },
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
@@ -441,12 +497,16 @@ function splitAlternation(value) {
 function readBroadQuantifier(value, i) {
   const char = value[i];
   if (char === '*' || char === '+') {
+    // Lazy (*?) and possessive (*+, RE2/Python) spellings alike.
     return { broad: true, optional: char === '*',
-      end: i + 1 + (value[i + 1] === '?' ? 1 : 0) };
+      end: i + 1 + ('?+'.includes(value[i + 1] || '') ? 1 : 0) };
   }
-  if (char === '?') return { broad: false, optional: true, end: i + 1 };
+  if (char === '?') {
+    return { broad: false, optional: true,
+      end: i + 1 + (value[i + 1] === '+' ? 1 : 0) };
+  }
   if (char === '{') {
-    const match = /^\{(\d+)(,(\d*))?\}\??/.exec(value.slice(i));
+    const match = /^\{(\d+)(,(\d*))?\}[?+]?/.exec(value.slice(i));
     if (!match) return null;
     const lo = Number(match[1]);
     const hi = match[2] === undefined ? lo
@@ -539,7 +599,7 @@ function classIsUniversal(negated, content) {
 // Parse a pattern branch into atoms; returns true when it is a
 // concatenation of broad atoms and trivial separators only, with
 // at least one broad atom.
-function isBroadConcatenation(value) {
+function isBroadConcatenation(value, depth = 0) {
   let i = 0;
   let broadAtoms = 0;
   let atoms = 0;
@@ -567,17 +627,17 @@ function isBroadConcatenation(value) {
       }
       if (close === -1) return false;
       const body = value.slice(i + 1, close)
-        .replace(/^\?(?::|[a-z]+:|<[A-Za-z_$][\w$]*>)/i, '');
+        .replace(/^\?(?:>|:|[a-z]+:|<[A-Za-z_$][\w$]*>)/i, '');
       end = close + 1;
       const quantifier = readBroadQuantifier(value, end);
       if (quantifier) end = quantifier.end;
       // A lone '.' body is one character, not broad ((.)? stays
       // narrow); quantified, it is the universal atom ((.)*).
       atomBroad = (!['.', './', '/'].includes(body) &&
-          isBroadPattern(body)) ||
+          isBroadPattern(body, depth + 1)) ||
         (quantifier !== null && quantifier.broad &&
           (body === '.' || classIsUniversal(false, body) ||
-            isBroadPattern(body)));
+            isBroadPattern(body, depth + 1)));
       // An optional group beside a broad atom narrows nothing
       // ((?:x)?.*); alone it is not broad ((.)?).
       if (!atomBroad && quantifier && quantifier.optional) {
@@ -668,6 +728,7 @@ function isBroadConcatenation(value) {
 }
 
 function isBroadPattern(token, depth = 0) {
+  if (depth > 10) return false;
   // Optional-letter spellings match the tree too: ss?rc/**,
   // s?src/**, src?c/** — try deleting the letter+? and the ?.
   if (depth < 4 && /[A-Za-z]\?/.test(String(token))) {
@@ -805,34 +866,42 @@ function isBroadPattern(token, depth = 0) {
       if (range && range[1] <= char && char <= range[2]) return true;
       return body.includes(char);
     };
-    for (const char of 'abcdefghijklmnopqrstuvwxyz') {
-      if (canMatch(char) && isBroadPattern(
-          classSegment[1] + char + classSegment[3] +
-          classSegment[4])) return true;
+    if (depth < 4) {
+      for (const char of 'abcdefghijklmnopqrstuvwxyz') {
+        if (canMatch(char) && isBroadPattern(
+            classSegment[1] + char + classSegment[3] +
+            classSegment[4], depth + 1)) return true;
+      }
     }
   }
   const rangeClass = /\[([a-z])-([a-z])\]/.exec(value);
   if (rangeClass && rangeClass.index <= 1 &&
       /[A-Za-z]/.test(value[rangeClass.index +
         rangeClass[0].length] || '') &&
-      rangeClass[1] <= 's' && 's' <= rangeClass[2] &&
+      rangeClass[1] <= 's' && 's' <= rangeClass[2] && depth < 4 &&
       isBroadPattern(value.slice(0, rangeClass.index) + 's' +
-        value.slice(rangeClass.index + rangeClass[0].length))) {
+        value.slice(rangeClass.index + rangeClass[0].length),
+        depth + 1)) {
     return true;
   }
   const negClass = /\[\^([^\]])\]/.exec(value);
   if (negClass && negClass.index <= 1 &&
       /[A-Za-z]/.test(value[negClass.index +
         negClass[0].length] || '') &&
-      negClass[1] !== 's' && negClass[1] !== '/' &&
+      negClass[1] !== 's' && negClass[1] !== '/' && depth < 4 &&
       isBroadPattern(value.slice(0, negClass.index) + 's' +
-        value.slice(negClass.index + negClass[0].length))) {
+        value.slice(negClass.index + negClass[0].length),
+        depth + 1)) {
     return true;
   }
+  // Bounded: expanding every member of every class recursively is
+  // exponential ("[ab]" repeated); a tree spelling needs at most a
+  // few class expansions, so cap the depth.
   const classMatch = /\[([A-Za-z0-9]{2,})\]/.exec(value);
-  if (classMatch && [...classMatch[1]].some((member) =>
+  if (classMatch && depth < 4 && [...classMatch[1]].some((member) =>
       isBroadPattern(value.slice(0, classMatch.index) + member +
-        value.slice(classMatch.index + classMatch[0].length)))) {
+        value.slice(classMatch.index + classMatch[0].length),
+        depth + 1))) {
     return true;
   }
   // Brace alternatives: any broad alternative is broad
@@ -841,21 +910,41 @@ function isBroadPattern(token, depth = 0) {
   // judged below, so .{0,9999} keeps its broad verdict.
   const braceExpanded = expandBraces(value);
   if (braceExpanded === null) return true;
-  if (braceExpanded.length > 1 &&
+  if (braceExpanded.length > 1 && depth < 6 &&
       braceExpanded.some((expanded) => expanded !== value &&
-        isBroadPattern(expanded))) return true;
+        isBroadPattern(expanded, depth + 1))) return true;
   // A list-wrapped entry: [.*] judges as .* (a negated or
   // quantified class, [^/]* / [a-z]*, does not end in ]).
   if (value.startsWith('[') && value.endsWith(']') &&
       !value.startsWith('[^')) {
-    return isBroadPattern(value.slice(1, -1));
+    return isBroadPattern(value.slice(1, -1), depth + 1);
   }
   // Strip a leading inline-flag group: (?s).* -> .*
   value = value.replace(/^\(\?[a-z]+\)/i, '');
   // Alternation: any broad branch makes the pattern broad.
   const branches = splitAlternation(value);
-  if (branches.length > 1) return branches.some(isBroadPattern);
-  if (isBroadConcatenation(value)) return true;
+  if (branches.length > 1) {
+    return branches.some((branch) => isBroadPattern(branch, depth + 1));
+  }
+  if (isBroadConcatenation(value, depth)) return true;
+  // Extension-wide spellings suppress every file of a type:
+  // .*\.js, ^.*\.(js|ts)$, .+\.py (a broad atom plus only an
+  // extension suffix), and glob **/*.js / src/**/*.js.
+  if (/^(?:\^|\\A)?(?:\.\*|\.\+|\.\*\+|\.\+\+|\.\*\?|\.\+\?|\[\\s\\S\][*+][?+]?|\[\^\][*+][?+]?|\(\?>\.\*\)|\(\?:\.\*\))\\?\.(?:[A-Za-z0-9]+|\([A-Za-z0-9|]+\))(?:\$|\\z)?$/
+      .test(value)) return true;
+  const globSegments = value.replace(/^(?:\^|\\A)/, '')
+    .replace(/(?:\$|\\z)$/, '').split('/');
+  const globStarAt = globSegments.indexOf('**');
+  if (globStarAt !== -1 &&
+      (globStarAt === 0 ||
+        (globStarAt === 1 &&
+          TREE_NAMES.some((name) =>
+            segmentMatchesName(globSegments[0], name)))) &&
+      globSegments.slice(globStarAt + 1).every((segment) =>
+        segment === '**' || segment === '*' ||
+        /^\*\.[A-Za-z0-9]+$/.test(segment) ||
+        /^\*\.\{[A-Za-z0-9,]+\}$/.test(segment)) &&
+      globSegments.length > globStarAt + 1) return true;
   // Regex whole-tree: a tree name + '/' + a broad atom, with
   // anchors and one outer group stripped (src/.*, src/.+,
   // ^src/.*$, (?:src/.*), \Asrc/.*\z).
@@ -865,8 +954,8 @@ function isBroadPattern(token, depth = 0) {
   if (treeMatch &&
       TREE_NAMES.some((name) =>
         segmentMatchesName(treeMatch[1], name)) &&
-      (isBroadPattern(treeMatch[2]) ||
-        isBroadConcatenation(treeMatch[2]))) {
+      (isBroadPattern(treeMatch[2], depth + 1) ||
+        isBroadConcatenation(treeMatch[2], depth))) {
     return true;
   }
   // Glob spellings.
@@ -978,8 +1067,69 @@ function auditScannerConfigs(root) {
     inspected.push(relative);
     const lines = text.split(/\r?\n/);
     let inAllowlist = false;
+    // Multiline YAML/TOML exclusion blocks:
+    //   paths:
+    //     exclude:
+    //       - "**"
+    //   paths-ignore:
+    //   - "**"
+    //   skip-path: [
+    //     "**"]
+    // Entries under an exclusion key are exclusions even though
+    // the entry line carries no keyword.
+    const exclusionStack = [];
+    const EXCLUSION_KEYS = new Set([
+      'exclude', 'excluded-paths', 'paths-ignore', 'ignore',
+      'ignored', 'skip', 'skip-path', 'skip-check', 'skip-framework',
+      'allowlist', 'paths',
+    ]);
     const isIgnoreFile = /(?:ignore)$/.test(relative);
     lines.forEach((line, index) => {
+      const indent = /^\s*/.exec(line)[0].length;
+      const keyMatch = /^(\s*)([A-Za-z0-9_-]+)\s*[:=]\s*(.*)$/.exec(line);
+      const isListItem = /^\s*-\s+/.test(line) || /^\s*-$/.test(line);
+      while (exclusionStack.length &&
+          !isListItem &&
+          indent <= exclusionStack[exclusionStack.length - 1].indent &&
+          !(keyMatch && indent >
+            exclusionStack[exclusionStack.length - 1].indent)) {
+        // A new key at or above the block indent ends the block;
+        // list items may sit at the key's own indent (YAML).
+        if (keyMatch || line.trim()) exclusionStack.pop();
+        else break;
+      }
+      const inExclusionBlock = exclusionStack.length > 0 &&
+        exclusionStack[exclusionStack.length - 1].key !== 'paths';
+      if (inExclusionBlock && line.trim() &&
+          !line.trim().startsWith('#') &&
+          !findings.some((f) => f.file === relative &&
+            f.line === index + 1) &&
+          (isListItem || /^\s*["']/.test(line) ||
+            exclusionStack[exclusionStack.length - 1].flow)) {
+        findings.push({
+          file: relative, line: index + 1, kind: 'exclusion',
+          broad: BROAD_RE.test(line),
+          detail: sanitizeText(line, 200),
+        });
+      }
+      if (keyMatch && EXCLUSION_KEYS.has(keyMatch[2].toLowerCase())) {
+        const value = keyMatch[3].trim();
+        if (!value || value === '[' || value === '{') {
+          exclusionStack.push({
+            indent, key: keyMatch[2].toLowerCase(),
+            flow: value === '[',
+          });
+        } else if (value.startsWith('[') && !value.includes(']')) {
+          exclusionStack.push({
+            indent, key: keyMatch[2].toLowerCase(), flow: true,
+          });
+        }
+      }
+      if (exclusionStack.length &&
+          exclusionStack[exclusionStack.length - 1].flow &&
+          line.includes(']')) {
+        exclusionStack.pop();
+      }
       // Ignore files are pure exclusion lists: every non-comment line
       // is an entry, keyword or not.
       if (isIgnoreFile && line.trim() && !line.trim().startsWith('#')) {
@@ -995,11 +1145,16 @@ function auditScannerConfigs(root) {
       }
       for (const pattern of CONFIG_PATTERNS) {
         if (pattern.re.test(line)) {
-          findings.push({
-            file: relative, line: index + 1, kind: pattern.kind,
-            broad: BROAD_RE.test(line),
-            detail: sanitizeText(line, 200),
-          });
+          if (!findings.some((f) => f.file === relative &&
+              f.line === index + 1)) {
+            findings.push({
+              file: relative, line: index + 1, kind: pattern.kind,
+              // disable: true silences a rule wholesale: broad.
+              broad: pattern.kind === 'disabled-rule' ||
+                BROAD_RE.test(line),
+              detail: sanitizeText(line, 200),
+            });
+          }
           break;
         }
       }
@@ -1185,7 +1340,10 @@ const CANARY_FILES = {
 };
 
 function canaryVerdict(leads, expect) {
+  // A scanner-suppressed canary hit proves the config suppresses
+  // known-bad code; it does not count as detection.
   const matched = leads.filter((lead) =>
+    lead.state !== 'scanner-suppressed' &&
     lead.file === expect.file &&
     (!expect.cwe || lead.cwe === expect.cwe) &&
     (!expect.rule || lead.ruleId.toLowerCase()
@@ -1201,26 +1359,43 @@ function canaryVerdict(leads, expect) {
 // with --fail-on-unclear (otherwise it is incompleteness, exit 10 via
 // the caller's coverage record — an unclear MEDIUM+ with no gap record
 // still exits 10 here, it is unfinished verification).
+const GATE_SUPPRESSING_OUTCOMES = new Set([
+  'false-positive', 'used-in-tests', 'mitigated', 'accepted-risk',
+]);
 function gateFindings(doc, options = {}) {
   const floor = SEVERITY_RANK[options.minSeverity || 'MEDIUM'];
+  const today = (options.now || new Date()).toISOString().slice(0, 10);
   const tripped = [];
   const unclear = [];
+  const scopeMismatch = [];
   for (const finding of doc.findings) {
     if (finding.kind === 'design') continue;
     const verdict = verdictOf(finding);
+    // A disposition suppresses the gate only while unexpired and
+    // only when its scope actually covers this finding's file; a
+    // negated/other-file scope suppresses nothing.
+    const scopeCoversFile = finding.outcomeScope === undefined ||
+      scopeCovers(finding.outcomeScope, finding.file);
+    if (GATE_SUPPRESSING_OUTCOMES.has(finding.outcome) &&
+        !scopeCoversFile) scopeMismatch.push(finding.id);
+    const suppressed = GATE_SUPPRESSING_OUTCOMES.has(finding.outcome) &&
+      scopeCoversFile &&
+      typeof finding.outcomeExpiresAt === 'string' &&
+      finding.outcomeExpiresAt >= today;
     if (['confirmed', 'conditional'].includes(verdict) &&
-        SEVERITY_RANK[finding.severity] >= floor) {
+        SEVERITY_RANK[finding.severity] >= floor && !suppressed) {
       tripped.push(finding.id);
     } else if (verdict === 'unclear' &&
         SEVERITY_RANK[finding.severity] >= floor) {
       unclear.push(finding.id);
     }
   }
-  const incomplete = isIncomplete(doc) || unclear.length > 0;
+  const incomplete = isIncomplete(doc) || unclear.length > 0 ||
+    scopeMismatch.length > 0;
   let exitCode = 0;
   if (tripped.length || (options.failOnUnclear && unclear.length)) exitCode = 1;
   else if (incomplete && !options.allowIncomplete) exitCode = 10;
-  return { exitCode, tripped, unclear, incomplete };
+  return { exitCode, tripped, unclear, scopeMismatch, incomplete };
 }
 
 function ingest(root, sarifFiles) {
@@ -1254,6 +1429,16 @@ function ingest(root, sarifFiles) {
         'docs/scanner-leads-fp-loop.md).',
     },
   };
+  if (dropped.some((entry) => entry.incomplete)) {
+    report.coverage = {
+      not_inspected: [{
+        scope: 'scanner-evidence',
+        reason: 'scanner evidence was dropped or malformed (' +
+          dropped.filter((entry) => entry.incomplete).length +
+          ' item(s)); ingest is incomplete, not clean',
+      }],
+    };
+  }
   if (!sarifFiles.length) {
     report.coverage = {
       not_inspected: [{
@@ -1391,10 +1576,15 @@ function main(argv) {
   try {
     if (command === 'ingest' || command === 'detect' ||
         command === 'config-audit' || command === 'canary-fixture') {
-      const args = parseFlags(rest, 1,
-        new Set(['root', 'out']),
-        new Set(['allow-no-evidence', 'force']),
-        new Set(['sarif']));
+      const commandFlags = {
+        ingest: [new Set(['root', 'out']),
+          new Set(['allow-no-evidence', 'force']), new Set(['sarif'])],
+        detect: [new Set(['root']), new Set(), new Set()],
+        'config-audit': [new Set(['root']), new Set(), new Set()],
+        'canary-fixture': [new Set(['root', 'out']),
+          new Set(['force']), new Set()],
+      }[command];
+      const args = parseFlags(rest, 1, ...commandFlags);
       if (args._.length) throw new Error('unexpected argument: ' + args._[0]);
       const root = path.resolve(args.root || '.');
       if (!fs.statSync(root).isDirectory()) {
@@ -1474,8 +1664,10 @@ function main(argv) {
         process.stdout.write(serialized);
       }
       if (!sarifFiles.length) return args['allow-no-evidence'] ? 0 : 10;
-      return report.scannerConfigAudit.findings
-        .some((finding) => finding.broad) ? 1 : 0;
+      if (report.scannerConfigAudit.findings
+          .some((finding) => finding.broad)) return 1;
+      // Dropped/malformed/truncated evidence is incomplete.
+      return report.dropped.some((entry) => entry.incomplete) ? 10 : 0;
     }
     if (command === 'canary') {
       const args = parseFlags(rest, 1,
@@ -1508,7 +1700,8 @@ function main(argv) {
           : 'scanner reported nothing at the canary: broken config/scope, ' +
             'not a clean result',
       }, null, 2));
-      return verdict.ok ? 0 : 1;
+      if (!verdict.ok) return 1;
+      return parsed.dropped.some((entry) => entry.incomplete) ? 10 : 0;
     }
     if (command === 'controls') {
       const args = parseFlags(rest, 1,
@@ -1525,7 +1718,7 @@ function main(argv) {
         const stat = fs.lstatSync(file);
         if (!stat.isFile()) throw new Error('not a regular file');
         if (stat.size > MAX_SARIF_BYTES) throw new Error('registry too large');
-        doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+        doc = parseJsonStrict(fs.readFileSync(file, 'utf8'));
       } catch (error) {
         console.error(file + ': ' + error.message +
           ' (no controls registry: hunters have no known-control list ' +
@@ -1538,6 +1731,14 @@ function main(argv) {
         return 64;
       }
       const stale = checkControls(root, doc);
+      if (doc.controls.length === 0) {
+        console.log(JSON.stringify({
+          controls: 0, stale,
+          note: 'empty controls registry: zero controls inspected ' +
+            'is incomplete, not clean',
+        }, null, 2));
+        return 10;
+      }
       console.log(JSON.stringify({
         controls: doc.controls.length, stale,
         note: 'hunters consult this registry before filing or refuting; ' +

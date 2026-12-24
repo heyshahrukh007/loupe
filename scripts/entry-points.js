@@ -58,7 +58,35 @@ const INTERNAL_SIGNAL = /\b(internalOnly|requireInternal|serviceToken|requireSer
 const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth)\b/;
 const PUBLIC_SIGNAL = /\b(publicRoute|noAuth|allowAnonymous|anonymousOnly|skipAuth|isPublic)\b|@Public\s*\(/;
 const SIGNATURE_SIGNAL = /\b(constructEvent|verifySignature|verifyWebhook|validateSignature|timingSafeEqual)\b|createHmac\s*\([^)]*\)\s*\.update/;
-const SENSITIVE = /(balance|export|admin|invoice|ledger|account|download|statement|transaction|profile|settings|token|secret|billing|payment|wallet|user-data|personal|report)/i;
+// A gate name assigned false is not a gate: { requireAdmin: false },
+// isAdmin = false, internalOnly: false disable the very signal the
+// name suggests. The auth names already had this rule; admin, owner
+// and internal names get it too. Other shapes in the signal regex
+// (hasRole('admin'), ownerId !== req.user.id, x-internal-token)
+// still count when every named occurrence is negated this way.
+function namedSignal(chunk, regex, names) {
+  if (!regex.test(chunk)) return false;
+  const occurrences = [...chunk.matchAll(
+    new RegExp('\\b(?:' + names.join('|') + ')\\b', 'g'))];
+  if (!occurrences.length) return true;
+  const live = occurrences.some((match) => !new RegExp(
+    '^\\s*[:=]\\s*false\\b').test(chunk.slice(match.index + match[0].length)));
+  if (live) return true;
+  const stripped = chunk.replace(
+    new RegExp('\\b(?:' + names.join('|') + ')\\s*[:=]\\s*false\\b', 'g'),
+    ' ');
+  return regex.test(stripped);
+}
+const ADMIN_NAMES = ['requireAdmin', 'adminOnly', 'isAdmin', 'checkAdmin',
+  'ensureAdmin', 'adminGuard', 'isSuperAdmin', 'superAdminOnly'];
+const OWNER_NAMES = ['requireOwner', 'ownerOnly', 'assertOwner',
+  'checkOwnership', 'ensureOwner', 'verifyOwnership', 'isOwner'];
+const INTERNAL_NAMES = ['internalOnly', 'requireInternal', 'serviceToken',
+  'requireServiceAuth', 'machineOnly', 'localhostOnly', 'cronSecret',
+  'verifyCronSecret', 'internalAuth'];
+const AUTH_NAMES = ['requireAuth', 'authenticate', 'authMiddleware',
+  'verifyToken', 'authGuard'];
+const SENSITIVE = /(balance|export|admin|invoice|ledger|account|download|statement|transaction|profile|settings|token|secret|credential|billing|payment|wallet|user-data|personal|report)/i;
 const WRITE_WORDS = new Set([
   'create', 'update', 'delete', 'remove', 'add', 'set', 'write', 'purge',
   'transfer', 'pay', 'charge', 'refund', 'upsert', 'insert', 'modify',
@@ -231,7 +259,9 @@ function globalAuthBefore(lines, index, routeName) {
     const line = lines[i];
     const masked = maskedLines[i] || '';
     if (!/\.(use|addHook)\s*\(/.test(masked) ||
-        !(AUTH_SIGNAL.test(masked) || ADMIN_SIGNAL.test(masked) || INTERNAL_SIGNAL.test(masked))) {
+        !(namedSignal(masked, AUTH_SIGNAL, AUTH_NAMES) ||
+          namedSignal(masked, ADMIN_SIGNAL, ADMIN_NAMES) ||
+          namedSignal(masked, INTERNAL_SIGNAL, INTERNAL_NAMES))) {
       continue;
     }
     // app.use('/admin', requireAdmin) gates only that subtree; treating
@@ -239,23 +269,24 @@ function globalAuthBefore(lines, index, routeName) {
     const scoped = line.match(/\.(?:use|addHook)\s*\(\s*(['"`])(\/[^'"`]*)\1/);
     if (scoped && routeName !== scoped[2] &&
         !(routeName || '').startsWith(scoped[2] + '/')) continue;
-    const gateNames = [...masked.matchAll(
-      /\b(requireAuth|authenticate|authMiddleware|verifyToken|authGuard)\b/g)]
+    const gateNames = [...masked.matchAll(new RegExp(
+      '\\b(' + [...AUTH_NAMES, ...ADMIN_NAMES, ...INTERNAL_NAMES]
+        .join('|') + ')\\b', 'g'))]
       .map((match) => match[1]);
     const prefix = lines.slice(0, i + 1).join('\n');
     if (gateNames.length && gateNames.every((name) =>
         new RegExp('\\b' + name + '\\s*[:=]\\s*false\\b')
           .test(prefix))) continue;
-    return { line: i + 1, admin: ADMIN_SIGNAL.test(masked), internal: INTERNAL_SIGNAL.test(masked) };
+    return { line: i + 1, admin: namedSignal(masked, ADMIN_SIGNAL, ADMIN_NAMES), internal: namedSignal(masked, INTERNAL_SIGNAL, INTERNAL_NAMES) };
   }
   return null;
 }
 
 function classify(chunk, context) {
   const evidence = [];
-  const admin = ADMIN_SIGNAL.test(chunk);
-  const owner = OWNER_SIGNAL.test(chunk);
-  const internal = INTERNAL_SIGNAL.test(chunk);
+  const admin = namedSignal(chunk, ADMIN_SIGNAL, ADMIN_NAMES);
+  const owner = namedSignal(chunk, OWNER_SIGNAL, OWNER_NAMES);
+  const internal = namedSignal(chunk, INTERNAL_SIGNAL, INTERNAL_NAMES);
   const authNames = [...chunk.matchAll(
     /\b(requireAuth|authenticate|authMiddleware|verifyToken|authGuard)\b/g)]
     .map((match) => match[1]);
@@ -321,7 +352,7 @@ const ROUTE_CHAIN = /\.route\s*\(\s*(['"`])(\/[^'"`]*)\1\s*\)\s*\.\s*(get|post|p
 const NEST_ROUTE = /@(Get|Post|Put|Patch|Delete|All)\s*\(\s*(?:(['"`])([^'"`]*)\2)?\s*\)/;
 const NEXT_HANDLER = /\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bexport\s+const\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*=/;
 const MCP_TOOL = /\b(?:server|mcp|mcpServer)\s*(?:(?:\?\.|\.)\s*(?:tool|registerTool|addTool)|(?:\?\.)?\[\s*['"`](?:tool|registerTool|addTool)['"`]\s*\])\s*(?:\?\.)?\s*\(\s*(['"`])([^'"`]+)\1/;
-const JOB_CALL = /\b(?:cron\.schedule|schedule\.scheduleJob|agenda\.define|queue\.process|worker\.process|boss\.work)\s*\(\s*(?:(['"`])([^'"`]+)\1)?|new\s+(?:CronJob|Worker)\s*\(\s*(['"`])([^'"`]+)\3|@Cron\s*\(\s*(?:(['"`])([^'"`]+)\5|CronExpression\.[A-Z_]+)/;
+const JOB_CALL = /\b(?:cron\.schedule|schedule\.scheduleJob|scheduleJob|agenda\.define|queue\.process|worker\.process|boss\.work)\s*\(\s*(?:(['"`])([^'"`]+)\1)?|new\s+(?:CronJob|Worker)\s*\(\s*(['"`])([^'"`]+)\3|@Cron\s*\(\s*(?:(['"`])([^'"`]+)\5|CronExpression\.[A-Z_]+)/;
 const INTERVAL_JOB = /\bsetInterval\s*\(/;
 const JOB_FILE = /(cron|job|worker|schedul|queue)/i;
 
@@ -425,14 +456,49 @@ function maskPhantomText(text) {
 function scanFile(relative, text) {
   const lines = maskPhantomText(text).split('\n');
   const registrations = []; // { index, kind, method, name, stateChanging, sensitiveRead }
+  // Nest @Controller('admin') prefixes every route decorator below
+  // it in the file (last literal prefix seen wins; a dynamic prefix
+  // leaves routes unprefixed and review-required rather than public).
+  let controllerPrefix = '';
   lines.forEach((line, index) => {
     if (isCommentLine(line)) return;
+    const controller = line.match(
+      /@Controller\s*\(\s*(?:(['"`])([^'"`]*)\1|\{[^}]*\bpath\s*:\s*(['"`])([^'"`]*)\3)?/);
+    if (controller) {
+      controllerPrefix = (controller[2] || controller[4] || '')
+        .replace(/^\/+|\/+$/g, '');
+      return;
+    }
     // Formatter style: registration call opens on one line, the path or
-    // tool name lands on the next. Probe the joined pair only then, so
-    // a following registration is never double-counted.
-    const probe = /\.\s*(?:get|post|put|patch|delete|all|head|options|tool|registerTool|addTool)\s*\(\s*$/.test(line)
-      ? line + ' ' + maskPhantomText(lines[index + 1] || '')
+    // tool name lands on the next. Probe the joined lines only then, so
+    // a following registration is never double-counted. Covers
+    // router.route('/transfer')\n.post(handler), a receiver split
+    // across lines (router\n.post('/transfer', ...)), and a route
+    // chain whose path lands on the next line.
+    const nextLine = lines[index + 1] || '';
+    const needsJoin =
+      /\.\s*(?:get|post|put|patch|delete|all|head|options|tool|registerTool|addTool|route)\s*\(\s*$/.test(line) ||
+      /\.route\s*\(\s*(['"`])[^'"`]*\1\s*\)\s*$/.test(line) ||
+      /\.\s*$/.test(line) ||
+      (/^\s*(?:app|router|server|fastify|api|routes?|[A-Za-z_$][\w$]*[Rr]outer)\s*$/.test(line) &&
+        /^\s*\./.test(nextLine));
+    const probe = needsJoin
+      ? [line, nextLine, lines[index + 2] || ''].join(' ')
       : line;
+    // Fastify route({ method: 'POST', url: '/transfer', handler }):
+    // the object may span lines; probe a bounded window.
+    if (/\b(?:fastify|app|server)\s*(?:\?\.)?\s*\.\s*route\s*\(\s*\{/.test(line)) {
+      const window = lines.slice(index, index + 10).join(' ');
+      const methodMatch = window.match(
+        /\bmethod\s*:\s*(?:\[\s*)?(['"`])(GET|POST|PUT|PATCH|DELETE|ALL|HEAD|OPTIONS)\1/i);
+      const urlMatch = window.match(
+        /\b(?:url|path)\s*:\s*(['"`])(\/[^'"`]*)\1/);
+      if (methodMatch && urlMatch) {
+        registrations.push({ index, kind: 'http-route',
+          method: methodMatch[2].toUpperCase(), name: urlMatch[2] });
+        return;
+      }
+    }
     let match = probe.match(ROUTE_CALL) || probe.match(ROUTE_CHAIN);
     if (match) {
       const isChain = ROUTE_CHAIN.test(probe) &&
@@ -445,8 +511,10 @@ function scanFile(relative, text) {
     }
     match = line.match(NEST_ROUTE);
     if (match) {
+      const sub = (match[3] || '').replace(/^\/+|\/+$/g, '');
+      const full = [controllerPrefix, sub].filter(Boolean).join('/');
       registrations.push({ index, kind: 'http-route', method: match[1].toUpperCase(),
-        name: match[3] ? '/' + match[3].replace(/^\//, '') : '/' });
+        name: full ? '/' + full : '/' });
       return;
     }
     if (/(^|\/)route\.[^.]+$/.test(relative) || /(^|\/)app\/api\//.test(relative)) {
@@ -504,10 +572,13 @@ function scanFile(relative, text) {
       sensitiveRead = !stateChanging && SENSITIVE.test(reg.name + ' ' + chunk);
       if (!stateChanging && !sensitiveRead) continue; // plain reads: out of scope
     } else if (kind === 'mcp-tool') {
-      const readOnly = /readOnlyHint\s*:\s*true/.test(chunk);
-      stateChanging = !readOnly &&
-        (isWriteName(reg.name) || /destructiveHint\s*:\s*true/.test(chunk) ||
-          /readOnlyHint\s*:\s*false/.test(chunk));
+      // A write-named tool cannot hide behind its own
+      // readOnlyHint: true annotation — the annotation is
+      // self-declared, the name is the evidence. Only a tool with
+      // no write verb and no destructive hint is a read.
+      stateChanging = isWriteName(reg.name) ||
+        /destructiveHint\s*:\s*true/.test(chunk) ||
+        /readOnlyHint\s*:\s*false/.test(chunk);
       sensitiveRead = !stateChanging && SENSITIVE.test(reg.name + ' ' + chunk);
       if (!stateChanging && !sensitiveRead) continue;
     } else if (kind === 'job') {
@@ -604,6 +675,8 @@ function inventoryEntryPoints(root) {
       'Test files, fixtures, vendored and build output, symlinked directories, and ' +
         'secret-named files are not inspected.',
       'Plain non-sensitive reads are out of scope; sensitive reads match a keyword list.',
+      'Fastify route({method, url}) objects are detected only with literal method/url in a bounded window; dynamic route objects and project-specific wrappers can be missed.',
+      'Nest @Controller() literal prefixes are resolved from the last prefix seen in the file; dynamic prefixes, multiple controllers per file, and controller-level guards in another file are not resolved.',
     ],
     filesInspected,
     entryPoints,

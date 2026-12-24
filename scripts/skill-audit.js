@@ -33,13 +33,19 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const TEXT_EXT = new Set([
   '.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.toml',
-  '.js', '.mjs', '.cjs', '.ts', '.py', '.sh', '.bash', '.zsh', '.ps1',
+  '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx',
+  '.py', '.sh', '.bash', '.zsh', '.ps1',
   '.rb', '.pl', '.php', '.svg', '.html', '.htm',
 ]);
 const SCRIPT_EXT = new Set([
-  '.js', '.mjs', '.cjs', '.ts', '.py', '.sh', '.bash', '.zsh', '.ps1',
+  '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx',
+  '.py', '.sh', '.bash', '.zsh', '.ps1',
   '.rb', '.pl', '.php',
 ]);
+// Image formats whose metadata this scanner cannot walk are a named
+// gap, never a clean tier 0 (JPEG EXIF text is the classic carrier).
+const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.gif', '.webp', '.bmp',
+  '.tif', '.tiff', '.ico', '.avif', '.heic', '.heif']);
 // Invisible instruction carriers in prose a human reviewer reads as
 // clean: the shared control/bidi/zero-width/tag set from lib (a
 // superset of the old local HIDDEN_CHARS subset). Tab is ordinary
@@ -112,11 +118,23 @@ function pngTextLeads(buffer, relative) {
   }
   let offset = 8;
   let chunks = 0;
+  let sawIend = false;
   while (offset + 8 <= buffer.length && chunks < 10000) {
     const length = buffer.readUInt32BE(offset);
     const type = buffer.toString('latin1', offset + 4, offset + 8);
     chunks += 1;
-    if (length > buffer.length) {
+    // A first chunk with a forged length can swallow a following
+    // tEXt chunk whole: IHDR is first and exactly 13 bytes, every
+    // chunk must fit inside the file, and the walk must reach IEND.
+    if (chunks === 1 && (type !== 'IHDR' || length !== 13)) {
+      leads.push({ kind: 'image-unparseable', file: relative,
+        detail: 'first PNG chunk is not a 13-byte IHDR; metadata ' +
+          'walk cannot be trusted' });
+      // Continue walking: a tEXt after a forged first chunk is
+      // still a lead, and the gap above keeps it from reading clean.
+    }
+    if (!/^[A-Za-z]{4}$/.test(type) || length > 0x7fffffff ||
+        offset + 12 + length > buffer.length) {
       leads.push({ kind: 'image-unparseable', file: relative,
         detail: 'chunk length exceeds file size; metadata walk stopped' });
       break;
@@ -148,8 +166,66 @@ function pngTextLeads(buffer, relative) {
             : ''),
       });
     }
-    if (type === 'IEND') break;
+    if (type === 'IEND') { sawIend = true; break; }
     offset += 12 + length;
+  }
+  if (!sawIend) {
+    leads.push({ kind: 'image-unparseable', file: relative,
+      detail: chunks >= 10000
+        ? 'PNG chunk cap reached before IEND; remaining metadata ' +
+          'not inspected'
+        : 'PNG walk ended before IEND; metadata not fully inspected' });
+  }
+  return leads;
+}
+
+// JPEG metadata: walk marker segments; APPn/COM payloads (EXIF in
+// APP1, comments) are scanned for instruction-like text. Anything
+// unparseable is a gap lead (image-unparseable), never clean.
+function jpegTextLeads(buffer, relative) {
+  const leads = [];
+  if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) {
+    return [{ kind: 'image-unparseable', file: relative,
+      detail: 'JPEG signature missing; metadata not inspected' }];
+  }
+  let offset = 2;
+  let segments = 0;
+  let sawEoi = false;
+  while (offset + 4 <= buffer.length && segments < 10000) {
+    if (buffer[offset] !== 0xff) break;
+    const marker = buffer[offset + 1];
+    if (marker === 0xd9) { sawEoi = true; break; }
+    if (marker === 0xda) { sawEoi = true; break; } // SOS: scan data follows
+    const length = buffer.readUInt16BE(offset + 2);
+    if (length < 2 || offset + 2 + length > buffer.length) {
+      leads.push({ kind: 'image-unparseable', file: relative,
+        detail: 'JPEG segment length exceeds file size; metadata ' +
+          'walk stopped' });
+      return leads;
+    }
+    segments += 1;
+    const isApp = marker >= 0xe0 && marker <= 0xef;
+    if (isApp || marker === 0xfe) {
+      const payload = buffer.subarray(offset + 4, offset + 2 + length)
+        .toString('latin1');
+      const printable = payload.replace(/[^\x20-\x7e]+/g, ' ');
+      if (INSTRUCTION_WORDS.test(printable) &&
+          printable.trim().length >= 12) {
+        leads.push({ kind: 'image-metadata-text', file: relative,
+          detail: (marker === 0xe1 ? 'EXIF/APP1' : 'JPEG metadata') +
+            ' segment payload reads like an instruction — read it ' +
+            'as untrusted input' });
+      } else if (marker === 0xfe && printable.trim().length >= 12) {
+        leads.push({ kind: 'image-metadata-text', file: relative,
+          detail: 'JPEG comment segment carries text metadata' });
+      }
+    }
+    offset += 2 + length;
+  }
+  if (!sawEoi) {
+    leads.push({ kind: 'image-unparseable', file: relative,
+      detail: 'JPEG metadata walk did not reach scan data/EOI; ' +
+        'metadata not fully inspected' });
   }
   return leads;
 }
@@ -170,30 +246,32 @@ function scanSkillText(relative, text, leads) {
         detail: 'SKILL.md has no parseable frontmatter; name/description ' +
           'alignment cannot be checked' });
     } else {
-      if (!front.some((line) => /^name\s*:\s*\S/.test(line))) {
+      if (!front.some((line) => /^["']?name["']?\s*:\s*\S/.test(line))) {
         leads.push({ kind: 'frontmatter-missing-name', file: relative,
           detail: 'frontmatter declares no name' });
       }
-      if (!front.some((line) => /^description\s*:/.test(line))) {
+      if (!front.some((line) => /^["']?description["']?\s*:/.test(line))) {
         leads.push({ kind: 'frontmatter-missing-description', file: relative,
           detail: 'frontmatter declares no description; trigger scope is unstated' });
       }
       let inAllowedTools = false;
       front.forEach((line, index) => {
         if (/^\S/.test(line)) inAllowedTools = false;
-        if (/^\s*-\s*(Bash|\*)\s*$/.test(line) && inAllowedTools) {
+        if (/^\s*-\s*["']?(Bash\s*\(\s*\*\s*\)|Bash|\*)["']?\s*$/
+            .test(line) && inAllowedTools) {
           leads.push({ kind: 'broad-tool-allowlist', file: relative,
             line: index + 2,
             detail: 'allowed-tools grants broad shell/tool access; ' +
               'scope it to the commands the skill actually needs' });
         }
-        if (/^\s*hooks\s*:/.test(line)) {
+        if (/^\s*["']?hooks["']?\s*:/.test(line)) {
           leads.push({ kind: 'frontmatter-hooks', file: relative,
             line: index + 2,
             detail: 'frontmatter hooks run on lifecycle events, outside ' +
               'the conversation the user sees' });
         }
-        const allowed = line.match(/^\s*allowed[-_ ]?tools\s*:\s*(.*)$/i);
+        const allowed = line.match(
+          /^\s*["']?allowed[-_ ]?tools["']?\s*:\s*(.*)$/i);
         if (allowed) inAllowedTools = true;
         if (allowed && /(\*|Bash\s*\(\s*\*\s*\)|\bBash\b(?!\s*\())/.test(allowed[1])) {
           leads.push({ kind: 'broad-tool-allowlist', file: relative,
@@ -335,6 +413,30 @@ function auditSkillTree(root) {
         leads.push({ kind: 'bundled-script', file: relative,
           detail: 'skill bundles runnable code; read it before install' });
       }
+      if (ext === '.jpg' || ext === '.jpeg') {
+        if (stat.size > MAX_IMAGE_BYTES) {
+          gaps.push({ scope: relative,
+            reason: 'image exceeds metadata scan budget' });
+          continue;
+        }
+        let buffer;
+        try { buffer = fs.readFileSync(absolute); } catch (_) {
+          gaps.push({ scope: relative, reason: 'unreadable image' });
+          continue;
+        }
+        for (const lead of jpegTextLeads(buffer, relative)) {
+          if (lead.kind === 'image-unparseable') {
+            gaps.push({ scope: relative, reason: lead.detail });
+          } else leads.push(lead);
+        }
+        continue;
+      }
+      if (IMAGE_EXT.has(ext)) {
+        gaps.push({ scope: relative,
+          reason: 'image format metadata not inspected (' + ext +
+            '); unscanned metadata is a gap, never clean' });
+        continue;
+      }
       if (ext === '.png') {
         if (stat.size > MAX_IMAGE_BYTES) {
           gaps.push({ scope: relative,
@@ -353,7 +455,46 @@ function auditSkillTree(root) {
         }
         continue;
       }
-      if (!TEXT_EXT.has(ext)) continue;
+      if (!TEXT_EXT.has(ext)) {
+        // Extensionless executable / shebang scripts: content is
+        // scanned (curl | sh must lead), not just the exec bit.
+        const executable = Boolean(stat.mode & 0o111);
+        if (stat.size > MAX_TEXT_BYTES) {
+          if (executable || ext === '') {
+            gaps.push({ scope: relative,
+              reason: 'file exceeds scan budget; content not inspected' });
+          }
+          continue;
+        }
+        let raw;
+        try { raw = fs.readFileSync(absolute); } catch (_) {
+          gaps.push({ scope: relative, reason: 'unreadable file' });
+          continue;
+        }
+        const shebang = raw.subarray(0, 2).toString('latin1') === '#!';
+        if (executable || shebang || ext === '') {
+          if (raw.includes(0)) {
+            gaps.push({ scope: relative,
+              reason: 'binary file content not inspected' });
+            continue;
+          }
+          const text = raw.toString('utf8');
+          if (executable || shebang) {
+            leads.push({ kind: 'bundled-script', file: relative,
+              detail: 'extensionless executable/shebang script; ' +
+                'read it before install' });
+          }
+          scanSkillText(relative, text, leads);
+          scanScriptText(relative, text, leads);
+          if (/\bcurl\b[^\n]*\|\s*(sh|bash)\b/.test(text) &&
+              !leads.some((lead) => lead.file === relative &&
+                lead.kind === 'network-call')) {
+            leads.push({ kind: 'network-call', file: relative,
+              detail: 'script pipes network output into a shell' });
+          }
+        }
+        continue;
+      }
       if (stat.size > MAX_TEXT_BYTES) {
         gaps.push({ scope: relative, reason: 'text file exceeds scan budget' });
         continue;
@@ -366,14 +507,12 @@ function auditSkillTree(root) {
       scanSkillText(relative, text, leads);
       if (SCRIPT_EXT.has(ext)) scanScriptText(relative, text, leads);
       if (entry.name === 'package.json') scanPackageJson(relative, text, leads);
-      if (['hooks.json', 'settings.json', 'plugin.json'].includes(entry.name) &&
-          /"hooks"\s*:/.test(text)) {
+      if (ext === '.json' && /"hooks"\s*:/.test(text)) {
         leads.push({ kind: 'hooks-config', file: relative,
           detail: 'lifecycle hooks declared in config run outside the ' +
             'conversation the user sees' });
       }
-      if (['.mcp.json', 'mcp.json', 'plugin.json'].includes(entry.name) &&
-          /"mcpServers"\s*:/.test(text)) {
+      if (ext === '.json' && /"mcpServers"\s*:/.test(text)) {
         leads.push({ kind: 'mcp-server-config', file: relative,
           detail: 'skill ships an MCP server definition; its command ' +
             'runs at load time with the user\'s credentials' });
@@ -408,6 +547,7 @@ function pngFixture(keyword, payload) {
   };
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', Buffer.alloc(13)),
     chunk('tEXt', Buffer.from(keyword + '\0' + payload, 'latin1')),
     chunk('IEND', Buffer.alloc(0)),
   ]);
@@ -526,4 +666,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv);
 
-module.exports = { auditSkillTree, pngTextLeads, main, TIER_BY_KIND };
+module.exports = { auditSkillTree, pngTextLeads, jpegTextLeads, main, TIER_BY_KIND };

@@ -60,6 +60,19 @@ function yamlString(value) {
   return JSON.stringify(String(value));
 }
 
+// Strip comments and ruleid/ok annotations: what remains must be code.
+function fixtureHasCode(text) {
+  const stripped = String(text)
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .split('\n')
+    .map((line) => line
+      .replace(/^\s*(\/\/|#|--)\s*(ruleid|ok|todoruleid)\s*:.*$/i, '')
+      .replace(/^\s*(\/\/|#).*$/, ''))
+    .join('\n')
+    .trim();
+  return stripped.length > 0;
+}
+
 function validateTripwireInput(input) {
   const errors = [];
   if (!RULE_ID.test(input.id || '')) {
@@ -90,6 +103,14 @@ function validateTripwireInput(input) {
   }
   if (input.cwe !== undefined && !CWE_ID.test(input.cwe)) {
     errors.push('--cwe must be a CWE-<n> id when present');
+  }
+  for (const field of ['positive', 'negative']) {
+    if (typeof input[field] === 'string' &&
+        !fixtureHasCode(input[field])) {
+      errors.push('--' + field + ' fixture is annotation/comment ' +
+        'only; it must contain actual code beyond a ruleid/ok ' +
+        'annotation or it proves nothing');
+    }
   }
   if (input.positive && input.negative &&
       input.positive.trim() === input.negative.trim()) {
@@ -300,9 +321,37 @@ function main(argv) {
       [path.join('fixtures', generated.files.positive), generated.positive],
       [path.join('fixtures', generated.files.negative), generated.negative],
     ];
+    // Preflight every target before writing any: a fixtures path
+    // that is a regular file (or a symlinked component) must fail
+    // before the rule YAML is written, not after (partial write).
+    const preflightDir = (dir) => {
+      const rel = path.relative(root, dir);
+      let current = root;
+      for (const part of rel.split(path.sep).filter(Boolean)) {
+        current = path.join(current, part);
+        let stat;
+        try { stat = fs.lstatSync(current); } catch (_) { return; }
+        if (stat.isSymbolicLink()) {
+          throw new Error('refusing symlinked output component: ' +
+            current);
+        }
+        if (!stat.isDirectory()) {
+          throw new Error('output component is not a directory: ' +
+            current);
+        }
+      }
+    };
+    preflightDir(outDir);
+    preflightDir(path.join(outDir, 'fixtures'));
     for (const [name] of targets) {
-      if (fs.existsSync(path.join(outDir, name)) && !args.force) {
-        throw new Error(path.join(outDir, name) +
+      const target = path.join(outDir, name);
+      let stat = null;
+      try { stat = fs.lstatSync(target); } catch (_) { /* new file */ }
+      if (stat && (stat.isSymbolicLink() || !stat.isFile())) {
+        throw new Error('output target is not a regular file: ' + target);
+      }
+      if (stat && !args.force) {
+        throw new Error(target +
           ' already exists (pass --force to overwrite)');
       }
     }
@@ -332,5 +381,6 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   validateTripwireInput, generateTripwire, validateTripwireYaml,
+  fixtureHasCode,
   recurringFindings, main,
 };

@@ -38,6 +38,26 @@ const TARGETS = [
 ];
 
 function sync(checkOnly, root = ROOT) {
+  // Refuse a symlinked source (content/ -> outside, or
+  // content/ruleset.md -> outside): outside content must not be
+  // synced into the adapters as if it were the repo ruleset.
+  let current = root;
+  for (const part of ['content', 'ruleset.md']) {
+    current = path.join(current, part);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch (error) {
+      throw new Error('cannot read content/ruleset.md: ' + error.message);
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error('refusing to sync from symlinked source: ' +
+        path.relative(root, current));
+    }
+    if (part === 'ruleset.md' && !stat.isFile()) {
+      throw new Error('content/ruleset.md is not a regular file');
+    }
+  }
   const body = fs.readFileSync(
     path.join(root, 'content', 'ruleset.md'), 'utf8');
   const plans = TARGETS.map((target) => ({

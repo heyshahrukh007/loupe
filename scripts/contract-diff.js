@@ -92,6 +92,7 @@ function normalize(doc, label) {
     if (tools.has(tool.name)) {
       throw new Invalid(label + ': duplicate tool name ' + tool.name);
     }
+    validateToolShape(tool, label + ': tool ' + tool.name);
     tools.set(tool.name, tool);
   };
   const addSchemas = (map, where) => {
@@ -103,6 +104,7 @@ function normalize(doc, label) {
       if (schemas.has(name)) {
         throw new Invalid(label + ': duplicate schema name ' + name);
       }
+      validateSchemaShape(schema, label + ': ' + where + '.' + name, 0);
       schemas.set(name, schema);
     }
   };
@@ -110,6 +112,28 @@ function normalize(doc, label) {
     kind = 'mcp-tools';
     doc.forEach(addTool);
   } else if (isPlainObject(doc)) {
+    // A present-but-malformed container ({tools: "broken",
+    // schemas: {}}) must not drop the tools surface and diff clean.
+    if ('tools' in doc && !Array.isArray(doc.tools)) {
+      throw new Invalid(label + ': tools must be an array');
+    }
+    if ('result' in doc && doc.result !== undefined &&
+        (!isPlainObject(doc.result) ||
+         ('tools' in doc.result && !Array.isArray(doc.result.tools)))) {
+      throw new Invalid(label + ': result.tools must be an array');
+    }
+    for (const key of ['schemas', 'definitions', '$defs']) {
+      if (key in doc && doc[key] !== undefined &&
+          !isPlainObject(doc[key])) {
+        throw new Invalid(label + ': ' + key + ' must be an object');
+      }
+    }
+    if ('components' in doc && doc.components !== undefined &&
+        (!isPlainObject(doc.components) ||
+         ('schemas' in doc.components &&
+          !isPlainObject(doc.components.schemas)))) {
+      throw new Invalid(label + ': components.schemas must be an object');
+    }
     const manifest = Array.isArray(doc.tools) ? doc
       : (isPlainObject(doc.result) && Array.isArray(doc.result.tools)
         ? doc.result : null);
@@ -188,7 +212,7 @@ function typeSet(schema) {
 }
 
 function enumValues(schema) {
-  if (Array.isArray(schema.enum)) return schema.enum.map(canonical);
+  if (Array.isArray(schema.enum)) return schema.enum.map((v) => canonical(v));
   if ('const' in schema) return [canonical(schema.const)];
   return null;
 }
@@ -206,6 +230,147 @@ const HANDLED_SCHEMA_KEYS = new Set(['$ref', 'allOf', 'anyOf', 'oneOf',
   'items', 'propertyNames', 'title', 'examples', 'example',
   '$comment', '$id', '$schema', ...LOWER_BOUNDS, ...UPPER_BOUNDS]);
 
+
+const SCHEMA_TYPES = new Set(['string', 'number', 'integer', 'boolean',
+  'object', 'array', 'null']);
+
+// Recursive shape validation: a malformed schema (type: 123,
+// enum: "a", a property schema that is a bare string) is invalid
+// input (64), never a compatible widening or a silent clean diff.
+// Runs on both sides before any equality shortcut, and on added /
+// removed subtrees via normalize, so nothing escapes by being new.
+function validateSchemaShape(schema, path, depth) {
+  if (depth > MAX_DEPTH) {
+    throw new Invalid('schema nesting exceeds ' + MAX_DEPTH +
+      ' at ' + path);
+  }
+  if (typeof schema === 'boolean') return;
+  if (!isPlainObject(schema)) {
+    throw new Invalid('schema at ' + path +
+      ' must be an object or boolean');
+  }
+  if (schema.type !== undefined) {
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!types.length ||
+        types.some((t) => typeof t !== 'string' ||
+          !SCHEMA_TYPES.has(t)) ||
+        new Set(types).size !== types.length) {
+      throw new Invalid('type at ' + path +
+        ' must be a JSON Schema type or array of types');
+    }
+  }
+  if (schema.enum !== undefined &&
+      (!Array.isArray(schema.enum) || schema.enum.length === 0)) {
+    throw new Invalid('enum at ' + path +
+      ' must be a non-empty array');
+  }
+  for (const key of ['description', 'title', '$id', '$schema',
+      'format', 'pattern', '$ref', '$comment']) {
+    if (schema[key] !== undefined && typeof schema[key] !== 'string') {
+      throw new Invalid(key + ' at ' + path + ' must be a string');
+    }
+  }
+  for (const key of ['uniqueItems', 'readOnly', 'writeOnly',
+      'deprecated']) {
+    if (schema[key] !== undefined &&
+        typeof schema[key] !== 'boolean') {
+      throw new Invalid(key + ' at ' + path + ' must be a boolean');
+    }
+  }
+  for (const key of [...LOWER_BOUNDS, ...UPPER_BOUNDS, 'multipleOf']) {
+    if (schema[key] !== undefined &&
+        (typeof schema[key] !== 'number' ||
+         !Number.isFinite(schema[key]))) {
+      throw new Invalid(key + ' at ' + path + ' must be a number');
+    }
+  }
+  if (schema.properties !== undefined) {
+    if (!isPlainObject(schema.properties)) {
+      throw new Invalid('properties at ' + path + ' must be an object');
+    }
+    for (const [name, sub] of Object.entries(schema.properties)) {
+      validateSchemaShape(sub, path + '.' + name, depth + 1);
+    }
+  }
+  if (schema.required !== undefined &&
+      (!Array.isArray(schema.required) ||
+       schema.required.some((r) => typeof r !== 'string' || !r) ||
+       new Set(schema.required).size !== schema.required.length)) {
+    throw new Invalid('required at ' + path +
+      ' must be an array of distinct strings');
+  }
+  for (const key of ['items', 'additionalProperties', 'propertyNames',
+      'not', 'contains', 'if', 'then', 'else']) {
+    if (schema[key] !== undefined) {
+      validateSchemaShape(schema[key], path + '.' + key, depth + 1);
+    }
+  }
+  for (const key of ['allOf', 'anyOf', 'oneOf', 'prefixItems']) {
+    if (schema[key] !== undefined) {
+      if (!Array.isArray(schema[key]) || schema[key].length === 0) {
+        throw new Invalid(key + ' at ' + path +
+          ' must be a non-empty array of schemas');
+      }
+      schema[key].forEach((sub, i) =>
+        validateSchemaShape(sub, path + '.' + key + '[' + i + ']',
+          depth + 1));
+    }
+  }
+  if (schema.patternProperties !== undefined) {
+    if (!isPlainObject(schema.patternProperties)) {
+      throw new Invalid('patternProperties at ' + path +
+        ' must be an object');
+    }
+    for (const [name, sub] of Object.entries(schema.patternProperties)) {
+      validateSchemaShape(sub, path + '.patternProperties.' + name,
+        depth + 1);
+    }
+  }
+  for (const key of ['$defs', 'definitions']) {
+    if (schema[key] !== undefined) {
+      if (!isPlainObject(schema[key])) {
+        throw new Invalid(key + ' at ' + path + ' must be an object');
+      }
+      for (const [name, sub] of Object.entries(schema[key])) {
+        validateSchemaShape(sub, path + '.' + key + '.' + name,
+          depth + 1);
+      }
+    }
+  }
+}
+
+const TOOL_HINTS = ['readOnlyHint', 'destructiveHint',
+  'idempotentHint', 'openWorldHint'];
+
+function validateToolShape(tool, path) {
+  for (const key of ['inputSchema', 'input_schema', 'parameters',
+      'outputSchema', 'output_schema']) {
+    if (tool[key] !== undefined) {
+      validateSchemaShape(tool[key], path + '.' + key, 0);
+    }
+  }
+  if (tool.description !== undefined &&
+      typeof tool.description !== 'string') {
+    throw new Invalid(path + ': description must be a string');
+  }
+  if (tool.annotations !== undefined) {
+    if (!isPlainObject(tool.annotations)) {
+      throw new Invalid(path + ': annotations must be an object');
+    }
+    for (const hint of TOOL_HINTS) {
+      if (tool.annotations[hint] !== undefined &&
+          typeof tool.annotations[hint] !== 'boolean') {
+        throw new Invalid(path + ': annotations.' + hint +
+          ' must be a boolean');
+      }
+    }
+    if (tool.annotations.title !== undefined &&
+        typeof tool.annotations.title !== 'string') {
+      throw new Invalid(path + ': annotations.title must be a string');
+    }
+  }
+}
+
 function diffSchema(oldS, newS, path, direction, changes, depth) {
   if (depth > MAX_DEPTH) {
     throw new Invalid('schema nesting exceeds ' + MAX_DEPTH + ' at ' + path);
@@ -216,6 +381,8 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   if (!isPlainObject(oldObj) || !isPlainObject(newObj)) {
     throw new Invalid('schema at ' + path + ' must be an object or boolean');
   }
+  validateSchemaShape(oldS, path, depth);
+  validateSchemaShape(newS, path, depth);
   if (canonical(oldObj) === canonical(newObj)) return;
 
   if (oldObj.$ref !== newObj.$ref) {
@@ -327,10 +494,12 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   // omit the field, so added/removed/changed all need a decision.
   if (canonical(oldObj.default) !== canonical(newObj.default) ||
       ('default' in oldObj) !== ('default' in newObj)) {
+    // Default values are snapshot-controlled and may be secrets:
+    // report the change, never the value.
     push(changes, 'breaking', 'default-changed', path,
-      'default changed from ' +
-      ('default' in oldObj ? short(oldObj.default) : '(none)') + ' to ' +
-      ('default' in newObj ? short(newObj.default) : '(none)'));
+      'default changed (values redacted; added/removed/changed ' +
+      'defaults silently change behaviour for clients that omit ' +
+      'the field)');
   }
 
   // Format / pattern: a stronger guarantee on output is compatible,
@@ -399,11 +568,19 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     push(changes, 'compatible', 'deprecated', path,
       'marked deprecated; existing clients still work, removal later will break');
   }
-  if (typeof oldObj.description === 'string' &&
-      typeof newObj.description === 'string' &&
-      oldObj.description !== newObj.description) {
+  if (oldObj.description !== newObj.description) {
     push(changes, 'compatible', 'description-changed', path,
-      'description changed (wording only; verify semantics did not move)');
+      'description ' + (oldObj.description === undefined ? 'added'
+        : newObj.description === undefined ? 'removed' : 'changed') +
+      ' (wording only; verify semantics did not move)');
+  }
+  for (const key of ['$id', '$schema']) {
+    if (oldObj[key] !== newObj[key]) {
+      push(changes, 'breaking', 'schema-identity-changed', path,
+        key + ' changed from ' + short(oldObj[key]) + ' to ' +
+        short(newObj[key]) +
+        '; identity/origin moved, $ref resolution may follow it');
+    }
   }
 
   // Object shape.
@@ -476,12 +653,30 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     diffSchema(oldProps[name], newProps[name],
       path + '.' + name, direction, changes, depth + 1);
   }
-  // Required names with no declared property still bind clients.
+  // Required names with no declared property still bind clients,
+  // in both directions: a dropped output guarantee breaks readers
+  // exactly like a newly required input breaks senders.
   for (const name of newRequired) {
     if (!oldRequired.has(name) && !Object.hasOwn(newProps, name) &&
-        !Object.hasOwn(oldProps, name) && direction !== 'output') {
-      push(changes, 'breaking', 'newly-required-input', path + '.' + name,
-        'new required input (no declared property schema)');
+        !Object.hasOwn(oldProps, name)) {
+      push(changes, direction === 'output' ? 'compatible' : 'breaking',
+        direction === 'output' ? 'output-guarantee-strengthened'
+          : 'newly-required-input', path + '.' + name,
+        direction === 'output'
+          ? 'output field is now always present (no declared property schema)'
+          : 'new required input (no declared property schema)');
+    }
+  }
+  for (const name of oldRequired) {
+    if (!newRequired.has(name) && !Object.hasOwn(newProps, name) &&
+        !Object.hasOwn(oldProps, name)) {
+      push(changes, direction === 'output' ? 'breaking' : 'compatible',
+        direction === 'output' ? 'output-guarantee-weakened'
+          : 'input-requirement-relaxed', path + '.' + name,
+        direction === 'output'
+          ? 'output field may now be absent (no declared property schema); ' +
+            'clients assuming it break'
+          : 'input field is no longer required (no declared property schema)');
     }
   }
 
@@ -523,13 +718,14 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
         path + '[]', direction, changes, depth + 1);
     }
   }
-  if (isPlainObject(oldObj.propertyNames) ||
-      isPlainObject(newObj.propertyNames)) {
-    if (canonical(oldObj.propertyNames) !== canonical(newObj.propertyNames)) {
-      push(changes, 'breaking', 'property-names-changed', path,
-        'propertyNames constraint changed; compatibility cannot be ' +
-        'proven from the snapshot');
-    }
+  if ((oldObj.propertyNames !== undefined ||
+       newObj.propertyNames !== undefined) &&
+      canonical(oldObj.propertyNames) !== canonical(newObj.propertyNames)) {
+    // Boolean forms count: false -> true and absent -> false both
+    // move which property names are legal.
+    push(changes, 'breaking', 'property-names-changed', path,
+      'propertyNames constraint changed; compatibility cannot be ' +
+      'proven from the snapshot');
   }
 }
 
@@ -554,21 +750,57 @@ function authScopes(tool) {
 
 function diffTool(oldTool, newTool, changes) {
   const path = 'tool:' + oldTool.name;
-  const oldInput = oldTool.inputSchema ?? oldTool.input_schema ??
-    oldTool.parameters ?? {};
-  const newInput = newTool.inputSchema ?? newTool.input_schema ??
-    newTool.parameters ?? {};
-  diffSchema(oldInput, newInput, path + '.input', 'input', changes, 0);
-  const oldOutput = oldTool.outputSchema ?? oldTool.output_schema;
-  const newOutput = newTool.outputSchema ?? newTool.output_schema;
-  if (oldOutput !== undefined && newOutput !== undefined) {
-    diffSchema(oldOutput, newOutput, path + '.output', 'output', changes, 0);
-  } else if (oldOutput !== undefined && newOutput === undefined) {
-    push(changes, 'breaking', 'output-schema-removed', path + '.output',
-      'output schema removed; clients lose the response contract');
-  } else if (oldOutput === undefined && newOutput !== undefined) {
-    push(changes, 'compatible', 'output-schema-added', path + '.output',
-      'output schema newly declared');
+  // Every declared input surface is diffed: a tool carrying both
+  // inputSchema and parameters must not hide a parameters change
+  // behind the inputSchema priority. A lone alias rename
+  // (inputSchema -> parameters, same schema) diffs once.
+  const inputKeys = ['inputSchema', 'input_schema', 'parameters'];
+  const oldKeys = inputKeys.filter((k) => oldTool[k] !== undefined);
+  const newKeys = inputKeys.filter((k) => newTool[k] !== undefined);
+  if (oldKeys.length <= 1 && newKeys.length <= 1) {
+    diffSchema(oldTool[oldKeys[0]] ?? {}, newTool[newKeys[0]] ?? {},
+      path + '.input', 'input', changes, 0);
+  } else {
+    for (const key of inputKeys) {
+      if (oldTool[key] === undefined && newTool[key] === undefined) {
+        continue;
+      }
+      diffSchema(oldTool[key] ?? {}, newTool[key] ?? {},
+        path + '.input.' + key, 'input', changes, 0);
+    }
+  }
+  const outputKeys = ['outputSchema', 'output_schema'];
+  const oldOutKeys = outputKeys.filter((k) => oldTool[k] !== undefined);
+  const newOutKeys = outputKeys.filter((k) => newTool[k] !== undefined);
+  if (oldOutKeys.length <= 1 && newOutKeys.length <= 1) {
+    const oldOutput = oldTool[oldOutKeys[0]];
+    const newOutput = newTool[newOutKeys[0]];
+    if (oldOutput !== undefined && newOutput !== undefined) {
+      diffSchema(oldOutput, newOutput, path + '.output', 'output',
+        changes, 0);
+    } else if (oldOutput !== undefined && newOutput === undefined) {
+      push(changes, 'breaking', 'output-schema-removed', path + '.output',
+        'output schema removed; clients lose the response contract');
+    } else if (oldOutput === undefined && newOutput !== undefined) {
+      push(changes, 'compatible', 'output-schema-added', path + '.output',
+        'output schema newly declared');
+    }
+  } else {
+    for (const key of outputKeys) {
+      if (oldTool[key] === undefined && newTool[key] === undefined) {
+        continue;
+      }
+      if (oldTool[key] !== undefined && newTool[key] === undefined) {
+        push(changes, 'breaking', 'output-schema-removed',
+          path + '.output.' + key, 'output schema removed');
+      } else if (oldTool[key] === undefined) {
+        push(changes, 'compatible', 'output-schema-added',
+          path + '.output.' + key, 'output schema newly declared');
+      } else {
+        diffSchema(oldTool[key], newTool[key],
+          path + '.output.' + key, 'output', changes, 0);
+      }
+    }
   }
   const oldErrors = errorCodes(oldTool);
   const newErrors = errorCodes(newTool);
@@ -592,17 +824,27 @@ function diffTool(oldTool, newTool, changes) {
   }
   const oldAnn = isPlainObject(oldTool.annotations) ? oldTool.annotations : {};
   const newAnn = isPlainObject(newTool.annotations) ? newTool.annotations : {};
-  if (Boolean(oldAnn.readOnlyHint) !== Boolean(newAnn.readOnlyHint) ||
-      Boolean(oldAnn.destructiveHint) !== Boolean(newAnn.destructiveHint)) {
+  // All four hints: openWorldHint false->true widens reach and
+  // idempotentHint true->false breaks retry assumptions, exactly
+  // like readOnly/destructive flips break auto-approval.
+  const flippedHints = TOOL_HINTS.filter((hint) =>
+    Boolean(oldAnn[hint]) !== Boolean(newAnn[hint]));
+  if (flippedHints.length) {
     push(changes, 'breaking', 'tool-effect-changed', path,
-      'readOnly/destructive annotation flipped; clients that auto-approve ' +
-      'safe tools need a decision');
+      'annotation hint(s) flipped: ' + flippedHints.join(', ') +
+      '; clients that auto-approve, retry, or sandbox by hint ' +
+      'need a decision');
   }
-  if (typeof oldTool.description === 'string' &&
-      typeof newTool.description === 'string' &&
-      oldTool.description !== newTool.description) {
+  if (oldAnn.title !== newAnn.title) {
     push(changes, 'compatible', 'description-changed', path,
-      'tool description changed (wording only; verify semantics did not move)');
+      'tool annotation title changed (wording only)');
+  }
+  if (oldTool.description !== newTool.description) {
+    push(changes, 'compatible', 'description-changed', path,
+      'tool description ' +
+      (oldTool.description === undefined ? 'added'
+        : newTool.description === undefined ? 'removed' : 'changed') +
+      ' (wording only; verify semantics did not move)');
   }
 }
 
@@ -893,10 +1135,16 @@ function main(argv) {
       return 64;
     } else positional.push(arg);
   }
+  if (positional.length > 0 && (oldFile || newFile)) {
+    // Extra positionals beside --old/--new were silently ignored.
+    console.error(USAGE);
+    return 64;
+  }
   if (!oldFile && positional.length === 2) {
     [oldFile, newFile] = positional;
   }
-  if (!oldFile || !newFile || positional.length > 2) {
+  if (!oldFile || !newFile ||
+      (positional.length !== 0 && positional.length !== 2)) {
     console.error(USAGE);
     return 64;
   }

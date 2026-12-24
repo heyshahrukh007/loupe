@@ -132,9 +132,14 @@ perspective:
 | narrowed input enum/type/constraints (`additionalProperties` closed, format/pattern/bounds tightened) | widened input enum/type, loosened input constraints |
 | widened output enum/type, output field removed or guarantee weakened, output schema removed | output field added, output guarantee strengthened |
 | changed/added/removed default | description wording (verify semantics) |
-| changed error contract, changed auth scope, read-only/destructive flip | deprecation marking |
+| changed error contract, changed auth scope, any annotation-hint flip (readOnly/destructive/idempotent/openWorld), `$id`/`$schema` identity change | deprecation marking, description added/removed/changed |
 | `$ref`/composition/`propertyNames` change (compatibility unprovable from the snapshot) | |
 
+Malformed shapes (`type: 123`, `enum: "a"`, a non-schema property
+value, `{tools: "broken"}`) are invalid (64), never compatible
+widenings; every declared input surface (`inputSchema` and
+`parameters` together) is diffed; boolean `propertyNames` changes
+count; default values are redacted from output, never echoed.
 Direction matters: the same enum edit is compatible on input and
 breaking on output. A breaking change is not automatically wrong;
 it needs a recorded **versioning, deprecation-window, or shim

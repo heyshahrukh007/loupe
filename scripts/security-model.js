@@ -135,13 +135,41 @@ function backtickSpans(line) {
 }
 
 function parseEntryFields(text) {
-  const review = REVIEW_BY.exec(text) || EXPIRES.exec(text);
+  // Multiple distinct review-by/expires dates are ambiguous (one
+  // superseded the other, or they disagree): conservative = no
+  // resolved date, so the entry suppresses nothing / is a problem
+  // until the stale date is removed.
+  const dates = [];
+  for (const pattern of [REVIEW_BY, EXPIRES]) {
+    const global = new RegExp(pattern.source, 'gi');
+    let match;
+    while ((match = global.exec(text)) !== null) dates.push(match[1]);
+  }
+  const distinct = [...new Set(dates)];
+  const review = distinct.length === 1 ? distinct[0] : null;
   const owner = OWNER.exec(text);
   return {
-    reviewBy: review && validCalendarDate(review[1]) ? review[1] : null,
-    reviewByRaw: review ? review[1] : null,
+    reviewBy: review && validCalendarDate(review) ? review : null,
+    reviewByRaw: dates[0] || null,
+    ambiguousReviewBy: distinct.length > 1,
     owner: owner ? owner[1].trim() : null,
   };
+}
+
+// Fence-length-aware tracking: a ```` fence containing ``` does not
+// close at the inner ```. Returns the new fence state, or undefined
+// when the line is not a fence delimiter.
+function fenceTransition(line, fence) {
+  const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return undefined;
+  const marker = match[1];
+  if (!fence) {
+    if (marker[0] === '`' && match[2].includes('`')) return undefined;
+    return { char: marker[0], length: marker.length };
+  }
+  if (marker[0] === fence.char && marker.length >= fence.length &&
+      !match[2].trim()) return null;
+  return undefined;
 }
 
 // Parse one model file into invariants / exclusions / accepted risks.
@@ -152,11 +180,12 @@ function parseModel(relative, text) {
   let section = null;
   let sectionLevel = 0;
   let current = null;
-  let inFence = false;
+  let fence = null;
   const lines = text.split(/\r?\n/);
   lines.forEach((line, index) => {
-    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; current = null; return; }
-    if (inFence) return;
+    const transition = fenceTransition(line, fence);
+    if (transition !== undefined) { fence = transition; current = null; return; }
+    if (fence) return;
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const named = sectionOf(heading[2]);
@@ -274,10 +303,11 @@ function escapeRegExp(value) {
 function staleProblems(root, modelFile, text, corpus, symbolCache) {
   const problems = [];
   const modelDir = path.posix.dirname(modelFile);
-  let inFence = false;
+  let fence = null;
   text.split(/\r?\n/).forEach((line, index) => {
-    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
-    if (inFence) return;
+    const transition = fenceTransition(line, fence);
+    if (transition !== undefined) { fence = transition; return; }
+    if (fence) return;
     for (const span of backtickSpans(line)) {
       if (isPathLike(span)) {
         const lineRef = /:(\d+)(?:-\d+)?$/.exec(span);
@@ -374,14 +404,59 @@ function daysBetween(fromYmd, toYmd) {
 // and/or categories) that matches the finding. Anything unresolved
 // suppresses nothing — it is a question, not a permission.
 function exclusionScope(entry) {
-  const paths = backtickSpans(entry.text).filter(isPathLike)
-    .map((span) => span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, ''));
-  const categories = [];
-  const categoryMatch =
-    /categor(?:y|ies)[:\s]+([a-z][a-z0-9-]*(?:\s*,\s*[a-z][a-z0-9-]*)*)/i.exec(entry.text);
-  if (categoryMatch) {
-    for (const name of categoryMatch[1].split(',')) categories.push(name.trim().toLowerCase());
+  // Negation-aware: "Scope: `src/b.js` only, explicitly not
+  // `src/a.js`" scopes b, not a; "Not category: authz; category:
+  // injection" scopes injection, not authz. A mention negated
+  // anywhere removes that path/category (ambiguous = not scoped).
+  const text = entry.text;
+  const positivePaths = new Set();
+  const negatedPaths = new Set();
+  const spanPattern = /`([^`\n]+)`/g;
+  let spanMatch;
+  while ((spanMatch = spanPattern.exec(text)) !== null) {
+    const span = spanMatch[1].trim();
+    if (!isPathLike(span)) continue;
+    const scopePath = span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, '');
+    const before = text.slice(Math.max(0, spanMatch.index - 80),
+      spanMatch.index);
+    const beforeClause = before.split(/[.;]/).pop();
+    const beforeTokens = beforeClause.toLowerCase()
+      .split(/[^a-z']+/).filter(Boolean).slice(-4);
+    const after = text.slice(spanMatch.index + spanMatch[0].length,
+      spanMatch.index + spanMatch[0].length + 40);
+    const negated =
+      beforeTokens.some((token) =>
+        ['not', 'no', 'never', 'except', 'excluding', 'without',
+          'outside', "doesn't", "isn't", 'non'].includes(token)) ||
+      /^\s*(is|are|was|were)?\s*(excluded|not\s+(covered|included)|out\s+of\s+scope)\b/i
+        .test(after);
+    (negated ? negatedPaths : positivePaths).add(scopePath);
   }
+  const paths = [...positivePaths].filter((scopePath) =>
+    !negatedPaths.has(scopePath));
+  const positiveCategories = new Set();
+  const negatedCategories = new Set();
+  const categoryPattern =
+    /categor(?:y|ies)[:\s]+([a-z][a-z0-9-]*(?:\s*,\s*(?:not\s+)?[a-z][a-z0-9-]*)*)/gi;
+  let categoryMatch;
+  while ((categoryMatch = categoryPattern.exec(text)) !== null) {
+    const before = text.slice(Math.max(0, categoryMatch.index - 40),
+      categoryMatch.index);
+    const beforeClause = before.split(/[.;]/).pop();
+    const clauseNegated =
+      beforeClause.toLowerCase().split(/[^a-z']+/).filter(Boolean)
+        .slice(-3).some((token) =>
+          ['not', 'no', 'never', 'except', 'excluding', 'without']
+            .includes(token));
+    for (const rawName of categoryMatch[1].split(',')) {
+      const item = rawName.trim().toLowerCase();
+      const itemNegated = clauseNegated || item.startsWith('not ');
+      const name = item.replace(/^not\s+/, '');
+      (itemNegated ? negatedCategories : positiveCategories).add(name);
+    }
+  }
+  const categories = [...positiveCategories].filter((name) =>
+    !negatedCategories.has(name));
   return { paths, categories };
 }
 
@@ -491,6 +566,7 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'except', 'subject', 'non', 'half', 'partly', 'largely',
   'mainly', 'hardly', 'caveats', 'assuming', 'provided',
   'excluding', 'exceptions', 'exception',
+  'needed', 'awaited', 'unreviewed',
   // Contraction stems (isn't -> isn + t after tokenizing).
   'isn', 'hasn', 'haven', 'wasn', 'weren', 'ain', 'don',
   'won', 'couldn', 'shouldn', 'wouldn',
@@ -507,6 +583,9 @@ const CONFIRMATION_QUALIFIER_PHRASES = [
   ['sort', 'of'], ['as', 'far', 'as'],
   ['on', 'the', 'roadmap'],
   ['with', 'caveats'], ['provided', 'that'],
+  ['review', 'needed'], ['review', 'required'],
+  ['signoff', 'awaited'], ['sign', 'off', 'awaited'],
+  ['awaiting', 'signoff'], ['awaiting', 'review'],
 ];
 // A period after one of these (or a single-letter initial, or
 // between digits in a date/decimal) is not a sentence boundary.
@@ -533,20 +612,27 @@ function isConfirmedText(text) {
   const lower = cleaned.toLowerCase();
   const tokens = [];
   let sentence = 0;
+  // Track the previous word incrementally: slicing the prefix for
+  // every period made this quadratic on large model files.
+  let prevWord = '';
+  let prevWordEnd = -1;
   for (const match of lower.matchAll(/[a-z0-9]+|[.!?\n]/g)) {
     const token = match[0];
-    if (token === '.' ) {
-      const before = /([a-z0-9]+)$/.exec(lower.slice(0, match.index));
-      const prevWord = before ? before[1] : '';
+    if (token === '.') {
+      const word = prevWordEnd === match.index ? prevWord : '';
       const nextChar = lower[match.index + 1] || '';
       const isBoundary = !/[a-z0-9.]/.test(nextChar) &&
-        prevWord.length > 1 &&
-        !SENTENCE_ABBREVIATIONS.has(prevWord) &&
-        !/^\d+$/.test(prevWord);
+        word.length > 1 &&
+        !SENTENCE_ABBREVIATIONS.has(word) &&
+        !/^\d+$/.test(word);
       if (isBoundary) sentence += 1;
       continue;
     }
     if (/^[!\n]$/.test(token)) { sentence += 1; continue; }
+    if (token !== '?') {
+      prevWord = token;
+      prevWordEnd = match.index + token.length;
+    }
     tokens.push({ token, sentence });
     if (token === '?') sentence += 1;
   }
@@ -565,9 +651,11 @@ function isConfirmedText(text) {
         /^(by|in)$/.test(token) &&
         /^20\d{2}$/.test(window[at + 1] || '') &&
         !/^\d{1,2}$/.test(window[at + 2] || ''))) return false;
-    for (const [first, second] of CONFIRMATION_QUALIFIER_PHRASES) {
+    for (const phrase of CONFIRMATION_QUALIFIER_PHRASES) {
       if (window.some((token, at) =>
-        token === first && window[at + 1] === second)) return false;
+        phrase.every((word, offset) => window[at + offset] === word))) {
+        return false;
+      }
     }
     const before = tokens[index - 1];
     if (before && before.sentence === tokens[index].sentence &&
@@ -580,8 +668,12 @@ function isConfirmedText(text) {
 
 function exclusionState(entry, today) {
   const reasons = [];
-  if (/\bunresolved\b|\btbd\b|pending confirmation|needs confirmation/i.test(entry.text)) {
+  if (/\bunresolved\b|\btbd\b|pending confirmation|needs confirmation|review needed|signoff awaited|awaiting signoff|not yet confirmed/i.test(entry.text)) {
     reasons.push('marked unresolved');
+  }
+  if (entry.ambiguousReviewBy) {
+    reasons.push('multiple distinct review-by dates (superseded or ' +
+      'disagreeing); remove the stale date');
   }
   if (!isConfirmedText(entry.text)) reasons.push('not marked confirmed');
   if (!validOwner(entry.owner)) reasons.push('no owner');
@@ -612,8 +704,14 @@ function exclusionSuppresses(entry, finding, today) {
 }
 
 function isSuspectedInvariantBreak(entry) {
-  return /\bINV-[1-9]\d*\b/.test(entry.text) &&
-    /suspected|break|violat|bypass|not enforced|unenforced/i.test(entry.text);
+  const breakWords =
+    /suspected|break|broken|breach|violat|bypass|not enforced|unenforced|not holding|does not hold/i;
+  if ((/\bINV-[1-9]\d*\b/.test(entry.text) ||
+       /\binvariant\b/i.test(entry.text)) && breakWords.test(entry.text)) {
+    return true;
+  }
+  return /\b(might|may|could|suspected|possibly|already)\b[^.;]*\b(broken|violated|breached|bypassed)\b/i
+    .test(entry.text);
 }
 
 // Full check. Returns a report object; `exitCode` follows the contract.
@@ -766,9 +864,10 @@ function checkSecurityModel(root, options = {}) {
         });
       }
       if (!validOwner(risk.owner)) {
-        warnings.push({
+        problems.push({
           kind: 'accepted-risk-without-owner', file: risk.file, line: risk.line,
-          message: 'accepted risk ' + (risk.id || '(no id)') + ' has no owner',
+          message: 'accepted risk ' + (risk.id || '(no id)') +
+            ' has no owner; accepted risks always carry a named owner',
         });
       }
     }
@@ -790,7 +889,10 @@ function checkSecurityModel(root, options = {}) {
     });
   }
 
-  const exitCode = problems.length ? 1 : gaps.length ? 10 : 0;
+  const symlinkWarnings = warnings.some((warning) =>
+    /symlinked-model|escaping-symlink-model/.test(warning.kind));
+  const exitCode = problems.length ? 1
+    : gaps.length || symlinkWarnings ? 10 : 0;
   return {
     root,
     forPath: options.forPath || null,
@@ -845,7 +947,10 @@ function resolveSecurityModel(root, options = {}) {
     warnings: walked.warnings,
     problems,
     exitCode: problems.some((problem) => problem.kind === 'hidden-characters') ? 1
-      : problems.length || !applicable.length || !parts.length ? 10 : 0,
+      : problems.length || !applicable.length || !parts.length ||
+        walked.warnings.some((warning) =>
+          /symlinked-model|escaping-symlink-model/.test(warning.kind))
+        ? 10 : 0,
   };
 }
 
@@ -980,6 +1085,8 @@ module.exports = {
   applicableModels,
   exclusionSuppresses,
   exclusionState,
+  exclusionScope,
+  parseEntryFields,
   validOwner,
   isConfirmedText,
   PLACEHOLDER_OWNER_TOKENS,

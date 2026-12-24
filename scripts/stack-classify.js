@@ -21,12 +21,18 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { skipDirs, cliGate } = require('./lib');
+const { skipDirs, cliGate, CONTROL_OR_BIDI } = require('./lib');
 
 const MAX_FILES = 5000;
 const MAX_DEPTH = 10;
 const MAX_MANIFEST_BYTES = 512 * 1024;
 const SKIP_DIRS = skipDirs('vendor');
+
+function cleanText(value) {
+  return String(value)
+    .replace(new RegExp(CONTROL_OR_BIDI.source, 'gu'), '?')
+    .slice(0, 500);
+}
 
 // Each pack: what it covers, what it explicitly does not, and the
 // signals that route to it. The matrix is the honesty contract: a
@@ -162,7 +168,7 @@ function walk(root) {
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch (_) {
-      gaps.push('unreadable directory: ' + path.relative(root, dir));
+      gaps.push('unreadable directory: ' + cleanText(path.relative(root, dir)));
       continue;
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : 1));
@@ -170,13 +176,19 @@ function walk(root) {
       const abs = path.join(dir, entry.name);
       const rel = path.relative(root, abs).split(path.sep).join('/');
       if (entry.isSymbolicLink()) {
-        gaps.push('symlink not followed: ' + rel);
+        gaps.push('symlink not followed: ' + cleanText(rel));
         continue;
       }
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue;
+        if (SKIP_DIRS.has(entry.name)) {
+          // A skipped tree (dist/, node_modules/, vendor/) can hide
+          // auth/payment surface: named gap, complete:false.
+          gaps.push('skipped directory not inspected: ' +
+            cleanText(rel) + ' (surface there is invisible to routing)');
+          continue;
+        }
         if (depth >= MAX_DEPTH) {
-          gaps.push('depth bound reached, not descended: ' + rel);
+          gaps.push('depth bound reached, not descended: ' + cleanText(rel));
           continue;
         }
         stack.push({ dir: abs, depth: depth + 1 });
@@ -211,7 +223,7 @@ function classify(root) {
     if (!signals.has(id)) signals.set(id, { label, packs: new Set(), evidence: new Set() });
     const signal = signals.get(id);
     for (const pack of packs) signal.packs.add(pack);
-    if (signal.evidence.size < 5) signal.evidence.add(evidence);
+    if (signal.evidence.size < 5) signal.evidence.add(cleanText(evidence));
   };
 
   for (const file of files) {
@@ -234,18 +246,42 @@ function classify(root) {
     let parsed;
     try {
       if (fs.statSync(abs).size > MAX_MANIFEST_BYTES) {
-        gaps.push('manifest exceeds size bound, not parsed: ' + file);
+        gaps.push('manifest exceeds size bound, not parsed: ' + cleanText(file));
         continue;
       }
       parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
     } catch (_) {
-      gaps.push('manifest is not valid JSON, dependencies unknown: ' + file);
+      gaps.push('manifest is not valid JSON, dependencies unknown: ' + cleanText(file));
       continue;
     }
-    const deps = new Set([
-      ...Object.keys(parsed.dependencies || {}),
-      ...Object.keys(parsed.devDependencies || {}),
-    ]);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      gaps.push('manifest is not a JSON object, dependencies unknown: ' +
+        cleanText(file));
+      continue;
+    }
+    const depNames = [];
+    let malformedField = false;
+    for (const field of ['dependencies', 'devDependencies',
+        'peerDependencies', 'optionalDependencies']) {
+      if (parsed[field] === undefined) continue;
+      if (!parsed[field] || typeof parsed[field] !== 'object' ||
+          Array.isArray(parsed[field])) {
+        malformedField = true;
+        continue;
+      }
+      depNames.push(...Object.keys(parsed[field]));
+    }
+    for (const field of ['bundledDependencies', 'bundleDependencies']) {
+      if (Array.isArray(parsed[field])) {
+        depNames.push(...parsed[field].filter(
+          (name) => typeof name === 'string'));
+      } else if (parsed[field] !== undefined) malformedField = true;
+    }
+    if (malformedField) {
+      gaps.push('manifest dependency field has wrong shape, ' +
+        'dependencies partly unknown: ' + cleanText(file));
+    }
+    const deps = new Set(depNames);
     if (deps.size > 0) {
       addSignal('node-manifest', 'Node manifest with dependencies',
         ['review-supply-config'], file);
@@ -291,7 +327,7 @@ function classify(root) {
   }
 
   return {
-    root: path.basename(path.resolve(root)),
+    root: cleanText(path.basename(path.resolve(root))),
     filesInspected: files.length,
     signals: signalList,
     packs: matrix.filter((m) => m.selected).map((m) => m.pack),

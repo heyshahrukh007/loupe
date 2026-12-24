@@ -169,10 +169,23 @@ function matchPattern(pattern, candidate) {
 }
 
 function validPattern(value) {
-  return typeof value === 'string' && value.trim() && value.length <= 500 &&
-    !CONTROL_OR_BIDI.test(value) && !value.startsWith('/') &&
+  // Canonical spelling only, aligned with pr-ledger isScopeGlob:
+  // ./src/domain/**, src//domain/**, src/./domain/**, src/domain/
+  // and src/domain// validate under a loose check but match
+  // nothing, silently disabling the rule they declare. Brace
+  // alternatives must each be canonical too, and ** must be a
+  // whole segment.
+  if (typeof value !== 'string' || !value || value !== value.trim() ||
+      value.length > 500) return false;
+  const expansions = expandBraces(value);
+  if (expansions === null) return false;
+  const canonical = expansions.every((expanded) =>
+    !expanded.startsWith('/') && !expanded.endsWith('/') &&
+    expanded.split('/').every((part) => part && part !== '.' &&
+      part !== '..' && (!part.includes('**') || part === '**')));
+  return canonical &&
+    !CONTROL_OR_BIDI.test(value) &&
     !value.includes('\\') &&
-    !value.split('/').some((part) => part === '..') &&
     // Bound regex complexity from a hostile config: few ** and
     // {a,b}, and few single stars overall/per segment — *a repeated
     // compiles to nested [^/]* backtracking (ReDoS).
@@ -657,10 +670,29 @@ function parseSpecifiers(text) {
   const specifiers = [];
   const dynamic = [];
   const seen = new Set();
+  const seenDynamic = new Set();
+  const pushDynamic = (kind, line) => {
+    const key = kind + '|' + line;
+    if (seenDynamic.has(key)) return;
+    seenDynamic.add(key);
+    dynamic.push({ kind, line });
+  };
   const add = (index, kind, at, typeOnly) => {
     const entry = strings[Number(index)];
     if (!entry) return;
-    if (entry.dynamic) { dynamic.push({ kind, line: lineAt(at) }); return; }
+    if (entry.dynamic) { pushDynamic(kind, lineAt(at)); return; }
+    // Concatenated specifier: require('../infra/' + 'db.js') is a
+    // non-literal specifier, not an edge to '../infra/'. The
+    // literal placeholder followed by + is the tell.
+    if (kind === 'require' || kind === 'dynamic-import') {
+      const placeholderAt = masked.indexOf(
+        '\u0001' + index + '\u0002', at);
+      if (placeholderAt !== -1 && /^\s*\+/.test(masked.slice(
+          placeholderAt + String(index).length + 2))) {
+        pushDynamic(kind, lineAt(at));
+        return;
+      }
+    }
     const line = lineAt(at);
     const key = [kind, entry.value, line].join('|');
     if (seen.has(key)) return;
@@ -696,7 +728,7 @@ function parseSpecifiers(text) {
     /(?<![\w$.])(?:module|require)\s*\[[^\]]*\]\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
   while ((match = computedRequire.exec(masked)) !== null) {
     if (match[1]) add(match[1], 'require', match.index, false);
-    else dynamic.push({ kind: 'require', line: lineAt(match.index) });
+    else pushDynamic('require', lineAt(match.index));
   }
   const requireAlias =
     /(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:module\s*(?:\?\.)?\s*\.\s*)?require(?![\w$.])|\{\s*require\s*:\s*([A-Za-z_$][\w$]*)\s*\}\s*=\s*module\b|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?createRequire\s*(?:\?\.)?\s*\((?:[^()]|\([^()]*\))*\)|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*(?:\.\s*_load|\[\s*\u0001\d+\u0002\s*\])(?![\w$(])|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?:module\s*\.\s*)?require\s*\.\s*bind\s*\([^)]*\)/g;
@@ -739,6 +771,12 @@ function parseSpecifiers(text) {
       add(match[1], 'require', match.index, false);
     }
   }
+  // typeof import('./b.js') is a type query: erased at runtime,
+  // so it is a boundary edge but never a cycle edge.
+  const typeofImport = /\btypeof\s+import\s*\(\s*\u0001(\d+)\u0002/g;
+  while ((match = typeofImport.exec(masked)) !== null) {
+    add(match[1], 'dynamic-import', match.index, true);
+  }
   const dynamicLiteral = /\bimport\s*\(\s*\u0001(\d+)\u0002/g;
   while ((match = dynamicLiteral.exec(masked)) !== null) {
     add(match[1], 'dynamic-import', match.index, false);
@@ -748,10 +786,9 @@ function parseSpecifiers(text) {
   while ((match = dynamicCall.exec(masked)) !== null) {
     const rest = masked.slice(match.index + match[0].length);
     if (!/^\s*\u0001\d+\u0002/.test(rest) && !/^\s*\)/.test(rest)) {
-      dynamic.push({
-        kind: match[0].startsWith('import') ? 'dynamic-import' : 'require',
-        line: lineAt(match.index),
-      });
+      pushDynamic(
+        match[0].startsWith('import') ? 'dynamic-import' : 'require',
+        lineAt(match.index));
     }
   }
   specifiers.sort((a, b) => a.line - b.line);
@@ -948,7 +985,10 @@ function makeResolver(root, fileSet, tsConfig) {
     } catch (_) { return false; }
   };
   const probe = (base) => {
-    const normalized = path.posix.normalize(base);
+    // Trailing slash (require('../infra/')) must not produce
+    // src/infra//index.js candidates that miss the file set.
+    const normalized = path.posix.normalize(base)
+      .replace(/\/+$/, '') || '.';
     if (normalized.startsWith('../') || normalized === '..') {
       return { kind: 'unresolved', reason: 'resolves outside the repository root' };
     }
@@ -1374,6 +1414,17 @@ function checkBoundaries(root, options = {}) {
         external.add(resolved.name);
       } else if (resolved.kind === 'excluded') {
         excludedEdges += 1;
+        // The target exists but was not inspected (skip directory,
+        // include/exclude narrowing, secret/decl name): the edge
+        // is unchecked, which is a named gap — never a silent
+        // drop that leaves the run clean.
+        gaps.push({
+          scope: cleanText(file) + ':' + spec.line,
+          reason: 'edge to existing but uninspected target "' +
+            cleanText(resolved.target).slice(0, 200) +
+            '" (excluded from inspection); this crossing is ' +
+            'not checked',
+        });
       } else if (resolved.kind === 'leaf') {
         leafEdges += 1;
       } else {
@@ -1637,8 +1688,12 @@ function checkBoundaries(root, options = {}) {
         'are not resolved (monorepo aliases may read as external).',
       'Non-literal dynamic specifiers and unresolved specifiers are ' +
         'named gaps; their edges are not checked.',
-      'Type-only imports count as boundary edges but are excluded ' +
-        'from cycle detection (erased at runtime).',
+      'Type-only imports (including typeof import(...)) count as ' +
+        'boundary edges but are excluded from cycle detection ' +
+        '(erased at runtime).',
+      'Edges to existing but uninspected targets (skip ' +
+        'directories, include/exclude narrowing) are named gaps; ' +
+        'concatenated specifiers are non-literal gaps.',
       'node_modules, vendored, build output, fixtures, symlinks, ' +
         'declaration files, and secret-named files are not inspected.',
       'Zone-of-pain findings are needs-evidence guidance and never ' +
@@ -1908,6 +1963,11 @@ function main(argv) {
       return 64;
     }
     args[arg.slice(2)] = gated.args[++i];
+  }
+  if (args.force && !args['dependency-cruiser-out']) {
+    console.error('--force only applies to --dependency-cruiser-out\n' +
+      USAGE);
+    return 64;
   }
   const root = path.resolve(args.root || '.');
   try {

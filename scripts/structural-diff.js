@@ -35,7 +35,7 @@ const { inventoryEntryPoints } = require('./entry-points');
 const { checkBoundaries, couplingTrend } = require('./boundaries');
 const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
-  unknownKeyErrors, pickFields, writeGuarded, cliGate,
+  unknownKeyErrors, writeGuarded, cliGate,
 } = require('./lib');
 
 const MAX_BYTES = 16 * 1024 * 1024;
@@ -87,7 +87,7 @@ function snapshotStructural(root, options = {}) {
       })).sort((a, b) => a.ruleId.localeCompare(b.ruleId) ||
         a.component.localeCompare(b.component)),
     modules: boundaries.metrics.modules.map((mod) => ({
-      module: mod.module, ca: mod.ca, ce: mod.ce,
+      module: cleanText(mod.module), ca: mod.ca, ce: mod.ce,
       instability: mod.instability,
     })),
     gaps,
@@ -190,12 +190,14 @@ function validateSnapshot(doc, label) {
 function entryKey(entry) {
   // Identity includes the file: the same route label in two files is
   // two entry points; keying on kind+label alone collapsed them and
-  // hid the second one's auth classification.
-  return entry.file + '|' + entry.kind + '|' + entry.label;
+  // hid the second one's auth classification. JSON-tuple encoding is
+  // collision-proof: a '|' delimiter key let components containing
+  // '|' collide and hide a new entry point/crossing.
+  return JSON.stringify([entry.file, entry.kind, entry.label]);
 }
 function crossingKey(finding) {
-  return finding.ruleId + '|' + finding.component + '|' +
-    finding.invariant;
+  return JSON.stringify([finding.ruleId, finding.component,
+    finding.invariant]);
 }
 
 function diffStructural(oldDoc, newDoc) {
@@ -214,8 +216,9 @@ function diffStructural(oldDoc, newDoc) {
       const prior = map.get(key);
       if (!prior) { map.set(key, entry); continue; }
       duplicateGaps.push({ scope: 'structural-snapshot',
-        reason: which + ' snapshot lists entry point ' + entry.label +
-          ' in ' + entry.file + ' more than once; weakest ' +
+        reason: which + ' snapshot lists entry point ' +
+          cleanText(entry.label) + ' in ' + cleanText(entry.file) +
+          ' more than once; weakest ' +
           'classification kept, duplicate not silently dropped',
         snapshot: which });
       if (CLASS_RANK[entry.classification] <
@@ -225,8 +228,10 @@ function diffStructural(oldDoc, newDoc) {
   };
   const oldEntries = collapseEntries(oldDoc.entryPoints, 'old');
   const newEntries = collapseEntries(newDoc.entryPoints, 'new');
-  const pickEntry = (e) => pickFields(e,
-    ['label', 'kind', 'classification', 'file']);
+  const pickEntry = (e) => ({
+    label: cleanText(e.label), kind: cleanText(e.kind),
+    classification: cleanText(e.classification),
+    file: cleanText(e.file) });
   const newEntryPoints = [...newEntries.entries()]
     .filter(([key]) => !oldEntries.has(key)).map(([, e]) => pickEntry(e));
   const removedEntryPoints = [...oldEntries.entries()]
@@ -239,21 +244,22 @@ function diffStructural(oldDoc, newDoc) {
     const delta = CLASS_RANK[entry.classification] -
       CLASS_RANK[before.classification];
     if (delta < 0) {
-      weakened.push({ label: entry.label, kind: entry.kind,
+      weakened.push({ label: cleanText(entry.label), kind: cleanText(entry.kind),
         from: before.classification, to: entry.classification,
-        file: entry.file });
+        file: cleanText(entry.file) });
     } else if (delta > 0) {
-      strengthened.push({ label: entry.label, kind: entry.kind,
+      strengthened.push({ label: cleanText(entry.label), kind: cleanText(entry.kind),
         from: before.classification, to: entry.classification,
-        file: entry.file });
+        file: cleanText(entry.file) });
     }
   }
   const oldCrossings = new Map(oldDoc.boundaryFindings.map((f) =>
     [crossingKey(f), f]));
   const newCrossings = new Map(newDoc.boundaryFindings.map((f) =>
     [crossingKey(f), f]));
-  const pickCrossing = (f) => pickFields(f,
-    ['ruleId', 'component', 'invariant']);
+  const pickCrossing = (f) => ({
+    ruleId: cleanText(f.ruleId), component: cleanText(f.component),
+    invariant: cleanText(f.invariant) });
   const addedCrossings = [...newCrossings.entries()]
     .filter(([key]) => !oldCrossings.has(key))
     .map(([, f]) => pickCrossing(f));
@@ -420,6 +426,15 @@ function main(argv) {
     options[key] = args[i + 1];
     i += 1;
   }
+  const allowedFlags = command === 'snapshot'
+    ? ['root', 'out'] : ['old', 'new', 'json'];
+  for (const key of Object.keys(options)) {
+    if (!allowedFlags.includes(key)) {
+      console.error('structural-diff: --' + key +
+        ' is not valid for ' + command);
+      return 64;
+    }
+  }
   try {
     if (command === 'snapshot') {
       const root = path.resolve(options.root || '.');
@@ -433,7 +448,12 @@ function main(argv) {
       const snapshot = snapshotStructural(root);
       const text = JSON.stringify(snapshot, null, 2) + '\n';
       if (options.out) {
-        const target = path.resolve(options.out);
+        const target = path.resolve(root, options.out);
+        const relOut = path.relative(root, target);
+        if (relOut.startsWith('..' + path.sep) || relOut === '..' ||
+            path.isAbsolute(relOut)) {
+          throw new Invalid('--out must stay inside --root');
+        }
         writeGuarded(target, text, { force: true, root });
         console.error('structural-diff: snapshot ' +
           snapshot.entryPoints.length + ' entry point(s), ' +
@@ -464,7 +484,7 @@ function main(argv) {
       }
       for (const mod of diff.couplingTrend.modules) {
         if (mod.ca.delta || mod.ce.delta) {
-          console.log('trend ' + mod.module + ': Ca ' +
+          console.log('trend ' + cleanText(mod.module) + ': Ca ' +
             mod.ca.before + '->' + mod.ca.after + ', Ce ' +
             mod.ce.before + '->' + mod.ce.after + ', I ' +
             mod.instability.before + '->' + mod.instability.after);

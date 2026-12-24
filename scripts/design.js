@@ -285,6 +285,41 @@ function compareDesignBaseline(baseline, doc, options = {}) {
 
 // --- Decision records: ADR-lite + decision-debt register ---
 
+// Walk every component from root to target (inclusive): an
+// intermediate symlink (.loupe -> outside) must not redirect
+// policy records outside the repo while the final dir looks real.
+// Returns an error string or null. Targets outside root are the
+// caller's explicit choice and are not walked.
+function symlinkComponentError(root, target, label) {
+  const resolvedRoot = path.resolve(root);
+  const resolvedTarget = path.resolve(target);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel.startsWith('..' + path.sep) || rel === '..' ||
+      path.isAbsolute(rel)) return null;
+  let current = resolvedRoot;
+  for (const part of rel.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    let stat;
+    try { stat = fs.lstatSync(current); } catch (_) { return null; }
+    if (stat.isSymbolicLink()) {
+      return label + ': ' + path.relative(resolvedRoot, current) +
+        ' is a symlink; policy paths must not redirect outside ' +
+        'the repository';
+    }
+  }
+  return null;
+}
+
+function stripCommentsAndFences(text) {
+  const noComments = text.replace(/<!--[\s\S]*?-->/g,
+    (match) => match.replace(/[^\n]/g, ' '));
+  let inFence = false;
+  return noComments.split('\n').map((line) => {
+    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return ''; }
+    return inFence ? '' : line;
+  }).join('\n');
+}
+
 function parseAdr(fileName, text) {
   const errors = [];
   const label = fileName;
@@ -298,7 +333,7 @@ function parseAdr(fileName, text) {
   }
   const number = Number(nameMatch[1]);
   const id = 'ADR-' + String(number).padStart(4, '0');
-  const lines = text.split(/\r?\n/);
+  const lines = stripCommentsAndFences(text).split(/\r?\n/);
   const titleMatch = /^#\s+(ADR-\d{1,6}):\s+(.+)$/.exec(lines[0] || '');
   if (!titleMatch || Number(titleMatch[1].slice(4)) !== number ||
       !titleMatch[2].trim()) {
@@ -311,13 +346,25 @@ function parseAdr(fileName, text) {
     const heading = /^##\s+(.+?)\s*$/.exec(line);
     if (heading) {
       section = heading[1].toLowerCase();
+      if (sections[section]) {
+        errors.push(label + ': duplicate ## ' + heading[1] + ' section');
+      }
       sections[section] = sections[section] || [];
       continue;
     }
     if (section) sections[section].push(line);
     else {
       const field = /^([A-Za-z][A-Za-z-]*):\s*(.*?)\s*$/.exec(line);
-      if (field) fields[field[1].toLowerCase()] = field[2];
+      if (field) {
+        const key = field[1].toLowerCase();
+        if (key in fields) {
+          // Duplicate Status/Date/... must not last-win.
+          errors.push(label + ': duplicate field "' + field[1] +
+            '"; one value per field');
+          continue;
+        }
+        fields[key] = field[2];
+      }
     }
   }
   const status = (fields.status || '').toLowerCase();
@@ -402,10 +449,18 @@ function staleConfirmationErrors(adr, root) {
     .matchAll(/\bnpm\s+(?:run\s+([A-Za-z0-9:_-]+)|test)\b/g)) {
     if (scripts === null) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(
-          path.join(root, 'package.json'), 'utf8'));
-        scripts = pkg && pkg.scripts && typeof pkg.scripts === 'object'
-          ? pkg.scripts : {};
+        const pkgFile = path.join(root, 'package.json');
+        const pkgStat = fs.lstatSync(pkgFile);
+        if (pkgStat.isSymbolicLink() || !pkgStat.isFile() ||
+            pkgStat.size > MAX_FILE_BYTES) {
+          scripts = {};
+        } else {
+          const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+          scripts = pkg && typeof pkg === 'object' &&
+            !Array.isArray(pkg) && pkg.scripts &&
+            typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
+            ? pkg.scripts : {};
+        }
       } catch (_) { scripts = {}; }
     }
     const name = match[1] || 'test';
@@ -420,9 +475,12 @@ function staleConfirmationErrors(adr, root) {
         ref + ' which escapes the repository and cannot be checked');
       continue;
     }
+    const componentError = symlinkComponentError(
+      root, path.join(root, ref), adr.file);
     let stat = null;
     try { stat = fs.lstatSync(path.join(root, ref)); } catch (_) {}
-    if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
+    if (componentError || !stat || stat.isSymbolicLink() ||
+        !stat.isFile()) {
       errors.push(adr.file + ': stale confirmation: references ' +
         ref + ' which does not exist as a regular file');
     }
@@ -436,6 +494,15 @@ function staleConfirmationErrors(adr, root) {
 function loadDecisions(dir, options = {}) {
   const errors = [];
   const adrs = [];
+  const derivedRoot = options.root ||
+    (path.basename(dir) === 'decisions' &&
+     path.basename(path.dirname(dir)) === '.loupe'
+      ? path.dirname(path.dirname(dir)) : null);
+  if (derivedRoot) {
+    const componentError = symlinkComponentError(
+      derivedRoot, dir, dir);
+    if (componentError) return { errors: [componentError], adrs };
+  }
   let entries;
   try {
     if (fs.lstatSync(dir).isSymbolicLink()) {
@@ -903,6 +970,20 @@ function main(argv) {
   if (!valid) {
     console.error(USAGE);
     return 64;
+  }
+  const allowed = command === 'decisions'
+    ? ['root', 'dir', 'debt']
+    : action === 'create'
+      ? ['root', 'findings', 'out', 'now', 'force', 'allow-unignored',
+        'allow-incomplete', 'allow-empty']
+      : ['root', 'findings', 'baseline', 'now', 'fail-on-new',
+        'allow-tracked-baseline'];
+  for (const key of Object.keys(args)) {
+    if (key !== '_' && !allowed.includes(key)) {
+      console.error('design: --' + key + ' is not valid for ' +
+        command + ' ' + action);
+      return 64;
+    }
   }
   try {
     return command === 'baseline'

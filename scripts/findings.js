@@ -730,7 +730,10 @@ function validateFindings(doc, options = {}) {
     return errors;
   }
   if (doc.findings.length > MAX_FINDINGS) {
+    // Early exit at the cap: iterating a million-entry document to
+    // build millions of error strings is a DoS, not validation.
     errors.push('findings exceeds ' + MAX_FINDINGS + ' entries');
+    return errors;
   }
   const seenIds = new Set();
   const seenFingerprints = new Set();
@@ -822,6 +825,115 @@ function fingerprint(finding) {
   return 'loupe-' + crypto.createHash('sha256').update(basis).digest('hex').slice(0, 16);
 }
 
+// Duplicate JSON keys are a parser differential: JSON.parse keeps
+// the last value, another consumer may keep the first, so a document
+// can mean two things. Loaders in this group reject them (64).
+// The scanner assumes JSON.parse already accepted the text; it only
+// walks structure, decoding object keys to compare them.
+function findDuplicateJsonKeys(raw) {
+  const duplicates = [];
+  let i = 0;
+  const skipWs = () => {
+    while (i < raw.length && ' \t\n\r'.includes(raw[i])) i += 1;
+  };
+  const readString = () => {
+    const start = i;
+    i += 1; // opening quote
+    while (i < raw.length) {
+      if (raw[i] === '\\') { i += 2; continue; }
+      if (raw[i] === '"') { i += 1; break; }
+      i += 1;
+    }
+    try { return JSON.parse(raw.slice(start, i)); } catch (_) { return raw.slice(start, i); }
+  };
+  const walk = (depth) => {
+    if (depth > 512) throw new Error('JSON nesting exceeds 512 levels');
+    skipWs();
+    const char = raw[i];
+    if (char === '{') {
+      i += 1;
+      const seen = new Set();
+      skipWs();
+      if (raw[i] === '}') { i += 1; return; }
+      for (;;) {
+        skipWs();
+        const key = readString();
+        if (seen.has(key)) duplicates.push(key);
+        seen.add(key);
+        skipWs();
+        i += 1; // ':'
+        walk(depth + 1);
+        skipWs();
+        if (raw[i] === ',') { i += 1; continue; }
+        i += 1; // '}'
+        return;
+      }
+    }
+    if (char === '[') {
+      i += 1;
+      skipWs();
+      if (raw[i] === ']') { i += 1; return; }
+      for (;;) {
+        walk(depth + 1);
+        skipWs();
+        if (raw[i] === ',') { i += 1; continue; }
+        i += 1; // ']'
+        return;
+      }
+    }
+    if (char === '"') { readString(); return; }
+    while (i < raw.length && !',}] \t\n\r'.includes(raw[i])) i += 1;
+  };
+  walk(0);
+  return duplicates;
+}
+
+function parseJsonStrict(raw) {
+  const doc = JSON.parse(raw);
+  const duplicates = findDuplicateJsonKeys(raw);
+  if (duplicates.length) {
+    throw new Error('duplicate JSON key(s): ' +
+      [...new Set(duplicates)].slice(0, 5).join(', ') +
+      ' (duplicate keys are a parser differential; refusing to guess)');
+  }
+  return doc;
+}
+
+// Git invocations on an untrusted repo must not execute repo config:
+// core.fsmonitor / core.hooksPath in a crafted .git/config run code
+// on stock git. Neutralize them (plus pager and ext:: transport) on
+// every invocation and scrub environment that redirects git state.
+const GIT_ENV_SCRUB = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE',
+  'GIT_CONFIG', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+];
+function gitInvocation(cwd, args) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (GIT_ENV_SCRUB.includes(key) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) {
+      delete env[key];
+    }
+  }
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GIT_PAGER = 'cat';
+  env.PAGER = 'cat';
+  return {
+    command: 'git',
+    args: [
+      '-c', 'core.fsmonitor=',
+      '-c', 'core.hooksPath=',
+      '-c', 'core.pager=cat',
+      '-c', 'protocol.ext.allow=never',
+      '-C', cwd,
+      ...args,
+    ],
+    env,
+  };
+}
+
 // Read + parse + validate a findings file. Returns { doc, errors }.
 function loadFindings(file, options = {}) {
   let raw;
@@ -837,7 +949,7 @@ function loadFindings(file, options = {}) {
   }
   let doc;
   try {
-    doc = JSON.parse(raw);
+    doc = parseJsonStrict(raw);
   } catch (error) {
     return { doc: null, errors: [error.message] };
   }
@@ -855,6 +967,14 @@ function gapsOf(doc) {
 // ledger; scripts/coverage.js is the gate that requires one.
 function isIncomplete(doc, now = new Date()) {
   if (isPartial(doc)) return true;
+  // An unclear verdict is unfinished verification at any severity:
+  // validate/SARIF/baseline/gate all surface it as incomplete (10),
+  // never as a clean result.
+  if (Boolean(doc) && Array.isArray(doc.findings) &&
+      doc.findings.some((finding) => isPlainObject(finding) &&
+        finding.kind !== 'design' && verdictOf(finding) === 'unclear')) {
+    return true;
+  }
   // A design hypothesis still waiting on evidence, or an acceptance
   // that expired and returned to open, is unfinished business: the run
   // is partial, never a clean design verdict.
@@ -890,6 +1010,10 @@ module.exports = {
   MAX_VARIANT_FILES,
   SPEC_VERDICTS,
   validateSpecVerdict,
+  validateOutcomeFields,
+  findDuplicateJsonKeys,
+  parseJsonStrict,
+  gitInvocation,
   validateVariantFields,
   validatePocFields,
   validateFixVerification,

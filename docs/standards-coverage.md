@@ -158,7 +158,10 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
 `candidate`, `deferred`, `out_of_scope`, `not_applicable`.
 
 - **`covered` is an evidence claim.** It requires non-empty
-  `reviewed_paths` (canonical repository-relative paths) and at least
+  `reviewed_paths` (canonical repository-relative paths, never
+  private/secret paths — `.loupe/`, `.git/`, `.env`,
+  credentials/secrets, or key files cannot mint coverage) and at
+  least
   one check naming `invariant`, `method`, and `result`
   (`no_issue_found` | `finding_raised` | `inconclusive`). An
   inconclusive check cannot support `covered`. The validator enforces
@@ -171,7 +174,8 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   It complements the older top-level `gaps` list; both mean partial.
 - **Partial is a header, not a footnote.** Any `planned` /
   `in_progress` / `candidate` / `blocked` / `deferred` unit, any
-  `not_inspected` entry, or any recorded gap makes the run partial:
+  `not_inspected` entry, any recorded gap, or any finding with an
+  `unclear` verdict makes the run partial:
   the report header says **partial** and lists what is missing. A
   partial run never says "no issues found".
 - **A coverage percentage is never shown alone** — only next to the

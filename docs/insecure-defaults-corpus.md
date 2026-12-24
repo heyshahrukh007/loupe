@@ -56,7 +56,14 @@ Categories are derived for TS/Node/Mongo/MCP stacks:
   use `{0,64}`, including the env-name suffix and the
   `\w{0,64}(secret|…)\w{0,64}` variable-name shapes). Overlap is
   case-insensitive under the `i` flag; at most 12 unbounded
-  quantifiers per pattern. This is a bound, not a proof of
+  quantifiers per pattern. Unquantified repetition of an
+  ambiguous alternation is bounded too: more than four
+  `(?:a|aa)`-shaped groups in one run (separated only by optional
+  atoms or overlapping separators) reject, because spelling the
+  repetition out partitions a run exactly like `(a|aa)+`; a
+  required disjoint separator between groups pins each one and
+  resets the run, and disjoint branches (`(admin|owner)`) never
+  count. This is a bound, not a proof of
   safety: a pattern inside it can still be slow on adversarial
   input, just not by these shapes. Patterns are
   auditor-authored probes — merge overlapping quantifiers into

@@ -46,6 +46,7 @@ const {
   loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete, SEVERITIES,
   INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
   validatePocFields, fixVerificationGaps, validateSpecVerdict,
+  validateOutcomeFields, parseJsonStrict, gitInvocation,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
@@ -223,6 +224,22 @@ const REJECTED_OUTCOMES = new Set(['false-positive', 'used-in-tests', 'mitigated
 // file moves/vanishes), the refutation must be re-traced, so check
 // re-raises it. Line moves elsewhere in the file do not re-raise —
 // the hunter updates the citation on the next baseline.
+// Cache control-file lines per (path, size, mtime, ctime, inode):
+// many rejected records citing one control file must not re-read it
+// per record (amplification), but a changed file re-reads.
+const controlLineCache = new Map();
+function controlLines(absolute, stat) {
+  const key = [absolute, stat.size, stat.mtimeMs, stat.ctimeMs,
+    stat.ino].join('|');
+  let lines = controlLineCache.get(key);
+  if (!lines) {
+    if (controlLineCache.size >= 64) controlLineCache.clear();
+    lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
+    controlLineCache.set(key, lines);
+  }
+  return lines;
+}
+
 function controlHash(root, control) {
   if (isSecretFile(control.file, path.posix.basename(control.file))) {
     throw new Error('control citation points at a secret file: ' +
@@ -244,14 +261,24 @@ function controlHash(root, control) {
   if (stat.size > MAX_BASELINE_BYTES) {
     throw new Error('control file too large to hash: ' + control.file);
   }
-  const lines = fs.readFileSync(absolute, 'utf8').split(/\r?\n/);
+  const lines = controlLines(absolute, stat);
   const end = control.lineEnd || control.lineStart;
   if (end > lines.length) {
     throw new Error('control citation ' + control.file + ':' + end +
       ' is past end of file (' + lines.length + ' lines)');
   }
+  const cited = lines.slice(control.lineStart - 1, end);
+  // A named control must actually be at the cited lines (docs:
+  // name is verified at the citation); a hash of unrelated lines
+  // proves nothing about the named guard.
+  if (typeof control.name === 'string' && control.name.trim() &&
+      !cited.join('\n').includes(control.name)) {
+    throw new Error('control citation ' + control.file + ':' +
+      control.lineStart + ' does not name "' + control.name +
+      '" at the cited lines; the citation is stale or fabricated');
+  }
   return crypto.createHash('sha256')
-    .update(lines.slice(control.lineStart - 1, end).join('\n'))
+    .update(cited.join('\n'))
     .digest('hex');
 }
 
@@ -421,7 +448,8 @@ function validateBaseline(baseline, options = {}) {
   if (baseline.version !== 1) errors.push('baseline version must be 1');
   if (typeof baseline.generatedAt !== 'string' ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(baseline.generatedAt) ||
-      Number.isNaN(Date.parse(baseline.generatedAt))) {
+      Number.isNaN(Date.parse(baseline.generatedAt)) ||
+      !validCalendarDate(baseline.generatedAt.slice(0, 10))) {
     errors.push('baseline generatedAt must be an ISO 8601 date-time string');
   }
   if (!['all', 'subset'].includes(baseline.scope)) {
@@ -539,14 +567,21 @@ function validateBaseline(baseline, options = {}) {
            CONTROL_OR_BIDI.test(finding.outcomeScope))) {
         errors.push(label + ': outcomeScope must be a non-empty string <=500 chars');
       }
-      errors.push(...unknownKeyErrors(finding.control, new Set(
-        ['file', 'lineStart', 'lineEnd', 'name']), label + '.control'));
-      if (Array.isArray(finding.scannerEvidence)) {
-        finding.scannerEvidence.forEach((lead, leadIndex) => {
-          errors.push(...unknownKeyErrors(lead, new Set([
-            'tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId',
-          ]), label + '.scannerEvidence[' + leadIndex + ']'));
-        });
+      // Full disposition validation, same as findings.json: a known
+      // record cannot carry a rejecting outcome (false-positive /
+      // used-in-tests belong in rejected with a refuted verdict),
+      // an outcome without reason/control, garbage scannerEvidence
+      // or control types, or a control in .loupe/.
+      errors.push(...validateOutcomeFields(finding, label,
+        finding.verdict, options));
+      if (finding.outcome === undefined &&
+          (finding.outcomeReason !== undefined ||
+           finding.outcomeExpiresAt !== undefined ||
+           finding.outcomeScope !== undefined ||
+           finding.control !== undefined)) {
+        errors.push(label + ': outcomeReason/outcomeExpiresAt/' +
+          'outcomeScope/control without an outcome is a disposition ' +
+          'with no decision; record the outcome or drop the fields');
       }
       if (finding.status !== 'known') errors.push(label + ': status must be "known"');
       if (typeof finding.file !== 'string' || !finding.file ||
@@ -596,13 +631,26 @@ function validateBaseline(baseline, options = {}) {
           errors.push(...unknownKeyErrors(finding.control, new Set(
             ['file', 'lineStart', 'lineEnd', 'name', 'hash']),
             label + '.control'));
-          if (Array.isArray(finding.scannerEvidence)) {
-            finding.scannerEvidence.forEach((lead, leadIndex) => {
-              errors.push(...unknownKeyErrors(lead, new Set([
-                'tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId',
-              ]), label + '.scannerEvidence[' + leadIndex + ']'));
-            });
-          }
+          // Same disposition validation as findings.json, mapped
+          // onto the rejected record shape: garbage scannerEvidence
+          // / control types, a control.name object, or a control
+          // cited in .loupe/ (e.g. .loupe/controls.json) is invalid.
+          errors.push(...validateOutcomeFields({
+            outcome: finding.outcome,
+            outcomeReason: finding.outcomeReason,
+            outcomeExpiresAt: finding.expiresAt,
+            outcomeScope: finding.scope,
+            control: isPlainObject(finding.control) ? {
+              file: finding.control.file,
+              lineStart: finding.control.lineStart,
+              ...(finding.control.lineEnd !== undefined
+                ? { lineEnd: finding.control.lineEnd } : {}),
+              ...(finding.control.name !== undefined
+                ? { name: finding.control.name } : {}),
+            } : finding.control,
+            scannerEvidence: finding.scannerEvidence,
+            file: finding.file,
+          }, label, 'refuted', options));
           if (!SEVERITIES.has(finding.severity)) errors.push(label + ': bad severity');
           if (!Object.hasOwn(CONFIDENCE_RANK, finding.confidence)) {
             errors.push(label + ': bad confidence');
@@ -830,6 +878,21 @@ function compareBaseline(root, baseline, doc, options = {}) {
       // recorded one re-judges the requirement, so it un-knows.
       (prior.outcomeScope !== undefined &&
         !scopeCovers(prior.outcomeScope, prior.file)) ||
+      // Disposition change/drop un-knows: the outcome, its reason,
+      // scope, expiry, or cited control changing (or vanishing) in
+      // the fresh document is a new decision, not the baselined
+      // one — including a fresh scope that no longer covers the
+      // file ("exclude src/a.js").
+      (prior.outcome || null) !== (finding.outcome || null) ||
+      (prior.outcome !== undefined &&
+        ((prior.outcomeReason || '') !== (finding.outcomeReason || '') ||
+         (prior.outcomeScope || '') !== (finding.outcomeScope || '') ||
+         (prior.outcomeExpiresAt || '') !==
+           (finding.outcomeExpiresAt || '') ||
+         JSON.stringify(prior.control || null) !==
+           JSON.stringify(finding.control || null))) ||
+      (finding.outcomeScope !== undefined &&
+        !scopeCovers(finding.outcomeScope, finding.file)) ||
       (prior.specVerdict !== undefined &&
         (!finding.specVerdict ||
          finding.specVerdict.verdict !== prior.specVerdict.verdict ||
@@ -962,6 +1025,10 @@ const SCOPE_NEGATIONS = new Set([
   'temporarily', 'unverified', 'assumed', 'believed', 'looks',
   'half', 'afaik', 'must',
   'taken', 'kept', 'aside', 'off',
+  'unreviewed', 'unexamined', 'unchecked', 'uninspected',
+  'unaudited', 'unverified', "hasn't", 'hasnt', "haven't",
+  'havent', "hadn't", 'hadnt', "wasn't", 'wasnt', "weren't",
+  'werent', 'falls', 'fall',
 ]);
 
 function scopeCovers(scope, file) {
@@ -1088,7 +1155,12 @@ function scopeCovers(scope, file) {
        windowTokens.some((token) =>
          ['coverage', 'inclusion', 'covering', 'review',
            'audit'].includes(token)));
-    const negatedAfter = uncertain || coveredLater ||
+    const afterPhrase = tokens.slice(index + 1, index + 9).join(' ')
+      .toLowerCase();
+    const phraseNegated =
+      /\b(unreviewed|unexamined|unchecked|uninspected|unaudited|yet to be (reviewed|checked|inspected|audited|covered)|hasn'?t been|haven'?t been|hadn'?t been|falls? outside|outside (the )?scope|not (yet )?(reviewed|checked|inspected|audited))\b/
+        .test(afterPhrase);
+    const negatedAfter = uncertain || coveredLater || phraseNegated ||
       (/^(is|are|does|do)$/i.test(tokens[0] || '') && index > 0 &&
        tokens.slice(index + 1).some((token) =>
          /^covered\??$/i.test(token))) ||
@@ -1146,8 +1218,10 @@ function isTracked(root, file) {
   }
   if (!inRepo) return false;
   try {
-    execFileSync('git', ['-C', root, 'ls-files', '--error-unmatch', file],
-      { stdio: 'ignore' });
+    const invocation = gitInvocation(root,
+      ['ls-files', '--error-unmatch', '--', file]);
+    execFileSync(invocation.command, invocation.args,
+      { stdio: 'ignore', env: invocation.env });
     return true;
   } catch (error) {
     if (error.status === 1) return false; // not tracked
@@ -1157,7 +1231,10 @@ function isTracked(root, file) {
 
 function isIgnored(root, out) {
   try {
-    execFileSync('git', ['-C', root, 'check-ignore', '-q', out], { stdio: 'ignore' });
+    const invocation = gitInvocation(root,
+      ['check-ignore', '-q', '--', out]);
+    execFileSync(invocation.command, invocation.args,
+      { stdio: 'ignore', env: invocation.env });
     return true;
   } catch (_) {
     return false;
@@ -1351,7 +1428,7 @@ function main(argv) {
       const stat = fs.lstatSync(baselineFile);
       if (!stat.isFile()) throw new Error('not a regular file');
       if (stat.size > MAX_BASELINE_BYTES) throw new Error('baseline exceeds size cap');
-      baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8'));
+      baseline = parseJsonStrict(fs.readFileSync(baselineFile, 'utf8'));
     } catch (error) {
       console.error(baselineFile + ': ' + error.message);
       return 64;
@@ -1378,11 +1455,13 @@ function main(argv) {
       ? [...new Set(doc.findings.filter((finding) => finding.kind !== 'design').flatMap((finding) => finding.invariants || []))]
         .filter((id) => !knownInvariants.has(id)).sort()
       : [];
-    const securityModel = modelReport.models.length ? {
+    const securityModel = (modelReport.models.length ||
+        modelReport.warnings.length || modelReport.problems.length) ? {
       models: modelReport.models,
       expiredAcceptedRisks: modelReport.expiredAcceptedRisks,
       unresolvedExclusions: modelReport.unresolvedExclusions,
       problems: modelReport.problems,
+      warnings: modelReport.warnings,
       ...(unknownInvariantCitations.length ? { unknownInvariantCitations } : {}),
     } : undefined;
     console.log(JSON.stringify({
@@ -1431,6 +1510,9 @@ function main(argv) {
         (doc && isIncomplete(doc)) ||
         (securityModel && (securityModel.expiredAcceptedRisks.length ||
           securityModel.problems.length ||
+          securityModel.unresolvedExclusions.length ||
+          securityModel.warnings.some((warning) =>
+            /symlinked-model|escaping-symlink-model|unresolved-exclusion|broad-exclusion|invariant-without/.test(warning.kind)) ||
           (securityModel.unknownInvariantCitations || []).length))) return 10;
     return 0;
   } catch (error) {

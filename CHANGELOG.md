@@ -58,6 +58,71 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 20 (review round 20)
+
+- Suppression is scope-gated everywhere: SARIF export and the
+  scanner gate honor `outcomeScope` (negated/other-file scope
+  suppresses nothing, scope exported in properties); baseline
+  disposition change/drop un-knows, rejected-scope negation
+  synonyms re-raise, and `control.name` is verified at the cited
+  lines. `unclear` is incomplete (10) across validate/SARIF/
+  baseline/gate, duplicate JSON keys are invalid (64), and the
+  findings validator stops at its cap.
+- SECURITY_MODEL parsing is negation-, pending-confirmation-,
+  ambiguous-date-, and fence-length-aware; symlinked model files
+  are incomplete (10), ownerless accepted risks and suspected
+  invariant breaks are problems.
+- Scanner leads: multiline YAML broad exclusions and possessive/
+  atomic broad spellings trip config-audit; malformed/dropped/
+  truncated SARIF evidence is incomplete, multi-location results
+  are preserved, rejected suppressions and suppressed canaries
+  do not count as suppressed/detected, redaction covers
+  `client_secret`/`access_token`/`Cookie:`/`whsec_`/`SG.`/bot
+  tokens and lead file paths, empty controls registry is 10,
+  and the broad-pattern class check is no longer exponential.
+- Entry-points: negated admin/owner/internal signals, write-named
+  MCP tools hidden by `readOnlyHint`, sensitive `credentials`
+  reads, multiline `router.route()` chains, bare `scheduleJob`,
+  Fastify `route({method,url})`, and Nest `@Controller` prefixes
+  are inventoried honestly. Boundaries: excluded-target edges are
+  named gaps, concatenated specifiers are non-literal gaps,
+  non-canonical rule patterns are invalid, `typeof import()` is
+  type-only. Corpus-check rejects repeated ambiguous-alternation
+  ReDoS patterns.
+- Supply-chain: pnpm non-registry resolution sources flag like
+  package-lock, malformed OSV `ranges` are undecidable, installed
+  metadata must match the lockfile to count as evidence, and
+  malformed `package.json` exits 64. Pre-check: guidance symlink
+  components refused, placeholder detection is shape-anchored,
+  auto-executing config paths are sensitive in patch-check.
+- Git invocations in pr-ledger/baseline/pre-check neutralize
+  crafted repo config (`core.fsmonitor`, `core.hooksPath`, pager,
+  ext protocol) and scrub the environment; pr-ledger match-all
+  scope globs never converge, `--root` must be the repo toplevel,
+  and skip-worktree files are named gaps.
+- check-deps scans recursively (`.mjs`/`.cjs` included), flags
+  `eval`/`Function`/`Reflect`/`Module.prototype.require` loader
+  routes, validates `node:` builtins, and zero-inspected is 10.
+  Contract-diff validates schema/tool shapes (malformed is 64)
+  and diffs output-required, boolean `propertyNames`, dual
+  input keys, all annotation hints, descriptions, and `$id`.
+  Skill-audit catches quoted hooks keys, list-form `Bash(*)`,
+  `.mts/.cts/.jsx/.tsx`, settings/mcp JSON hooks, PNG chunk
+  forgery, JPEG EXIF text, and extensionless scripts.
+- Design notes/records: unknown fitness commands are not-executed
+  gaps, duplicate fields/ADR numbers/statuses/sections are
+  errors, comment/fence content does not count as policy,
+  intermediate `.loupe` symlinks are refused, and zero-inspected
+  `--allow-partial` stays 10. Eval-check verdict consistency and
+  SPEC gaps gate score/ablation; stack-classify skipped trees are
+  named gaps (`complete:false`); structural-diff identity keys
+  are collision-proof and `--out` stays inside root; semgrep
+  tripwire preflights all targets before writing.
+- CLI strictness: stray positionals and command-irrelevant flags
+  exit 64 across checker CLIs; `pr-status`/`pr-review` numeric
+  flags are validated. Regression tests:
+  `tests/whole-stack-r20a.test.js`, `r20b`, `r20c`.
+
 ### Whole-stack hardening round 19 (review round 19)
 
 - Entry-points: template-literal routes inventoried (phantom

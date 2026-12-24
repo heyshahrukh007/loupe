@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process');
 const {
   setLoupeManagedDefaultMode,
 } = require('./ponytail-config');
-const { uninstall: uninstallLoupeHooks, installPonytail, uninstallPonytail } = require('./cursor-hooks');
+const { uninstall: uninstallLoupeHooks, installPonytail } = require('./cursor-hooks');
 const { cliGate } = require('./lib');
 
 const ROOT = path.join(__dirname, '..');
@@ -96,21 +96,15 @@ function main() {
   uninstallLoupeHooks(scope);
 
   console.log('Installing Ponytail Cursor hooks…');
-  installPonytail(scope);
-
   console.log('Setting Loupe-managed Ponytail defaultMode=full…');
-  try {
-    const configPath = setLoupeManagedDefaultMode('full', scope);
-    console.log('Wrote ' + configPath);
-  } catch (error) {
-    try { uninstallPonytail(scope); } catch (rollbackError) {
-      error.message += '\nPonytail hook rollback also failed: ' + rollbackError.message;
-    }
-    try { restoreLoupeManagedDefaultMode(scope); } catch (restoreError) {
-      error.message += '\nLoupe config-state cleanup also failed: ' + restoreError.message;
-    }
-    throw error;
-  }
+  // One policy, wired through installPonytailAndConfigure: on a
+  // configuration failure the hooks are left in place (removing
+  // them would destroy a previously working installation on
+  // reinstall) and the error says so. The former inline rollback
+  // diverged from that policy and called an unimported restore
+  // helper, so the restore never ran.
+  const configPath = installPonytailAndConfigure(scope);
+  console.log('Wrote ' + configPath);
 
   if (skipSkills) {
     console.log('\nPonytail hooks and default mode configured. Loupe Skills CLI was intentionally skipped (--skip-skills).');

@@ -87,7 +87,14 @@ server definitions,
 load-time shell injection in skill markdown, install scripts
 (`preinstall`/`install`/`postinstall`/`prepare`), escaping and
 internal symlinks, PNG text-chunk metadata (`tEXt`/`zTXt`/`iTXt`,
-keyword + instruction-shaped flag, payload never printed), hidden
+keyword + instruction-shaped flag, payload never printed; a forged
+first-chunk length, chunk-cap overflow, or missing IEND is a named
+gap), JPEG EXIF/comment metadata (other image formats are a named
+gap, never tier 0), quoted frontmatter keys (`"hooks":`),
+`allowed-tools` list entries like `- Bash(*)`, hooks/`mcpServers`
+in any JSON config (e.g. `.claude/settings.local.json`,
+`mcp-servers.json`), `.mts`/`.cts`/`.jsx`/`.tsx` scripts, and
+extensionless executable/shebang script content, hidden
 zero-width/bidi characters, bundled scripts, executable bits,
 process spawning, network calls, environment access, broad tool
 allowlists, script inside SVG/HTML, and instructions targeting

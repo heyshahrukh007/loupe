@@ -26,6 +26,7 @@
 const { isAttackClass } = require('./standards');
 const {
   isPlainObject, CONTROL_OR_BIDI, isRepoRelativePath, unknownKeyErrors,
+  SECRET_NAME,
 } = require('./lib');
 
 const COVERAGE_STATUSES = new Set([
@@ -83,6 +84,21 @@ function validateUnit(unit, index) {
         new Set(unit.reviewed_paths).size !== unit.reviewed_paths.length) {
       errors.push(label + ': reviewed_paths must be an array of at most 200 unique ' +
         'canonical repository-relative paths');
+    } else if (unit.reviewed_paths.some((file) => {
+      // A private/secret path is not reviewed source: claiming
+      // coverage over .loupe/, .env, or a credentials file would
+      // mint a 100% ledger out of files nobody may inspect.
+      const segments = file.split('/');
+      const base = segments[segments.length - 1];
+      return segments.some((segment) =>
+        ['.loupe', '.git', '.aws', '.ssh', '.gnupg', '.kube',
+          'secrets', 'credentials'].includes(segment.toLowerCase())) ||
+        SECRET_NAME.test(base) ||
+        /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/i.test(base);
+    })) {
+      errors.push(label + ': reviewed_paths must not name private or ' +
+        'secret paths (.loupe/, .git/, .env, credentials/secrets, key ' +
+        'files); coverage over uninspectable files is not coverage');
     }
   }
   if (unit.checks !== undefined) {
@@ -205,6 +221,11 @@ function notInspectedOf(doc) {
 // ledger stay valid findings documents, they just cannot claim coverage.
 function partialReasons(doc, options = {}) {
   const reasons = [];
+  if (doc && Array.isArray(doc.findings) &&
+      doc.findings.some((finding) => finding &&
+        finding.kind !== 'design' && finding.verdict === 'unclear')) {
+    reasons.push('unclear_findings');
+  }
   if (doc && Array.isArray(doc.gaps) && doc.gaps.length) reasons.push('gaps');
   if (notInspectedOf(doc).length) reasons.push('not_inspected');
   const statuses = new Set(unitsOf(doc).map((unit) => unit && unit.status));

@@ -41,12 +41,20 @@ SARIF marks the lead `scanner-suppressed`, which is noted, never
 trusted — it still needs triage.
 
 Scanner output is untrusted input. Ingestion strips control/bidi
-characters, redacts token-shaped values from messages, never reads
+characters, redacts token-shaped values from messages **and file
+paths** (key assignments like `client_secret=`/`access_token=`/
+`private_key=`/`pwd=`, `Cookie: session=…`, "password is …",
+`whsec_…`, SendGrid `SG.…`, Telegram bot tokens), never reads
 snippet text (a secret scanner's snippet may be the secret), drops
 results whose location escapes the repo or uses a non-file scheme
 (counted in `dropped` with reasons, never silently eaten), and caps
-runs/results/file size. Leads are written only under `.loupe/`
-(private, like the baseline).
+runs/results/file size. Every location of a multi-location result
+becomes a lead; `ruleIndex` resolves through the driver's rules; a
+suppression with `status: "rejected"` suppresses nothing.
+Dropped, malformed, or truncated evidence (non-SARIF input, empty
+`runs`, wrong version, unresolvable rule/location, cap truncation)
+makes ingest **incomplete (exit 10)**, never a clean zero. Leads are
+written only under `.loupe/` (private, like the baseline).
 
 **No evidence is a note, not a blocker and not clean.** With no SARIF
 supplied, `ingest`/`detect` emit a coverage `not_inspected` entry for
@@ -72,7 +80,9 @@ node <loupe>/scripts/scanner-leads.js canary \
 The fixture is known-bad code (eval on request input, a fake hardcoded
 password) written only under `.loupe/canary/` — never into the source
 tree, never committed, deleted after the check. Exit 0: the scanner
-saw it. Exit 1: it reported nothing at the canary — broken
+saw it unsuppressed (a scanner-suppressed canary hit proves the
+config silences known-bad code and does **not** count as detected).
+Exit 1: it reported nothing usable at the canary — broken
 config/scope/exclusions, **not a clean result**; record a coverage gap
 and fix the scanner setup before citing its silence. Re-canary after
 any scanner config change (see below).
@@ -90,9 +100,16 @@ node <loupe>/scripts/scanner-leads.js config-audit --root .
 
 This reads `.gitleaks.toml`, `.gitleaksignore`, `.semgrep.yml/.yaml`,
 `.semgrepignore`, `osv-scanner.toml`, `zizmor.yml`,
-`.github/zizmor.yml` (and TruffleHog config names) as text and flags
-every allowlist/exclusion/ignored-vuln/stopword/inline-suppression
-entry at file:line. A **broad** entry — `.*`, `**`, a whole source
+`.github/zizmor.yml`, CodeQL and Checkov configs (and TruffleHog
+config names) as text and flags every
+allowlist/exclusion/ignored-vuln/stopword/inline-suppression entry
+at file:line — including multiline YAML blocks (`paths:` /
+`exclude:` / `- "**"`, `paths-ignore:`, `skip-path:` lists) and
+rule-disabling entries (`disable: true` is broad: it silences a
+rule wholesale). Extension-wide spellings (`**/*.js`,
+`src/**/*.js`, `.*\.js`, `^.*\.(js|ts)$`) and possessive/atomic
+spellings (`.*+`, `src/.++`, `src/[\s\S]*+`, `src/(?>.*)`) are
+broad too. A **broad** entry — `.*`, `**`, a whole source
 tree — trips the gate (exit 1); a narrow entry is reported for a human
 to judge. Rules that follow from this:
   Broad spellings are judged structurally: any broad alternation
@@ -211,9 +228,10 @@ bury real defects (an accepted risk recorded as refuted, a false
 positive left confirmed). Every outcome carries `outcomeReason` and
 `outcomeExpiresAt`: decisions go stale, so they expire instead of
 suppressing forever. `outcomeScope` states what the decision covers
-(default: the finding's file) — scope is documentation for the next
-hunter; suppression itself is keyed to the exact finding fingerprint
-and never widens to other findings.
+(default: the finding's file) — suppression (baseline, SARIF, gate)
+applies only when the scope actually covers the finding's file; a
+negated or other-file scope suppresses nothing, and scope never
+widens suppression to other findings.
 
 ## The false-positive feedback loop (baseline)
 
@@ -294,7 +312,8 @@ validator checks shape (exit 64) and staleness — control file gone,
 line past end of file, expired entry — as incomplete (exit 10),
 because a stale registry is worse than none: hunters will trust it.
 No registry at all is also exit 10 with a note; record it as a
-coverage note, not a blocker.
+coverage note, not a blocker. An **empty** registry
+(`{"controls": []}`) is zero-inspected and also exits 10.
 
 Hunters **must consult the registry** before filing or refuting in a
 covered area (question 4), and a registry entry never replaces the
@@ -313,10 +332,15 @@ node <loupe>/scripts/scanner-leads.js gate .loupe/findings.json \
 ```
 
 Exit 1 when a confirmed/conditional finding at or above the floor
-(default MEDIUM) exists; exit 10 when the document is partial (gaps,
-`not_inspected`, unfinished ledger, expired outcome, or an unclear
-finding at/above the floor — unfinished verification); exit 64 on
-invalid input; exit 0 clean. Refuted findings never gate, and
+(default MEDIUM) exists **without a covering disposition**: an
+unexpired outcome whose `outcomeScope` actually covers the
+finding's file suppresses the gate (an accepted risk the owner
+signed), while a negated/other-file scope suppresses nothing and
+is reported in `scopeMismatch`. Exit 10 when the document is
+partial (gaps, `not_inspected`, unfinished ledger, expired
+outcome, a scope mismatch, or an unclear finding at/above the
+floor — unfinished verification); exit 64 on invalid input; exit 0
+clean. Refuted findings with a covering disposition never gate, and
 design findings gate through the design baseline, not this command. This is the
 CI-shaped version of the same verdict discipline the baseline gate
 applies incrementally.

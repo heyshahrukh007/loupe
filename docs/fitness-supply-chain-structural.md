@@ -58,7 +58,19 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   `not-executed` and the run exits **10** (incomplete) — write
   the check as `command: node <script>` to have it executed.
   Without `--run-fitness`, `script:`/`reference:`/npm entries
-  stay `referenced` (target existence proven, nothing run). Unknown fields in snapshot/report documents
+  stay `referenced` (target existence proven, nothing run). An
+  unknown command shape (`curl ... | sh`, `make ...`) cannot be
+  shape/existence-validated, so it is a named gap (`not-executed`,
+  exit 10) with or without `--run-fitness`, never referenced-clean.
+  Duplicate registry fields (a second `Mode:` downgrading blocking
+  to tracked) and duplicate ADR numbers are invalid; fenced or
+  HTML-commented bullets/statuses do not count. `check-deps.js`
+  scans `scripts/**/*.{js,mjs,cjs}` recursively, validates `node:`
+  specifiers against the real builtin list, refuses relative
+  imports escaping the repo root, symlinks, and oversized files,
+  checks `bundledDependencies`/`overrides`, flags
+  `eval`/`Function`/`Reflect.get`/`Module.prototype.require`
+  loader reaches, and exits 10 on zero scripts inspected. Unknown fields in snapshot/report documents
   are rejected, not ignored.
 
 ```bash
