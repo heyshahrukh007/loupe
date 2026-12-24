@@ -52,8 +52,17 @@ runs/results/file size. Every location of a multi-location result
 becomes a lead; `ruleIndex` resolves through the driver's rules; a
 suppression with `status: "rejected"` suppresses nothing.
 Dropped, malformed, or truncated evidence (non-SARIF input, empty
-`runs`, wrong version, unresolvable rule/location, cap truncation)
-makes ingest **incomplete (exit 10)**, never a clean zero. Leads are
+`runs`, wrong version, unresolvable rule/location, cap truncation
+— including lead-cap truncation past 10,000 deduped leads — and a
+run whose `invocations[].executionSuccessful` is `false`, even
+with zero results) makes ingest **incomplete (exit 10)**, never a
+clean zero. Redaction covers bare/quoted key assignments
+(`password …`, `{"password":"…"}`, `AccountKey=`, `key=`/`auth=`/
+`credentials=`/`encryption_key=`/`signing_key=`/
+`aws_secret_access_key=`), `Authorization Basic …`, bare
+`Cookie session=…`, and `pypi-…`/`dop_v1_…`/`hf_…` token shapes;
+sanitization is length-bounded before any pattern runs, so a
+hostile 100k-char message cannot stall ingest. Leads are
 written only under `.loupe/` (private, like the baseline).
 
 **No evidence is a note, not a blocker and not clean.** With no SARIF
@@ -100,14 +109,22 @@ node <loupe>/scripts/scanner-leads.js config-audit --root .
 
 This reads `.gitleaks.toml`, `.gitleaksignore`, `.semgrep.yml/.yaml`,
 `.semgrepignore`, `osv-scanner.toml`, `zizmor.yml`,
-`.github/zizmor.yml`, CodeQL and Checkov configs (and TruffleHog
+`.zizmor.yml`, `zizmor.yaml`, `.github/zizmor.yml`,
+`.github/zizmor.yaml`, CodeQL and Checkov configs (and TruffleHog
 config names) as text and flags every
 allowlist/exclusion/ignored-vuln/stopword/inline-suppression entry
 at file:line — including multiline YAML blocks (`paths:` /
 `exclude:` / `- "**"`, `paths-ignore:`, `skip-path:` lists) and
 rule-disabling entries (`disable: true` is broad: it silences a
-rule wholesale). Extension-wide spellings (`**/*.js`,
-`src/**/*.js`, `.*\.js`, `^.*\.(js|ts)$`) and possessive/atomic
+rule wholesale). Quoted and dotted keys (`"exclude":`,
+`'exclude':`, `"paths-ignore":`, `paths.exclude:`) are the same
+exclusion key as the bare spelling, and simple YAML anchors/
+aliases are resolved (`x: &excl ["**"]` + `exclude: *excl` is
+broad; an unresolved alias in an exclusion is broad). Extension-wide spellings (`**/*.js`,
+`src/**/*.js`, `**.{js,ts}`, `src/**.{js,ts}`, `**.{js}`,
+`.*\.js`, `^.*\.(js|ts)$`), case-insensitive tree spellings
+(`(?i)SRC/.*`, `(?i:SRC)/.*`), and quoted-literal trees
+(`\Qsrc\E/.*`) and possessive/atomic
 spellings (`.*+`, `src/.++`, `src/[\s\S]*+`, `src/(?>.*)`) are
 broad too. A **broad** entry — `.*`, `**`, a whole source
 tree — trips the gate (exit 1); a narrow entry is reported for a human
@@ -221,7 +238,7 @@ provenance (why the hunter looked here), never proof.
 | `false-positive` | The claim was never true; a control on the path kills it (cite `control` file:line) | `refuted` |
 | `used-in-tests` | The pattern exists only in test code (cite the test location as `control`) | `refuted` |
 | `mitigated` | A compensating control reduces it (cite it); fully kills → `refuted`, partial → `conditional` with the remaining condition | `refuted`/`conditional` |
-| `accepted-risk` | The claim is **true** and an owner accepts it until `outcomeExpiresAt` | `confirmed`/`conditional`, never `refuted` |
+| `accepted-risk` | The claim is **true** and the named `outcomeOwner` (required, placeholder-checked) accepts it until `outcomeExpiresAt` | `confirmed`/`conditional`, never `refuted` |
 
 These are not synonyms, and the validator rejects the mix-ups that
 bury real defects (an accepted risk recorded as refuted, a false
@@ -231,7 +248,10 @@ suppressing forever. `outcomeScope` states what the decision covers
 (default: the finding's file) — suppression (baseline, SARIF, gate)
 applies only when the scope actually covers the finding's file; a
 negated or other-file scope suppresses nothing, and scope never
-widens suppression to other findings.
+widens suppression to other findings. A known `mitigated`
+(conditional) finding's control is verified and hashed into the
+baseline like a rejected finding's: a nonexistent control fails
+baseline create, and weakening the cited lines un-knows it.
 
 ## The false-positive feedback loop (baseline)
 
@@ -309,9 +329,12 @@ rate-limit|other`. The registry is a committed policy file like
 `.loupe/boundaries.json` (add a gitignore exception:
 `!.loupe/controls.json`); the rest of `.loupe/` stays private. The
 validator checks shape (exit 64) and staleness — control file gone,
-line past end of file, expired entry — as incomplete (exit 10),
-because a stale registry is worse than none: hunters will trust it.
-No registry at all is also exit 10 with a note; record it as a
+line past end of file, expired entry, or a citation traversing a
+symlinked parent directory outside the repo — as incomplete
+(exit 10), because a stale registry is worse than none: hunters
+will trust it. A registry that exists but is malformed JSON is
+invalid input (exit 64), not a coverage note. No registry at all
+is exit 10 with a note; record it as a
 coverage note, not a blocker. An **empty** registry
 (`{"controls": []}`) is zero-inspected and also exits 10.
 
@@ -383,6 +406,9 @@ command, broad scanner-config allowlist, canary not detected,
 re-raised rejection under `--fail-on-new`) · 10 incomplete (no scanner
 evidence, stale/missing controls registry, partial findings document,
 re-raised rejection, tripwire class not recurring yet) · 64 invalid
-usage/input. Each script ships `--self-test` with known-bad fixtures
-(hostile SARIF, YAML injection, crafted rejection) so a silently
-broken checker is caught before its clean result is trusted.
+usage/input. The checker scripts in this loop ship `--self-test`
+with known-bad fixtures (hostile SARIF, YAML injection, crafted
+rejection) so a silently broken checker is caught before its
+clean result is trusted; not every script in `scripts/` has one
+(`pr-review.js`, `pr-status.js`, `cursor-hooks.js`, `install.js`,
+`uninstall.js`, and `sync-adapters.js` do not).

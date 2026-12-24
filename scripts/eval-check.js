@@ -32,6 +32,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { isPlainObject, cliGate, CONTROL_OR_BIDI } = require('./lib');
+const { parseJsonStrict } = require('./findings');
 
 const MAX_CASES = 500;
 const MAX_FIXTURE_BYTES = 256 * 1024;
@@ -74,7 +75,7 @@ function readJsonFile(file, label) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    parsed = parseJsonStrict(fs.readFileSync(file, 'utf8'));
   } catch (error) {
     throw new Invalid(label + ' is not valid JSON (' + file + '): ' + error.message);
   }
@@ -299,13 +300,21 @@ function completenessGaps(cases) {
   return gaps;
 }
 
-// When the eval root sits next to a skills/ tree (the shipped layout),
-// every case's skill must exist there and carry a SPEC.md maintenance
-// contract with the required headings.
+// Every case's skill must exist in the sibling skills/ tree (the
+// shipped layout) and carry a SPEC.md maintenance contract with
+// the required headings. No sibling skills/ tree is a gap, not a
+// pass: fake skill names used to validate clean when the tree the
+// cases claim to evaluate was absent entirely.
 function specGaps(root, cases) {
+  if (!cases.length) return [];
   const skillsRoot = path.join(path.dirname(path.resolve(root)), 'skills');
   let skillsStat;
-  try { skillsStat = fs.lstatSync(skillsRoot); } catch (_) { return []; }
+  try { skillsStat = fs.lstatSync(skillsRoot); } catch (_) {
+    return ['no sibling skills/ tree next to the eval root; case ' +
+      'skill(s) ' +
+      [...new Set(cases.map((c) => c.skill))].sort().join(', ') +
+      ' cannot be verified to exist or carry a SPEC.md contract'];
+  }
   if (skillsStat.isSymbolicLink() || !skillsStat.isDirectory()) {
     return ['skills/ is a symlink or not a directory; SPEC contracts ' +
       'not inspected'];
@@ -433,12 +442,20 @@ function sanitizeRun(run) {
   } else if (run.skillMode !== undefined) out.skillMode = '[redacted]';
   if (typeof run.model === 'string' &&
       /^[A-Za-z0-9][A-Za-z0-9._\-/ ]{0,79}$/.test(clean(run.model)) &&
-      !/(secret|token|password|api[-_]?key|sk-)/i.test(run.model)) {
+      !/(secret|token|password|api[-_]?key|sk-|AKIA[0-9A-Z]{16}|gh[pousr]_|xox[baprs]-)/i
+        .test(run.model)) {
     out.model = clean(run.model);
   } else if (run.model !== undefined) out.model = '[redacted]';
-  if (typeof run.date === 'string' &&
-      /^\d{4}-\d{2}-\d{2}/.test(run.date)) {
-    out.date = clean(run.date).slice(0, 32);
+  // Strict date only: "2026-01-01 AKIA..." used to ride into the
+  // report behind a valid-looking prefix.
+  const dateMatch = typeof run.date === 'string' &&
+    /^(\d{4})-(\d{2})-(\d{2})$/.exec(run.date);
+  const validDate = dateMatch &&
+    !Number.isNaN(Date.parse(run.date + 'T00:00:00Z')) &&
+    new Date(run.date + 'T00:00:00Z').toISOString().slice(0, 10) ===
+      run.date;
+  if (validDate) {
+    out.date = run.date;
   } else if (run.date !== undefined) out.date = '[redacted]';
   return out;
 }
@@ -614,6 +631,11 @@ function selfTest() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-eval-'));
   const evals = path.join(root, 'evals');
   fs.mkdirSync(evals);
+  const skillDir = path.join(root, 'skills', 'review-authz');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Skill\n');
+  fs.writeFileSync(path.join(skillDir, 'SPEC.md'),
+    SPEC_HEADINGS.join('\n') + '\n');
   const base = { skill: 'review-authz', domain: 'authz', prompt: 'Review this.', fixtures: ['fixture.js'] };
   writeCase(evals, { ...base, id: 'vuln', title: 'Vuln', kind: 'vulnerable', pairId: 'p1',
     expected: { trigger: true, finding: true, verdicts: ['confirmed'], severity: { min: 'HIGH', max: 'CRITICAL' } } });
@@ -831,6 +853,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  validate, score, ablation, loadCases, selfTest,
+  validate, score, ablation, loadCases, selfTest, sanitizeRun, specGaps,
   KINDS, SEVERITIES, SPEC_HEADINGS, Invalid, Incomplete, main,
 };

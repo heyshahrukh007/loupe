@@ -91,7 +91,7 @@ const {
   DECL_FILE,
   isRepoRelativePath,
   expandBraces, segmentMatchesName, isWildSegment,
-  isWholeTreePattern, isMatchAllPattern,
+  isWholeTreePattern, isMatchAllPattern, parseJsonStrict,
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
@@ -366,7 +366,7 @@ function loadConfigFile(root, configPath, explicit) {
   if (stat.size > MAX_CONFIG_BYTES) throw new Error('config exceeds size cap');
   let config;
   try {
-    config = JSON.parse(fs.readFileSync(absolute, 'utf8'));
+    config = parseJsonStrict(fs.readFileSync(absolute, 'utf8'));
   } catch (error) {
     throw new Error(configPath + ': ' + error.message);
   }
@@ -669,7 +669,7 @@ function parseSpecifiers(text) {
   const lineAt = makeLineAt(masked);
   const specifiers = [];
   const dynamic = [];
-  const seen = new Set();
+  const seen = new Map();
   const seenDynamic = new Set();
   const pushDynamic = (kind, line) => {
     const key = kind + '|' + line;
@@ -694,12 +694,16 @@ function parseSpecifiers(text) {
       }
     }
     const line = lineAt(at);
-    const key = [kind, entry.value, line].join('|');
+    const key = String(index); // same string literal, many patterns
+    // One string literal is one occurrence however many loader
+    // patterns match it (typeof import, Worker + URL, member
+    // require); the first, most specific pattern wins.
     if (seen.has(key)) return;
-    seen.add(key);
-    specifiers.push({
+    const record = {
       specifier: entry.value, kind, line, typeOnly: Boolean(typeOnly),
-    });
+    };
+    seen.set(key, record);
+    specifiers.push(record);
   };
   let match;
   const fromPattern =
@@ -781,11 +785,81 @@ function parseSpecifiers(text) {
   while ((match = dynamicLiteral.exec(masked)) !== null) {
     add(match[1], 'dynamic-import', match.index, false);
   }
+  // Member require (obj.require('./x')) and webpack's loader are
+  // edges like require; non-literal forms are dynamic gaps.
+  const memberRequire =
+    /[A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*\s*(?:\?\.)?\s*\.\s*require\s*(?:\?\.)?\s*\(\s*\u0001(\d+)\u0002|\b__webpack_require__\s*\(\s*\u0001(\d+)\u0002|\b__non_webpack_require__\s*\(\s*\u0001(\d+)\u0002/g;
+  while ((match = memberRequire.exec(masked)) !== null) {
+    add(match[1] || match[2] || match[3], 'require', match.index, false);
+  }
+  const memberRequireDynamic =
+    /[A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*\s*(?:\?\.)?\s*\.\s*require\s*(?:\?\.)?\s*\(|\b__webpack_require__\s*\(/g;
+  while ((match = memberRequireDynamic.exec(masked)) !== null) {
+    const rest = masked.slice(match.index + match[0].length);
+    if (!/^\s*\u0001\d+\u0002/.test(rest) && !/^\s*\)/.test(rest) &&
+        !/^\s*\[/.test(rest)) {
+      pushDynamic('require', lineAt(match.index));
+    }
+  }
+  // AMD / RequireJS dependency arrays: define(['./a', './b'], f),
+  // define('name', ['./a'], f), require(['./a'], cb).
+  const amdCall = /\b(?:define|require|requirejs)\s*\(/g;
+  while ((match = amdCall.exec(masked)) !== null) {
+    let rest = masked.slice(match.index + match[0].length);
+    const named = /^\s*\u0001\d+\u0002\s*,/.exec(rest);
+    if (named) rest = rest.slice(named[0].length);
+    const arrayOpen = /^\s*\[/.exec(rest);
+    if (!arrayOpen) continue;
+    const arrayStart = match.index + match[0].length +
+      (named ? named[0].length : 0) + arrayOpen[0].length;
+    let depth = 1;
+    let i = arrayStart;
+    while (i < masked.length && depth > 0) {
+      if (masked[i] === '[') depth += 1;
+      else if (masked[i] === ']') depth -= 1;
+      i += 1;
+    }
+    const arrayText = masked.slice(arrayStart, i - 1);
+    let found = false;
+    for (const placeholder of arrayText.matchAll(/\u0001(\d+)\u0002/g)) {
+      found = true;
+      add(placeholder[1], 'amd', match.index, false);
+    }
+    // Non-literal entries in the array are unresolved edges.
+    const residue = arrayText.replace(/\u0001\d+\u0002/g, '')
+      .replace(/[\s,]/g, '');
+    if (residue) pushDynamic('amd', lineAt(match.index));
+    else if (!found && arrayText.trim()) {
+      pushDynamic('amd', lineAt(match.index));
+    }
+  }
+  // Workers and relative URL assets: new Worker(new
+  // URL('./worker.js', import.meta.url)), new Worker('./w.js'),
+  // new SharedWorker(...). A non-literal worker target is a gap.
+  const workerLiteral = new RegExp(
+    '\\bnew\\s+(?:Worker|SharedWorker)\\s*\\(\\s*' +
+    '(?:new\\s+URL\\s*\\(\\s*)?\\u0001(\\d+)\\u0002', 'g');
+  while ((match = workerLiteral.exec(masked)) !== null) {
+    add(match[1], 'worker', match.index, false);
+  }
+  const workerCall = /\bnew\s+(?:Worker|SharedWorker)\s*\(/g;
+  while ((match = workerCall.exec(masked)) !== null) {
+    const rest = masked.slice(match.index + match[0].length);
+    if (!/^\s*(?:new\s+URL\s*\(\s*)?\u0001\d+\u0002/.test(rest)) {
+      pushDynamic('worker', lineAt(match.index));
+    }
+  }
+  const urlLiteral =
+    /\bnew\s+URL\s*\(\s*\u0001(\d+)\u0002\s*,\s*import\s*\.\s*meta\s*\.\s*url\s*\)/g;
+  while ((match = urlLiteral.exec(masked)) !== null) {
+    add(match[1], 'url', match.index, false);
+  }
   // Non-literal dynamic specifiers: import(expr), require(expr).
   const dynamicCall = /\bimport\s*\(|(?<![\w$.])require(?:\s*\.\s*resolve)?\s*\(/g;
   while ((match = dynamicCall.exec(masked)) !== null) {
     const rest = masked.slice(match.index + match[0].length);
-    if (!/^\s*\u0001\d+\u0002/.test(rest) && !/^\s*\)/.test(rest)) {
+    if (!/^\s*\u0001\d+\u0002/.test(rest) && !/^\s*\)/.test(rest) &&
+        !/^\s*\[/.test(rest)) {
       pushDynamic(
         match[0].startsWith('import') ? 'dynamic-import' : 'require',
         lineAt(match.index));
@@ -842,7 +916,7 @@ function loadTsConfig(root, gaps) {
       if (depth > 5) return;
       let parsed;
       try {
-        parsed = JSON.parse(stripJsonComments(fs.readFileSync(file, 'utf8')));
+        parsed = parseJsonStrict(stripJsonComments(fs.readFileSync(file, 'utf8')));
       } catch (error) {
         gaps.push({ scope: relPosix(root, file), reason: 'unparseable config (' + error.message + '); path aliases from it unresolved' });
         return;
@@ -924,6 +998,19 @@ function collectFiles(root, config, gaps) {
   const kept = files.filter((file) =>
     (!include || include.some((pattern) => matchPattern(pattern, file))) &&
     !exclude.some((pattern) => matchPattern(pattern, file)));
+  // Narrowing the scan with include/exclude removes files from
+  // cycle and rule checking alike: with no rules at all, an
+  // exclude that hides a cycle still must not read clean. Any
+  // removed source file is a named gap.
+  const keptSetAll = new Set(kept);
+  const removedByNarrowing = files.filter((file) => !keptSetAll.has(file));
+  if ((include || exclude.length) && removedByNarrowing.length) {
+    gaps.push({ scope: configPathScope(config),
+      reason: 'include/exclude patterns remove ' +
+        removedByNarrowing.length + ' source file(s) from inspection ' +
+        '(e.g. ' + removedByNarrowing[0] + '); cycles and crossings ' +
+        'involving them are not checked' });
+  }
   // Excluding a rule's target (or source) silently disables the rule
   // for those files: name it as a gap, never a clean pass.
   const rules = (config && config.rules) || [];
@@ -1004,7 +1091,7 @@ function makeResolver(root, fileSet, tsConfig) {
     const manifest = normalized + '/package.json';
     if (existsOnDisk(manifest)) {
       try {
-        const parsed = JSON.parse(
+        const parsed = parseJsonStrict(
           fs.readFileSync(path.join(root, manifest), 'utf8'));
         const entry = parsed.module || parsed.main;
         if (typeof entry === 'string') {
@@ -1016,7 +1103,27 @@ function makeResolver(root, fileSet, tsConfig) {
   };
   return function resolve(rawSpecifier, fromFile) {
     const specifier = rawSpecifier.split(/[?#]/)[0];
-    if (!specifier || ASSET_EXT.test(specifier)) return { kind: 'leaf' };
+    if (!specifier) return { kind: 'leaf' };
+    if (ASSET_EXT.test(specifier)) {
+      // Asset leaves are boundary edges too: importing
+      // ../infrastructure/config.json or a native .node addon
+      // crosses the same declared boundary as importing code.
+      // Only relative assets resolve to a repo path; package
+      // assets (pkg/style.css) are external leaves.
+      if (specifier.startsWith('./') || specifier.startsWith('../')) {
+        const target = path.posix.normalize(
+          path.posix.join(path.posix.dirname(fromFile), specifier));
+        if (target.startsWith('../') || target === '..') {
+          return { kind: 'unresolved',
+            reason: 'asset resolves outside the repository root' };
+        }
+        if (!existsOnDisk(target)) {
+          return { kind: 'unresolved', reason: 'asset file not found' };
+        }
+        return { kind: 'asset', target };
+      }
+      return { kind: 'leaf' };
+    }
     if (specifier.startsWith('./') || specifier.startsWith('../') ||
         specifier === '.' || specifier === '..') {
       return probe(path.posix.join(path.posix.dirname(fromFile), specifier));
@@ -1405,11 +1512,13 @@ function checkBoundaries(root, options = {}) {
         break;
       }
       const resolved = resolve(spec.specifier, file);
-      if (resolved.kind === 'internal') {
+      if (resolved.kind === 'internal' || resolved.kind === 'asset') {
         edges.push({
           from: file, to: resolved.target, specifier: spec.specifier,
           kind: spec.kind, line: spec.line, typeOnly: spec.typeOnly,
+          asset: resolved.kind === 'asset',
         });
+        if (resolved.kind === 'asset') leafEdges += 1;
       } else if (resolved.kind === 'external') {
         external.add(resolved.name);
       } else if (resolved.kind === 'excluded') {
@@ -1442,7 +1551,7 @@ function checkBoundaries(root, options = {}) {
   const dedupedEdges = [];
   const edgeKeys = new Set();
   for (const edge of edges) {
-    const key = [edge.from, edge.to, edge.typeOnly].join('\n');
+    const key = [edge.from, edge.to, edge.typeOnly, edge.asset].join('\n');
     if (edgeKeys.has(key)) continue;
     edgeKeys.add(key);
     dedupedEdges.push(edge);
@@ -1515,11 +1624,21 @@ function checkBoundaries(root, options = {}) {
     gaps.push({ scope: '.', reason: 'rule-check budget reached; remaining boundary rules not checked' });
   }
 
-  // Cycles over runtime edges (type-only edges are erased).
+  // Cycles over runtime edges (type-only edges are erased;
+  // asset edges are leaves). A cycle allowlist entry excepts
+  // the specific edge(s) it names: those edges are removed and
+  // cycles are recomputed on what remains, so one narrow entry
+  // cannot suppress a whole SCC that contains a second cycle.
   const adjacency = new Map(files.map((file) => [file, []]));
   const edgeByPair = new Map();
   for (const edge of edges) {
-    if (edge.typeOnly) continue;
+    if (edge.typeOnly || edge.asset) continue;
+    if (cyclesEnabled && applyAllowlist('cycle', edge.from, edge.to,
+        'cycle edge ' + cleanText(edge.from) + ' -> ' +
+        cleanText(edge.to))) {
+      continue;
+    }
+    if (!adjacency.has(edge.from)) adjacency.set(edge.from, []);
     adjacency.get(edge.from).push(edge.to);
     const key = edge.from + '\n' + edge.to;
     if (!edgeByPair.has(key)) edgeByPair.set(key, edge);
@@ -1538,19 +1657,6 @@ function checkBoundaries(root, options = {}) {
       if (component.length < 2 && !selfLoop) continue;
       const cycle = cyclePath(component, adjacency);
       cycles.push(component);
-      let suppressed = false;
-      for (const from of component) {
-        for (const to of component) {
-          if (from === to && component.length > 1) continue;
-          if (applyAllowlist('cycle', from, to,
-              cycle.map(cleanText).join(' -> '))) {
-            suppressed = true;
-            break;
-          }
-        }
-        if (suppressed) break;
-      }
-      if (suppressed) continue;
       const firstEdge = edgeByPair.get(cycle[0] + '\n' + cycle[1]);
       const cycleDisplay = cycle.length > 21
         ? cycle.slice(0, 20).map(cleanText).join(' -> ') +
@@ -1594,6 +1700,7 @@ function checkBoundaries(root, options = {}) {
     return moduleCache.get(file);
   };
   for (const edge of edges) {
+    if (edge.asset) continue;
     const fromModule = cachedModuleOf(edge.from);
     const toModule = cachedModuleOf(edge.to);
     if (fromModule === toModule) continue;
@@ -1693,7 +1800,16 @@ function checkBoundaries(root, options = {}) {
         '(erased at runtime).',
       'Edges to existing but uninspected targets (skip ' +
         'directories, include/exclude narrowing) are named gaps; ' +
-        'concatenated specifiers are non-literal gaps.',
+        'concatenated specifiers are non-literal gaps. ' +
+        'Include/exclude narrowing that removes source files is ' +
+        'itself a gap: cycles in removed files are not checked.',
+      'Relative asset imports (json/css/native .node/wasm and ' +
+        'similar leaves) are boundary edges checked against ' +
+        'rules, but are leaves for cycle/coupling purposes; ' +
+        'package assets are external.',
+      'A cycle allowlist entry excepts only the edge(s) it ' +
+        'names; cycles are recomputed without them, so a second ' +
+        'cycle in the same component still reports.',
       'node_modules, vendored, build output, fixtures, symlinks, ' +
         'declaration files, and secret-named files are not inspected.',
       'Zone-of-pain findings are needs-evidence guidance and never ' +
@@ -2009,7 +2125,7 @@ function main(argv) {
           trendStat.size > 16 * 1024 * 1024) {
         throw new Error('--trend must be a regular file under 16 MB');
       }
-      const oldReport = JSON.parse(fs.readFileSync(trendFile, 'utf8'));
+      const oldReport = parseJsonStrict(fs.readFileSync(trendFile, 'utf8'));
       const oldModules = oldReport && oldReport.metrics &&
         oldReport.metrics.modules;
       if (!Array.isArray(oldModules)) {

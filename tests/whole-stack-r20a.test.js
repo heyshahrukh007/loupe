@@ -72,7 +72,7 @@ describe('A-M1 outcomeScope gates SARIF and scanner gate suppression', () => {
   });
   it('gate: covering accepted-risk suppresses, negated scope does not', () => {
     const accepted = (scope) => finding({
-      outcome: 'accepted-risk', outcomeReason: 'owner accepted',
+      outcome: 'accepted-risk', outcomeOwner: 'Alice Chen', outcomeReason: 'owner accepted',
       outcomeExpiresAt: FUTURE, outcomeScope: scope,
     });
     assert.equal(gateFindings(doc([accepted('src/a.js')])).exitCode, 0);
@@ -116,7 +116,7 @@ describe('A-M3 disposition change/drop un-knows a baselined finding', () => {
   it('accepted-risk scope turned to exclude is new again', () => {
     const root = tempRepo();
     const accepted = finding({
-      outcome: 'accepted-risk', outcomeReason: 'owner accepted',
+      outcome: 'accepted-risk', outcomeOwner: 'Alice Chen', outcomeReason: 'owner accepted',
       outcomeExpiresAt: FUTURE, outcomeScope: 'src/a.js',
     });
     const baseline = createBaseline(root, doc([accepted]));
@@ -446,7 +446,7 @@ describe('A-S6 crafted baseline validator', () => {
     assert.ok(validateBaseline(garbageEvidence).length > 0);
     const garbageControl = clone();
     Object.assign(garbageControl.findings[0], {
-      outcome: 'accepted-risk', outcomeReason: 'accepted',
+      outcome: 'accepted-risk', outcomeOwner: 'Alice Chen', outcomeReason: 'accepted',
       outcomeExpiresAt: FUTURE, control: { name: { evil: true } },
     });
     assert.ok(validateBaseline(garbageControl).length > 0);

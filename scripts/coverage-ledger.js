@@ -92,8 +92,10 @@ function validateUnit(unit, index) {
       const base = segments[segments.length - 1];
       return segments.some((segment) =>
         ['.loupe', '.git', '.aws', '.ssh', '.gnupg', '.kube',
+          '.docker', '.azure',
           'secrets', 'credentials'].includes(segment.toLowerCase())) ||
         SECRET_NAME.test(base) ||
+        /access[-_]?tokens?/i.test(base) ||
         /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/i.test(base);
     })) {
       errors.push(label + ': reviewed_paths must not name private or ' +

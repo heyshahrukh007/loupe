@@ -4,7 +4,13 @@
 // Fitness check (FF-1): Loupe has zero runtime dependencies and its
 // scripts require Node builtins or relative modules only. This is a
 // real repo check, not a self-test: it inspects package.json and
-// every scripts/**/*.{js,mjs,cjs} require() specifier.
+// every scripts/** and hooks/** code file (js/mjs/cjs/ts/mts/cts/
+// jsx/tsx) require() specifier. Code-compiling reaches that would
+// hide a load from this scan (eval/Function, string timers,
+// constructor.constructor, computed global access, node:vm,
+// require.cache poisoning) are violations, and a relative load
+// into node_modules or another unscanned code tree is not proven
+// zero-dependency either.
 //
 //   node scripts/check-deps.js [--root <dir>] | --self-test
 // Exit: 0 holds, 1 violated, 10 incomplete (zero/gap), 64 invalid.
@@ -14,6 +20,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { builtinModules } = require('node:module');
 const { cliGate } = require('./lib');
+const { parseJsonStrict } = require('./findings');
 
 const BUILTINS = new Set(builtinModules.flatMap((name) =>
   [name, name.replace(/^node:/, ''),
@@ -635,6 +642,26 @@ function scanSpecifiers(text) {
       }
       return member.end;
     };
+    // Exec siblings of eval/Function: a string timer compiles its
+    // argument (setTimeout('evil()', 0), also member/computed and
+    // parenthesized-string forms), x.constructor.constructor is
+    // the Function constructor reached without naming it, and the
+    // node:vm entry points compile code this scan cannot see.
+    const stringTimerCall = (afterName) => {
+      let j = skipWsComments(afterName);
+      if (text[j] === '?' && text[j + 1] === '.') {
+        j = skipWsComments(j + 2);
+      }
+      if (text[j] !== '(') return false;
+      j = skipWsComments(j + 1);
+      while (text[j] === '(') j = skipWsComments(j + 1);
+      return text[j] === "'" || text[j] === '"' || text[j] === '`';
+    };
+    const constructorChain = (afterName) => {
+      const follow = readMember(afterName);
+      return Boolean(follow &&
+        (follow.nonLiteral || follow.name === 'constructor'));
+    };
     while (i < text.length) {
       const char = text[i];
       if (/\s/.test(char)) { i += 1; continue; }
@@ -785,6 +812,17 @@ function scanSpecifiers(text) {
       }
       if (prev === 'value' &&
           (char === '[' || text.startsWith('?.[', i))) {
+        const computed = readMember(i);
+        if (computed && !computed.nonLiteral) {
+          if ((computed.name === 'constructor' &&
+               constructorChain(computed.end)) ||
+              (['setTimeout', 'setInterval'].includes(computed.name) &&
+               stringTimerCall(computed.end)) ||
+              ['runInNewContext', 'runInThisContext', 'runInContext',
+                'compileFunction'].includes(computed.name)) {
+            specs.push(NON_LITERAL_SPECIFIER);
+          }
+        }
         const end = scanComputedFactory(i);
         if (end !== null) { i = end; prev = 'value'; continue; }
       }
@@ -834,6 +872,13 @@ function scanSpecifiers(text) {
               j = skipWsComments(j + 1);
             }
             const member = closed ? readMember(j) : null;
+            if (member && (member.nonLiteral ||
+                ['eval', 'Function'].includes(member.name))) {
+              // (global)['ev' + 'al'] / (globalThis).eval: a
+              // computed or eval/Function member behind parens is
+              // still a code-compiling reach.
+              specs.push(NON_LITERAL_SPECIFIER);
+            }
             if (member && !member.nonLiteral &&
                 member.name === 'process') {
               chain.push('process');
@@ -854,7 +899,11 @@ function scanSpecifiers(text) {
           if (name === 'globalThis' || name === 'global') {
             if (['eval', 'Function'].includes(chain[0]) ||
                 (chain[0] === 'Reflect' &&
-                 ['get', 'apply', 'construct'].includes(chain[1]))) {
+                 ['get', 'apply', 'construct'].includes(chain[1])) ||
+                // global['ev' + 'al'] / global[foo]: a computed
+                // member directly on the global object can spell
+                // eval/Function/process; it is never proven benign.
+                (nonLiteralAt && chain.length === 0)) {
               specs.push(NON_LITERAL_SPECIFIER);
             }
             // globalThis.process is the process base.
@@ -1265,6 +1314,21 @@ function scanSpecifiers(text) {
         if (!memberAccess && (name === 'eval' || name === 'Function')) {
           specs.push(NON_LITERAL_SPECIFIER);
         }
+        if (['setTimeout', 'setInterval'].includes(name) &&
+            stringTimerCall(after)) {
+          specs.push(NON_LITERAL_SPECIFIER);
+        }
+        if (memberAccess && name === 'constructor' &&
+            constructorChain(after)) {
+          specs.push(NON_LITERAL_SPECIFIER);
+        }
+        if (['runInNewContext', 'runInThisContext', 'runInContext',
+              'compileFunction'].includes(name) ||
+            (memberAccess && name === 'Script' &&
+             /(?:^|[^\w$])vm\s*(?:\?\.)?\.\s*$/
+               .test(text.slice(Math.max(0, i - 32), i)))) {
+          specs.push(NON_LITERAL_SPECIFIER);
+        }
         // Reflect.get(module, 'require').call(...) extracts the
         // loader reflectively; Reflect.apply/construct can invoke
         // an extracted loader. Flag those reflective reaches.
@@ -1374,9 +1438,13 @@ function scanSpecifiers(text) {
             if (member && ['cache', 'extensions']
                 .includes(member.name) &&
                 !aliasPosition(i, member.end) &&
-                !/^\s*(\[[^\]]*\]\s*)?=(?![=>])/
-                  .test(text.slice(member.end, member.end + 200)) &&
-                !/\bdelete\s*$/.test(text
+                // Poisoning writes through any member/index chain:
+                // require.cache.x = ..., require.cache['x'].exports
+                // = ..., require.extensions['.js'] = ..., x++.
+                // Comparisons (===, ==, <=) stay reads.
+                !/^\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\]|\??\.\s*[A-Za-z_$][\w$]*)*\s*(?:\+\+|--|(?:\?\?|\|\||&&|[+\-*/%&|^])?=(?![=>]))/
+                  .test(text.slice(member.end, member.end + 1000)) &&
+                !/(?:\bdelete|\+\+|--)\s*$/.test(text
                   .slice(Math.max(0, i - 20), i))) {
               // Object.keys(require.cache) is a read.
             } else if (!member || member.name !== 'main') {
@@ -1568,7 +1636,7 @@ function checkDeps(root) {
       errors.push('package.json exceeds size cap');
       return finish(0);
     }
-    pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+    pkg = parseJsonStrict(fs.readFileSync(pkgFile, 'utf8'));
   } catch (_) {
     errors.push('package.json missing or invalid');
     return finish(0);
@@ -1603,27 +1671,39 @@ function checkDeps(root) {
         pkg[field].join(', '));
     }
   }
-  // Recursive scan of scripts/** (.js/.mjs/.cjs): a top-level-only
-  // scan missed scripts/evil.mjs and scripts/sub/evil.js. Symlinks
-  // are refused, never followed; reads are size-capped; a directory
-  // named x.js is descended, not read (no EISDIR crash).
-  const scriptsDir = path.join(resolvedRoot, 'scripts');
+  // Recursive scan of scripts/** and hooks/** code files
+  // (.js/.mjs/.cjs/.ts/.mts/.cts/.jsx/.tsx): a top-level-only or
+  // scripts-only scan missed scripts/evil.mjs, scripts/evil.ts and
+  // hooks/evil.js (hooks run at agent lifecycle time, so they are
+  // shipped code exactly like scripts). hooks/ is optional; when
+  // present it is scanned. Symlinks are refused, never followed;
+  // reads are size-capped; a directory named x.js is descended,
+  // not read (no EISDIR crash). Native addons (.node/.wasm) in a
+  // scanned tree are a gap: require() can load them and this scan
+  // cannot read them.
   const files = [];
-  let scriptsStat = null;
-  try { scriptsStat = fs.lstatSync(scriptsDir); } catch (_) { /* gap */ }
-  if (!scriptsStat) {
-    gaps.push('scripts/ directory missing; zero scripts inspected');
-  } else if (scriptsStat.isSymbolicLink() || !scriptsStat.isDirectory()) {
-    errors.push('scripts/ must be a directory, not a symlink');
-  } else {
-    const stack = [{ dir: scriptsDir, depth: 0 }];
+  for (const tree of ['scripts', 'hooks']) {
+    const treeDir = path.join(resolvedRoot, tree);
+    let treeStat = null;
+    try { treeStat = fs.lstatSync(treeDir); } catch (_) { /* below */ }
+    if (!treeStat) {
+      if (tree === 'scripts') {
+        gaps.push('scripts/ directory missing; zero scripts inspected');
+      }
+      continue;
+    }
+    if (treeStat.isSymbolicLink() || !treeStat.isDirectory()) {
+      errors.push(tree + '/ must be a directory, not a symlink');
+      continue;
+    }
+    const stack = [{ dir: treeDir, depth: 0 }];
     while (stack.length) {
       const { dir, depth } = stack.pop();
       let entries;
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
       } catch (_) {
-        gaps.push('unreadable directory under scripts/: ' +
+        gaps.push('unreadable directory under ' + tree + '/: ' +
           path.relative(resolvedRoot, dir));
         continue;
       }
@@ -1638,6 +1718,11 @@ function checkDeps(root) {
           continue;
         }
         if (entry.isDirectory()) {
+          if (entry.name === 'node_modules') {
+            problems.push(rel + ' is a node_modules tree inside a ' +
+              'scanned tree; vendored dependencies are dependencies');
+            continue;
+          }
           if (depth >= 20) {
             gaps.push('depth bound reached, not descended: ' + rel);
           } else stack.push({ dir: abs, depth: depth + 1 });
@@ -1647,7 +1732,12 @@ function checkDeps(root) {
           gaps.push('not a regular file, not inspected: ' + rel);
           continue;
         }
-        if (/\.(js|mjs|cjs)$/.test(entry.name)) files.push({ abs, rel });
+        if (/\.(js|mjs|cjs|ts|mts|cts|jsx|tsx)$/.test(entry.name)) {
+          files.push({ abs, rel });
+        } else if (/\.(node|wasm)$/.test(entry.name)) {
+          gaps.push(rel + ' is a native/wasm addon this scan cannot ' +
+            'inspect; a load of it is not proven dependency-free');
+        }
       }
     }
   }
@@ -1682,22 +1772,61 @@ function checkDeps(root) {
       if (spec === NON_LITERAL_SPECIFIER) {
         problems.push(rel + ' has a non-literal require/import ' +
           'specifier or loader reach (interpolated, concatenated, ' +
-          'computed, eval/Function/Reflect); only literal ' +
+          'computed, eval/Function/Reflect, string timer, ' +
+          'constructor.constructor, vm); only literal ' +
           'builtin/relative specifiers are allowed');
         continue;
       }
       if (spec.startsWith('./') || spec.startsWith('../') ||
           spec === '.' || spec === '..') {
-        // Relative imports must stay inside the repo root:
-        // require('../../outside/evil.js') is a dependency this
-        // check cannot see.
+        // Relative imports must stay inside the repo root and
+        // inside a scanned tree: require('../../outside/evil.js'),
+        // require('../node_modules/evil') and
+        // require('../lib/evil.js') are loads this check cannot
+        // see, so they are not proven zero-dependency. A relative
+        // JSON data file (../package.json) is data, not code.
         const target = path.resolve(path.dirname(abs), spec);
         const inside = target === resolvedRoot ||
           target.startsWith(resolvedRoot + path.sep);
         if (!inside) {
           problems.push(rel + ' requires "' + spec +
             '" which escapes the repository root');
+          continue;
         }
+        const relTarget = path.relative(resolvedRoot, target)
+          .split(path.sep).join('/');
+        const segments = relTarget.split('/');
+        if (segments.includes('node_modules')) {
+          problems.push(rel + ' requires "' + spec +
+            '" which resolves into node_modules; a relative path ' +
+            'does not make a dependency first-party');
+          continue;
+        }
+        const extMatch = /\.([A-Za-z0-9]+)$/.exec(spec);
+        const ext = extMatch ? extMatch[1].toLowerCase() : '';
+        const codeLike = !ext ||
+          ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'jsx', 'tsx',
+            'node', 'wasm'].includes(ext);
+        const inScannedTree = segments[0] === 'scripts' ||
+          segments[0] === 'hooks';
+        if (codeLike && !inScannedTree) {
+          problems.push(rel + ' requires "' + spec +
+            '" which resolves into an unscanned code tree (' +
+            (relTarget || '.') + '); only scripts/ and hooks/ ' +
+            'code is inspected by this check');
+        } else if (['node', 'wasm'].includes(ext)) {
+          problems.push(rel + ' requires "' + spec +
+            '", a native/wasm addon this scan cannot inspect');
+        }
+        continue;
+      }
+      if (spec === 'vm' || spec === 'node:vm') {
+        // node:vm compiles code this scan cannot see, exactly like
+        // eval/Function; being a builtin does not make it proven.
+        problems.push(rel + ' requires "' + spec +
+          '"; vm compiles code outside this scan (runInNewContext, ' +
+          'Script, compileFunction) and defeats the ' +
+          'zero-dependency proof');
         continue;
       }
       // node: prefix is not a blanket allow: node:left-pad is not

@@ -43,8 +43,9 @@ test('r16 boundaries division and require shapes', () => {
     assert.ok(parseSpecifiers(src).specifiers
       .some((entry) => entry.specifier === './evil.js'), src);
   }
-  assert.deepEqual(
-    parseSpecifiers("foo.require('./evil.js')").specifiers, []);
+  // Round 21: obj.require(...) is a loader shape, hence an edge.
+  assert.ok(parseSpecifiers("foo.require('./evil.js')").specifiers
+    .some((entry) => entry.specifier === './evil.js'));
 });
 
 test('r16 qualifiers and scanner alphabet', () => {

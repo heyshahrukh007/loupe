@@ -15,9 +15,9 @@ const ROOT = path.join(__dirname, '..');
 const PONYTAIL_HOOKS = path.join(ROOT, 'vendor', 'ponytail', 'scripts', 'cursor-hooks.js');
 const PONYTAIL_TEMPLATE = path.join(ROOT, 'vendor', 'ponytail', 'hooks', 'cursor-hooks.json');
 
-function fail(message) {
+function fail(message, exitCode = 1) {
   console.error(message);
-  process.exit(1);
+  process.exit(exitCode);
 }
 
 function ensureVendor() {
@@ -30,15 +30,61 @@ function ensureVendor() {
   }
 }
 
-function installSkills(spawn = spawnSync) {
-  const absoluteRoot = ROOT.replace(/\\/g, '/');
+// The Skills CLI is fetched by npx at install time. No pinned
+// version is recorded anywhere in this repo, so the fetch stays
+// unpinned (documented residual: npx resolves the latest
+// `skills` package); what install controls is the blast radius —
+// a scrubbed environment (no tokens/secrets ride into the fetched
+// code) and, on Windows where npx.cmd needs a shell, a validated
+// + quoted root path so a checkout path cannot inject cmd syntax.
+const SKILLS_ENV_ALLOWLIST = [
+  'PATH', 'Path', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+  'SystemRoot', 'windir', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'TERM',
+  'ComSpec', 'PATHEXT',
+];
+function scrubbedSkillsEnv(env = process.env) {
+  const out = {};
+  for (const key of SKILLS_ENV_ALLOWLIST) {
+    if (typeof env[key] === 'string') out[key] = env[key];
+  }
+  return out;
+}
+
+// cmd.exe metacharacters that quoting cannot neutralize inside a
+// double-quoted argument (%VAR% expansion, embedded quote, !
+// delayed expansion, line breaks). A root containing one is
+// refused for the shell route; manual install is printed instead.
+function isCmdSafePath(value) {
+  return typeof value === 'string' && value.length > 0 &&
+    !/["%!^&|<>\r\n]/.test(value);
+}
+
+function installSkills(spawn = spawnSync, options = {}) {
+  const root = options.root || ROOT;
+  const platform = options.platform || process.platform;
+  const absoluteRoot = root.replace(/\\/g, '/');
   console.log('Installing Loupe skills (Cursor, global)…');
-  const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  // On Windows, .cmd must go through cmd.exe; spawn without shell returns EINVAL.
+  const windows = platform === 'win32';
+  if (windows && !isCmdSafePath(absoluteRoot)) {
+    console.warn(
+      'Loupe skills were not installed (checkout path contains ' +
+      'cmd.exe metacharacters and cannot be passed safely through ' +
+      'the Windows shell). Install manually from a plain path:\n' +
+      '  npx skills add "<loupe-checkout>" -a cursor -g -y');
+    return false;
+  }
+  const npx = windows ? 'npx.cmd' : 'npx';
+  // On Windows, .cmd must go through cmd.exe; spawn without shell
+  // returns EINVAL. With shell:true Node concatenates args
+  // unquoted, so the root is double-quoted here (validated above
+  // to contain no quote/%/! that could break out of it).
+  const rootArg = windows ? '"' + absoluteRoot + '"' : absoluteRoot;
   const result = spawn(
     npx,
-    ['--yes', 'skills', 'add', absoluteRoot, '-a', 'cursor', '-g', '-y'],
-    { stdio: 'inherit', cwd: ROOT, env: process.env, shell: process.platform === 'win32' },
+    ['--yes', 'skills', 'add', rootArg, '-a', 'cursor', '-g', '-y'],
+    { stdio: 'inherit', cwd: root,
+      env: scrubbedSkillsEnv(options.env || process.env),
+      shell: windows },
   );
 
   if (result && result.status === 0 && !result.error) return true;
@@ -125,8 +171,8 @@ if (require.main === module) {
   try {
     main();
   } catch (error) {
-    fail(error.message || String(error));
+    fail(error.message || String(error), error.exitCode || 1);
   }
 }
 
-module.exports = { ensureVendor, installSkills, installPonytailAndConfigure, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };
+module.exports = { ensureVendor, installSkills, installPonytailAndConfigure, scrubbedSkillsEnv, isCmdSafePath, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };

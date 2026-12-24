@@ -62,11 +62,11 @@ One document per audit/review run:
 | `evidenceLevel` | Optional: how far the evidence went — `source` (code read), `build` (built/harness run locally), `runtime` (observed deployed). A pass claim names its level; source evidence never proves runtime behaviour |
 | `id` `category` `title` `attackPath` `impact` `fix` | Required non-empty strings |
 | `verdict` | Second-check result `confirmed`/`unclear`/`conditional`/`refuted`; required at MEDIUM+, LOW/INFO may omit (treated as `unchecked`) |
-| `poc` | CRITICAL/HIGH `confirmed` requires a bounded PoC `{artifact, bounded: true, usesLiveCredentials: false, usesRealData: false, marker, reproducesOnBaseline: true}` (private `.loupe/poc/`, synthetic only) — or a `pocWaiver` |
+| `poc` | `poc.artifact` and `control.file` must never name secret/private paths (`.loupe/poc/credentials.json`, `src/id_rsa`, `.aws/credentials`, `secrets/poc.js`, `.npmrc`, `.env` are rejected). CRITICAL/HIGH `confirmed` requires a bounded PoC `{artifact, bounded: true, usesLiveCredentials: false, usesRealData: false, marker, reproducesOnBaseline: true}` (private `.loupe/poc/`, synthetic only) — or a `pocWaiver` |
 | `pocWaiver` | `{reason}`: why no bounded PoC is possible. A waiver demotes confidence below `CONFIRMED` (LIKELY at best); `poc` and `pocWaiver` are alternatives, never both |
 | `trace` | MEDIUM/LOW `confirmed` requires `{source, sink, precondition}` naming the exact path |
 | `fixVerification` | Closure evidence for a baselined CRITICAL/HIGH finding: `{pocBefore, pocAfter, marker, variantsTried, siblingPathsChecked, regressionTest}`; absence never closes (see [poc-fix-verification.md](./poc-fix-verification.md)) |
-| `outcome` / `outcomeReason` / `outcomeScope` / `outcomeExpiresAt` | Refuted-lead disposition: `false-positive` / `accepted-risk` / `mitigated` / `used-in-tests`, with reason, scope, and expiry (≤2 years out). Expired outcomes stop suppressing — in the baseline and in SARIF export. A negated scope covers nothing: negation before the path (`exclude/omit/skip/ignore/waive/drop/remove src/a.js`, `exception:`/`exemption src/a.js`, `out of scope src/a.js`, `doesn’t cover src/a.js`, attached `not:src/a.js`/`except=src/a.js`) or after it through a copula/dash window (`src/a.js is/has been/got/stays/is currently/is also/— now excluded`, `src/a.js is exempt/waived`, `src/a.js is not covered`), and a negated specific path overrides a broader prefix (`covers src/ but not src/a.js`, `src/ not:src/a.js`) |
+| `outcome` / `outcomeReason` / `outcomeScope` / `outcomeExpiresAt` / `outcomeOwner` | Refuted-lead disposition: `false-positive` / `accepted-risk` / `mitigated` / `used-in-tests`, with reason, scope, and expiry (≤2 years out); `accepted-risk` additionally requires `outcomeOwner` naming a real owner (placeholder owners — `tbd`, `nobody`, `alice (tentative)` — are rejected, same structural rule as SECURITY_MODEL.md owners). Expired outcomes stop suppressing — in the baseline and in SARIF export. A negated scope covers nothing: negation before the path (`exclude/omit/skip/ignore/waive/drop/remove src/a.js`, `exception:`/`exemption src/a.js`, `out of scope src/a.js`, `doesn’t cover src/a.js`, attached `not:src/a.js`/`except=src/a.js`) or after it through a copula/dash window (`src/a.js is/has been/got/stays/is currently/is also/— now excluded`, `src/a.js is exempt/waived`, `src/a.js is not covered`), and a negated specific path overrides a broader prefix (`covers src/ but not src/a.js`, `src/ not:src/a.js`). Markdown/punctuation does not defeat negation (`**excluded** src/a.js`, `src/a.js excluded!`, `excluded/omitted src/a.js`), a predicate negation binds to the preceding path (`src/a.js is excluded, src/b.js covered` excludes a.js), and `all files but src/a.js`, `src/a.js to be reviewed`, and `untracked: src/a.js` cover nothing |
 | `kind` | Optional finding kind; absent means security, `design` is the system-design envelope (see [design-findings.md](./design-findings.md)) — design findings never enter the security baseline |
 | `control` | `{file, lineStart, lineEnd?, name?}` citation of the control that refutes/mitigates; its content hash gates suppression, and `name` (when present) is verified at the cited lines |
 | `scannerEvidence` | Array of `{tool, ruleId, cwe?, file, lineStart, leadId?}` leads attached only after a Loupe trace; `leadId` is the `lead-<16 hex>` id from scanner-leads ingest (see [scanner-leads-fp-loop.md](./scanner-leads-fp-loop.md)) |
@@ -189,11 +189,19 @@ node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json
 
 - Findings already in the baseline are **known** — count them, do not
   re-report them, do not let them block a merge — only while they have
-  not escalated (severity/verdict/confidence/condition), their file is
+  not escalated **or downgraded** (severity/verdict/confidence/
+  condition — a HIGH→MEDIUM downgrade un-knows, so re-baselining
+  cannot launder a HIGH finding into MEDIUM absence-closure
+  without fix-verification), their file is
   untouched, and no file in the same directory changed. A
   re-found issue in a changed file, or an escalated one, is **new**
   again. Changing or dropping a baselined disposition (outcome,
-  reason, scope, expiry, or cited control) also un-knows it — a
+  reason, scope, expiry, owner, or cited control) also un-knows
+  it. A known `mitigated` (conditional) finding's control is
+  verified and hashed at baseline create exactly like a rejected
+  finding's (`controlHash` in the baseline record): a nonexistent
+  control fails create, and weakening the cited lines un-knows
+  the finding (or pends its closure) at check — a
   fresh scope that no longer covers the file (`exclude src/a.js`)
   is a new decision, not the baselined one. Only
   confirmed/conditional findings are baselined; unclear findings
@@ -266,7 +274,12 @@ accepted-risk / mitigated / used-in-tests) export with a SARIF
 **and** `outcomeScope` (when present) actually covers the finding's
 file; an expired outcome, or a negated/other-file scope, exports
 **unsuppressed** — the decision is due for review, not silently
-renewed or widened. `outcomeScope` rides in result `properties` and
+renewed or widened; an `accepted-risk` without a valid
+`outcomeOwner` also exports unsuppressed. Exported finding text
+(title, impact, attackPath, fix, outcome/control/trace fields,
+suppression justification) is secret-redacted before export, so a
+quoted `password …` or Authorization header never rides verbatim
+into code scanning. `outcomeScope` rides in result `properties` and
 in the suppression justification. Duplicate JSON keys in findings,
 baseline, SARIF, or controls documents are invalid (64): parsers
 disagree on which value wins, so Loupe refuses to guess. Git checks

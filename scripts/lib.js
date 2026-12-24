@@ -11,9 +11,17 @@ const { writeFileAtomic } = require('./atomic-file');
 
 // Strongest secret-file name pattern (formerly boundaries.js): skips
 // credentials(.json), secrets(.json), service-account* as well as the
-// classic .env/key material names. Secret-named files are never read
-// for content by any checker.
-const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|(.*[._-])?(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|terraform\.tfstate.*|.*\.keytab.*|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))$/i;
+// classic .env/key material names. Compound names match with or
+// without a separator, so camelCase spellings (secretKey.json,
+// serviceAccountKey.json, mysecret, authToken.json) are secret-named
+// while source files that merely discuss secrets (secretary.js,
+// token.py, monkey.js, auth-token.js, credential-store.js) stay
+// inspected via the source-extension guard. Bare key/seed/bearer/
+// cookie/session/shadow names (key.json, gcp-key.json, ssh_key,
+// seed.txt, session.txt, shadow) match at a separator or the start,
+// never as a substring of a longer word (monkey.json is not a key).
+// Secret-named files are never read for content by any checker.
+const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|terraform\.tfstate.*|.*\.keytab.*|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))$/i;
 
 // Control, bidi-override, zero-width and Unicode tag characters
 // (U+E0000-E007F): invisible text that can hide instructions or
@@ -331,56 +339,202 @@ const TREE_NAMES = [
 ];
 
 // Expand {a,b} brace groups (bounded); a pattern with no braces
-// expands to itself.
-function expandBraces(pattern, cap = 4096, nesting = 0) {
+// expands to itself. Iterative over sequential groups: a pattern
+// like '{a}' repeated 20000 times is one result, not 20000 stack
+// frames (the recursive form died with RangeError). Nesting is
+// capped at 32 and total expanded output is capped, so hostile
+// patterns return null (callers treat null as broad/invalid)
+// instead of crashing or allocating without bound.
+function expandBraces(pattern, cap = 4096) {
   const value = String(pattern);
   if (value.length > 100000) return null;
-  if (nesting === 0) {
-    let maxDepth = 0;
-    let current = 0;
-    for (const char of value) {
-      if (char === '{') { current += 1; maxDepth = Math.max(maxDepth, current); }
-      else if (char === '}') current = Math.max(0, current - 1);
-    }
-    if (maxDepth > 32) return null;
-  }
-  const open = value.indexOf('{');
-  if (open === -1) return [value];
-  let depth = 0;
-  let close = -1;
-  for (let i = open; i < value.length; i += 1) {
-    if (value[i] === '{') depth += 1;
-    else if (value[i] === '}') {
-      depth -= 1;
-      if (depth === 0) { close = i; break; }
+  // Match braces in one pass; unmatched '{' stays literal.
+  const closeOf = new Map();
+  const openStack = [];
+  let maxDepth = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    if (value[i] === '{') {
+      openStack.push(i);
+      maxDepth = Math.max(maxDepth, openStack.length);
+      if (maxDepth > 32) return null;
+    } else if (value[i] === '}' && openStack.length) {
+      closeOf.set(openStack.pop(), i);
     }
   }
-  if (close === -1) return [value];
-  const inner = value.slice(open + 1, close);
-  const parts = [];
-  let partDepth = 0;
-  let start = 0;
-  for (let i = 0; i < inner.length; i += 1) {
-    if (inner[i] === '{') partDepth += 1;
-    else if (inner[i] === '}') partDepth -= 1;
-    else if (inner[i] === ',' && partDepth === 0) {
-      parts.push(inner.slice(start, i));
-      start = i + 1;
+  // Parse [start, end) into a sequence of literal strings and
+  // choice nodes {alts: [sequence, ...]}. Recursion follows brace
+  // nesting only (<= 32); sequential groups are a flat loop.
+  const parseSeq = (start, end) => {
+    const seq = [];
+    let literalStart = start;
+    let i = start;
+    const flush = (to) => {
+      if (to > literalStart) seq.push(value.slice(literalStart, to));
+    };
+    while (i < end) {
+      if (value[i] === '{' && closeOf.has(i) && closeOf.get(i) < end) {
+        flush(i);
+        const close = closeOf.get(i);
+        const alts = [];
+        let altStart = i + 1;
+        let j = i + 1;
+        while (j < close) {
+          if (value[j] === '{' && closeOf.has(j)) {
+            j = closeOf.get(j) + 1;
+            continue;
+          }
+          if (value[j] === ',') {
+            alts.push(parseSeq(altStart, j));
+            altStart = j + 1;
+          }
+          j += 1;
+        }
+        alts.push(parseSeq(altStart, close));
+        seq.push({ alts });
+        i = close + 1;
+        literalStart = i;
+      } else {
+        i += 1;
+      }
+    }
+    flush(end);
+    return seq;
+  };
+  const MAX_TOTAL_CHARS = 8 * 1024 * 1024;
+  const expandSeq = (seq) => {
+    let results = [''];
+    let resultChars = 0;
+    for (const node of seq) {
+      if (typeof node === 'string') {
+        resultChars += results.length * node.length;
+        if (resultChars > MAX_TOTAL_CHARS) return null;
+        results = results.map((prefix) => prefix + node);
+        continue;
+      }
+      const altExpansions = [];
+      for (const alt of node.alts) {
+        const expanded = expandSeq(alt);
+        if (expanded === null) return null;
+        altExpansions.push(...expanded);
+        if (altExpansions.length > cap) return null;
+      }
+      if (results.length * altExpansions.length > cap) return null;
+      const altChars = altExpansions.reduce(
+        (sum, text) => sum + text.length, 0);
+      resultChars = resultChars * altExpansions.length +
+        results.length * altChars;
+      if (resultChars > MAX_TOTAL_CHARS) return null;
+      const next = [];
+      for (const prefix of results) {
+        for (const alt of altExpansions) next.push(prefix + alt);
+      }
+      results = next;
+    }
+    return results;
+  };
+  return expandSeq(parseSeq(0, value.length));
+}
+
+// Duplicate JSON keys are a parser differential: JSON.parse keeps
+// the last value, another consumer may keep the first, so a
+// document can mean two things (a duplicated "resolved" can hide a
+// git source from one reader and show it to another). Every JSON
+// input loader in these checkers rejects duplicates via
+// parseJsonStrict (exit 64 / named gap at the call site). The
+// scanner assumes JSON.parse already accepted the text; it only
+// walks structure, decoding object keys to compare them, and is
+// iterative so deeply nested documents cannot overflow the stack.
+function findDuplicateJsonKeys(raw) {
+  const duplicates = [];
+  let i = 0;
+  const skipWs = () => {
+    while (i < raw.length && ' \t\n\r'.includes(raw[i])) i += 1;
+  };
+  const readString = () => {
+    const start = i;
+    i += 1; // opening quote
+    while (i < raw.length) {
+      if (raw[i] === '\\') { i += 2; continue; }
+      if (raw[i] === '"') { i += 1; break; }
+      i += 1;
+    }
+    try { return JSON.parse(raw.slice(start, i)); }
+    catch (_) { return raw.slice(start, i); }
+  };
+  // Frame: {kind: 'object'|'array', seen: Set|null,
+  //         state: 'key'|'colon'|'value'|'comma'}
+  const stack = [];
+  let rootDone = false;
+  const valueDone = () => {
+    if (!stack.length) { rootDone = true; return; }
+    stack[stack.length - 1].state = 'comma';
+  };
+  while (!rootDone) {
+    skipWs();
+    const top = stack[stack.length - 1];
+    if (top && top.kind === 'object' && top.state === 'key') {
+      if (raw[i] === '}') {
+        i += 1;
+        stack.pop();
+        valueDone();
+        continue;
+      }
+      const key = readString();
+      if (top.seen.has(key)) duplicates.push(key);
+      top.seen.add(key);
+      top.state = 'colon';
+      continue;
+    }
+    if (top && top.state === 'colon') {
+      i += 1; // ':'
+      top.state = 'value';
+      continue;
+    }
+    if (top && top.state === 'comma') {
+      if (raw[i] === ',') {
+        i += 1;
+        top.state = top.kind === 'object' ? 'key' : 'value';
+        continue;
+      }
+      i += 1; // '}' or ']'
+      stack.pop();
+      valueDone();
+      continue;
+    }
+    // A value is expected (root, array element, or object value).
+    if (top && top.kind === 'array' && raw[i] === ']') {
+      i += 1;
+      stack.pop();
+      valueDone();
+      continue;
+    }
+    const char = raw[i];
+    if (char === '{') {
+      i += 1;
+      stack.push({ kind: 'object', seen: new Set(), state: 'key' });
+    } else if (char === '[') {
+      i += 1;
+      stack.push({ kind: 'array', seen: null, state: 'value' });
+    } else if (char === '"') {
+      readString();
+      valueDone();
+    } else {
+      while (i < raw.length && !',}] \t\n\r'.includes(raw[i])) i += 1;
+      valueDone();
     }
   }
-  parts.push(inner.slice(start));
-  const out = [];
-  for (const part of parts) {
-    const expansions = expandBraces(
-      value.slice(0, open) + part + value.slice(close + 1),
-      cap, nesting + 1);
-    if (expansions === null) return null;
-    for (const expanded of expansions) {
-      out.push(expanded);
-      if (out.length > cap) return null;
-    }
+  return duplicates;
+}
+
+function parseJsonStrict(raw) {
+  const doc = JSON.parse(raw);
+  const duplicates = findDuplicateJsonKeys(raw);
+  if (duplicates.length) {
+    throw new Error('duplicate JSON key(s): ' +
+      [...new Set(duplicates)].slice(0, 5).join(', ') +
+      ' (duplicate keys are a parser differential; refusing to guess)');
   }
-  return out;
+  return doc;
 }
 
 // Does a glob segment (with * / ?) match a literal name?
@@ -491,6 +645,8 @@ module.exports = {
   assertNotBackdated,
   TREE_NAMES,
   expandBraces,
+  findDuplicateJsonKeys,
+  parseJsonStrict,
   segmentMatchesName,
   isWildSegment,
   isWholeTreePattern,

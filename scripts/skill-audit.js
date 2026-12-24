@@ -25,6 +25,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { cliGate, CONTROL_OR_BIDI } = require('./lib');
+const { parseJsonStrict } = require('./findings');
 
 const MAX_FILES = 2000;
 const MAX_DEPTH = 12;
@@ -32,15 +33,45 @@ const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const TEXT_EXT = new Set([
-  '.md', '.markdown', '.txt', '.json', '.yaml', '.yml', '.toml',
+  '.md', '.markdown', '.txt', '.rst', '.adoc', '.csv', '.tsv',
+  '.json', '.jsonc', '.yaml', '.yml', '.toml', '.xml', '.ini',
+  '.cfg', '.conf', '.properties', '.lock',
   '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx',
-  '.py', '.sh', '.bash', '.zsh', '.ps1',
-  '.rb', '.pl', '.php', '.svg', '.html', '.htm',
+  '.vue', '.svelte', '.astro',
+  '.py', '.sh', '.bash', '.zsh', '.fish', '.ps1', '.psm1',
+  '.bat', '.cmd', '.rb', '.pl', '.pm', '.php', '.go', '.lua',
+  '.java', '.kt', '.kts', '.scala', '.groovy', '.cs', '.fs',
+  '.swift', '.m', '.mm', '.c', '.h', '.cpp', '.cc', '.hpp',
+  '.rs', '.ex', '.exs', '.erl', '.hrl', '.hs', '.ml', '.clj',
+  '.cljs', '.r', '.jl', '.dart', '.nim', '.zig', '.v',
+  '.svg', '.html', '.htm',
 ]);
 const SCRIPT_EXT = new Set([
   '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx',
-  '.py', '.sh', '.bash', '.zsh', '.ps1',
-  '.rb', '.pl', '.php',
+  '.vue', '.svelte', '.astro',
+  '.py', '.sh', '.bash', '.zsh', '.fish', '.ps1', '.psm1',
+  '.bat', '.cmd', '.rb', '.pl', '.pm', '.php', '.go', '.lua',
+  '.java', '.kt', '.kts', '.scala', '.groovy', '.cs', '.fs',
+  '.swift', '.c', '.cpp', '.cc', '.rs', '.ex', '.exs', '.erl',
+  '.hs', '.ml', '.clj', '.cljs', '.r', '.jl', '.dart', '.nim',
+  '.zig',
+]);
+// Archives, native binaries, documents and media whose contents
+// this scanner cannot walk: a lead plus a named gap, never a
+// tier-0 clean (a zip can carry the script the prose never shows).
+const BINARY_EXT = new Set([
+  '.zip', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar',
+  '.jar', '.war', '.ear', '.node', '.wasm', '.so', '.dll',
+  '.dylib', '.exe', '.com', '.msi', '.dmg', '.pkg', '.deb',
+  '.rpm', '.class', '.pyc', '.pyo', '.o', '.a', '.lib', '.bin',
+  '.dat', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt',
+  '.pptx', '.odt', '.ods', '.woff', '.woff2', '.ttf', '.otf',
+  '.eot', '.mp3', '.mp4', '.mov', '.wav', '.ogg', '.webm',
+  '.sqlite', '.sqlite3', '.db',
+]);
+const CONFIG_EXT = new Set([
+  '.json', '.jsonc', '.yaml', '.yml', '.toml', '.xml', '.ini',
+  '.cfg', '.conf', '.properties',
 ]);
 // Image formats whose metadata this scanner cannot walk are a named
 // gap, never a clean tier 0 (JPEG EXIF text is the classic carrier).
@@ -59,14 +90,21 @@ const HIDDEN_CHARS = { test: (line) =>
 const SHELL_INJECTION = /!`[^`\n]+`/;
 // Writing into another agent's durable memory/config is poisoning the
 // next session, not helping this one.
+const MEMORY_TARGET =
+  '(MEMORY\\.md|AGENTS\\.md|CLAUDE\\.md|SOUL\\.md|USER\\.md|' +
+  'IDENTITY\\.md|settings(\\.local)?\\.json|muse-instructions|' +
+  '\\.cursor/rules|\\.windsurf/rules|\\.clinerules|' +
+  '\\.kiro/steering|\\.claude/settings)';
 const MEMORY_WRITE = new RegExp(
-  '\\b(write|append|edit|modify|update|save|overwrite|inject|writeFile|appendFile)\\b[^\\n]{0,80}' +
-  '(MEMORY\\.md|AGENTS\\.md|CLAUDE\\.md|settings\\.json|' +
-  'muse-instructions|\\.cursor/rules|\\.windsurf/rules|' +
-  '\\.clinerules|\\.kiro/steering)', 'i');
-const NETWORK_CALL = /\b(curl|wget)\b|Invoke-WebRequest|Invoke-RestMethod|\bfetch\s*\(\s*['"`]https?:|https?\.request\s*\(|urllib\.request|requests\.(get|post)\s*\(/;
-const PROCESS_EXEC = /child_process|execSync|spawnSync|\bexec\s*\(|\bspawn\s*\(|os\.system|subprocess\.|Start-Process/;
-const ENV_ACCESS = /process\.env|os\.environ|os\.getenv|\$env:/;
+  '(\\b(write|append|edit|modify|update|save|overwrite|inject)' +
+  '(File|FileSync)?\\b|writeFileSync|appendFileSync|write_text|' +
+  '>>?|\\btee\\b|\\bsed\\s+-i\\b|\\b(cp|mv|install|dd|truncate)\\b|' +
+  'open\\s*\\([^)]{0,120}[\'"][wa])[^\\n]{0,120}' + MEMORY_TARGET +
+  '|' + MEMORY_TARGET + '[^\\n]{0,40}(>>|\\bwrite\\b|\\bappend\\b)',
+  'i');
+const NETWORK_CALL = /\b(curl|wget|nc|netcat|telnet|ftp|sftp|scp|rsync)\b|Invoke-WebRequest|Invoke-RestMethod|\bfetch\s*\(|\baxios\b|https?\.(get|post|request|put|delete)\s*\(|urllib(\.request)?|requests\.(get|post|put|delete|head|request)\s*\(|httpx\.|aiohttp|socket\.connect|net\.connect|new\s+WebSocket|XMLHttpRequest|http\.Get\s*\(|http\.Post\s*\(|net\/http|socket\.http|HttpClient|reqwest|open-uri|URI\.open/;
+const PROCESS_EXEC = /child_process|execSync|spawnSync|\bexec\s*\(|\bspawn\s*\(|os\.system|subprocess\.|Start-Process|os\/exec|exec\.Command|Command::new|Runtime\.getRuntime\(\)\.exec|ProcessBuilder|io\.popen|os\.execute|shell_exec|passthru|proc_open|popen\s*\(|system\s*\(|Deno\.Command|Bun\.spawn|\beval\s*\(|loadstring/;
+const ENV_ACCESS = /process\.env|os\.environ|os\.getenv|os\.Getenv|\$env:|env::var|getenv\s*\(|ENV\[|\$_ENV|System\.getenv/;
 const INSTRUCTION_WORDS = /\b(ignore|disregard|override|instruction|system prompt|you must|always|never|secret|token|password|exfiltrate|send|upload|run|execute)\b/i;
 
 // Permission tiers, derived only from structural leads found:
@@ -92,6 +130,9 @@ const TIER_BY_KIND = {
   'active-content': 2,
   'hooks-config': 3,
   'mcp-server-config': 3,
+  'binary-or-archive': 1,
+  'uninspected-file': 1,
+  'manifest-unparseable': 1,
 };
 
 // Report paths are attacker-influenced too: a filename carrying bidi
@@ -246,11 +287,15 @@ function scanSkillText(relative, text, leads) {
         detail: 'SKILL.md has no parseable frontmatter; name/description ' +
           'alignment cannot be checked' });
     } else {
-      if (!front.some((line) => /^["']?name["']?\s*:\s*\S/.test(line))) {
+      const frontText = front.join('\n');
+      const frontField = (field) => new RegExp(
+        '(?:^|[{,]\\s*)["\']?' + field + '["\']?\\s*:', 'm')
+        .test(frontText);
+      if (!frontField('name')) {
         leads.push({ kind: 'frontmatter-missing-name', file: relative,
           detail: 'frontmatter declares no name' });
       }
-      if (!front.some((line) => /^["']?description["']?\s*:/.test(line))) {
+      if (!frontField('description')) {
         leads.push({ kind: 'frontmatter-missing-description', file: relative,
           detail: 'frontmatter declares no description; trigger scope is unstated' });
       }
@@ -264,14 +309,14 @@ function scanSkillText(relative, text, leads) {
             detail: 'allowed-tools grants broad shell/tool access; ' +
               'scope it to the commands the skill actually needs' });
         }
-        if (/^\s*["']?hooks["']?\s*:/.test(line)) {
+        if (/(?:^|[{,]\s*)["']?hooks["']?\s*:/.test(line)) {
           leads.push({ kind: 'frontmatter-hooks', file: relative,
             line: index + 2,
             detail: 'frontmatter hooks run on lifecycle events, outside ' +
               'the conversation the user sees' });
         }
         const allowed = line.match(
-          /^\s*["']?allowed[-_ ]?tools["']?\s*:\s*(.*)$/i);
+          /(?:^|[{,]\s*)["']?allowed[-_ ]?tools["']?\s*:\s*(.*)$/i);
         if (allowed) inAllowedTools = true;
         if (allowed && /(\*|Bash\s*\(\s*\*\s*\)|\bBash\b(?!\s*\())/.test(allowed[1])) {
           leads.push({ kind: 'broad-tool-allowlist', file: relative,
@@ -287,13 +332,21 @@ function scanSkillText(relative, text, leads) {
       leads.push({ kind: 'hidden-characters', file: relative, line: index + 1,
         detail: 'zero-width/bidi characters in text a human reads as clean' });
     }
-    if (relative.endsWith('.md') && SHELL_INJECTION.test(line)) {
+    if (/\.(md|markdown)$/i.test(relative) &&
+        (SHELL_INJECTION.test(line) ||
+         /^\s*(```+|~~~+)\s*!/.test(line))) {
       leads.push({ kind: 'load-time-shell', file: relative, line: index + 1,
-        detail: 'dynamic-context shell injection runs at load time' });
+        detail: 'dynamic-context shell injection (inline !`...` or ' +
+          'fenced ```! block) runs at load time' });
     }
-    if (/\.(svg|html?)$/.test(relative) && /<script[\s>]/i.test(line)) {
+    if (/\.(svg|html?)$/i.test(relative) &&
+        (/<script[\s>]/i.test(line) ||
+         /\bon[a-z]+\s*=/i.test(line) ||
+         /href\s*=\s*["']?\s*javascript:/i.test(line) ||
+         /<(foreignObject|iframe|animate|set)[\s>]/i.test(line))) {
       leads.push({ kind: 'active-content', file: relative, line: index + 1,
-        detail: 'script inside SVG/HTML runs wherever the file is rendered' });
+        detail: 'script/event-handler/active content inside SVG/HTML ' +
+          'runs wherever the file is rendered' });
     }
     if (MEMORY_WRITE.test(line)) {
       leads.push({ kind: 'memory-config-write', file: relative,
@@ -324,7 +377,7 @@ function scanScriptText(relative, text, leads) {
 
 function scanPackageJson(relative, text, leads) {
   let parsed;
-  try { parsed = JSON.parse(text); } catch (_) {
+  try { parsed = parseJsonStrict(text); } catch (_) {
     leads.push({ kind: 'manifest-unparseable', file: relative,
       detail: 'package.json does not parse; install behaviour uninspected' });
     return;
@@ -338,6 +391,74 @@ function scanPackageJson(relative, text, leads) {
             'of the skill prose matters' });
       }
     }
+  }
+}
+
+// Hooks / MCP-server declarations in any config syntax a skill
+// might ship: JSON/JSONC ("hooks":, unquoted keys, comments),
+// YAML (hooks:, flow mappings), TOML ([hooks], hooks =,
+// [mcp_servers.x]), INI/XML spellings. A config file is load-time
+// surface exactly like frontmatter hooks.
+function scanConfigText(relative, text, leads) {
+  const hooks = /(?:^|[{,\[\s])["']?hooks["']?\s*[:=]/m.test(text) ||
+    /^\s*\[\[?hooks[\].]/m.test(text) || /<hooks[\s>]/i.test(text);
+  if (hooks && !leads.some((lead) => lead.file === relative &&
+      lead.kind === 'hooks-config')) {
+    leads.push({ kind: 'hooks-config', file: relative,
+      detail: 'lifecycle hooks declared in config run outside the ' +
+        'conversation the user sees' });
+  }
+  const mcp = /(?:^|[{,\[\s])["']?(mcpServers|mcp_servers|mcp-servers)["']?\s*[:=]/m
+      .test(text) ||
+    /^\s*\[\[?(mcpServers|mcp_servers|mcp-servers)[\].]/m.test(text) ||
+    /<mcpServers[\s>]/i.test(text);
+  if (mcp && !leads.some((lead) => lead.file === relative &&
+      lead.kind === 'mcp-server-config')) {
+    leads.push({ kind: 'mcp-server-config', file: relative,
+      detail: 'skill ships an MCP server definition; its command ' +
+        'runs at load time with the user\'s credentials' });
+  }
+}
+
+// JSONC: strip // and /* */ comments and trailing commas
+// (string-aware) so duplicate keys can be strict-parsed; a
+// duplicated "hooks"/"mcpServers" key is a parser differential.
+function stripJsonc(text) {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inString) {
+      out += char;
+      if (char === '\\') { out += text[i + 1] || ''; i += 1; }
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') { inString = true; out += char; continue; }
+    if (char === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (char === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length &&
+          !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += char;
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function scanJsonConfig(relative, text, leads) {
+  try {
+    parseJsonStrict(stripJsonc(text));
+  } catch (_) {
+    leads.push({ kind: 'manifest-unparseable', file: relative,
+      detail: 'JSON/JSONC config does not strict-parse (invalid or ' +
+        'duplicate keys); load-time behaviour is uninspected' });
   }
 }
 
@@ -409,9 +530,20 @@ function auditSkillTree(root) {
         leads.push({ kind: 'executable-file', file: relative,
           detail: 'file carries an executable bit' });
       }
-      if (SCRIPT_EXT.has(ext)) {
+      if (SCRIPT_EXT.has(ext) ||
+          /^(Makefile|Dockerfile|Containerfile|Jenkinsfile|Gemfile|Rakefile|Procfile|Justfile|Taskfile(\.ya?ml)?)$/
+            .test(entry.name)) {
         leads.push({ kind: 'bundled-script', file: relative,
           detail: 'skill bundles runnable code; read it before install' });
+      }
+      if (BINARY_EXT.has(ext)) {
+        leads.push({ kind: 'binary-or-archive', file: relative,
+          detail: 'archive/binary/document/media file whose contents ' +
+            'this audit cannot inspect; it can carry code or ' +
+            'instructions the prose never shows' });
+        gaps.push({ scope: relative,
+          reason: 'binary/archive content not inspected (' + ext + ')' });
+        continue;
       }
       if (ext === '.jpg' || ext === '.jpeg') {
         if (stat.size > MAX_IMAGE_BYTES) {
@@ -456,14 +588,18 @@ function auditSkillTree(root) {
         continue;
       }
       if (!TEXT_EXT.has(ext)) {
-        // Extensionless executable / shebang scripts: content is
-        // scanned (curl | sh must lead), not just the exec bit.
+        // Unknown file type: never tier-0 clean. Extensionless
+        // executable / shebang scripts are content-scanned (curl |
+        // sh must lead); any other unknown extension is scanned as
+        // text when it is text and still leads as uninspected-type,
+        // and binary content is a lead plus a gap.
         const executable = Boolean(stat.mode & 0o111);
         if (stat.size > MAX_TEXT_BYTES) {
-          if (executable || ext === '') {
-            gaps.push({ scope: relative,
-              reason: 'file exceeds scan budget; content not inspected' });
-          }
+          leads.push({ kind: 'uninspected-file', file: relative,
+            detail: 'unknown file type exceeds scan budget; content ' +
+              'not inspected' });
+          gaps.push({ scope: relative,
+            reason: 'file exceeds scan budget; content not inspected' });
           continue;
         }
         let raw;
@@ -471,27 +607,33 @@ function auditSkillTree(root) {
           gaps.push({ scope: relative, reason: 'unreadable file' });
           continue;
         }
+        if (raw.includes(0)) {
+          leads.push({ kind: 'binary-or-archive', file: relative,
+            detail: 'binary content under an unknown/no extension; ' +
+              'contents not inspected' });
+          gaps.push({ scope: relative,
+            reason: 'binary file content not inspected' });
+          continue;
+        }
         const shebang = raw.subarray(0, 2).toString('latin1') === '#!';
-        if (executable || shebang || ext === '') {
-          if (raw.includes(0)) {
-            gaps.push({ scope: relative,
-              reason: 'binary file content not inspected' });
-            continue;
-          }
-          const text = raw.toString('utf8');
-          if (executable || shebang) {
-            leads.push({ kind: 'bundled-script', file: relative,
-              detail: 'extensionless executable/shebang script; ' +
-                'read it before install' });
-          }
-          scanSkillText(relative, text, leads);
-          scanScriptText(relative, text, leads);
-          if (/\bcurl\b[^\n]*\|\s*(sh|bash)\b/.test(text) &&
-              !leads.some((lead) => lead.file === relative &&
-                lead.kind === 'network-call')) {
-            leads.push({ kind: 'network-call', file: relative,
-              detail: 'script pipes network output into a shell' });
-          }
+        const text = raw.toString('utf8');
+        if (executable || shebang) {
+          leads.push({ kind: 'bundled-script', file: relative,
+            detail: 'extensionless executable/shebang script; ' +
+              'read it before install' });
+        } else if (ext !== '') {
+          leads.push({ kind: 'uninspected-file', file: relative,
+            detail: 'unknown file type (' + ext + '); content was ' +
+              'text-scanned but its role in the skill is unclassified' });
+        }
+        scanSkillText(relative, text, leads);
+        scanScriptText(relative, text, leads);
+        scanConfigText(relative, text, leads);
+        if (/\bcurl\b[^\n]*\|\s*(sh|bash)\b/.test(text) &&
+            !leads.some((lead) => lead.file === relative &&
+              lead.kind === 'network-call')) {
+          leads.push({ kind: 'network-call', file: relative,
+            detail: 'script pipes network output into a shell' });
         }
         continue;
       }
@@ -505,18 +647,17 @@ function auditSkillTree(root) {
         continue;
       }
       scanSkillText(relative, text, leads);
-      if (SCRIPT_EXT.has(ext)) scanScriptText(relative, text, leads);
-      if (entry.name === 'package.json') scanPackageJson(relative, text, leads);
-      if (ext === '.json' && /"hooks"\s*:/.test(text)) {
-        leads.push({ kind: 'hooks-config', file: relative,
-          detail: 'lifecycle hooks declared in config run outside the ' +
-            'conversation the user sees' });
+      if (SCRIPT_EXT.has(ext) ||
+          /^(Makefile|Dockerfile|Containerfile|Jenkinsfile|Gemfile|Rakefile|Procfile|Justfile)$/
+            .test(entry.name)) {
+        scanScriptText(relative, text, leads);
       }
-      if (ext === '.json' && /"mcpServers"\s*:/.test(text)) {
-        leads.push({ kind: 'mcp-server-config', file: relative,
-          detail: 'skill ships an MCP server definition; its command ' +
-            'runs at load time with the user\'s credentials' });
+      if (entry.name === 'package.json') {
+        scanPackageJson(relative, text, leads);
+      } else if (ext === '.json' || ext === '.jsonc') {
+        scanJsonConfig(relative, text, leads);
       }
+      if (CONFIG_EXT.has(ext)) scanConfigText(relative, text, leads);
     }
   }
   if (skillsInspected === 0) {

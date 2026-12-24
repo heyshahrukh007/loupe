@@ -113,13 +113,18 @@ not be redirectable.
   (`src/domain/a.js` → `src/infra/db.js`, `**/a.js` →
   `**/db.js`). A broad entry disables the rule
   instead of excepting one crossing — and an
-  `include` set that narrows rule sources/targets out of the scan
-  are named gaps (exit 10), never a clean pass. Unknown config,
+  `include`/`exclude` narrowing that removes any source files
+  from the scan — with or without declared rules, since removed
+  files also hide cycles — are named gaps (exit 10), never a
+  clean pass. Unknown config,
   rule, allowlist, module, and metrics fields are rejected.
   Expired exceptions stop suppressing and the violation returns —
   acceptance never silently renews — and expired/unused entries are
-  listed in the report for re-decision. `"rule": "cycle"` allowlists
-  one import cycle (name a `from`/`to` pair inside it); `"rule": "*"`
+  listed in the report for re-decision. `"rule": "cycle"` excepts
+  only the specific edge(s) its `from`/`to` pair names: those edges
+  are removed and cycles recomputed on what remains, so one narrow
+  entry cannot suppress a whole strongly connected component that
+  contains a second cycle. `"rule": "*"`
   matches any rule. Whole-tree names are the shared list in
   `scripts/lib.js` (`TREE_NAMES`: src, app, lib, packages,
   services, scripts, tests, hooks, server, backend, source,
@@ -179,6 +184,15 @@ carried in every report:
 - Type-only imports (`import type`, `export type … from`,
   `typeof import(...)`) count as boundary edges but are excluded
   from cycle detection — they are erased at runtime.
+- Relative asset imports (`../infrastructure/config.json`, a
+  native `.node` addon, wasm, styles) are boundary edges checked
+  against declared rules exactly like code imports; they are
+  leaves for cycle/coupling purposes. Package assets
+  (`pkg/style.css`) are external. Member/webpack loaders
+  (`obj.require(...)`, `__webpack_require__(...)`), AMD
+  dependency arrays (`define(['./a'], …)`), and worker targets
+  (`new Worker(new URL('./w.js', import.meta.url))`) are edges;
+  non-literal forms are named gaps.
 - An edge to a target that exists but was not inspected (a skip
   directory such as `fixtures/`, include/exclude narrowing, a
   secret/decl name) is a named gap (exit 10), never a silent

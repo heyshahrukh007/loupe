@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { isShellSafe } = require('../hooks/loupe-config');
 const { withFileLock, writeFileAtomic } = require('./atomic-file');
-const { cliGate } = require('./lib');
+const { cliGate, parseJsonStrict } = require('./lib');
 
 const ROOT = path.join(__dirname, '..');
 const LOUPE_TEMPLATE = path.join(ROOT, 'hooks', 'cursor-hooks.json');
@@ -50,7 +50,14 @@ function readConfig(file) {
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(file + ' must be a regular file; nothing was changed');
     }
-    config = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    // Duplicate keys are a parser differential; refuse (64).
+    try {
+      config = parseJsonStrict(
+        fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    } catch (error) {
+      if (/duplicate JSON key/.test(error.message)) error.exitCode = 64;
+      throw error;
+    }
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
@@ -69,7 +76,51 @@ function readConfig(file) {
   return config;
 }
 
+// Component-walk the parent chain before any write (including
+// the lock file withFileLock creates beside hooks.json): a
+// symlinked .cursor directory must not redirect the hooks write
+// outside the workspace/home. The bound is the directory that
+// contains .cursor; components at/below it are checked, the
+// user's own symlinks above it are their environment.
+function assertHooksPathSafe(file) {
+  const bound = path.dirname(path.dirname(path.resolve(file)));
+  // Walk each component below the bound (the .cursor directory):
+  // the bound itself (workspace/home) may legitimately be reached
+  // through the user's own symlinks, but a symlinked component
+  // below it is the redirect attack.
+  let current = bound;
+  const parts = path.relative(bound, path.dirname(path.resolve(file)))
+    .split(path.sep).filter((part) => part && part !== '.');
+  for (const part of parts) {
+    current = path.join(current, part);
+    let stat;
+    try {
+      stat = fs.lstatSync(current);
+    } catch (error) {
+      if (error.code === 'ENOENT') break;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error('refusing to write through symlinked directory: ' +
+        current + '; nothing was changed');
+    }
+    if (!stat.isDirectory()) {
+      throw new Error('hooks parent is not a directory: ' + current);
+    }
+  }
+  let existing = null;
+  try {
+    existing = fs.lstatSync(file);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    throw new Error(file + ' must be a regular file; nothing was changed');
+  }
+}
+
 function writeConfig(file, config) {
+  assertHooksPathSafe(file);
   writeFileAtomic(file, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
 }
 
@@ -82,7 +133,13 @@ function entriesFromTemplate(templatePath, token, installRoot, owner) {
     throw new Error(owner + ' is checked out at a path with shell metacharacters (' + installRoot +
       '); move it, or quote/copy the hook configuration manually');
   }
-  const template = JSON.parse(fs.readFileSync(templatePath, 'utf8'));
+  let template;
+  try {
+    template = parseJsonStrict(fs.readFileSync(templatePath, 'utf8'));
+  } catch (error) {
+    if (/duplicate JSON key/.test(error.message)) error.exitCode = 64;
+    throw error;
+  }
   if (!template || !template.hooks || typeof template.hooks !== 'object' || Array.isArray(template.hooks)) {
     throw new Error(owner + ' hook template must contain a hooks object');
   }
@@ -117,6 +174,7 @@ function stripHooks(config, predicate) {
 
 function installEntries(scope, getEntries, predicate) {
   const file = hooksPath(scope);
+  assertHooksPathSafe(file);
   return withFileLock(file, () => {
     const config = readConfig(file);
     if (config.version === undefined) config.version = 1;
@@ -132,6 +190,7 @@ function installEntries(scope, getEntries, predicate) {
 function uninstallEntries(scope, predicate) {
   const file = hooksPath(scope);
   if (!fs.existsSync(file)) return null;
+  assertHooksPathSafe(file);
   return withFileLock(file, () => {
     if (!fs.existsSync(file)) return null;
     const config = readConfig(file);
@@ -190,7 +249,7 @@ if (require.main === module) {
     }
   } catch (error) {
     console.error(error.message || error);
-    process.exit(1);
+    process.exit(error.exitCode || 1);
   }
 }
 
@@ -206,4 +265,6 @@ module.exports = {
   ponytailEntries,
   stripHooks,
   readConfig,
+  writeConfig,
+  assertHooksPathSafe,
 };

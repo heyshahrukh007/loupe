@@ -36,6 +36,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { designFingerprint } = require('./design-findings');
 const { CONTROL_OR_BIDI, cliGate } = require('./lib');
+const { parseJsonStrict } = require('./findings');
 
 const MAX_BYTES = 256 * 1024;
 
@@ -191,13 +192,47 @@ function checkNoNumericScoring(errors, label, text) {
   }
 }
 
+// Evidence must cite something checkable: a path/line-ish
+// reference, a URL, a named record (ADR/INV/QS/FF), or a named
+// source (interview, contract, dashboard, logs, ...). Any
+// non-TBD prose ("evidence: trust me") is shape-only honesty.
+function isCitedEvidence(text) {
+  const cited = text.trim().replace(/^[`'"]|[`'".]+$/g, '');
+  if (!cited || /^(tbd|todo|unknown|none|trust me|looks right|obvious)\b/i
+      .test(cited)) return false;
+  if (/https?:\/\/\S+/.test(cited)) return true;
+  if (/\b(ADR|INV|QS|FF)-\d+\b/.test(cited)) return true;
+  // path/to/file.ext, optionally :line or #Lline; or file.ext:line
+  if (/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+|#L\d+)?\b/
+      .test(cited)) return true;
+  if (/\b[A-Za-z0-9._-]+\.[A-Za-z0-9]+:\d+\b/.test(cited)) return true;
+  if (/\b(interview|conversation|meeting|contract|vendor|runbook|dashboard|alert|ticket|issue|pull request|commit|deploy(ment)?|observed|observation|runtime|logs?|metrics|trace|ci run|test run|incident|postmortem|specification|rfc)\b/i
+      .test(cited) && cited.length >= 12) return true;
+  return false;
+}
+
 function hasEvidenceOrUncertainty(line) {
   const evidence = line.match(/\bevidence\s*:\s*(\S.*)$/i);
-  if (evidence && !/^(tbd|todo|unknown|none)\b/i.test(evidence[1].trim())) {
-    return true;
-  }
+  if (evidence && isCitedEvidence(evidence[1])) return true;
   const uncertain = line.match(/\buncertain\s*:\s*(\S.*)$/i);
-  return Boolean(uncertain) && uncertain[1].trim().length >= 8;
+  return Boolean(uncertain) && uncertain[1].trim().length >= 8 &&
+    !/^(tbd|todo|unknown|none)\b/i.test(uncertain[1].trim());
+}
+
+// A response measure is measurable only with a number plus a
+// unit or a comparator: "99% within 2 s", "< 200 ms", "at most
+// 5 errors". A bare digit ("level 3", "by 2027") measures nothing.
+function isMeasurable(text) {
+  if (/\d+(?:\.\d+)?\s*(?:%|(?:ms|sec|secs|seconds?|s|min|mins|minutes?|hr|hrs|hours?|h|days?|weeks?|req\/s|rps|qps|mb|gb|kb|tb|bytes?|users?|requests?|errors?|x)\b)/i
+      .test(text)) return true;
+  const comparator =
+    '(?:<|<=|>|>=|at most|at least|under|over|within|below|above|' +
+    'no more than|no fewer than|fewer than|more than|' +
+    'max(?:imum)?|min(?:imum)?)';
+  const number = '\\d+(?:\\.\\d+)?';
+  return new RegExp(comparator + '[^0-9]{0,24}' + number, 'i')
+    .test(text) ||
+    new RegExp(number + '[^0-9]{0,24}' + comparator, 'i').test(text);
 }
 
 function validateC4(label, text, titlePattern, errors) {
@@ -275,9 +310,11 @@ function validateScenarios(label, text, errors) {
       if (!match) {
         errors.push(label + ': ' + idMatch[1] + ' is missing "- ' +
           field + ': ..."');
-      } else if (field === 'Response measure' && !/\d/.test(match[1])) {
+      } else if (field === 'Response measure' &&
+          !isMeasurable(match[1])) {
         errors.push(label + ': ' + idMatch[1] + ' response measure ' +
-          'must be measurable (carry a number, bound, or count): ' +
+          'must be measurable (a number plus a unit or comparator, ' +
+          'e.g. "99% within 2 s" or "< 200 ms"): ' +
           match[1].slice(0, 80));
       }
     }
@@ -524,7 +561,7 @@ function packageScripts(root) {
     const file = path.join(root, 'package.json');
     if (fs.lstatSync(file).isSymbolicLink() ||
         fs.statSync(file).size > MAX_BYTES) return null;
-    const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const pkg = parseJsonStrict(fs.readFileSync(file, 'utf8'));
     return pkg && typeof pkg === 'object' && pkg.scripts &&
       typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
       ? pkg.scripts : null;
@@ -545,6 +582,8 @@ function parseFitness(root, text, options = {}) {
   }
   const adrs = acceptedAdrs(root, errors);
   const protectedAdrs = new Set();
+  const adrProtections = new Map(); // ADR id -> [entry]
+  const gaps = [];
   const ids = new Set();
   for (const section of list.filter((s) => s.level === 2)) {
     const idMatch = /^(FF-\d+)\s+(.+)$/.exec(section.heading);
@@ -594,6 +633,10 @@ function parseFitness(root, text, options = {}) {
     const invMatch = /^(INV-\d+)$/.exec(protects);
     if (adrMatch) {
       protectedAdrs.add(adrMatch[1]);
+      if (!adrProtections.has(adrMatch[1])) {
+        adrProtections.set(adrMatch[1], []);
+      }
+      adrProtections.get(adrMatch[1]).push(entry);
       if (!adrs || !adrs.has(adrMatch[1])) {
         drift('fitness-stale-adr',
           id + ' protects ' + adrMatch[1] + ', which exists and is accepted',
@@ -630,6 +673,7 @@ function parseFitness(root, text, options = {}) {
       continue;
     }
     const [, kind, target] = checkMatch;
+    entry.checkKind = kind;
     if (kind === 'script' || kind === 'reference') {
       const state = repoPathState(root, target.trim());
       if (state === 'invalid' || state === 'symlink') {
@@ -733,6 +777,31 @@ function parseFitness(root, text, options = {}) {
     errors.push(label + ': registry has zero fitness entries; an ' +
       'empty registry protects nothing');
   }
+  // An accepted ADR protected only by tracked reference/script
+  // entries is protected by a check that neither gates nor runs:
+  // honesty gap / not-executed (exit 10), never a clean pass.
+  // A blocking entry, or a command entry, protecting the same ADR
+  // clears this; tracked/reference protection of a plain
+  // invariant stays referenced-clean (existing registry shape).
+  if (adrs) {
+    for (const [adrId, status] of [...adrs.entries()].sort()) {
+      if (status !== 'accepted') continue;
+      const protections = adrProtections.get(adrId) || [];
+      if (protections.length && protections.every((entry) =>
+        entry.mode === 'tracked' &&
+        ['reference', 'script'].includes(entry.checkKind))) {
+        for (const entry of protections) {
+          if (entry.status !== 'drift') entry.status = 'not-executed';
+          entry.weakProtection = true;
+        }
+        gaps.push('fitness protection for accepted ' + adrId +
+          ' is tracked reference only (' +
+          protections.map((entry) => entry.id).join(', ') +
+          '); a non-gating, non-executed reference does not ' +
+          'confirm the decision — add a blocking or command check');
+      }
+    }
+  }
   // An accepted ADR with no fitness entry protecting it has a
   // confirmation section nobody runs: that is a finding, not a pass.
   if (adrs) {
@@ -750,7 +819,7 @@ function parseFitness(root, text, options = {}) {
       }
     }
   }
-  return { entries, errors, findings };
+  return { entries, errors, findings, gaps };
 }
 
 const VALIDATORS = {
@@ -806,6 +875,7 @@ function validateNotes(root, options = {}) {
       fitness = parseFitness(root, text,
         { runFitness: Boolean(options.runFitness) });
       errors.push(...fitness.errors);
+      gaps.push(...(fitness.gaps || []));
     } else {
       VALIDATORS[name](rel, text, errors);
     }
@@ -816,7 +886,8 @@ function validateNotes(root, options = {}) {
   const findings = fitness ? fitness.findings : [];
   const blocking = findings.some((f) => f.fitnessMode === 'blocking');
   const notExecuted = fitness
-    ? fitness.entries.filter((e) => e.status === 'not-executed')
+    ? fitness.entries.filter((e) => e.status === 'not-executed' &&
+        !e.weakProtection)
     : [];
   for (const entry of notExecuted) {
     gaps.push('fitness ' + entry.id + ' check was not executed or ' +

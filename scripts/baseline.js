@@ -47,6 +47,7 @@ const {
   INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
   validatePocFields, fixVerificationGaps, validateSpecVerdict,
   validateOutcomeFields, parseJsonStrict, gitInvocation,
+  SCOPE_NEGATIONS,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
@@ -93,7 +94,8 @@ function isSecretFile(relative, name) {
     lowerName.includes('credentials') ||
     /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/.test(lowerName) ||
     lowerName.startsWith('terraform.tfstate') ||
-    /(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|secrets|credentials)\//.test(lowerRel);
+    /(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|\.azure|secrets|credentials)\//.test(lowerRel) ||
+    /access[-_]?tokens?/.test(lowerName);
 }
 
 function skipFile(relative, name) {
@@ -393,8 +395,16 @@ function createBaseline(root, doc, options = {}) {
           outcomeReason: finding.outcomeReason,
           outcomeExpiresAt: finding.outcomeExpiresAt,
           ...(finding.outcomeScope ? { outcomeScope: finding.outcomeScope } : {}),
+          ...(finding.outcomeOwner ? { outcomeOwner: finding.outcomeOwner } : {}),
           ...(finding.control ? { control: pickFields(finding.control,
             ['file', 'lineStart', 'lineEnd', 'name']) } : {}),
+          // A known mitigated finding is only as good as its
+          // compensating control, exactly like a rejected one:
+          // verify + hash the cited lines at create time (a
+          // nonexistent control fails here, never baselines),
+          // and weakening those lines un-knows it at check time.
+          ...(finding.outcome === 'mitigated'
+            ? { controlHash: controlHash(root, finding.control) } : {}),
         } : {}),
         status: 'known',
       })),
@@ -492,7 +502,8 @@ function validateBaseline(baseline, options = {}) {
         'entryPoint', 'variantOf', 'family', 'standards', 'specVerdict',
         'scannerEvidence', 'poc', 'pocWaiver', 'trace',
         'fixVerification', 'outcome', 'outcomeReason',
-        'outcomeExpiresAt', 'outcomeScope', 'control', 'status',
+        'outcomeExpiresAt', 'outcomeScope', 'outcomeOwner', 'control',
+        'controlHash', 'status',
       ]), label));
       if (!SEVERITIES.has(finding.severity)) errors.push(label + ': bad severity');
       if (!Object.hasOwn(CONFIDENCE_RANK, finding.confidence)) {
@@ -574,13 +585,25 @@ function validateBaseline(baseline, options = {}) {
       // or control types, or a control in .loupe/.
       errors.push(...validateOutcomeFields(finding, label,
         finding.verdict, options));
+      if (finding.outcome === 'mitigated' &&
+          (typeof finding.controlHash !== 'string' ||
+           !/^[0-9a-f]{64}$/.test(finding.controlHash))) {
+        errors.push(label + ': mitigated known finding must carry ' +
+          'controlHash (sha256 of the cited control lines); an ' +
+          'unhashed mitigation cannot be checked for weakening');
+      } else if (finding.outcome !== 'mitigated' &&
+          finding.controlHash !== undefined) {
+        errors.push(label + ': controlHash is only for outcome "mitigated"');
+      }
       if (finding.outcome === undefined &&
           (finding.outcomeReason !== undefined ||
            finding.outcomeExpiresAt !== undefined ||
            finding.outcomeScope !== undefined ||
-           finding.control !== undefined)) {
+           finding.outcomeOwner !== undefined ||
+           finding.control !== undefined ||
+           finding.controlHash !== undefined)) {
         errors.push(label + ': outcomeReason/outcomeExpiresAt/' +
-          'outcomeScope/control without an outcome is a disposition ' +
+          'outcomeScope/outcomeOwner/control without an outcome is a disposition ' +
           'with no decision; record the outcome or drop the fields');
       }
       if (finding.status !== 'known') errors.push(label + ': status must be "known"');
@@ -845,6 +868,21 @@ function compareBaseline(root, baseline, doc, options = {}) {
     const fv = closureEvidence.get(prior.id);
     if (fv && closureGaps(prior, fv).length === 0) closedIds.add(prior.id);
   }
+  // Known mitigated findings whose cited control lines weakened
+  // (or vanished, or were never hashed) since baselining: the
+  // mitigation no longer describes the code, so they un-know /
+  // pend closure instead of staying known/resolving silently.
+  const weakenedMitigations = new Set();
+  for (const prior of baseline.findings) {
+    if (prior.outcome !== 'mitigated') continue;
+    let currentHash = null;
+    try {
+      currentHash = prior.control ? controlHash(root, prior.control) : null;
+    } catch (_) { currentHash = null; }
+    if (!prior.controlHash || currentHash !== prior.controlHash) {
+      weakenedMitigations.add(prior.id);
+    }
+  }
   const touchedDirs = new Set([...touched].map((file) => path.posix.dirname(file)));
   for (const finding of current) {
     const id = fingerprint(finding);
@@ -859,7 +897,13 @@ function compareBaseline(root, baseline, doc, options = {}) {
     const reclassified = prior && prior.standards &&
       standardsSignature(finding.standards) !== standardsSignature(prior.standards);
     const escalated = prior && (
+      weakenedMitigations.has(id) ||
       SEVERITY_RANK[finding.severity] > SEVERITY_RANK[prior.severity] ||
+      // Downgrade un-knows too: HIGH->MEDIUM (or confidence down)
+      // staying known let a re-baseline launder a HIGH finding
+      // into MEDIUM absence-closure with no fixVerification.
+      SEVERITY_RANK[finding.severity] < SEVERITY_RANK[prior.severity] ||
+      CONFIDENCE_RANK[finding.confidence] < CONFIDENCE_RANK[prior.confidence] ||
       VERDICT_RANK[verdictOf(finding)] > VERDICT_RANK[prior.verdict] ||
       CONFIDENCE_RANK[finding.confidence] > CONFIDENCE_RANK[prior.confidence] ||
       (finding.condition || '') !== (prior.condition || '') ||
@@ -887,6 +931,7 @@ function compareBaseline(root, baseline, doc, options = {}) {
       (prior.outcome !== undefined &&
         ((prior.outcomeReason || '') !== (finding.outcomeReason || '') ||
          (prior.outcomeScope || '') !== (finding.outcomeScope || '') ||
+         (prior.outcomeOwner || '') !== (finding.outcomeOwner || '') ||
          (prior.outcomeExpiresAt || '') !==
            (finding.outcomeExpiresAt || '') ||
          JSON.stringify(prior.control || null) !==
@@ -918,7 +963,14 @@ function compareBaseline(root, baseline, doc, options = {}) {
     // severity (the evidence contradicts closure). MEDIUM and below
     // with no record close on absence, as before.
     const fv = closureEvidence.get(prior.id);
-    if (fv) {
+    if (weakenedMitigations.has(prior.id) && !fv) {
+      result.closurePending.push({
+        id: prior.id, severity: prior.severity,
+        reasons: ['mitigating control weakened, moved, or was ' +
+          'never hashed since baselining; absence does not close ' +
+          'a finding whose mitigation no longer holds'],
+      });
+    } else if (fv) {
       result.closurePending.push({
         id: prior.id, severity: prior.severity,
         reasons: closureGaps(prior, fv),
@@ -988,55 +1040,32 @@ function assertNoSymlinkDirs(root, target) {
 // ("covers src/ but not src/a.js" does not cover src/a.js). Path
 // segments are not negation words (src/no/a.js is a path).
 // Anything else suppresses nothing here.
-const SCOPE_NEGATIONS = new Set([
-  'not', 'never', 'no', 'except', 'excluding', 'excluded',
-  'excludes', 'exclude', 'exclusion', 'uncovered', 'outside',
-  'without', 'beyond', 'non', "doesn't", 'doesnt', "isn't",
-  'isnt', "don't", 'dont', "can't", 'cannot', 'neither', 'nor',
-  'omit', 'omits', 'omitted', 'omitting', 'skip', 'skips',
-  'skipped', 'skipping', 'ignore', 'ignores', 'ignored',
-  'ignoring', 'out',
-  'exception', 'exceptions', 'exemption', 'exemptions', 'exempt',
-  'exempted', 'waive', 'waives', 'waived', 'waiving', 'waiver',
-  'drop', 'drops', 'dropped', 'dropping', 'remove', 'removes',
-  'removed', 'removing', 'removal',
-  'excepted', 'deleted', 'delete', 'disregarded', 'disregard',
-  'bypassed', 'bypass', 'excepting', 'exempting', 'minus',
-  'apart', 'other', 'carved', 'left',
-  'ineligible', 'forbidden', 'barred', 'disallowed', 'ruled',
-  'untested', 'gone', 'pending', 'todo', 'missing',
-  'needed', 'required', 'wanted', 'awaited', 'awaiting',
-  'lacking', 'absent', 'outstanding', 'overdue', 'waiting',
-  'gap', 'none', 'will', 'shall', 'scheduled', 'planned',
-  'due', 'intend', 'intends', 'forthcoming', 'tbd', 'tbc',
-  'incomplete', 'partial', 'wip', 'underway', 'expected',
-  'coming', 'progress', 'follow', 'deferred', 'postponed',
-  'delayed', 'upcoming', 'anticipated', 'promised', 'blocked',
-  'backlog', 'unstarted', 'zero', 'hold', 'later', 'almost',
-  'mostly', 'partially', 'largely', 'eventually', 'someday',
-  'sorta', 'theory', 'paper', 'principle', 'subject',
-  'contingent', 'depending', 'assuming', 'provided', 'barring',
-  'tentatively', 'provisionally', 'theoretically',
-  'hypothetically', 'nominally', 'allegedly', 'apparently', 'seemingly', 'ostensibly',
-  'purportedly', 'reputedly', 'supposedly',
-  'reportedly', 'pipeline', 'roadmap', 'following',
-  'presumably', 'probably', 'likely', 'maybe', 'hopefully',
-  'perhaps', 'caveats', 'exceptions', 'draft', 'review',
-  'temporarily', 'unverified', 'assumed', 'believed', 'looks',
-  'half', 'afaik', 'must',
-  'taken', 'kept', 'aside', 'off',
-  'unreviewed', 'unexamined', 'unchecked', 'uninspected',
-  'unaudited', 'unverified', "hasn't", 'hasnt', "haven't",
-  'havent', "hadn't", 'hadnt', "wasn't", 'wasnt', "weren't",
-  'werent', 'falls', 'fall',
-]);
+// SCOPE_NEGATIONS lives in findings.js so security-model.js
+// shares the exact negation vocabulary (no require cycle).
 
 function scopeCovers(scope, file) {
   if (typeof scope !== 'string' || !scope.trim()) return false;
+  // "src/a.js covered?" is a question, not coverage: the attached
+  // question mark makes the scope uncertain, and uncertain scopes
+  // cover nothing (token punctuation stripping must not erase it).
+  if (/\b(?:covered|included|coverage)\?/i.test(scope)) return false;
+  const stripToken = (token) => token
+    .replace(/^[`'"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013-]+/, '')
+    .replace(/[`'"\u201c\u201d\u2018\u2019)\]}>*_~!?\u2026.:;]+$/, '');
   const tokens = scope.replace(/[‘’]/g, "'")
+    .replace(/[\u2014\u2013]/g, ' ')
     .split(/[\s,;]+/)
-    .map((token) => token.replace(/^[`'"(\[\u2014\u2013-]+|[`'")\].:]+$/g, ''))
-    .filter(Boolean);
+    .map(stripToken)
+    .filter(Boolean)
+    // Slash-joined negation words ("excluded/omitted src/a.js")
+    // are prose, not a path: split them so each word can negate.
+    .flatMap((token) => {
+      if (!/^[a-z'-]+(\/[a-z'-]+)+$/i.test(token)) return [token];
+      const parts = token.split('/');
+      const isNegPart = (part) => part.toLowerCase().split('-')
+        .some((piece) => SCOPE_NEGATIONS.has(piece));
+      return parts.some(isNegPart) ? parts : [token];
+    });
   const isNegation = (token) => {
     if (!token || token.includes('/')) return false;
     // Hyphenated prose negates (does-not-cover, non-covered);
@@ -1056,7 +1085,7 @@ function scopeCovers(scope, file) {
         .sort((a, b) => b.length - a.length).join('|') +
       ')[:=](.+)$', 'i').exec(token);
     const attached = Boolean(attachedMatch);
-    const clean = (attachedMatch ? attachedMatch[1] : token)
+    const clean = stripToken(attachedMatch ? attachedMatch[1] : token)
       .replace(/^\.\//, '').replace(/^\/+/, '')
       .replace(/\/{2,}/g, '/').replace(/\/+$/, '');
     if (!(clean === file || file.startsWith(clean + '/'))) return;
@@ -1139,9 +1168,25 @@ function scopeCovers(scope, file) {
        (/^for$/i.test(tokens[after + 1] || '') &&
         /^now$/i.test(tokens[after + 2] || ''))) ||
       /^covered\?$/i.test(tokens[after] || '');
+    // A predicate negation binds to the preceding path ("src/a.js
+    // is excluded, src/b.js covered" excludes a.js; the later
+    // path is a new subject, not the negation's object). Only a
+    // forward-binding form (except/excluding/not/without/...)
+    // immediately governing a following path, with no copula
+    // window before it ("src/ excluding src/a.js"), binds forward.
+    const FORWARD_NEGATIONS = new Set([
+      'except', 'excluding', 'excepting', 'without', 'not', 'no',
+      'never', 'minus', 'omitting', 'skipping', 'ignoring',
+      'waiving', 'dropping', 'removing', 'exempting', 'apart',
+      'other', 'outside', 'beyond', 'non',
+    ]);
     const bindsForward = isNegation(tokens[after]) &&
+      windowTokens.length === 0 &&
+      FORWARD_NEGATIONS.has((tokens[after] || '').toLowerCase()) &&
       !/^from$/i.test(tokens[after + 1] || '') &&
-      tokens.slice(after + 1).some((token) => token.includes('/'));
+      ((tokens[after + 1] || '').includes('/') ||
+       (/^(than|from)$/i.test(tokens[after + 1] || '') &&
+        (tokens[after + 2] || '').includes('/')));
     const windowNegated = windowTokens.some((token) =>
       isNegation(token)) ||
       (windowTokens.some((token) =>
@@ -1158,7 +1203,7 @@ function scopeCovers(scope, file) {
     const afterPhrase = tokens.slice(index + 1, index + 9).join(' ')
       .toLowerCase();
     const phraseNegated =
-      /\b(unreviewed|unexamined|unchecked|uninspected|unaudited|yet to be (reviewed|checked|inspected|audited|covered)|hasn'?t been|haven'?t been|hadn'?t been|falls? outside|outside (the )?scope|not (yet )?(reviewed|checked|inspected|audited))\b/
+      /\b(unreviewed|unexamined|unchecked|uninspected|unaudited|yet to be (reviewed|checked|inspected|audited|covered)|to be (reviewed|checked|inspected|audited|covered|confirmed)|hasn'?t been|haven'?t been|hadn'?t been|falls? outside|outside (the )?scope|not (yet )?(reviewed|checked|inspected|audited))\b/
         .test(afterPhrase);
     const negatedAfter = uncertain || coveredLater || phraseNegated ||
       (/^(is|are|does|do)$/i.test(tokens[0] || '') && index > 0 &&
@@ -1185,7 +1230,7 @@ function scopeCovers(scope, file) {
     });
     const negatedBefore = beforeTokens
         .slice(lastInclusion + 1).some(isNegation) ||
-      /\b(to be covered|will cover|intend to cover)\b/i
+      /\b(to be (covered|reviewed|checked|inspected|audited|confirmed)|will cover|intend to cover)\b/i
         .test(beforeTokens.join(' ')) ||
       /\b(by|before)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|next)\b/i
         .test(beforeTokens.join(' ')) ||

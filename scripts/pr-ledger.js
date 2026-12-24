@@ -43,7 +43,7 @@ const {
 } = require('./findings');
 const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath, unknownKeyErrors,
-  cliGate, isMatchAllPattern,
+  cliGate, isMatchAllPattern, parseJsonStrict,
 } = require('./lib');
 
 const CONTROL_OR_BIDI_GLOBAL = new RegExp(CONTROL_OR_BIDI.source, 'gu');
@@ -570,7 +570,7 @@ function loadLedger(file) {
   }
   let doc;
   try {
-    doc = JSON.parse(raw);
+    doc = parseJsonStrict(raw);
   } catch (error) {
     return { doc: null, errors: [error.message] };
   }
@@ -691,6 +691,57 @@ function ledgerIsTracked(root, file) {
   return tracked.length > 0;
 }
 
+// --base is cross-checked against the ledger: a drive that
+// records pr.baseRef "main" but checks --base HEAD diffs the
+// head against itself, empties the scope, and converges over
+// changes nobody scoped. The base must name the recorded base
+// ref (origin/main for main) or resolve to the same commit;
+// the latest recorded round headSha must be HEAD, or the
+// ledger describes a different head than the one being checked.
+function normalizeRefName(ref) {
+  return String(ref)
+    .replace(/^refs\/heads\//, '')
+    .replace(/^refs\/remotes\/[^/]+\//, '')
+    .replace(/^origin\//, '');
+}
+function resolveCommit(root, ref) {
+  try {
+    return gitText(root,
+      ['rev-parse', '--verify', ref + '^{commit}']).trim();
+  } catch (_) {
+    return null;
+  }
+}
+function validateBaseAgainstLedger(root, base, doc) {
+  const baseRef = doc.pr && doc.pr.baseRef;
+  if (baseRef) {
+    const nameMatches =
+      normalizeRefName(base) === normalizeRefName(baseRef);
+    if (!nameMatches) {
+      const baseCommit = resolveCommit(root, base);
+      const refCommit = resolveCommit(root, baseRef) ||
+        resolveCommit(root, 'origin/' + normalizeRefName(baseRef));
+      if (!baseCommit || !refCommit || baseCommit !== refCommit) {
+        throw new Error('--base ' + base + ' does not match the ' +
+          'ledger pr.baseRef ' + baseRef + '; checking against a ' +
+          'different base empties or widens the scope guard');
+      }
+    }
+  }
+  const roundsWithHead = (doc.rounds || [])
+    .filter((round) => round.headSha);
+  if (roundsWithHead.length) {
+    const recorded = roundsWithHead[roundsWithHead.length - 1].headSha;
+    const head = resolveCommit(root, 'HEAD');
+    if (!head || !head.startsWith(recorded)) {
+      throw new Error('ledger latest round headSha ' + recorded +
+        ' does not match HEAD ' + (head || '(unresolvable)') +
+        '; record a new round for this head before checking ' +
+        'convergence');
+    }
+  }
+}
+
 const BASE_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*([~^][0-9]*)?$/;
 
 function selfTest() {
@@ -807,6 +858,7 @@ function main(argv) {
     try {
       const stat = fs.statSync(root);
       if (!stat.isDirectory()) throw new Error('--root is not a directory');
+      validateBaseAgainstLedger(root, base, doc);
       ({ changedFiles, hiddenFiles } = scopeState(root, base));
       // The ledger itself is private drive state, not a scope change
       // (it is gitignored in a set-up repo, but the guard must not
@@ -836,6 +888,7 @@ module.exports = {
   isScopeGlob,
   loadLedger,
   changedFilesSince,
+  validateBaseAgainstLedger,
   scopeState,
   hiddenIndexFiles,
   assertRepoToplevel,

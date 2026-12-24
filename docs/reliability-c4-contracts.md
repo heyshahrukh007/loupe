@@ -61,7 +61,11 @@ in `skills/loupe-system-design/references/scale-reliability.md`.
   needs them.
 - **Modelling-uncertainty gate**: every element/relationship is
   evidence-cited (`evidence: <path:line or document>`) or marked
-  `uncertain: <why>`. Material uncertainty stops the run with a
+  `uncertain: <why>`. Evidence must cite something checkable — a
+  path/line-ish reference, a URL, a named record (`ADR-n`,
+  `INV-n`), or a named source (interview, contract, dashboard,
+  logs); any non-TBD prose (`evidence: trust me`) is shape-only
+  honesty and is invalid. Material uncertainty stops the run with a
   question to the human; unsupported architecture is never drawn
   as fact.
 - **Incremental diff is a design finding**: a change that adds,
@@ -81,7 +85,9 @@ in `skills/loupe-system-design/references/scale-reliability.md`.
 
 3–5 measurable scenarios in ATAM-lite form — Source, Stimulus,
 Artifact, Environment, Response, Response measure (the measure
-carries a number/bound; "fast enough" is invalid). Chosen from
+carries a number plus a unit or comparator — `99% within 2 s`,
+`< 200 ms`, `at most 5 errors`; "fast enough" and a bare digit
+like "level 3" are invalid). Chosen from
 critical flows and the non-compensable gates first. Design
 findings name the threatened scenario (`QS-n`) in their
 consequence when one exists; a finding threatening no scenario
@@ -134,12 +140,21 @@ perspective:
 | changed/added/removed default | description wording (verify semantics) |
 | changed error contract, changed auth scope, any annotation-hint flip (readOnly/destructive/idempotent/openWorld), `$id`/`$schema` identity change | deprecation marking, description added/removed/changed |
 | `$ref`/composition/`propertyNames` change (compatibility unprovable from the snapshot) | |
+| unknown tool field or custom annotation hint added/removed/changed (`security`, `permissions`, `execution`, `version`, `deprecated`, `_meta`, `rateLimit`, ...), unknown schema keyword change | tool title wording |
 
 Malformed shapes (`type: 123`, `enum: "a"`, a non-schema property
-value, `{tools: "broken"}`) are invalid (64), never compatible
-widenings; every declared input surface (`inputSchema` and
-`parameters` together) is diffed; boolean `propertyNames` changes
-count; default values are redacted from output, never echoed.
+value, `{tools: "broken"}`, malformed `errors`/`scopes`/`auth`)
+and duplicate JSON keys are invalid (64), never compatible
+widenings or last-wins; every declared input surface
+(`inputSchema` and `parameters` together) is diffed; boolean
+`propertyNames` changes count. One aspect gets one
+classification: `minimum: 0` → `exclusiveMinimum: 0` is a single
+narrowing (the effective bound is compared, not each key), and a
+`const`/enum/type swap is a single breaking change, never
+breaking-plus-compatible at the same path. Snapshot values that
+may be secrets — default, enum/const, pattern/format, `$ref`,
+`$id`/`$schema`, auth scopes, error codes — are reported by
+count, never echoed.
 Direction matters: the same enum edit is compatible on input and
 breaking on output. A breaking change is not automatically wrong;
 it needs a recorded **versioning, deprecation-window, or shim

@@ -21,9 +21,13 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { skipDirs, cliGate, CONTROL_OR_BIDI } = require('./lib');
+const { skipDirs, cliGate, CONTROL_OR_BIDI, SECRET_NAME } =
+  require('./lib');
+const { parseJsonStrict } = require('./findings');
 
 const MAX_FILES = 5000;
+const MAX_ENTRIES = 20000;
+const MAX_GAPS = 50;
 const MAX_DEPTH = 10;
 const MAX_MANIFEST_BYTES = 512 * 1024;
 const SKIP_DIRS = skipDirs('vendor');
@@ -109,10 +113,10 @@ const FILE_SIGNALS = [
   ['terraform', (p) => p.endsWith('.tf'), ['review-supply-config', 'review-insecure-defaults'], 'Terraform'],
   ['env-file', (p) => /(^|\/)\.env(\.|$)/.test(p), ['review-supply-config', 'review-insecure-defaults'], 'env file present (contents never read)'],
   ['prisma-schema', (p) => p.endsWith('schema.prisma'), ['db-a-plus', 'review-authz'], 'Prisma schema'],
-  ['sql-migrations', (p) => /(^|\/)migrations\/.*\.sql$/.test(p), ['db-a-plus'], 'SQL migrations'],
+  ['sql-migrations', (p) => p.endsWith('.sql'), ['db-a-plus', 'review-injection'], 'SQL schema/migrations'],
   ['graphql-schema', (p) => p.endsWith('.graphql') || p.endsWith('.gql'), ['review-api-surface', 'review-dos'], 'GraphQL schema'],
   ['frontend-source', (p) => /\.(jsx|tsx|vue|svelte)$/.test(p), ['review-frontend'], 'frontend component source'],
-  ['html-entry', (p) => p.endsWith('.html'), ['review-frontend'], 'HTML entry'],
+  ['html-entry', (p) => /\.(html|htm|svg)$/.test(p), ['review-frontend'], 'HTML/SVG entry'],
   ['test-suite', (p) => /(^|\/)(tests?|__tests__|spec)\//.test(p) || /\.(test|spec)\.[a-z]+$/.test(p), ['review-assurance'], 'test suite'],
   ['mcp-surface', (p) => /(^|\/)mcp(\/|-)/.test(p) || p.includes('mcp-server'), ['review-integrations', 'review-authz'], 'MCP surface'],
   ['webhook-handler', (p) => p.includes('webhook'), ['review-api-surface', 'review-integrations'], 'webhook handler'],
@@ -123,6 +127,34 @@ const FILE_SIGNALS = [
   ['go-source', (p) => p.endsWith('.go'), ['review-injection', 'review-authz'], 'Go source'],
   ['rust-source', (p) => p.endsWith('.rs'), ['review-authz', 'review-advanced'], 'Rust source'],
   ['js-ts-source', (p) => /\.(js|mjs|cjs|ts|mts|cts)$/.test(p), ['review-injection'], 'JS/TS source'],
+  ['jvm-source', (p) => /\.(java|kt|kts|scala|groovy|clj|cljs)$/.test(p), ['review-injection', 'review-authz'], 'JVM source'],
+  ['ruby-source', (p) => /\.(rb|rake|gemspec)$/.test(p) || /(^|\/)gemfile$/.test(p), ['review-injection', 'review-authz'], 'Ruby source'],
+  ['php-source', (p) => /\.php$/.test(p), ['review-injection', 'review-authz'], 'PHP source'],
+  ['dotnet-source', (p) => /\.(cs|fs|vb)$/.test(p), ['review-injection', 'review-authz'], '.NET source'],
+  ['native-source', (p) => /\.(c|h|cpp|cc|cxx|hpp|swift|m|mm)$/.test(p), ['review-injection', 'review-advanced'], 'native source'],
+  ['script-source', (p) => /\.(sh|bash|zsh|fish|ps1|psm1|bat|cmd|pl|pm|lua|r|jl|dart|ex|exs|erl|hs|ml|nim|zig)$/.test(p), ['review-injection', 'review-supply-config'], 'script/other-language source'],
+  ['ci-config', (p) => /(^|\/)\.gitlab-ci\.ya?ml$/.test(p) ||
+    /(^|\/)jenkinsfile(\.|$)/.test(p) ||
+    /(^|\/)azure-pipelines\.ya?ml$/.test(p) ||
+    /(^|\/)bitbucket-pipelines\.ya?ml$/.test(p) ||
+    /(^|\/)\.circleci\/config\.ya?ml$/.test(p) ||
+    /(^|\/)\.buildkite\//.test(p),
+    ['review-supply-config', 'review-integrations'], 'CI/CD pipeline definition'],
+  ['compose', (p) => /(^|\/)(docker-)?compose(\.[a-z0-9_-]+)?\.ya?ml$/.test(p) ||
+    /(^|\/)containerfile(\.|$)/.test(p),
+    ['review-supply-config', 'review-insecure-defaults'], 'container/compose definition'],
+  ['k8s-manifest', (p) => /(^|\/)(deployment|service|ingress|configmap|secret|statefulset|daemonset|cronjob|namespace|kustomization|chart|values)(\.[a-z0-9_-]+)?\.ya?ml$/.test(p) ||
+    /(^|\/)templates\/.*\.ya?ml$/.test(p),
+    ['review-supply-config', 'review-insecure-defaults'], 'Kubernetes/Helm manifest'],
+  ['config-file', (p) => /\.(ya?ml|toml|ini|cfg|conf|properties|xml|jsonc)$/.test(p) ||
+    (p.endsWith('.json') && !p.endsWith('package.json')),
+    ['review-supply-config', 'review-insecure-defaults'], 'configuration file'],
+  ['lockfile', (p) => /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|go\.sum|cargo\.lock|gemfile\.lock|composer\.lock|poetry\.lock|uv\.lock|pipfile\.lock)$/.test(p),
+    ['review-supply-config'], 'dependency lockfile'],
+  ['infra-config', (p) => /\.(tfvars|hcl|nix|dhall)$/.test(p) ||
+    /(^|\/)(ansible|playbooks?)\//.test(p) ||
+    /(^|\/)vagrantfile$/.test(p),
+    ['review-supply-config', 'review-insecure-defaults'], 'infrastructure configuration'],
 ];
 
 // Dependency-name signals from package.json (names only, no versions
@@ -149,10 +181,61 @@ const DEP_SIGNALS = [
 const TEXT_MANIFESTS = [
   ['requirements.txt', ['review-supply-config']],
   ['pyproject.toml', ['review-supply-config']],
+  ['Pipfile', ['review-supply-config']],
+  ['setup.py', ['review-supply-config']],
   ['go.mod', ['review-supply-config']],
   ['Cargo.toml', ['review-supply-config']],
   ['Gemfile', ['review-supply-config']],
   ['composer.json', ['review-supply-config']],
+  ['pom.xml', ['review-supply-config']],
+  ['build.gradle', ['review-supply-config']],
+  ['build.gradle.kts', ['review-supply-config']],
+  ['mix.exs', ['review-supply-config']],
+  ['pubspec.yaml', ['review-supply-config']],
+  ['Package.swift', ['review-supply-config']],
+  ['CMakeLists.txt', ['review-supply-config']],
+  ['Makefile', ['review-supply-config']],
+];
+// Dependency-name signals read from text manifests (requirements,
+// pyproject, Gemfile, go.mod, Cargo.toml, composer.json, ...):
+// names only, matched as tokens, never echoed beyond the known
+// dependency name itself.
+const TEXT_DEP_SIGNALS = [
+  ['python-web', ['django', 'flask', 'fastapi', 'starlette', 'tornado'],
+    ['review-api-surface', 'review-authz', 'review-injection'],
+    'Python web framework'],
+  ['ruby-web', ['rails', 'sinatra', 'devise'],
+    ['review-api-surface', 'review-authz', 'review-injection'],
+    'Ruby web framework'],
+  ['php-web', ['laravel/framework', 'symfony/framework-bundle'],
+    ['review-api-surface', 'review-authz', 'review-injection'],
+    'PHP web framework'],
+  ['jvm-web', ['spring-boot', 'spring-web', 'ktor', 'micronaut'],
+    ['review-api-surface', 'review-authz', 'review-injection'],
+    'JVM web framework'],
+  ['go-web', ['gin-gonic/gin', 'labstack/echo', 'gofiber/fiber'],
+    ['review-api-surface', 'review-authz', 'review-injection'],
+    'Go web framework'],
+  ['rust-web', ['actix-web', 'axum', 'rocket', 'warp'],
+    ['review-api-surface', 'review-authz', 'review-injection'],
+    'Rust web framework'],
+  ['sql-orm', ['sqlalchemy', 'psycopg2', 'psycopg', 'django.db',
+    'activerecord', 'gorm', 'sqlx', 'diesel', 'hibernate'],
+    ['db-a-plus', 'review-injection'], 'SQL ORM/driver'],
+  ['mongo-driver', ['pymongo', 'motor', 'mongoose'],
+    ['db-a-plus', 'review-injection'], 'MongoDB driver'],
+  ['payments-sdk', ['stripe', 'razorpay', 'braintree'],
+    ['review-business-logic', 'review-api-surface'], 'payments SDK'],
+  ['cloud-sdk', ['boto3', 'aws-sdk', 'google-cloud', 'azure-'],
+    ['review-supply-config', 'review-integrations'], 'cloud SDK'],
+  ['queue-lib', ['celery', 'sidekiq', 'bullmq', 'rq'],
+    ['review-business-logic', 'review-dos'], 'job queue'],
+  ['redis-lib', ['redis', 'ioredis'],
+    ['review-dos', 'review-insecure-defaults'], 'Redis'],
+  ['llm-sdk', ['openai', 'anthropic', 'langchain'],
+    ['review-integrations', 'review-privacy-ops'], 'LLM/agent SDK'],
+  ['http-client', ['requests', 'httpx', 'aiohttp', 'faraday', 'reqwest'],
+    ['review-injection', 'review-integrations'], 'HTTP client (SSRF surface)'],
 ];
 
 class Invalid extends Error {}
@@ -161,8 +244,10 @@ function walk(root) {
   const files = [];
   const gaps = [];
   let truncated = false;
+  let entriesSeen = 0;
+  let entryBoundHit = false;
   const stack = [{ dir: root, depth: 0 }];
-  while (stack.length > 0) {
+  while (stack.length > 0 && !entryBoundHit) {
     const { dir, depth } = stack.pop();
     let entries;
     try {
@@ -173,6 +258,13 @@ function walk(root) {
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : 1));
     for (const entry of entries) {
+      entriesSeen += 1;
+      if (entriesSeen > MAX_ENTRIES) {
+        // Breadth bound: a tree with unbounded symlinks/dirs must
+        // not blow up the gap list or the walk itself.
+        entryBoundHit = true;
+        break;
+      }
       const abs = path.join(dir, entry.name);
       const rel = path.relative(root, abs).split(path.sep).join('/');
       if (entry.isSymbolicLink()) {
@@ -198,10 +290,18 @@ function walk(root) {
           continue;
         }
         files.push(rel);
+      } else {
+        // FIFO/socket/device: not a regular file, never silently
+        // ignored beside routed code.
+        gaps.push('not a regular file, not inspected: ' + cleanText(rel));
       }
     }
   }
   if (truncated) gaps.push('file bound reached (' + MAX_FILES + '); classification is partial');
+  if (entryBoundHit) {
+    gaps.push('entry bound reached (' + MAX_ENTRIES +
+      '); classification is partial');
+  }
   files.sort();
   gaps.sort();
   return { files, gaps };
@@ -239,6 +339,95 @@ function classify(root) {
     }
   }
 
+  // Text-manifest contents + YAML shape: requirements/pyproject/
+  // Gemfile/go.mod/Cargo.toml dependency names route like
+  // package.json deps, and a YAML file that is a Kubernetes or
+  // compose manifest routes by content, not only by filename.
+  // Bounded reads; secret-named files are never read.
+  const manifestBases = new Set(TEXT_MANIFESTS.map(([name]) =>
+    name.toLowerCase()));
+  for (const file of files) {
+    const lower = file.toLowerCase();
+    const base = path.posix.basename(lower);
+    const isManifest = manifestBases.has(base) ||
+      /^requirements[-_a-z0-9]*\.txt$/.test(base) ||
+      /\.(csproj|fsproj|sln)$/.test(base);
+    const isYaml = /\.ya?ml$/.test(base);
+    if (!isManifest && !isYaml) continue;
+    if (SECRET_NAME.test(base)) continue;
+    let text;
+    try {
+      const abs = path.join(root, file);
+      if (fs.statSync(abs).size > MAX_MANIFEST_BYTES) {
+        gaps.push('manifest exceeds size bound, contents not ' +
+          'routed: ' + cleanText(file));
+        continue;
+      }
+      text = fs.readFileSync(abs, 'utf8').toLowerCase();
+    } catch (_) {
+      gaps.push('manifest unreadable, contents not routed: ' +
+        cleanText(file));
+      continue;
+    }
+    if (isManifest) {
+      if (/^requirements/.test(base)) {
+        addSignal('manifest-requirements.txt',
+          'requirements.txt manifest', ['review-supply-config'], file);
+      }
+      for (const [id, names, packs, label] of TEXT_DEP_SIGNALS) {
+        const hit = names.find((name) => new RegExp(
+          '(^|[^a-z0-9_/-])' + name.replace(/[.*+?^${}()|[\]\\]/g,
+            '\\$&') + '([^a-z0-9_/-]|$)').test(text));
+        if (hit) addSignal(id, label, packs, file + ' (dep: ' + hit + ')');
+      }
+    }
+    if (isYaml) {
+      if (/^apiversion\s*:/m.test(text) && /^kind\s*:/m.test(text)) {
+        addSignal('kubernetes', 'Kubernetes/Helm manifests',
+          ['review-supply-config', 'review-insecure-defaults'], file);
+      }
+      if (/^services\s*:/m.test(text) &&
+          /^\s+(image|build)\s*:/m.test(text)) {
+        addSignal('compose', 'container/compose definition',
+          ['review-supply-config', 'review-insecure-defaults'], file);
+      }
+    }
+  }
+
+  // Unclassified surfaces: unknown code/config/binary files beside
+  // routed code are named gaps, complete:false — never silently
+  // ignored while the routed stack reads complete.
+  const INERT_EXT = new Set(['.md', '.markdown', '.txt', '.rst',
+    '.adoc', '.csv', '.tsv', '.lock', '.png', '.jpg', '.jpeg',
+    '.gif', '.webp', '.ico', '.bmp', '.tif', '.tiff', '.avif',
+    '.heic', '.heif', '.woff', '.woff2', '.ttf', '.otf', '.eot',
+    '.mp3', '.wav', '.ogg', '.gitignore', '.gitattributes',
+    '.editorconfig', '.npmignore', '.dockerignore']);
+  const INERT_NAMES = new Set(['license', 'licence', 'notice',
+    'readme', 'changelog', 'authors', 'contributors', 'codeowners',
+    '.gitignore', '.gitattributes', '.editorconfig', '.npmignore',
+    '.dockerignore', 'gemfile', 'rakefile', 'procfile', 'vagrantfile',
+    'justfile', 'makefile', 'dockerfile', 'containerfile',
+    'jenkinsfile', 'pipfile']);
+  for (const file of files) {
+    const lower = file.toLowerCase();
+    const base = path.posix.basename(lower);
+    const ext = path.posix.extname(base);
+    if (INERT_EXT.has(ext) || INERT_NAMES.has(base) ||
+        base.startsWith('readme') || base.startsWith('license')) {
+      continue;
+    }
+    const routed = FILE_SIGNALS.some(([, test]) => test(lower)) ||
+      manifestBases.has(base) || base === 'package.json' ||
+      /^requirements[-_a-z0-9]*\.txt$/.test(base) ||
+      /\.(csproj|fsproj|sln|gradle)$/.test(base) ||
+      /(^|\/)\.env(\.|$)/.test(lower);
+    if (!routed) {
+      gaps.push('unclassified surface not routed: ' + cleanText(file) +
+        ' (unknown code/config/binary type; route manually)');
+    }
+  }
+
   // package.json: dependency names only. A malformed manifest is a
   // named gap, never silently treated as "no dependencies".
   for (const file of files.filter((f) => path.posix.basename(f) === 'package.json')) {
@@ -249,7 +438,7 @@ function classify(root) {
         gaps.push('manifest exceeds size bound, not parsed: ' + cleanText(file));
         continue;
       }
-      parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      parsed = parseJsonStrict(fs.readFileSync(abs, 'utf8'));
     } catch (_) {
       gaps.push('manifest is not valid JSON, dependencies unknown: ' + cleanText(file));
       continue;
@@ -321,6 +510,13 @@ function classify(root) {
     packs: [...signal.packs].sort(),
   }));
 
+  // Gap list is bounded: breadth blowups (thousands of symlinks
+  // or unclassified files) summarize instead of flooding.
+  const capGaps = (list) => list.length <= MAX_GAPS ? list
+    : [...list.slice(0, MAX_GAPS - 1),
+      '... and ' + (list.length - (MAX_GAPS - 1)) +
+      ' more gap(s) suppressed (gap bound ' + MAX_GAPS +
+      '); classification is partial'];
   if (files.length === 0) gaps.push('zero files inspected');
   if (signalList.length === 0 && files.length > 0) {
     gaps.push('no stack signals detected; routing would be a guess');
@@ -332,7 +528,7 @@ function classify(root) {
     signals: signalList,
     packs: matrix.filter((m) => m.selected).map((m) => m.pack),
     matrix,
-    gaps,
+    gaps: capGaps([...new Set(gaps)].sort()),
     complete: gaps.length === 0,
   };
 }

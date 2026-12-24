@@ -26,6 +26,10 @@ const {
   CONTROL_OR_BIDI, validCalendarDate, SECRET_NAME, skipDirs, relPosix,
   inside, expiryWithinHorizon, cliGate, assertNotBackdated,
 } = require('./lib');
+const {
+  SCOPE_NEGATIONS, PLACEHOLDER_OWNER_TOKENS,
+  PLACEHOLDER_NUMERIC_STEMS, validOwner,
+} = require('./findings');
 
 const MODEL_NAME = 'SECURITY_MODEL.md';
 const SKIP_DIRS = skipDirs('vendor');
@@ -148,11 +152,20 @@ function parseEntryFields(text) {
   const distinct = [...new Set(dates)];
   const review = distinct.length === 1 ? distinct[0] : null;
   const owner = OWNER.exec(text);
+  // Duplicate Owner:/Status: fields are ambiguous (one superseded
+  // the other): first-win would let "Owner: Alice. Owner: nobody.
+  // Status: confirmed. Status: pending" resolve. Ambiguous =
+  // unresolved until the stale field is removed.
+  const ownerFields = text.match(/\bowner\s*:/gi) || [];
+  const statusFields = text.match(/\bstatus\s*:/gi) || [];
   return {
     reviewBy: review && validCalendarDate(review) ? review : null,
     reviewByRaw: dates[0] || null,
     ambiguousReviewBy: distinct.length > 1,
-    owner: owner ? owner[1].trim() : null,
+    ambiguousOwner: ownerFields.length > 1,
+    ambiguousStatus: statusFields.length > 1,
+    owner: ownerFields.length > 1 ? null
+      : (owner ? owner[1].trim() : null),
   };
 }
 
@@ -181,11 +194,40 @@ function parseModel(relative, text) {
   let sectionLevel = 0;
   let current = null;
   let fence = null;
+  let indentedCode = false;
+  let blankSeen = true;
   const lines = text.split(/\r?\n/);
+  // Setext headings: a text line underlined with === (level 1) or
+  // --- (level 2) is a heading ("Accepted risks\n---"), not prose
+  // the parser may skip past an expired risk.
+  const setext = new Map();
+  for (let i = 0; i + 1 < lines.length; i += 1) {
+    const underline = /^\s{0,3}(=+|-+)\s*$/.exec(lines[i + 1]);
+    const title = lines[i].trim();
+    if (underline && title && !/^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|```|~~~)/.test(title) &&
+        !/^\s{4}/.test(lines[i])) {
+      setext.set(i, underline[1][0] === '=' ? 1 : 2);
+    }
+  }
   lines.forEach((line, index) => {
     const transition = fenceTransition(line, fence);
     if (transition !== undefined) { fence = transition; current = null; return; }
     if (fence) return;
+    if (setext.has(index)) {
+      const named = sectionOf(line);
+      const level = setext.get(index);
+      if (named) {
+        section = named;
+        sectionLevel = level;
+      } else if (!section || level <= sectionLevel) {
+        section = null;
+        sectionLevel = 0;
+      }
+      current = null;
+      blankSeen = false;
+      return;
+    }
+    if (index > 0 && setext.has(index - 1)) return; // underline
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const named = sectionOf(heading[2]);
@@ -198,10 +240,27 @@ function parseModel(relative, text) {
       }
       // A deeper subheading inside a section keeps the section.
       current = null;
+      blankSeen = false;
       return;
     }
+    if (!line.trim()) { blankSeen = true; return; }
+    // Indented code blocks are examples, not policy: a bullet
+    // indented 4+ spaces with no live entry above it (or after a
+    // blank line) is code, and following indented lines stay code
+    // until dedent. It must not resolve as an exclusion.
+    const indent = /^(\t| *)/.exec(line)[1].replace(/\t/g, '    ').length;
+    if (indentedCode && indent >= 4) return;
+    indentedCode = false;
+    if (indent >= 4 && (!current || blankSeen)) {
+      indentedCode = true;
+      current = null;
+      blankSeen = false;
+      return;
+    }
+    blankSeen = false;
     if (!section) return;
-    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
+    // -, *, + and numbered (1. / 1)) list items are all entries.
+    const bullet = /^\s*(?:[-*+]|\d{1,9}[.)])\s+(.*)$/.exec(line);
     if (bullet) {
       current = { text: bullet[1].trim(), line: index + 1, file: relative };
       parsed[section].push(current);
@@ -212,12 +271,12 @@ function parseModel(relative, text) {
     }
   });
   for (const invariant of parsed.invariants) {
-    const id = /\bINV-[1-9]\d*\b/.exec(invariant.text);
+    const id = /\bINV-[1-9]\d{0,8}\b/.exec(invariant.text);
     invariant.id = id ? id[0] : null;
   }
   for (const list of [parsed.exclusions, parsed.acceptedRisks]) {
     for (const entry of list) {
-      const id = /\b(?:EXC|AR|RISK)-[1-9]\d*\b/.exec(entry.text);
+      const id = /\b(?:EXC|AR|RISK)-[1-9]\d{0,8}\b/.exec(entry.text);
       entry.id = id ? id[0] : null;
       Object.assign(entry, parseEntryFields(entry.text));
     }
@@ -404,32 +463,48 @@ function daysBetween(fromYmd, toYmd) {
 // and/or categories) that matches the finding. Anything unresolved
 // suppresses nothing — it is a question, not a permission.
 function exclusionScope(entry) {
-  // Negation-aware: "Scope: `src/b.js` only, explicitly not
-  // `src/a.js`" scopes b, not a; "Not category: authz; category:
-  // injection" scopes injection, not authz. A mention negated
-  // anywhere removes that path/category (ambiguous = not scoped).
+  // Negation-aware, with the same vocabulary as baseline
+  // scopeCovers (SCOPE_NEGATIONS from findings.js): "Scope:
+  // excludes/omit/skip/ignore/waive/drop/remove `src/a.js`",
+  // "everything but `src/a.js`", "`src/a.js` omitted / is exempt /
+  // waived / **excluded**", "category: authz excluded" and
+  // "excluded category: authz" all negate that mention. A mention
+  // negated anywhere removes that path/category (ambiguous = not
+  // scoped), and a scope that only negates (no positive path or
+  // category left) resolves nothing.
   const text = entry.text;
   const positivePaths = new Set();
   const negatedPaths = new Set();
+  const isNegToken = (token) => token.split('-')
+    .some((part) => SCOPE_NEGATIONS.has(part));
+  const clauseTokens = (chunk) => chunk.toLowerCase()
+    .split(/[^a-z']+/).filter(Boolean);
   const spanPattern = /`([^`\n]+)`/g;
   let spanMatch;
   while ((spanMatch = spanPattern.exec(text)) !== null) {
     const span = spanMatch[1].trim();
-    if (!isPathLike(span)) continue;
+    const broadSpan = ['.', './', '*', '**', '/', '**/*', './**']
+      .includes(span);
+    if (!broadSpan && !isPathLike(span)) continue;
     const scopePath = span.replace(/:\d+(-\d+)?$/, '').replace(/^\.\//, '');
     const before = text.slice(Math.max(0, spanMatch.index - 80),
       spanMatch.index);
     const beforeClause = before.split(/[.;]/).pop();
-    const beforeTokens = beforeClause.toLowerCase()
-      .split(/[^a-z']+/).filter(Boolean).slice(-4);
+    const beforeTokens = clauseTokens(beforeClause).slice(-4);
     const after = text.slice(spanMatch.index + spanMatch[0].length,
       spanMatch.index + spanMatch[0].length + 40);
     const negated =
-      beforeTokens.some((token) =>
-        ['not', 'no', 'never', 'except', 'excluding', 'without',
-          'outside', "doesn't", "isn't", 'non'].includes(token)) ||
-      /^\s*(is|are|was|were)?\s*(excluded|not\s+(covered|included)|out\s+of\s+scope)\b/i
-        .test(after);
+      beforeTokens.some(isNegToken) ||
+      /^\s*[*_~"'([{]*\s*(?:is|are|was|were|be|been|remains|stays)?\s*[*_~]*\s*(?:not\s+(?:covered|included)|out\s+of\s+scope|[a-z][a-z'-]*)\b/i
+        .test(after) &&
+        (() => {
+          const afterTokens = clauseTokens(after).slice(0, 3);
+          const words = afterTokens[0] &&
+            ['is', 'are', 'was', 'were', 'be', 'been', 'remains',
+              'stays'].includes(afterTokens[0])
+            ? afterTokens.slice(1) : afterTokens;
+          return words.length > 0 && isNegToken(words[0]);
+        })();
     (negated ? negatedPaths : positivePaths).add(scopePath);
   }
   const paths = [...positivePaths].filter((scopePath) =>
@@ -437,27 +512,51 @@ function exclusionScope(entry) {
   const positiveCategories = new Set();
   const negatedCategories = new Set();
   const categoryPattern =
-    /categor(?:y|ies)[:\s]+([a-z][a-z0-9-]*(?:\s*,\s*(?:not\s+)?[a-z][a-z0-9-]*)*)/gi;
+    /categor(?:y|ies)[:\s]+(\*\*?|[a-z][a-z0-9-]*(?:\s*,\s*(?:not\s+)?[a-z][a-z0-9-]*)*)/gi;
   let categoryMatch;
   while ((categoryMatch = categoryPattern.exec(text)) !== null) {
     const before = text.slice(Math.max(0, categoryMatch.index - 40),
       categoryMatch.index);
     const beforeClause = before.split(/[.;]/).pop();
-    const clauseNegated =
-      beforeClause.toLowerCase().split(/[^a-z']+/).filter(Boolean)
-        .slice(-3).some((token) =>
-          ['not', 'no', 'never', 'except', 'excluding', 'without']
-            .includes(token));
-    for (const rawName of categoryMatch[1].split(',')) {
-      const item = rawName.trim().toLowerCase();
-      const itemNegated = clauseNegated || item.startsWith('not ');
+    const clauseNegated = clauseTokens(beforeClause).slice(-3)
+      .some(isNegToken);
+    const after = text.slice(
+      categoryMatch.index + categoryMatch[0].length,
+      categoryMatch.index + categoryMatch[0].length + 30);
+    const afterTokens = clauseTokens(after).slice(0, 2);
+    const afterWords = afterTokens[0] &&
+      ['is', 'are', 'was', 'were'].includes(afterTokens[0])
+      ? afterTokens.slice(1) : afterTokens;
+    const afterNegated = afterWords.length > 0 &&
+      isNegToken(afterWords[0]);
+    const items = categoryMatch[1].split(',').map((raw) =>
+      raw.trim().toLowerCase());
+    // "category: authz, excluded" — a negation word in the list
+    // negates the names in that list, it is not a category.
+    const listNegated = items.some((item) =>
+      isNegToken(item.replace(/^not\s+/, '')));
+    for (const item of items) {
+      const itemNegated = clauseNegated || afterNegated ||
+        listNegated || item.startsWith('not ');
       const name = item.replace(/^not\s+/, '');
+      if (isNegToken(name) && name !== '*') {
+        // Negation word itself: mark the real names negated via
+        // listNegated above; do not record it as a category.
+        continue;
+      }
       (itemNegated ? negatedCategories : positiveCategories).add(name);
     }
   }
   const categories = [...positiveCategories].filter((name) =>
     !negatedCategories.has(name));
-  return { paths, categories };
+  const broad = paths.some((scopePath) =>
+    ['.', '', '*', '**', '/', '**/*'].includes(scopePath)) ||
+    categories.some((name) => ['*', '**', '.'].includes(name));
+  return {
+    paths, categories, broad,
+    negatedPaths: [...negatedPaths],
+    negatedCategories: [...negatedCategories],
+  };
 }
 
 // Placeholder owners, structurally: an owner is rejected when ANY
@@ -474,47 +573,9 @@ function exclusionScope(entry) {
 // Conservative by design: a suppression needs a named owner, so
 // the owner field must be a name, not a sentence about the future.
 // The full token set is listed in docs/security-model.md.
-const PLACEHOLDER_OWNER_TOKENS = new Set([
-  'none', 'tbd', 'tba', 'tbc', 'pending', 'awaiting', 'unassigned',
-  'unowned', 'nobody', 'no', 'not', 'never', 'null', 'undefined',
-  'unknown', 'vacant', 'unclaimed', 'ownerless', 'nil', 'yet',
-  'later', 'future', 'determined', 'decided', 'unresolved',
-  'missing', 'empty', 'blank', 'anyone', 'someone', 'open',
-  'placeholder', 'unconfirmed', 'provisional', 'dummy', 'example',
-  'inactive', 'departed', 'former', 'confirmed',
-  'anybody', 'somebody', 'everyone', 'everybody', 'whoever',
-  'undecided', 'unallocated', 'anonymous', 'na', 'named',
-  'appointed', 'left', 'resigned', 'ex',
-  'noone', 'anon', 'whomever', 'any', 'chosen', 'selected',
-  'unfilled', 'orphaned', 'gone', 'quit', 'retired', 'leave',
-  'away', 'maybe',
-]);
-// Placeholder stems that also reject with a numeric suffix
-// (tbd123, pending2): listed in docs/security-model.md.
-const PLACEHOLDER_NUMERIC_STEMS = [
-  'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'dummy',
-  'example', 'unconfirmed', 'provisional', 'unknown', 'nobody',
-  'former', 'none',
-];
+// PLACEHOLDER_* / validOwner live in findings.js (shared with
+// outcomeOwner validation); re-exported below.
 
-function ownerTokens(owner) {
-  return String(owner).toLowerCase().split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
-}
-
-function validOwner(owner) {
-  if (typeof owner !== 'string' || !owner.trim()) return false;
-  if (/\bn\s*[./]\s*a\b/i.test(owner)) return false;
-  if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
-  const tokens = ownerTokens(owner);
-  if (!tokens.length) return false;
-  return !tokens.some((token) =>
-    PLACEHOLDER_OWNER_TOKENS.has(token) ||
-    token.startsWith('assign') ||
-    PLACEHOLDER_NUMERIC_STEMS.some((stem) =>
-      token.startsWith(stem) &&
-      /^\d+$/.test(token.slice(stem.length))));
-}
 
 // Confirmation, structurally: the word "confirmed" must appear
 // unqualified. Any negation/future/pending/modal/qualifier token
@@ -566,7 +627,8 @@ const CONFIRMATION_QUALIFIERS = new Set([
   'except', 'subject', 'non', 'half', 'partly', 'largely',
   'mainly', 'hardly', 'caveats', 'assuming', 'provided',
   'excluding', 'exceptions', 'exception',
-  'needed', 'awaited', 'unreviewed',
+  'needed', 'awaited', 'unreviewed', 'tentative', 'conditional',
+  'temporary', 'preliminary', 'without', 'effectively',
   // Contraction stems (isn't -> isn + t after tokenizing).
   'isn', 'hasn', 'haven', 'wasn', 'weren', 'ain', 'don',
   'won', 'couldn', 'shouldn', 'wouldn',
@@ -597,7 +659,7 @@ const SENTENCE_ABBREVIATIONS = new Set([
   'capt', 'lt', 'col', 'gen', 'rev', 'hon', 'sgt', 'cmdr',
 ]);
 
-function isConfirmedText(text) {
+function isConfirmedText(text, today) {
   const cleaned = String(text)
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,
       'noissues');
@@ -647,6 +709,28 @@ function isConfirmedText(text) {
     if (window.some((token) => token === '?' ||
         CONFIRMATION_QUALIFIERS.has(token) ||
         /^q[1-4]$/.test(token))) return false;
+    // Future-dated confirmation is not confirmed: "confirmed
+    // effective/for/during/starting 2027", "confirmed on
+    // 2027-01-01" (after today) take effect later, not now.
+    const todayStr = today || new Date().toISOString().slice(0, 10);
+    const afterTokens = tokens.slice(index + 1, index + 8)
+      .filter((entry) => entry.sentence === tokens[index].sentence)
+      .map((entry) => entry.token);
+    for (let at = 0; at < afterTokens.length; at += 1) {
+      const year = /^20\d{2}$/.test(afterTokens[at])
+        ? afterTokens[at] : null;
+      if (!year) continue;
+      const month = /^\d{1,2}$/.test(afterTokens[at + 1] || '')
+        ? afterTokens[at + 1].padStart(2, '0') : null;
+      const day = month && /^\d{1,2}$/.test(afterTokens[at + 2] || '')
+        ? afterTokens[at + 2].padStart(2, '0') : null;
+      if (day && validCalendarDate(year + '-' + month + '-' + day) &&
+          year + '-' + month + '-' + day > todayStr) return false;
+      if (!day && year > todayStr.slice(0, 4) &&
+          afterTokens.slice(0, at).some((token) =>
+            ['effective', 'for', 'during', 'starting', 'on', 'from',
+              'in', 'by', 'until'].includes(token))) return false;
+    }
     if (window.some((token, at) =>
         /^(by|in)$/.test(token) &&
         /^20\d{2}$/.test(window[at + 1] || '') &&
@@ -675,7 +759,15 @@ function exclusionState(entry, today) {
     reasons.push('multiple distinct review-by dates (superseded or ' +
       'disagreeing); remove the stale date');
   }
-  if (!isConfirmedText(entry.text)) reasons.push('not marked confirmed');
+  if (entry.ambiguousOwner ||
+      (entry.text.match(/\bowner\s*:/gi) || []).length > 1) {
+    reasons.push('multiple Owner: fields (ambiguous owner)');
+  }
+  if (entry.ambiguousStatus ||
+      (entry.text.match(/\bstatus\s*:/gi) || []).length > 1) {
+    reasons.push('multiple Status: fields (ambiguous status)');
+  }
+  if (!isConfirmedText(entry.text, today)) reasons.push('not marked confirmed');
   if (!validOwner(entry.owner)) reasons.push('no owner');
   if (!entry.reviewBy) reasons.push('no valid review-by date');
   else if (entry.reviewBy < today) reasons.push('review-by date passed (' + entry.reviewBy + ')');
@@ -683,6 +775,16 @@ function exclusionState(entry, today) {
     reasons.push('review-by date more than 2 years out (' + entry.reviewBy + ')');
   }
   const scope = exclusionScope(entry);
+  if (scope.broad) {
+    reasons.push('broad scope (root/wildcard path or category); ' +
+      'narrow it to the paths/categories it means — a broad ' +
+      'exclusion suppresses nothing');
+  }
+  if ((scope.negatedPaths.length && !scope.paths.length) ||
+      (scope.negatedCategories.length && !scope.categories.length)) {
+    reasons.push('scope only negates a path/category with no ' +
+      'positive scope left; it suppresses nothing');
+  }
   if (!scope.paths.length && !scope.categories.length) reasons.push('no scope');
   return { resolved: reasons.length === 0, reasons, scope };
 }
@@ -799,9 +901,9 @@ function checkSecurityModel(root, options = {}) {
     const state = exclusionState(exclusion, today);
     exclusion.resolved = state.resolved;
     exclusion.unresolvedReasons = state.reasons;
-    if (state.resolved && state.scope.paths.some((scopePath) =>
+    if (state.scope.broad || (state.resolved && state.scope.paths.some((scopePath) =>
       scopePath === '.' || (!scopePath.replace(/\/$/, '').includes('/') &&
-        !state.scope.categories.length))) {
+        !state.scope.categories.length)))) {
       warnings.push({
         kind: 'broad-exclusion', file: exclusion.file, line: exclusion.line,
         message: 'exclusion ' + (exclusion.id || '(no id)') +

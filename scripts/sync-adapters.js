@@ -70,6 +70,9 @@ function sync(checkOnly, root = ROOT) {
     for (const plan of plans) {
       let current = null;
       try {
+        // A symlinked parent (.cursor -> elsewhere) must not let
+        // check mode read the outside copy and call it in sync.
+        assertNoSymlinkDirs(plan.abs, root);
         current = fs.lstatSync(plan.abs).isSymbolicLink()
           ? null : fs.readFileSync(plan.abs, 'utf8');
       } catch (_) { current = null; }

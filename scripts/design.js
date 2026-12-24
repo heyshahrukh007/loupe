@@ -30,7 +30,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadFindings, gapsOf, isIncomplete } = require('./findings');
+const { loadFindings, gapsOf, isIncomplete, parseJsonStrict } =
+  require('./findings');
 const {
   CONTROL_OR_BIDI, isPlainObject, unknownKeyErrors, pickFields,
   writeGuarded, cliGate,
@@ -455,7 +456,7 @@ function staleConfirmationErrors(adr, root) {
             pkgStat.size > MAX_FILE_BYTES) {
           scripts = {};
         } else {
-          const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+          const pkg = parseJsonStrict(fs.readFileSync(pkgFile, 'utf8'));
           scripts = pkg && typeof pkg === 'object' &&
             !Array.isArray(pkg) && pkg.scripts &&
             typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts)
@@ -629,6 +630,18 @@ function validateDebtRegister(register) {
   return errors;
 }
 
+// Overdue open debt is unfinished business, not a clean register:
+// an open debt whose dueDate has passed is incomplete (exit 10 in
+// decisions validate), exactly like an expired acceptance. Paid/
+// accepted/dropped debts are decided and do not count.
+function overdueDebts(register, now = new Date()) {
+  if (!register || !Array.isArray(register.debts)) return [];
+  const today = now.toISOString().slice(0, 10);
+  return register.debts.filter((debt) => debt &&
+    debt.status === 'open' && isIsoDate(debt.dueDate) &&
+    debt.dueDate.slice(0, 10) < today);
+}
+
 // Accepted trade-offs must link an ADR that exists and is accepted.
 // Returns error strings (empty = every acceptance is backed).
 function decisionLinkErrors(root, doc, decisionsDir) {
@@ -699,7 +712,7 @@ function readJsonFile(file, label) {
   const stat = fs.lstatSync(file);
   if (!stat.isFile()) throw new Error(label + ' is not a regular file');
   if (stat.size > MAX_FILE_BYTES) throw new Error(label + ' exceeds size cap');
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  return parseJsonStrict(fs.readFileSync(file, 'utf8'));
 }
 
 function baselineCommand(action, args) {
@@ -824,6 +837,12 @@ function baselineCommand(action, args) {
 
 function decisionsCommand(args) {
   const root = path.resolve(args.root || '.');
+  const now = args.now ? new Date(args.now) : new Date();
+  if (args.now && (!isIsoDate(args.now) || Number.isNaN(now.getTime()))) {
+    console.error('--now must be an ISO date or date-time');
+    return 64;
+  }
+  if (args.now) assertNotBackdated('--now', args.now);
   const dir = path.resolve(root, args.dir || path.join('.loupe', 'decisions'));
   const { errors, adrs, missing } = loadDecisions(dir, { root });
   const debtFile = args.debt
@@ -848,6 +867,7 @@ function decisionsCommand(args) {
       ' (zero inspected is incomplete, not clean)');
     return 10;
   }
+  const overdue = overdueDebts(debts, now);
   console.log(JSON.stringify({
     decisions: adrs.map((adr) => ({
       id: adr.id, file: adr.file, status: adr.status,
@@ -857,10 +877,19 @@ function decisionsCommand(args) {
       debts: debts.debts.map((debt) => ({
         id: debt.id, status: debt.status, principal: debt.principal,
         frequency: debt.frequency,
+        ...(debt.dueDate ? { dueDate: debt.dueDate } : {}),
+        ...(overdue.includes(debt) ? { overdue: true } : {}),
       })),
     } : {}),
+    ...(overdue.length ? {
+      incomplete: true,
+      problems: overdue.map((debt) => 'open debt ' + debt.id +
+        ' is overdue (dueDate ' + debt.dueDate +
+        '); pay it, re-decide it, or move the date with a reason ' +
+        'recorded — an overdue open debt does not validate clean'),
+    } : {}),
   }, null, 2));
-  return 0;
+  return overdue.length ? 10 : 0;
 }
 
 function selfTest() {
@@ -944,6 +973,7 @@ const USAGE = 'usage: node scripts/design.js baseline create|check ' +
   '[--debt <file>] [--fail-on-new] [--force] [--allow-unignored] ' +
   '[--allow-tracked-baseline] [--allow-incomplete] [--allow-empty] ' +
   '| decisions validate --root <repo> [--dir <decisions-dir>] ' +
+  '[--debt <file>] [--now <ISO date>] ' +
   '| --self-test';
 
 function main(argv) {
@@ -972,7 +1002,7 @@ function main(argv) {
     return 64;
   }
   const allowed = command === 'decisions'
-    ? ['root', 'dir', 'debt']
+    ? ['root', 'dir', 'debt', 'now']
     : action === 'create'
       ? ['root', 'findings', 'out', 'now', 'force', 'allow-unignored',
         'allow-incomplete', 'allow-empty']
@@ -1000,6 +1030,6 @@ if (require.main === module) process.exitCode = main(process.argv);
 module.exports = {
   createDesignBaseline, validateDesignBaseline, compareDesignBaseline,
   parseAdr, loadDecisions, staleConfirmationErrors,
-  validateDebtRegister, decisionLinkErrors,
+  validateDebtRegister, overdueDebts, decisionLinkErrors,
   designFindingsOf, main,
 };

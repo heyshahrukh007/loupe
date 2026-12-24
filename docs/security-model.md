@@ -85,11 +85,23 @@ Rules the checker enforces or the review follows:
   `Status: confirmed`, a named `Owner:`, an unexpired
   `Review by:` date, and a scope (backticked paths and/or
   `category: <name>`) that matches the finding. Scope parsing
-  respects negation: "Scope: `src/b.js` only, explicitly not
-  `src/a.js`" scopes b, not a, and "Not category: authz;
-  category: injection" scopes injection, not authz. Multiple
-  distinct review-by/expires dates (one superseded the other)
-  are ambiguous and resolve nothing until the stale date is
+  respects negation with the same vocabulary as baseline
+  `outcomeScope`: "Scope: `src/b.js` only, explicitly not
+  `src/a.js`" scopes b, not a, "Not category: authz;
+  category: injection" scopes injection, not authz, and
+  "Scope: excludes/omit/skip/ignore/waive/drop/remove `src/a.js`",
+  "everything but `src/a.js`", "`src/a.js` omitted / is exempt /
+  waived / **excluded**", "category: authz excluded", and
+  "excluded category: authz" all negate that mention. A scope
+  that only negates (no positive path/category left) and a broad
+  scope (`` `.` `` / `` `*` `` / `` `**` `` path, or
+  `category: *`) resolve nothing and are reported unresolved /
+  broad. Headings may be ATX (`##`) or setext (underlined with
+  `===`/`---`); entries may be `-`, `*`, `+`, or numbered list
+  items; an indented code block is an example, not policy, and
+  never resolves. Multiple distinct review-by/expires dates, or
+  duplicate `Owner:`/`Status:` fields (one superseded the other),
+  are ambiguous and resolve nothing until the stale field is
   removed. An unresolved
   exclusion — missing any of those, marked unresolved, or expired —
   **suppresses nothing**. It is an open question for the owner, and
@@ -120,7 +132,9 @@ Rules the checker enforces or the review follows:
   waiting/if/unless/almost/nearly/
   barely/mostly/temporarily/except/subject/non/half/partly/
   largely/mainly/hardly/caveats/assuming/provided/excluding/
-  exceptions/exception/needed/awaited/unreviewed plus contraction
+  exceptions/exception/needed/awaited/unreviewed/tentative/
+  conditional/temporary/preliminary/without/effectively plus
+  contraction
   stems isn/hasn/haven/wasn/weren/ain/don/won/couldn/shouldn/
   wouldn, the phrases "in progress" / "under review" / "to
   follow" / "subject to" / "in principle" / "except for" /
@@ -153,8 +167,11 @@ Rules the checker enforces or the review follows:
   subject to review", "confirmed in principle", "confirmed
   except for X", "confirmed temporarily", "confirmed for now",
   "confirmed if the owner agrees", "nobody has confirmed",
-  "must be confirmed", "pre-confirmed", "confirmed-ish" never
-  read as confirmed. An owner containing any placeholder token
+  "must be confirmed", "pre-confirmed", "confirmed-ish",
+  "confirmed (tentative)", "confirmed without review", and
+  future-dated confirmations ("confirmed effective/for/during/
+  starting 2027", "confirmed on 2027-01-01" when that date is
+  still ahead) never read as confirmed. An owner containing any placeholder token
   anywhere is no owner; the full placeholder token set is
   none/tbd/tba/tbc/pending/awaiting/unassigned/unowned/nobody/
   no/not/never/null/undefined/unknown/vacant/unclaimed/
@@ -164,7 +181,9 @@ Rules the checker enforces or the review follows:
   former/confirmed/anybody/somebody/everyone/everybody/whoever/
   undecided/unallocated/anonymous/na/named/appointed/left/
   resigned/ex/noone/anon/whomever/any/chosen/selected/unfilled/
-  orphaned/gone/quit/retired/leave/away/maybe, plus an assign*
+  orphaned/gone/quit/retired/leave/away/maybe/tentative/
+  tentatively/probably/formerly/terminated/previous/temporary/
+  interim, plus an assign*
   form, a numeric-suffix stem
   (tbd/tba/tbc/pending/placeholder/dummy/example/unconfirmed/
   provisional/unknown/nobody/former/none followed by digits,

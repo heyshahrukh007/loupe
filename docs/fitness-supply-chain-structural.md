@@ -58,20 +58,34 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   `not-executed` and the run exits **10** (incomplete) — write
   the check as `command: node <script>` to have it executed.
   Without `--run-fitness`, `script:`/`reference:`/npm entries
-  stay `referenced` (target existence proven, nothing run). An
+  stay `referenced` (target existence proven, nothing run) —
+  except an accepted ADR protected **only** by tracked
+  `reference:`/`script:` entries: a non-gating, non-executed
+  reference does not confirm a decision, so that is a named gap /
+  `not-executed` (exit 10), never referenced-clean. A blocking or
+  command entry protecting the same ADR clears it; tracked or
+  reference protection of a plain invariant stays referenced. An
   unknown command shape (`curl ... | sh`, `make ...`) cannot be
   shape/existence-validated, so it is a named gap (`not-executed`,
   exit 10) with or without `--run-fitness`, never referenced-clean.
   Duplicate registry fields (a second `Mode:` downgrading blocking
   to tracked) and duplicate ADR numbers are invalid; fenced or
   HTML-commented bullets/statuses do not count. `check-deps.js`
-  scans `scripts/**/*.{js,mjs,cjs}` recursively, validates `node:`
-  specifiers against the real builtin list, refuses relative
-  imports escaping the repo root, symlinks, and oversized files,
+  scans `scripts/**` and `hooks/**` code files
+  (`.js/.mjs/.cjs/.ts/.mts/.cts/.jsx/.tsx`) recursively, validates
+  `node:` specifiers against the real builtin list, refuses
+  relative imports escaping the repo root or resolving into
+  `node_modules`/another unscanned code tree (a relative JSON
+  data file is data, not code), symlinks, and oversized files,
   checks `bundledDependencies`/`overrides`, flags
   `eval`/`Function`/`Reflect.get`/`Module.prototype.require`
-  loader reaches, and exits 10 on zero scripts inspected. Unknown fields in snapshot/report documents
-  are rejected, not ignored.
+  loader reaches plus their exec siblings — string timers
+  (`setTimeout('...')`), `constructor.constructor` chains,
+  computed global access (`global['ev'+'al']`), `node:vm`, and
+  `require.cache`/`require.extensions` poisoning writes — and
+  exits 10 on zero scripts inspected. Duplicate JSON keys in
+  `package.json` are invalid (64), never last-wins. Unknown
+  fields in snapshot/report documents are rejected, not ignored.
 
 ```bash
 node scripts/design-notes.js validate --root . --require fitness
@@ -94,7 +108,10 @@ a `scripts/...` path, a `node <path>` command, or an
 must still exist, or the confirmation is stale and the decision is
 effectively unchecked. Prose-only confirmation stays valid there;
 the fitness registry is where it must gain a runnable or referenced
-check. Loupe ships its own `.loupe/fitness.md` whose entries run real
+check. An open decision-debt entry past its `dueDate` does not
+validate clean either: `decisions validate` reports it as a
+problem and exits 10 (incomplete) until it is paid, re-decided, or
+re-dated with the reason recorded. Loupe ships its own `.loupe/fitness.md` whose entries run real
 repo checks (zero-dependency assertion via `scripts/check-deps.js`
 — which scans through optional/computed members
 (`module?.['require']`, `require?.['resolve']`), string-escaped
@@ -113,9 +130,8 @@ flags); loader-bearing chains after it
 (`require.main.require`, `module.parent.require`,
 `module.constructor._load`), aliased module/process bases
 (`const m = module`), and computed-destructure factory keys
-are captured or flagged; Reflect/eval indirect execution is
-not scanned — a documented residual, since builtin access
-already permits it),
+are captured or flagged; eval/Function/string-timer/vm
+code-compiling reaches are flagged as loader reaches),
 and any `createRequire` identifier/member use (bare,
 `m.createRequire`, `m['createRequire']`, destructured or
 renamed) that is not an immediate factory call whose result
@@ -226,7 +242,16 @@ incomplete (10), never "no structural change". `filesInspected`
 must name positive counts for both scans (`{}` is invalid, a zero
 count is incomplete), and duplicate entry-point identities within
 a snapshot keep the **weakest** classification and are named as a
-gap — duplicates never collapse silently. Entry-point identity
+gap — duplicates never collapse silently; duplicate boundary
+crossings and duplicate module names gap the same way (modules
+keep first metrics, never last-wins). Snapshot identity text is
+never truncated at the display bound: long labels/invariants keep
+a prefix plus a hash of the full value, so two crossings differing
+only after char 500 are different crossings. A crafted snapshot
+claiming `filesInspected > 0` with no entry points/modules and no
+gaps is inconsistent and diffs incomplete (10), not clean.
+Duplicate JSON keys in a snapshot are invalid (64). Entry-point
+identity
 is file+kind+label from a heuristic inventory, so a renamed route
 reads as removed+new — erring toward re-audit, never toward
 silence.

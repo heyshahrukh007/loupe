@@ -110,12 +110,23 @@ those shapes and passes them with `--derived`:
 
 Missing or empty derived patterns are a named coverage gap
 (`derived-stack-patterns`), recorded in `not_inspected`/gaps — the
-sweep is partial, never clean. A malformed derived file is invalid
-input (exit 64); an unreadable or drifted corpus aborts the scan
-with zero candidates (exit 10) rather than sweeping from memory.
-Zero inspected files, symlinks, unreadable files, and scan caps are
-gaps, as with the other Loupe checkers. Secret-named files
-(`.env*`, key material) are never read.
+sweep is partial, never clean. One trivial pattern does not
+satisfy the requirement either: a derived pattern that matches
+nothing (`(?!)`-style empty language), matches the
+empty string (`.*`), or carries fewer than four literal
+characters (`x`) is rejected as invalid input (exit 64) — it
+must match a witness synthesized from the pattern itself, or
+carry an `example` line it matches. A malformed derived file is
+invalid input (exit 64); an unreadable or drifted corpus aborts
+the scan with zero candidates (exit 10) rather than sweeping
+from memory. The scan covers JS/TS plus Python, Ruby, Go, Java,
+PHP, shell, ini/cfg/conf, XML, Terraform, SQL, properties, and
+named files such as `Dockerfile`, `Makefile`, and `Jenkinsfile`
+(with the usual file/byte caps); code-like files outside that
+set are named gaps, never silently unscanned. Zero inspected
+files, symlinks, unreadable files, and scan caps are gaps, as
+with the other Loupe checkers. Secret-named files (`.env*`, key
+material) are never read.
 
 ## The refuting verifier
 

@@ -41,7 +41,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   loadFindings, verdictOf, isIncomplete, CWE_ID, SEVERITIES,
-  parseJsonStrict,
+  parseJsonStrict, validOwner, isSecretCitationPath,
 } = require('./findings');
 const {
   CONTROL_OR_BIDI, SEVERITY_RANK, isPlainObject, isRepoRelativePath,
@@ -74,8 +74,19 @@ const CONTROL_OR_BIDI_GLOBAL = new RegExp(CONTROL_OR_BIDI.source, 'gu');
 
 function sanitizeText(value, max = MAX_MESSAGE) {
   if (typeof value !== 'string') return '';
-  let text = value.replace(CONTROL_OR_BIDI_GLOBAL, ' ')
+  // Bound the work before any regex runs: a 100k-char hostile
+  // message must not turn redaction quadratic. Anything past
+  // max + slack could never appear in the output anyway.
+  const bounded = value.slice(0, Math.max(max, 0) + 2048);
+  let text = bounded.replace(CONTROL_OR_BIDI_GLOBAL, ' ')
     .replace(/\s+/g, ' ').trim();
+  const KEYWORD = '(?:password|passwd|pwd|passphrase|' +
+    'client[_-]?secret|(?:aws[_-]?)?secret[_-]?access[_-]?key|' +
+    'secret[_-]?key|private[_-]?key|access[_-]?token|' +
+    'refresh[_-]?token|auth[_-]?token|session[_-]?id|session|' +
+    'secret|api[_-]?key|apikey|account[_-]?key|encryption[_-]?key|' +
+    'signing[_-]?key|credentials?|token)';
+  const VALUE = '(?:"[^"]*"|\'[^\']*\'|[^\\s,;}\\]]+)';
   text = text
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
       '[redacted-private-key]')
@@ -86,13 +97,22 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b/g, '[redacted-token]')
     .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[redacted-token]')
     .replace(/\bAIza[0-9A-Za-z_-]{35}\b/g, '[redacted-token]')
+    .replace(/\bpypi-[A-Za-z0-9_-]{10,}\b/g, '[redacted-token]')
+    .replace(/\bdop_v1_[A-Za-z0-9]{16,}\b/g, '[redacted-token]')
+    .replace(/\bhf_[A-Za-z0-9]{20,}\b/g, '[redacted-token]')
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
       '[redacted-jwt]')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+):[^\s/@]+@/gi,
+    // URL credentials with bounded quantifiers (no backtracking
+    // blowup on a long scheme-like run with no @).
+    .replace(/([a-z][a-z0-9+.-]{0,30}:\/\/[^\s/@:]{1,128}):[^\s/@]{1,256}@/gi,
       '$1:[redacted]@')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(/([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/@]{1,256}@/gi,
+      '$1[redacted]@')
     .replace(/\b(Authorization\s*:\s*(?:Basic|Bearer|Digest|Token)\s+)\S+/gi,
       '$1[redacted]')
+    .replace(/\b(Authorization\s+(?:Basic|Bearer|Digest|Token)\s+)\S+/gi,
+      '$1[redacted]')
+    .replace(/\b(Authorization\s*:\s*)\S+/gi, '$1[redacted]')
     .replace(/\bglpat-[A-Za-z0-9_-]{15,}\b/g, '[redacted-token]')
     .replace(/\bnpm_[A-Za-z0-9]{30,}\b/g, '[redacted-token]')
     .replace(/\bwhsec_[A-Za-z0-9]{12,}\b/g, '[redacted-token]')
@@ -101,17 +121,25 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(/\b(?:bot)?\d{8,10}:[A-Za-z0-9_-]{30,}\b/g,
       '[redacted-token]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [redacted]')
-    .replace(/\b((?:set-)?cookie\s*:\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
+    .replace(/\b((?:set-)?cookie\s*:?\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
       '$1[redacted]')
-    .replace(/\b(password|passwd|pwd|client[_-]?secret|secret[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?id|secret|api[_-]?key|token)\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+)/gi,
+    // Key/value secrets, quoted or not: password=hunter2,
+    // {"password":"hunter2"}, 'password':'hunter2',
+    // AccountKey=..., aws_secret_access_key=..., key=..., auth=...
+    .replace(new RegExp('["\']?\\b(' + KEYWORD +
+      ')["\']?\\s*[:=]\\s*' + VALUE, 'gi'), '$1=[redacted]')
+    .replace(new RegExp('\\b(key|auth)\\s*[:=]\\s*' + VALUE, 'gi'),
       '$1=[redacted]')
-    .replace(/\b(password|passwd|pwd|secret|token|api[_-]?key)\s+is\s+\S+/gi,
+    .replace(/\b(password|passwd|pwd|passphrase|secret|token|api[_-]?key)\s+is\s+\S+/gi,
       '$1 is [redacted]')
+    // Bare space-separated password: "password hunter2secret".
+    .replace(/\b(password|passwd|pwd|passphrase)\s+(?!is\b)(?:\S+)/gi,
+      '$1 [redacted]')
     // Bare secret-shaped blobs: long hex, and long base64 with mixed
     // case + digits. Over-redacting a hash in a lead message is fine;
     // storing a live secret in the leads file is not.
     .replace(/\b[0-9a-fA-F]{32,}\b/g, '[redacted-hex]')
-    .replace(/\b(?=[A-Za-z0-9+/=_-]*[a-z])(?=[A-Za-z0-9+/=_-]*[A-Z])(?=[A-Za-z0-9+/=_-]*[0-9])[A-Za-z0-9+/=_-]{40,}\b/g,
+    .replace(/\b(?=[A-Za-z0-9+/=_-]{0,512}[a-z])(?=[A-Za-z0-9+/=_-]{0,512}[A-Z])(?=[A-Za-z0-9+/=_-]{0,512}[0-9])[A-Za-z0-9+/=_-]{40,}\b/g,
       '[redacted-blob]');
   return text.length > max ? text.slice(0, max) + '…' : text;
 }
@@ -214,6 +242,15 @@ function leadsFromSarif(doc, options = {}) {
       drop({ reason: 'run has no results array' });
       continue;
     }
+    // A failed scanner invocation with zero results is not a
+    // clean scan: it is incomplete evidence.
+    if (Array.isArray(run.invocations) &&
+        run.invocations.some((invocation) => isPlainObject(invocation) &&
+          invocation.executionSuccessful === false)) {
+      drop({ reason: 'scanner invocation executionSuccessful is ' +
+        'false; the run did not complete, so its results (or ' +
+        'absence of results) are incomplete evidence' });
+    }
     const driver = run.tool && run.tool.driver;
     const tool = sanitizeText(
       driver && typeof driver.name === 'string' ? driver.name : 'unknown', 100) ||
@@ -233,6 +270,7 @@ function leadsFromSarif(doc, options = {}) {
       }
     }
     const results = run.results;
+    const cweCache = new Map();
     for (const result of results) {
       resultCount += 1;
       if (resultCount > MAX_RESULTS) {
@@ -269,7 +307,17 @@ function leadsFromSarif(doc, options = {}) {
       const message = sanitizeText(
         result.message && typeof result.message.text === 'string'
           ? result.message.text : '');
-      const cwe = cweFromRule(rules.get(ruleId) || indexedRule, ruleId);
+      // Cache CWE lookup per rule: recomputing it (tags +
+      // relationships scan) for every result is quadratic bait.
+      const ruleForCwe = rules.get(ruleId) || indexedRule;
+      let cwe;
+      const cachedCwe = cweCache.get(ruleId);
+      if (cachedCwe && cachedCwe.rule === ruleForCwe) {
+        cwe = cachedCwe.cwe;
+      } else {
+        cwe = cweFromRule(ruleForCwe, ruleId);
+        cweCache.set(ruleId, { rule: ruleForCwe, cwe });
+      }
       // A suppression recorded by the scanner is noted, never
       // trusted; a REJECTED suppression suppresses nothing.
       const suppressed = Array.isArray(result.suppressions) &&
@@ -352,10 +400,15 @@ function dedupeLeads(leads) {
     if (!prior.message && lead.message) prior.message = lead.message;
     if (!prior.cwe && lead.cwe) prior.cwe = lead.cwe;
   }
-  const deduped = [...byKey.values()]
+  const sorted = [...byKey.values()]
     .sort((a, b) => a.file.localeCompare(b.file) ||
-      a.lineStart - b.lineStart || a.ruleId.localeCompare(b.ruleId))
-    .slice(0, MAX_LEADS);
+      a.lineStart - b.lineStart || a.ruleId.localeCompare(b.ruleId));
+  const deduped = sorted.slice(0, MAX_LEADS);
+  // Truncation is dropped evidence, never silent: ingest turns
+  // this into an incomplete (exit 10) dropped entry.
+  if (sorted.length > MAX_LEADS) {
+    deduped.truncated = sorted.length - MAX_LEADS;
+  }
   for (const lead of deduped) {
     lead.leadId = 'lead-' + crypto.createHash('sha256')
       .update([(lead.cwe || lead.ruleId).toLowerCase(), lead.file,
@@ -423,6 +476,7 @@ function detectScanners(envPath = process.env.PATH || '') {
 const CONFIG_FILES = [
   '.gitleaks.toml', '.gitleaksignore', '.semgrep.yml', '.semgrep.yaml',
   '.semgrepignore', 'osv-scanner.toml', 'zizmor.yml', '.github/zizmor.yml',
+  '.zizmor.yml', 'zizmor.yaml', '.github/zizmor.yaml',
   '.trufflehog.yml', '.trufflehog.yaml', '.trivyignore', '.snyk',
   'codeql-config.yml', 'codeql-config.yaml',
   '.github/codeql/codeql-config.yml', '.github/codeql/codeql-config.yaml',
@@ -430,7 +484,7 @@ const CONFIG_FILES = [
 ];
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
-  { kind: 'exclusion', re: /^\s*(paths|exclude|excluded-paths|paths-ignore|ignore|ignored|skip|skip-path|skip-check|skip-framework)\s*[:=]/i },
+  { kind: 'exclusion', re: /^\s*["']?(?:[A-Za-z0-9_-]+\.)*(paths|exclude|excluded-paths|paths-ignore|ignore|ignored|skip|skip-path|skip-check|skip-framework)["']?\s*[:=]/i },
   { kind: 'disabled-rule', re: /^\s*(disable|disabled)\s*[:=]\s*(true|yes|\[)/i },
   { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*=\s*"(?:GHSA|CVE|PYSEC|RUSTSEC)-/i },
   { kind: 'stopword', re: /stopwords\s*=/i },
@@ -729,6 +783,14 @@ function isBroadConcatenation(value, depth = 0) {
 
 function isBroadPattern(token, depth = 0) {
   if (depth > 10) return false;
+  // Case-insensitive spellings match the lowercase tree:
+  // (?i)SRC/.* and (?i:SRC)/.* are src/.* .
+  if (depth < 4 && /\(\?[^)]*i/.test(String(token))) {
+    const lowered = String(token).toLowerCase()
+      .replace(/\(\?[a-z]+\)/g, '')
+      .replace(/\(\?[a-z]+:/g, '(?:');
+    if (isBroadPattern(lowered, depth + 1)) return true;
+  }
   // Optional-letter spellings match the tree too: ss?rc/**,
   // s?src/**, src?c/** — try deleting the letter+? and the ?.
   if (depth < 4 && /[A-Za-z]\?/.test(String(token))) {
@@ -742,6 +804,44 @@ function isBroadPattern(token, depth = 0) {
   let value = String(token).trim()
     .replace(/^['"]|['"],?;?$/g, '').replace(/[,;]$/, '');
   if (!value) return false;
+  // Fast path for plain glob tokens (the common config entry):
+  // segments are literals or exactly * / **. Judging these
+  // through the full normalization chain made config-audit
+  // spend ~0.5ms per line on large configs.
+  const plain = value.replace(/^\[["']?/, '').replace(/["']?\]$/, '');
+  if (/^[A-Za-z0-9_.\/*-]+$/.test(plain) &&
+      plain.split('/').every((segment) =>
+        segment === '*' || segment === '**' ||
+        /^[A-Za-z0-9_.-]+$/.test(segment))) {
+    const segments = [];
+    for (const segment of plain.replace(/^\.\//, '').split('/')) {
+      if (segment === '' || segment === '.') continue;
+      // Dot segments resolve lexically: src/../src/** is src/**,
+      // src/lib/../../src/** is src/** — same broad tree.
+      if (segment === '..' && segments.length &&
+          segments[segments.length - 1] !== '..' &&
+          segments[segments.length - 1] !== '**') {
+        segments.pop();
+        continue;
+      }
+      segments.push(segment);
+    }
+    const wild = (segment) => segment === '*' || segment === '**';
+    if (!segments.length) return true;
+    if (segments.every(wild)) return true;
+    const treeAt = segments[0] === '**' ? 1 : 0;
+    if (TREE_NAMES.includes(segments[treeAt]) &&
+        segments.slice(treeAt + 1).every(wild)) return true;
+    const starAt = segments.indexOf('**');
+    if ((starAt === 0 ||
+          (starAt === 1 && TREE_NAMES.includes(segments[0]))) &&
+        segments.length > starAt + 1 &&
+        segments.slice(starAt + 1).every((segment) =>
+          wild(segment) || /^\*\.[A-Za-z0-9]+$/.test(segment))) {
+      return true;
+    }
+    return false;
+  }
   if (['.', './', '/'].includes(value)) return true;
   // Normalize spellings: escaped slash (src\/.*), ./ prefix
   // (./src/.*, ./*), single-char classes ([s]rc/**, src[/].*;
@@ -752,6 +852,8 @@ function isBroadPattern(token, depth = 0) {
     return /[A-Za-z0-9_/-]/.test(char) ? char : null;
   };
   value = value
+    // \Qsrc\E/.* is the literal tree src/.* (quoted literal).
+    .replace(/\\Q([^\\]*)\\E/g, '$1')
     // Bare escapes and degenerate ranges / {1} quantifiers
     // spell the same tree: \x73rc, \u0073rc, \163rc,
     // [s-s]rc, [\x73-\x73]rc, s{1}rc are src.
@@ -932,6 +1034,13 @@ function isBroadPattern(token, depth = 0) {
   // extension suffix), and glob **/*.js / src/**/*.js.
   if (/^(?:\^|\\A)?(?:\.\*|\.\+|\.\*\+|\.\+\+|\.\*\?|\.\+\?|\[\\s\\S\][*+][?+]?|\[\^\][*+][?+]?|\(\?>\.\*\)|\(\?:\.\*\))\\?\.(?:[A-Za-z0-9]+|\([A-Za-z0-9|]+\))(?:\$|\\z)?$/
       .test(value)) return true;
+  // **.{js,ts} / src/**.{js,ts} / **.{js} / **.js suppress
+  // every file of those types, like **/*.js.
+  const extBrace = /^(?:([^/]+)\/)?\*\*\.(?:[A-Za-z0-9]+|\{[A-Za-z0-9,]+\})$/
+    .exec(value.replace(/^(?:\^|\\A)/, '').replace(/(?:\$|\\z)$/, ''));
+  if (extBrace && (!extBrace[1] ||
+      TREE_NAMES.some((name) =>
+        segmentMatchesName(extBrace[1], name)))) return true;
   const globSegments = value.replace(/^(?:\^|\\A)/, '')
     .replace(/(?:\$|\\z)$/, '').split('/');
   const globStarAt = globSegments.indexOf('**');
@@ -1023,19 +1132,41 @@ function splitLineCandidates(line) {
   return candidates;
 }
 
+const broadLineCache = new Map();
 function isBroadLine(line) {
+  const cached = broadLineCache.get(line);
+  if (cached !== undefined) return cached;
   const quoted = [...line.matchAll(/["']([^"']+)["']/g)]
     .map((match) => match[1]);
-  if (quoted.some(isBroadPattern)) return true;
-  const candidates = [line.trim(), ...splitLineCandidates(line)];
-  return candidates.some((candidate) => candidate &&
-    isBroadPattern(candidate));
+  let broad = quoted.some(isBroadPattern);
+  if (!broad) {
+    // The whole line as one pattern only matters when it is a
+    // bare pattern (ignore files); a key/value line is judged by
+    // its split candidates, not by normalizing the full line.
+    const trimmed = line.trim();
+    const candidates = [
+      ...(/\s/.test(trimmed) ? [] : [trimmed]),
+      ...splitLineCandidates(line),
+    ];
+    broad = candidates.some((candidate) => candidate &&
+      isBroadPattern(candidate));
+  }
+  if (broadLineCache.size >= 4096) broadLineCache.clear();
+  broadLineCache.set(line, broad);
+  return broad;
 }
 
 const BROAD_RE = { test: (line) => isBroadLine(line) };
 
 function auditScannerConfigs(root) {
   const findings = [];
+  // Index findings by file:line: a findings.some() scan per line
+  // made config-audit quadratic on large configs.
+  const seenLines = new Set();
+  const pushFinding = (finding) => {
+    findings.push(finding);
+    seenLines.add(finding.file + ':' + finding.line);
+  };
   const inspected = [];
   for (const relative of CONFIG_FILES) {
     const absolute = path.join(root, relative);
@@ -1044,7 +1175,7 @@ function auditScannerConfigs(root) {
       const stat = fs.lstatSync(absolute);
       if (stat.isSymbolicLink()) {
         inspected.push(relative);
-        findings.push({
+        pushFinding({
           file: relative, line: 1, kind: 'symlinked-config', broad: true,
           detail: 'scanner config is a symlink; its target decides what ' +
             'the scanner sees — audit the target, not the link',
@@ -1053,7 +1184,7 @@ function auditScannerConfigs(root) {
       }
       if (!stat.isFile()) continue;
       if (stat.size > 1024 * 1024) {
-        findings.push({
+        pushFinding({
           file: relative, line: 1, kind: 'oversized-config', broad: true,
           detail: 'scanner config exceeds 1 MiB; audit it by hand',
         });
@@ -1084,9 +1215,44 @@ function auditScannerConfigs(root) {
       'allowlist', 'paths',
     ]);
     const isIgnoreFile = /(?:ignore)$/.test(relative);
+    // Simple YAML anchors/aliases: "x: &excl [\"**\"]" +
+    // "exclude: *excl" hides the broad list behind the alias.
+    // Resolve the anchor text (inline value, or the following
+    // indented/list lines) and judge the alias by it; an
+    // unresolved alias in an exclusion is broad (uninspectable).
+    const anchors = new Map();
+    lines.forEach((anchorLine, anchorIndex) => {
+      const anchorMatch = /&([A-Za-z0-9_-]+)\b\s*(.*)$/
+        .exec(anchorLine);
+      if (!anchorMatch) return;
+      let value = anchorMatch[2];
+      if (!value || value === '[') {
+        const anchorIndent = /^\s*/.exec(anchorLine)[0].length;
+        for (let j = anchorIndex + 1;
+          j < lines.length && j < anchorIndex + 21; j += 1) {
+          if (!lines[j].trim()) continue;
+          const lineIndent = /^\s*/.exec(lines[j])[0].length;
+          if (lineIndent <= anchorIndent &&
+              !/^\s*-/.test(lines[j])) break;
+          value += ' ' + lines[j];
+        }
+      }
+      anchors.set(anchorMatch[1], value);
+    });
+    const aliasBroad = (line) => {
+      const alias = /(?:^|[\s:\[,-])\*([A-Za-z0-9_-]+)\b/.exec(line);
+      if (!alias) return false;
+      const anchored = anchors.get(alias[1]);
+      return anchored === undefined || BROAD_RE.test(anchored);
+    };
     lines.forEach((line, index) => {
       const indent = /^\s*/.exec(line)[0].length;
-      const keyMatch = /^(\s*)([A-Za-z0-9_-]+)\s*[:=]\s*(.*)$/.exec(line);
+      // Quoted ("exclude":) and dotted (paths.exclude:) keys
+      // are the same exclusion key as the bare spelling.
+      const keyMatch = /^(\s*)["']?([A-Za-z0-9_.-]+)["']?\s*[:=]\s*(.*)$/
+        .exec(line);
+      const keyName = keyMatch
+        ? keyMatch[2].toLowerCase().split('.').pop() : null;
       const isListItem = /^\s*-\s+/.test(line) || /^\s*-$/.test(line);
       while (exclusionStack.length &&
           !isListItem &&
@@ -1102,26 +1268,26 @@ function auditScannerConfigs(root) {
         exclusionStack[exclusionStack.length - 1].key !== 'paths';
       if (inExclusionBlock && line.trim() &&
           !line.trim().startsWith('#') &&
-          !findings.some((f) => f.file === relative &&
-            f.line === index + 1) &&
+          !seenLines.has(relative + ':' + (index + 1)) &&
           (isListItem || /^\s*["']/.test(line) ||
             exclusionStack[exclusionStack.length - 1].flow)) {
-        findings.push({
+        pushFinding({
           file: relative, line: index + 1, kind: 'exclusion',
-          broad: BROAD_RE.test(line),
+          broad: BROAD_RE.test(line) || aliasBroad(line),
           detail: sanitizeText(line, 200),
         });
       }
-      if (keyMatch && EXCLUSION_KEYS.has(keyMatch[2].toLowerCase())) {
-        const value = keyMatch[3].trim();
+      if (keyMatch && EXCLUSION_KEYS.has(keyName)) {
+        const value = keyMatch[3].trim()
+          .replace(/^&[A-Za-z0-9_-]+\s*/, '');
         if (!value || value === '[' || value === '{') {
           exclusionStack.push({
-            indent, key: keyMatch[2].toLowerCase(),
+            indent, key: keyName,
             flow: value === '[',
           });
         } else if (value.startsWith('[') && !value.includes(']')) {
           exclusionStack.push({
-            indent, key: keyMatch[2].toLowerCase(), flow: true,
+            indent, key: keyName, flow: true,
           });
         }
       }
@@ -1133,7 +1299,7 @@ function auditScannerConfigs(root) {
       // Ignore files are pure exclusion lists: every non-comment line
       // is an entry, keyword or not.
       if (isIgnoreFile && line.trim() && !line.trim().startsWith('#')) {
-        findings.push({
+        pushFinding({
           file: relative, line: index + 1, kind: 'exclusion',
           broad: BROAD_RE.test(line),
           detail: sanitizeText(line, 200),
@@ -1145,13 +1311,12 @@ function auditScannerConfigs(root) {
       }
       for (const pattern of CONFIG_PATTERNS) {
         if (pattern.re.test(line)) {
-          if (!findings.some((f) => f.file === relative &&
-              f.line === index + 1)) {
-            findings.push({
+          if (!seenLines.has(relative + ':' + (index + 1))) {
+            pushFinding({
               file: relative, line: index + 1, kind: pattern.kind,
               // disable: true silences a rule wholesale: broad.
               broad: pattern.kind === 'disabled-rule' ||
-                BROAD_RE.test(line),
+                BROAD_RE.test(line) || aliasBroad(line),
               detail: sanitizeText(line, 200),
             });
           }
@@ -1161,8 +1326,8 @@ function auditScannerConfigs(root) {
       // Entries inside an allowlist section are exclusions even when the
       // line itself carries no keyword (paths = [ ".*" ] style lists).
       if (inAllowlist && /["']/.test(line) &&
-          !findings.some((f) => f.file === relative && f.line === index + 1)) {
-        findings.push({
+          !seenLines.has(relative + ':' + (index + 1))) {
+        pushFinding({
           file: relative, line: index + 1, kind: 'allowlist-entry',
           broad: BROAD_RE.test(line),
           detail: sanitizeText(line, 200),
@@ -1224,7 +1389,8 @@ function validateControls(doc, options = {}) {
       errors.push(label + ': kind must be one of ' + [...CONTROL_KINDS].join(', '));
     }
     if (!isRepoRelativePath(control.file) ||
-        /^(?:\.loupe|\.git)\//.test(control.file)) {
+        /^(?:\.loupe|\.git)\//.test(control.file) ||
+        isSecretCitationPath(control.file)) {
       errors.push(label + ': file must be a canonical repository-relative ' +
         'source path (never .loupe/ or .git/)');
     }
@@ -1270,6 +1436,17 @@ function checkControls(root, doc, now = new Date()) {
     const absolute = path.join(root, control.file);
     let lines;
     try {
+      // Component walk: a symlinked parent directory must not
+      // redirect the citation outside the repo (the file itself
+      // being a symlink already fails isFile below).
+      let current = path.resolve(root);
+      for (const part of control.file.split('/').slice(0, -1)) {
+        current = path.join(current, part);
+        if (fs.lstatSync(current).isSymbolicLink()) {
+          throw new Error('control citation traverses a ' +
+            'symlinked directory: ' + control.file);
+        }
+      }
       const stat = fs.lstatSync(absolute);
       if (!stat.isFile()) throw new Error('not a file');
       if (stat.size > MAX_SARIF_BYTES) throw new Error('file too large to check');
@@ -1379,6 +1556,8 @@ function gateFindings(doc, options = {}) {
     if (GATE_SUPPRESSING_OUTCOMES.has(finding.outcome) &&
         !scopeCoversFile) scopeMismatch.push(finding.id);
     const suppressed = GATE_SUPPRESSING_OUTCOMES.has(finding.outcome) &&
+      (finding.outcome !== 'accepted-risk' ||
+        validOwner(finding.outcomeOwner)) &&
       scopeCoversFile &&
       typeof finding.outcomeExpiresAt === 'string' &&
       finding.outcomeExpiresAt >= today;
@@ -1409,6 +1588,13 @@ function ingest(root, sarifFiles) {
     tools.push(...parsed.tools);
   }
   const leads = dedupeLeads(allLeads);
+  if (leads.truncated) {
+    dropped.push({
+      reason: 'lead cap exceeded (' + MAX_LEADS + '); ' +
+        leads.truncated + ' lead(s) truncated',
+      incomplete: true,
+    });
+  }
   const configAudit = auditScannerConfigs(root);
   const report = {
     version: 1,
@@ -1720,10 +1906,16 @@ function main(argv) {
         if (stat.size > MAX_SARIF_BYTES) throw new Error('registry too large');
         doc = parseJsonStrict(fs.readFileSync(file, 'utf8'));
       } catch (error) {
-        console.error(file + ': ' + error.message +
-          ' (no controls registry: hunters have no known-control list ' +
-          'to consult — a coverage note, recorded by the audit)');
-        return 10;
+        if (error.code === 'ENOENT') {
+          console.error(file + ': ' + error.message +
+            ' (no controls registry: hunters have no known-control list ' +
+            'to consult — a coverage note, recorded by the audit)');
+          return 10;
+        }
+        // Present but malformed/unreadable is invalid input (64),
+        // not a coverage note.
+        console.error(file + ': ' + error.message);
+        return 64;
       }
       const errors = validateControls(doc);
       if (errors.length) {

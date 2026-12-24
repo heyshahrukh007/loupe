@@ -39,7 +39,7 @@ const {
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__tests__', '__mocks__', 'fixtures');
-const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|py)$/i;
 const TEST_FILE = /\.(test|spec)\.[^.]+$/i;
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -52,46 +52,170 @@ const CLASSIFICATIONS = [
 
 // Auth signals, strongest first. Each is a name pattern an auditor
 // would recognise as a gate; absence proves nothing (see header).
-const ADMIN_SIGNAL = /\b(requireAdmin|adminOnly|isAdmin|checkAdmin|ensureAdmin|adminGuard|hasRole\s*\(\s*['"]admin|requireRole\s*\(\s*['"]admin|role\s*===?\s*['"]admin|isSuperAdmin|superAdminOnly)\b/;
+const ADMIN_SIGNAL = /\b(requireAdmin|adminOnly|isAdmin|checkAdmin|ensureAdmin|adminGuard|hasRole\s*\(\s*['"]admin|requireRole\s*\(\s*['"]admin|role\s*===?\s*['"]admin|isSuperAdmin|superAdminOnly|admin_required|requires_admin)\b/;
 const OWNER_SIGNAL = /\b(requireOwner|ownerOnly|assertOwner|checkOwnership|ensureOwner|verifyOwnership|isOwner)\b|ownerId\s*!==?\s*(req|request|ctx|context)\b|(req|request|ctx|context)\.[a-zA-Z.]*user\.?i?d?\s*!==?\s*[a-zA-Z.]*owner/i;
 const INTERNAL_SIGNAL = /\b(internalOnly|requireInternal|serviceToken|requireServiceAuth|machineOnly|localhostOnly|cronSecret|verifyCronSecret|internalAuth)\b|x-internal-(token|secret)/i;
-const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth)\b/;
+const AUTH_SIGNAL = /\b(requireAuth|authenticate|isAuthenticated|authMiddleware|verifyToken|verifyJwt|requireLogin|ensureLoggedIn|passport\.authenticate|authGuard|AuthGuard|UseGuards|requireSession|sessionAuth|bearerAuth|requireScope|checkScope|hasScope|verifyAccessToken|clerkMiddleware|withAuth|login_required|requires_auth|jwt_required|token_required|auth_required)\b/;
 const PUBLIC_SIGNAL = /\b(publicRoute|noAuth|allowAnonymous|anonymousOnly|skipAuth|isPublic)\b|@Public\s*\(/;
 const SIGNATURE_SIGNAL = /\b(constructEvent|verifySignature|verifyWebhook|validateSignature|timingSafeEqual)\b|createHmac\s*\([^)]*\)\s*\.update/;
-// A gate name assigned false is not a gate: { requireAdmin: false },
-// isAdmin = false, internalOnly: false disable the very signal the
-// name suggests. The auth names already had this rule; admin, owner
-// and internal names get it too. Other shapes in the signal regex
-// (hasRole('admin'), ownerId !== req.user.id, x-internal-token)
-// still count when every named occurrence is negated this way.
+// A gate name assigned a falsy value is not a gate:
+// { requireAdmin: false }, { requireLogin: null },
+// { withAuth: 'false' }, isAdmin = false disable the very signal
+// the name suggests — for every auth-ish name, not a whitelist.
+// Other shapes in the signal regex (hasRole('admin'),
+// ownerId !== req.user.id, x-internal-token) still count when
+// every named occurrence is negated this way.
+const NEGATED_VALUE = String.raw`(?:false|null|undefined|0|'false'|"false"|` + '`false`' + String.raw`)`;
+function isNegatedAt(chunk, endIndex) {
+  return new RegExp(String.raw`^\s*[:=]\s*` + NEGATED_VALUE + String.raw`(?![\w$])`)
+    .test(chunk.slice(endIndex));
+}
 function namedSignal(chunk, regex, names) {
   if (!regex.test(chunk)) return false;
   const occurrences = [...chunk.matchAll(
     new RegExp('\\b(?:' + names.join('|') + ')\\b', 'g'))];
   if (!occurrences.length) return true;
-  const live = occurrences.some((match) => !new RegExp(
-    '^\\s*[:=]\\s*false\\b').test(chunk.slice(match.index + match[0].length)));
+  const live = occurrences.some((match) =>
+    !isNegatedAt(chunk, match.index + match[0].length));
   if (live) return true;
   const stripped = chunk.replace(
-    new RegExp('\\b(?:' + names.join('|') + ')\\s*[:=]\\s*false\\b', 'g'),
+    new RegExp('\\b(?:' + names.join('|') + ')\\s*[:=]\\s*' +
+      NEGATED_VALUE + '(?![\\w$])', 'g'),
     ' ');
   return regex.test(stripped);
 }
 const ADMIN_NAMES = ['requireAdmin', 'adminOnly', 'isAdmin', 'checkAdmin',
-  'ensureAdmin', 'adminGuard', 'isSuperAdmin', 'superAdminOnly'];
+  'ensureAdmin', 'adminGuard', 'isSuperAdmin', 'superAdminOnly',
+  'admin_required', 'requires_admin'];
 const OWNER_NAMES = ['requireOwner', 'ownerOnly', 'assertOwner',
   'checkOwnership', 'ensureOwner', 'verifyOwnership', 'isOwner'];
 const INTERNAL_NAMES = ['internalOnly', 'requireInternal', 'serviceToken',
   'requireServiceAuth', 'machineOnly', 'localhostOnly', 'cronSecret',
   'verifyCronSecret', 'internalAuth'];
-const AUTH_NAMES = ['requireAuth', 'authenticate', 'authMiddleware',
-  'verifyToken', 'authGuard'];
+const AUTH_NAMES = ['requireAuth', 'authenticate', 'isAuthenticated',
+  'authMiddleware', 'verifyToken', 'verifyJwt', 'requireLogin',
+  'ensureLoggedIn', 'authGuard', 'AuthGuard', 'UseGuards',
+  'requireSession', 'sessionAuth', 'bearerAuth', 'requireScope',
+  'checkScope', 'hasScope', 'verifyAccessToken', 'clerkMiddleware',
+  'withAuth', 'login_required', 'requires_auth', 'jwt_required',
+  'token_required', 'auth_required'];
+const ALL_GATE_NAMES = [...ADMIN_NAMES, ...OWNER_NAMES,
+  ...INTERNAL_NAMES, ...AUTH_NAMES];
+
+// Remove bodies of if/else blocks from a classification chunk: a
+// gate call inside `if (false) { requireAdmin(); }` never runs,
+// and one inside `if (process.env.AUTH) { requireAuth(); }` runs
+// only conditionally — neither is a gate on the path. The
+// condition itself stays (if (!isAdmin(req)) return 403 and
+// ownerId !== req.user.id are real checks in the condition).
+function stripConditionalBodies(chunk) {
+  let out = '';
+  let i = 0;
+  while (i < chunk.length) {
+    const match = /\b(?:if|else\s+if)\s*\(|\belse\b(?!\s+if\b)/.exec(chunk.slice(i));
+    if (!match) { out += chunk.slice(i); break; }
+    if (!match[0].includes('(')) {
+      // else body (block or single statement): conditional too.
+      const elseStart = i + match.index;
+      out += chunk.slice(i, elseStart + match[0].length);
+      let k = elseStart + match[0].length;
+      while (k < chunk.length && /\s/.test(chunk[k])) k += 1;
+      if (chunk[k] === '{') {
+        let braceDepth = 1;
+        k += 1;
+        const bodyStart = k;
+        while (k < chunk.length && braceDepth > 0) {
+          if (chunk[k] === '{') braceDepth += 1;
+          else if (chunk[k] === '}') braceDepth -= 1;
+          k += 1;
+        }
+        out += ' {' + ' '.repeat(Math.max(0, k - bodyStart - 1)) + '}';
+        i = k;
+      } else {
+        const stmtStart = k;
+        while (k < chunk.length && chunk[k] !== ';' &&
+            chunk[k] !== '\n') k += 1;
+        if (chunk[k] === ';') k += 1;
+        out += ' ' + ' '.repeat(Math.max(0, k - stmtStart));
+        i = k;
+      }
+      continue;
+    }
+    const condStart = i + match.index;
+    let j = condStart + match[0].length;
+    let depth = 1;
+    while (j < chunk.length && depth > 0) {
+      if (chunk[j] === '(') depth += 1;
+      else if (chunk[j] === ')') depth -= 1;
+      j += 1;
+    }
+    out += chunk.slice(i, j);
+    let k = j;
+    while (k < chunk.length && /\s/.test(chunk[k])) k += 1;
+    if (chunk[k] === '{') {
+      let braceDepth = 1;
+      k += 1;
+      const bodyStart = k;
+      while (k < chunk.length && braceDepth > 0) {
+        if (chunk[k] === '{') braceDepth += 1;
+        else if (chunk[k] === '}') braceDepth -= 1;
+        k += 1;
+      }
+      out += ' {' + ' '.repeat(Math.max(0, k - bodyStart - 1)) + '}';
+      i = k;
+    } else {
+      // Single-statement body: drop to the terminating ';' at
+      // paren depth 0, but keep a following else for its own pass.
+      let parenDepth = 0;
+      const stmtStart = k;
+      while (k < chunk.length) {
+        if (chunk[k] === '(') parenDepth += 1;
+        else if (chunk[k] === ')') parenDepth -= 1;
+        else if (chunk[k] === ';' && parenDepth === 0) { k += 1; break; }
+        else if (chunk[k] === '\n' && parenDepth === 0 &&
+            /^\s*(?:else\b|\)|}|$)/.test(chunk.slice(k + 1))) break;
+        k += 1;
+      }
+      out += ' ' + ' '.repeat(Math.max(0, k - stmtStart));
+      i = k;
+    }
+  }
+  return out;
+}
+
+// Gate names assigned a falsy value earlier in the file
+// (const requireAuth = false; app.use(requireAuth)) are not
+// gates wherever they are later referenced, until reassigned a
+// non-falsy value. Conservative: an unrelated object property of
+// the same name also negates — review-required, never safe.
+function negatedGateNamesBefore(text) {
+  const negated = new Set();
+  const assignment = new RegExp(
+    '\\b(' + ALL_GATE_NAMES.join('|') + ')\\s*[:=]\\s*([^,;}\\n]+)', 'g');
+  let match;
+  while ((match = assignment.exec(text)) !== null) {
+    // Comparisons (===, !==, >=) and arrow params are not assigns.
+    if (/^(?:=|!|>|<)/.test(match[2].trimStart())) continue;
+    if (new RegExp('^' + NEGATED_VALUE + '(?![\\w$])').test(match[2].trim())) {
+      negated.add(match[1]);
+    } else {
+      negated.delete(match[1]);
+    }
+  }
+  return negated;
+}
+
+function stripGateNames(chunk, names) {
+  if (!names || !names.size) return chunk;
+  return chunk.replace(
+    new RegExp('\\b(?:' + [...names].join('|') + ')\\b', 'g'), ' ');
+}
 const SENSITIVE = /(balance|export|admin|invoice|ledger|account|download|statement|transaction|profile|settings|token|secret|credential|billing|payment|wallet|user-data|personal|report)/i;
 const WRITE_WORDS = new Set([
   'create', 'update', 'delete', 'remove', 'add', 'set', 'write', 'purge',
   'transfer', 'pay', 'charge', 'refund', 'upsert', 'insert', 'modify',
   'edit', 'send', 'post', 'submit', 'approve', 'reject', 'cancel',
-  'revoke', 'grant',
+  'revoke', 'grant', 'save', 'destroy', 'withdraw',
 ]);
 // Token match, not substring: settings_get and address_lookup are reads.
 function isWriteName(name) {
@@ -127,6 +251,11 @@ function collectFiles(root) {
         try { isDirLink = fs.statSync(absolute).isDirectory(); } catch (_) { /* dangling */ }
         if (isDirLink && !SKIP_DIRS.has(entry.name.toLowerCase())) {
           gaps.push({ scope: relative, reason: 'symlinked directory not traversed; entry points under it are not inventoried' });
+        } else if (!isDirLink && SOURCE_EXT.test(entry.name) &&
+            !TEST_FILE.test(entry.name) && !DECL_FILE.test(entry.name)) {
+          // A symlinked source file is not followed and must not
+          // silently vanish from the inventory.
+          gaps.push({ scope: relative, reason: 'symlinked source file not inspected; entry points in it are not inventoried' });
         }
         continue;
       }
@@ -134,6 +263,7 @@ function collectFiles(root) {
         if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
       } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
           !TEST_FILE.test(entry.name) && !DECL_FILE.test(entry.name) &&
+          !/(^test_[^/]+|_test)\.py$/i.test(entry.name) &&
           !SECRET_NAME.test(entry.name)) {
         files.push(relative);
       }
@@ -210,7 +340,7 @@ function maskCommentsAndStrings(text) {
         j++;
       }
       const content = text.slice(i + 1, j);
-      if (content !== 'admin') blank(i + 1, j);
+      if (!['admin', 'false', 'true'].includes(content)) blank(i + 1, j);
       i = j + 1;
     } else {
       i++;
@@ -221,80 +351,230 @@ function maskCommentsAndStrings(text) {
 
 function isCommentLine(line) {
   const trimmed = line.trimStart();
-  return trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*');
+  return trimmed.startsWith('//') || trimmed.startsWith('*') ||
+    trimmed.startsWith('/*') || trimmed.startsWith('#');
 }
 
-// Auth window for one registration: a few lines before (decorators)
-// through the inline handler, stopping at the next registration so a
-// neighbour's gate does not bleed into this entry point.
-function windowText(lines, index, registrationLines) {
-  // Only contiguous decorator lines above count as "before": reaching
-  // further back would import the previous handler's gates.
+// Auth window for one registration: contiguous decorator lines
+// above, from the registration's own column (a neighbour earlier
+// on the same line is not this entry point's gate), through the
+// inline handler, stopping at the next registration and at any
+// later file-level gate registration so neither bleeds in.
+function windowText(lines, reg, registrations) {
+  const index = reg.index;
   let start = index;
-  while (start > 0 && lines[start - 1].trimStart().startsWith('@')) start -= 1;
-  let end = Math.min(lines.length, index + 16);
-  for (const other of registrationLines) {
-    if (other > index && other < end) end = other;
+  if ((reg.column || 0) === 0 || /^\s*@/.test(lines[index])) {
+    while (start > 0 && lines[start - 1].trimStart().startsWith('@')) {
+      start -= 1;
+    }
   }
-  // A file-level gate registered after this entry point does not cover
-  // it, so it must not enter the window as evidence either.
+  let end = Math.min(lines.length, index + 16);
+  let endColumn = null;
+  for (const other of registrations) {
+    if (other === reg) continue;
+    if (other.index > index && other.index < end) {
+      end = other.index;
+      endColumn = null;
+    } else if (other.index === index &&
+        (other.column || 0) > (reg.column || 0)) {
+      end = index + 1;
+      if (endColumn === null || other.column < endColumn) {
+        endColumn = other.column;
+      }
+    }
+  }
   for (let i = index + 1; i < end; i += 1) {
-    if (/\b(?:app|router|server|fastify)\s*\.\s*(?:use|addHook)\s*\(/.test(lines[i])) {
+    if (/\b[\w$]+\s*(?:\?\.)?\s*\.\s*(?:use|addHook)\s*\(/.test(lines[i])) {
       end = i;
+      endColumn = null;
       break;
     }
   }
-  return lines.slice(start, end).join('\n');
+  const parts = lines.slice(start, end);
+  if (start === index && (reg.column || 0) > 0 && parts.length) {
+    parts[0] = parts[0].slice(reg.column);
+  }
+  if (endColumn !== null && parts.length) {
+    const last = parts.length - 1;
+    const cut = start === index && (reg.column || 0) > 0
+      ? endColumn - reg.column : endColumn;
+    parts[last] = parts[last].slice(0, Math.max(0, cut));
+  }
+  let text = parts.join('\n');
+  // A gate registered after this entry point on the same line
+  // (app.post('/x', h); app.use(requireAuth)) does not cover it.
+  const laterGate = /;\s*[\w$]+(?:\s*\.\s*[\w$]+)*\s*(?:\?\.)?\s*\.\s*(?:use|addHook)\s*\(/
+    .exec(text);
+  if (laterGate && reg.kind !== 'mount') {
+    text = text.slice(0, laterGate.index + 1);
+  }
+  return text;
 }
 
-// File-level gates registered before a route (app.use(requireAuth),
-// fastify addHook) plausibly cover it; gates after it do not.
-function globalAuthBefore(lines, index, routeName) {
-  // Mask the whole prefix at once: a block comment spanning lines
-  // (/* ... app.use(requireAuth); ... */) must hide the gate on its
-  // middle lines too — per-line masking cannot see the opener.
-  const maskedLines = maskCommentsAndStrings(
-    lines.slice(0, index).join('\n')).split('\n');
+// Parse the scope of a .use(...) gate registration from the raw
+// (unmasked) argument text after '(':
+//   use(requireAuth)                 -> { scopes: null } unscoped
+//   use('/admin', requireAdmin)      -> { scopes: ['/admin'] }
+//   use(['/admin'], requireAdmin)    -> { scopes: ['/admin'] }
+//   use(adminPath, requireAdmin)     -> { scopes: 'unknown' }
+//   use(['/admin', p], requireAdmin) -> { scopes: 'unknown' }
+// An unknown scope never covers a route: treating a variable or
+// array scope as file-wide marked unrelated routes gated.
+function useGateScope(argsText) {
+  const text = argsText.trimStart();
+  const literal = /^(['"`])(\/[^'"`]*)\1\s*,/.exec(text);
+  if (literal) return { scopes: [literal[2]] };
+  if (text.startsWith('[')) {
+    const close = text.indexOf(']');
+    if (close === -1) return { scopes: 'unknown' };
+    const inner = text.slice(1, close);
+    const scopes = [...inner.matchAll(/(['"`])(\/[^'"`]*)\1/g)]
+      .map((match) => match[2]);
+    const rest = inner.replace(/(['"`])\/[^'"`]*\1/g, '')
+      .replace(/[\s,]/g, '');
+    if (!scopes.length || rest) return { scopes: 'unknown' };
+    return { scopes };
+  }
+  // First argument is the gate itself (identifier, member, call,
+  // or function): unscoped. A non-gate identifier followed by a
+  // gate is a variable scope.
+  const firstIdent = /^([A-Za-z_$][\w$]*)\s*(,|\)|$)/.exec(text);
+  if (firstIdent && !ALL_GATE_NAMES.includes(firstIdent[1]) &&
+      firstIdent[2] === ',') {
+    return { scopes: 'unknown' };
+  }
+  return { scopes: null };
+}
+
+function scopeCovers(scopes, routeName) {
+  if (scopes === null) return true;
+  if (scopes === 'unknown' || !routeName) return false;
+  return scopes.some((scope) => routeName === scope ||
+    routeName.startsWith(scope.replace(/\/$/, '') + '/'));
+}
+
+// Is this gate registration conditional? if (env) app.use(...),
+// env && app.use(...), cond ? app.use(...) : ..., or inside an
+// if/else/for/while block opened on an earlier line. A
+// conditional gate is not a gate on the path.
+function gateIsConditional(lines, index, columnInLine) {
+  const before = (lines[index] || '').slice(0, columnInLine);
+  if (/\bif\s*\(/.test(before) || /&&|\|\|/.test(before) ||
+      /(?:^|[^?])\?(?![?.])/.test(before)) return true;
+  // Block context: track brace depth; a block opened by a
+  // conditional header stays conditional until its closing brace.
+  const stack = []; // {conditional, depth}
+  let depth = 0;
   for (let i = 0; i < index; i += 1) {
     const line = lines[i];
-    const masked = maskedLines[i] || '';
-    if (!/\.(use|addHook)\s*\(/.test(masked) ||
-        !(namedSignal(masked, AUTH_SIGNAL, AUTH_NAMES) ||
-          namedSignal(masked, ADMIN_SIGNAL, ADMIN_NAMES) ||
-          namedSignal(masked, INTERNAL_SIGNAL, INTERNAL_NAMES))) {
-      continue;
+    const conditionalHeader =
+      /\b(?:if|else|for|while|switch|catch)\b[^{;]*\{\s*$/.test(line) ||
+      /^\s*(?:if|else\s+if)\s*\(.*\)\s*$/.test(line);
+    for (const char of line) {
+      if (char === '{') {
+        depth += 1;
+        stack.push({ conditional: conditionalHeader, depth });
+      } else if (char === '}') {
+        while (stack.length && stack[stack.length - 1].depth === depth) {
+          stack.pop();
+        }
+        depth = Math.max(0, depth - 1);
+      }
     }
-    // app.use('/admin', requireAdmin) gates only that subtree; treating
-    // it as file-wide would mark unrelated routes admin/authenticated.
-    const scoped = line.match(/\.(?:use|addHook)\s*\(\s*(['"`])(\/[^'"`]*)\1/);
-    if (scoped && routeName !== scoped[2] &&
-        !(routeName || '').startsWith(scoped[2] + '/')) continue;
-    const gateNames = [...masked.matchAll(new RegExp(
-      '\\b(' + [...AUTH_NAMES, ...ADMIN_NAMES, ...INTERNAL_NAMES]
-        .join('|') + ')\\b', 'g'))]
-      .map((match) => match[1]);
-    const prefix = lines.slice(0, i + 1).join('\n');
-    if (gateNames.length && gateNames.every((name) =>
-        new RegExp('\\b' + name + '\\s*[:=]\\s*false\\b')
-          .test(prefix))) continue;
-    return { line: i + 1, admin: namedSignal(masked, ADMIN_SIGNAL, ADMIN_NAMES), internal: namedSignal(masked, INTERNAL_SIGNAL, INTERNAL_NAMES) };
+    if (/^\s*(?:if|else\s+if)\s*\(.*\)\s*$/.test(line) &&
+        i + 1 === index) return true;
   }
-  return null;
+  return stack.some((frame) => frame.conditional);
+}
+
+// File-level gates registered before a route plausibly cover it
+// only when they are on the same receiver — or on the app-like
+// receiver that conventionally mounts the route's router
+// (app.use(requireAuth) covering router.post is the canonical
+// Express shape; otherRouter.use(requireAuth) covering app.post
+// is not, and a gate on one named router never covers another).
+// The gate must also be unconditional, not negated, and its
+// literal scope (if any) must cover the route. Gates after the
+// route do not cover it.
+function globalAuthBefore(lines, reg) {
+  const index = reg.index;
+  const routeName = reg.name;
+  if (!reg.receiver) return null;
+  const maskedLines = maskCommentsAndStrings(
+    lines.slice(0, index).join('\n')).split('\n');
+  const candidates = [];
+  for (let i = 0; i <= index; i += 1) {
+    const rawLine = i === index
+      ? lines[i].slice(0, reg.column || 0) : lines[i];
+    if (!rawLine) continue;
+    const masked = i === index
+      ? maskCommentsAndStrings(rawLine) : (maskedLines[i] || '');
+    const usePattern =
+      /([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.)?\s*\.\s*(use|addHook)\s*\(/g;
+    let match;
+    while ((match = usePattern.exec(masked)) !== null) {
+      const receiver = match[1].replace(/\s+/g, '').replace(/\?\./g, '.');
+      const appLike = (name) =>
+        /^(?:app|server|fastify)$/.test(name) || /App$/.test(name);
+      const routerLike = (name) =>
+        /^(?:router|routes?|api|v\d+|r)$/i.test(name) ||
+        /Router$/.test(name);
+      const gateLast = receiver.split('.').pop();
+      const routeLast = reg.receiver.split('.').pop();
+      if (receiver !== reg.receiver &&
+          !(appLike(gateLast) && routerLike(routeLast))) continue;
+      const argsStart = match.index + match[0].length;
+      const argsMasked = masked.slice(argsStart);
+      const argsRaw = rawLine.slice(argsStart);
+      const negated = negatedGateNamesBefore(maskCommentsAndStrings(
+        lines.slice(0, i).join('\n') + '\n' +
+        rawLine.slice(0, match.index)));
+      const probe = stripGateNames(
+        stripConditionalBodies(argsMasked), negated);
+      const admin = namedSignal(probe, ADMIN_SIGNAL, ADMIN_NAMES);
+      const internal = namedSignal(probe, INTERNAL_SIGNAL, INTERNAL_NAMES);
+      const auth = namedSignal(probe, AUTH_SIGNAL, AUTH_NAMES);
+      if (!admin && !internal && !auth) continue;
+      if (gateIsConditional(lines, i, match.index)) continue;
+      if (match[2] === 'use') {
+        const { scopes } = useGateScope(argsRaw);
+        if (!scopeCovers(scopes, routeName)) continue;
+      }
+      candidates.push({ line: i + 1, admin, internal, auth });
+    }
+  }
+  if (!candidates.length) return null;
+  const best = candidates.find((c) => c.admin) ||
+    candidates.find((c) => c.internal) || candidates[0];
+  return { line: best.line, admin: best.admin, internal: best.internal };
+}
+
+// Gate occurrences guarded by && / || / ternary in the chunk
+// (process.env.AUTH && requireAuth as middleware) are
+// conditional, not gates.
+function stripConditionalGateOccurrences(chunk) {
+  return chunk.replace(
+    new RegExp('\\b(?:' + ALL_GATE_NAMES.join('|') + ')\\b', 'g'),
+    (name, offset) => {
+      const before = chunk.slice(Math.max(0, offset - 80), offset);
+      const statement = before.split(/[;{(]/).pop();
+      return /&&|\|\||(?:^|[^?])\?(?![?.])/.test(statement)
+        ? ' ' : name;
+    });
 }
 
 function classify(chunk, context) {
   const evidence = [];
-  const admin = namedSignal(chunk, ADMIN_SIGNAL, ADMIN_NAMES);
-  const owner = namedSignal(chunk, OWNER_SIGNAL, OWNER_NAMES);
-  const internal = namedSignal(chunk, INTERNAL_SIGNAL, INTERNAL_NAMES);
-  const authNames = [...chunk.matchAll(
-    /\b(requireAuth|authenticate|authMiddleware|verifyToken|authGuard)\b/g)]
-    .map((match) => match[1]);
-  const auth = (AUTH_SIGNAL.test(chunk) && !authNames.length) ||
-    authNames.some((name) => !new RegExp(
-      '\\b' + name + '\\s*[:=]\\s*false\\b').test(chunk));
-  const isPublic = PUBLIC_SIGNAL.test(chunk);
-  const signed = context.kind === 'webhook' && SIGNATURE_SIGNAL.test(chunk);
+  const prepared = stripConditionalGateOccurrences(
+    stripGateNames(stripConditionalBodies(chunk),
+      context.negatedNames));
+  const admin = namedSignal(prepared, ADMIN_SIGNAL, ADMIN_NAMES);
+  const owner = namedSignal(prepared, OWNER_SIGNAL, OWNER_NAMES);
+  const internal = namedSignal(prepared, INTERNAL_SIGNAL, INTERNAL_NAMES);
+  const auth = namedSignal(prepared, AUTH_SIGNAL, AUTH_NAMES);
+  const isPublic = PUBLIC_SIGNAL.test(prepared);
+  const signed = context.kind === 'webhook' &&
+    SIGNATURE_SIGNAL.test(prepared);
   if (admin) evidence.push('admin gate visible at registration/handler');
   if (owner) evidence.push('owner check visible at registration/handler');
   if (internal) evidence.push('internal/service gate visible');
@@ -347,14 +627,52 @@ function classify(chunk, context) {
       'elsewhere is not ruled out — classify by tracing, never assume safe' };
 }
 
-const ROUTE_CALL = /\b(?:app|router|server|fastify|api|routes?|[A-Za-z_$][\w$]*[Rr]outer)\s*(?:(?:\?\.|\.)\s*(get|post|put|patch|delete|all|head|options)|(?:\?\.)?\[\s*['\"`](get|post|put|patch|delete|all|head|options)['\"`]\s*\])\s*(?:\?\.)?\s*\(\s*(['\"`])(\/[^'\"`]*)\3/i;
-const ROUTE_CHAIN = /\.route\s*\(\s*(['"`])(\/[^'"`]*)\1\s*\)\s*\.\s*(get|post|put|patch|delete|all)\s*\(/i;
-const NEST_ROUTE = /@(Get|Post|Put|Patch|Delete|All)\s*\(\s*(?:(['"`])([^'"`]*)\2)?\s*\)/;
-const NEXT_HANDLER = /\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bexport\s+const\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*=/;
-const MCP_TOOL = /\b(?:server|mcp|mcpServer)\s*(?:(?:\?\.|\.)\s*(?:tool|registerTool|addTool)|(?:\?\.)?\[\s*['"`](?:tool|registerTool|addTool)['"`]\s*\])\s*(?:\?\.)?\s*\(\s*(['"`])([^'"`]+)\1/;
-const JOB_CALL = /\b(?:cron\.schedule|schedule\.scheduleJob|scheduleJob|agenda\.define|queue\.process|worker\.process|boss\.work)\s*\(\s*(?:(['"`])([^'"`]+)\1)?|new\s+(?:CronJob|Worker)\s*\(\s*(['"`])([^'"`]+)\3|@Cron\s*\(\s*(?:(['"`])([^'"`]+)\5|CronExpression\.[A-Z_]+)/;
+// Any receiver may be the router (r, expressApp, v1, myApp):
+// a whitelist of receiver names missed exactly the renamed
+// routers an audit must inventory. Obvious non-routers (HTTP
+// clients, caches, header/config stores) are excluded by name;
+// everything else with a method + path literal is inventoried
+// and classified, never assumed safe.
+const NON_ROUTE_RECEIVERS = new Set([
+  'axios', 'http', 'https', 'fetch', 'client', 'httpclient',
+  'request', 'got', 'ky', 'superagent', 'xhr', 'res', 'resp',
+  'response', 'req', 'headers', 'cache', 'map', 'config',
+  'session', 'store', 'cookies', 'cookie', 'params', 'query',
+  'localstorage', 'sessionstorage', 'db', 'redis', 'kv',
+]);
+const ROUTE_METHODS = 'get|post|put|patch|delete|all|head|options';
+const ROUTE_CALL = new RegExp(
+  '([A-Za-z_$][\\w$]*(?:\\s*(?:\\?\\.)?\\s*\\.\\s*[A-Za-z_$][\\w$]*)*)' +
+  '\\s*(?:(?:\\?\\.|\\.)\\s*(' + ROUTE_METHODS + ')' +
+  '|(?:\\?\\.)?\\[\\s*[\'"`](' + ROUTE_METHODS + ')[\'"`]\\s*\\])' +
+  '\\s*(?:\\?\\.)?\\s*\\(\\s*' +
+  '(?:([\'"`])(\\/[^\\\'"`]*)\\4' +
+  '|\\[\\s*((?:[\'"`]\\/[^\\\'"`]*[\'"`]\\s*,?\\s*)+)\\])', 'gi');
+const ROUTE_CHAIN_START = new RegExp(
+  '([A-Za-z_$][\\w$]*(?:\\s*(?:\\?\\.)?\\s*\\.\\s*[A-Za-z_$][\\w$]*)*)' +
+  '\\s*(?:\\?\\.)?\\s*\\.\\s*route\\s*\\(\\s*([\'"`])(\\/[^\\\'"`]*)\\2\\s*\\)',
+  'gi');
+const NEST_ROUTE = /@(Get|Post|Put|Patch|Delete|All)\s*\(\s*(?:(['"`])([^'"`]*)\2)?\s*\)/g;
+const NEXT_HANDLER = /\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\bexport\s+const\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*=/g;
+// Flask/FastAPI decorators in Python sources:
+// @app.route('/admin', methods=['POST']), @bp.get('/x'),
+// @router.post('/x'). No methods= means GET (Flask default).
+const PY_ROUTE = /@([A-Za-z_][\w.]*)\.(route|get|post|put|patch|delete|head|options)\s*\(\s*(['"])(\/[^'"]*)\3([^)]*)\)/g;
+const MCP_TOOL = /\b(server|mcp|mcpServer|fastmcp)\s*(?:(?:\?\.|\.)\s*(?:tool|registerTool|addTool)|(?:\?\.)?\[\s*['"`](?:tool|registerTool|addTool)['"`]\s*\])\s*(?:\?\.)?\s*\(\s*(['"`])([^'"`]+)\2/g;
+// FastMCP object form: server.addTool({ name: 'delete_user',
+// parameters: {...}, execute: async (...) => {...} }).
+const MCP_TOOL_OBJECT = /\b(server|mcp|mcpServer|fastmcp)\s*(?:\?\.|\.)\s*(?:addTool|registerTool|tool)\s*\(\s*\{/g;
+const JOB_CALL = /\b(?:cron\.schedule|schedule\.scheduleJob|scheduleJob|agenda\.define|queue\.process|worker\.process|boss\.work)\s*\(\s*(?:(['"`])([^'"`]+)\1)?|new\s+(?:CronJob|Worker)\s*\(\s*(['"`])([^'"`]+)\3|@Cron\s*\(\s*(?:(['"`])([^'"`]+)\5|CronExpression\.[A-Z_]+)/g;
 const INTERVAL_JOB = /\bsetInterval\s*\(/;
 const JOB_FILE = /(cron|job|worker|schedul|queue)/i;
+
+function normalizeReceiver(receiver) {
+  return receiver.replace(/\s+/g, '').replace(/\?\./g, '.');
+}
+function isRouteReceiver(receiver) {
+  const last = normalizeReceiver(receiver).split('.').pop().toLowerCase();
+  return !NON_ROUTE_RECEIVERS.has(last);
+}
 
 function maskPhantomText(text) {
   const chars = [...text];
@@ -364,8 +682,9 @@ function maskPhantomText(text) {
     }
   };
   const codeShaped = (content) =>
-    /\b(?:app|router|server|fastify)\s*(?:\?\.)?\s*(?:\.|\[)\s*['"]?(?:get|post|put|patch|delete|use|all|route|tool|registerTool)\b/.test(content) ||
-    /@(Get|Post|Put|Patch|Delete)\s*\(/.test(content) ||
+    /\b[\w$]+\s*(?:\?\.)?\s*(?:\.|\[)\s*['"]?(?:get|post|put|patch|delete|use|all|route|tool|registerTool|addTool)\b/.test(content) ||
+    /@(Get|Post|Put|Patch|Delete|Controller)\s*\(/.test(content) ||
+    /@[\w.]+\.(?:route|get|post|put|patch|delete)\s*\(/.test(content) ||
     /\bcron\.schedule\s*\(/.test(content);
   let i = 0;
   while (i < text.length) {
@@ -455,89 +774,238 @@ function maskPhantomText(text) {
 
 function scanFile(relative, text) {
   const lines = maskPhantomText(text).split('\n');
-  const registrations = []; // { index, kind, method, name, stateChanging, sensitiveRead }
-  // Nest @Controller('admin') prefixes every route decorator below
-  // it in the file (last literal prefix seen wins; a dynamic prefix
-  // leaves routes unprefixed and review-required rather than public).
-  let controllerPrefix = '';
+  const registrations = [];
+  const isPython = /\.py$/i.test(relative);
+  // Nest @Controller prefixes every route decorator below it in
+  // the file (last prefix seen wins). Array prefixes inventory
+  // each prefix; a dynamic prefix is named <dynamic> so its
+  // routes are never mistaken for conventionally public paths.
+  let controllerPrefixes = [''];
+  const push = (reg) => registrations.push(reg);
+
   lines.forEach((line, index) => {
     if (isCommentLine(line)) return;
     const controller = line.match(
-      /@Controller\s*\(\s*(?:(['"`])([^'"`]*)\1|\{[^}]*\bpath\s*:\s*(['"`])([^'"`]*)\3)?/);
-    if (controller) {
-      controllerPrefix = (controller[2] || controller[4] || '')
-        .replace(/^\/+|\/+$/g, '');
+      /@Controller\s*\(\s*(?:\[([^\]]*)\]|\{[^}]*\bpath\s*:\s*(?:\[([^\]]*)\]|(['"`])([^'"`]*)\3)|(['"`])([^'"`]*)\5)?/);
+    if (controller && !isPython) {
+      const arrayText = controller[1] || controller[2];
+      if (arrayText !== undefined) {
+        const prefixes = [...arrayText.matchAll(/(['"`])([^'"`]*)\1/g)]
+          .map((m) => m[2].replace(/^\/+|\/+$/g, ''));
+        const rest = arrayText.replace(/(['"`])[^'"`]*\1/g, '')
+          .replace(/[\s,]/g, '');
+        controllerPrefixes = prefixes.length && !rest
+          ? prefixes : ['<dynamic>'];
+      } else if (controller[4] !== undefined ||
+          controller[6] !== undefined) {
+        controllerPrefixes = [(controller[4] || controller[6] || '')
+          .replace(/^\/+|\/+$/g, '')];
+      } else if (/@Controller\s*\(\s*\)/.test(line)) {
+        controllerPrefixes = [''];
+      } else {
+        controllerPrefixes = ['<dynamic>'];
+      }
       return;
     }
-    // Formatter style: registration call opens on one line, the path or
-    // tool name lands on the next. Probe the joined lines only then, so
-    // a following registration is never double-counted. Covers
-    // router.route('/transfer')\n.post(handler), a receiver split
-    // across lines (router\n.post('/transfer', ...)), and a route
-    // chain whose path lands on the next line.
+    // Formatter style: the call opens on one line and the path,
+    // method, or tool name lands on the next (app.post\n('/x'),
+    // app\n.post('/x'), app.post(\n'/x')). Probe joined lines,
+    // but only registrations starting on this line count, so a
+    // following registration is never double-counted.
     const nextLine = lines[index + 1] || '';
     const needsJoin =
-      /\.\s*(?:get|post|put|patch|delete|all|head|options|tool|registerTool|addTool|route)\s*\(\s*$/.test(line) ||
-      /\.route\s*\(\s*(['"`])[^'"`]*\1\s*\)\s*$/.test(line) ||
+      /\.\s*(?:get|post|put|patch|delete|all|head|options|use|tool|registerTool|addTool|route)\s*(?:\(\s*)?$/.test(line) ||
       /\.\s*$/.test(line) ||
-      (/^\s*(?:app|router|server|fastify|api|routes?|[A-Za-z_$][\w$]*[Rr]outer)\s*$/.test(line) &&
-        /^\s*\./.test(nextLine));
+      (/^\s*[A-Za-z_$][\w$]*\s*$/.test(line) &&
+        /^\s*\./.test(nextLine)) ||
+      /@[\w.]+\.(?:route|get|post|put|patch|delete)\s*\(\s*$/.test(line);
     const probe = needsJoin
       ? [line, nextLine, lines[index + 2] || ''].join(' ')
       : line;
-    // Fastify route({ method: 'POST', url: '/transfer', handler }):
-    // the object may span lines; probe a bounded window.
-    if (/\b(?:fastify|app|server)\s*(?:\?\.)?\s*\.\s*route\s*\(\s*\{/.test(line)) {
+    const startsHere = (match) => match.index < line.length ||
+      (needsJoin && match.index <= line.length + 1);
+
+    // Fastify-style route({ method: 'POST', url: '/transfer' })
+    // on any receiver; the object may span lines.
+    const fastifyPattern =
+      /([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.)?\s*\.\s*route\s*\(\s*\{/g;
+    let match;
+    while ((match = fastifyPattern.exec(probe)) !== null) {
+      if (!startsHere(match) || !isRouteReceiver(match[1])) continue;
       const window = lines.slice(index, index + 10).join(' ');
       const methodMatch = window.match(
         /\bmethod\s*:\s*(?:\[\s*)?(['"`])(GET|POST|PUT|PATCH|DELETE|ALL|HEAD|OPTIONS)\1/i);
       const urlMatch = window.match(
         /\b(?:url|path)\s*:\s*(['"`])(\/[^'"`]*)\1/);
       if (methodMatch && urlMatch) {
-        registrations.push({ index, kind: 'http-route',
-          method: methodMatch[2].toUpperCase(), name: urlMatch[2] });
-        return;
+        push({ index, column: match.index, kind: 'http-route',
+          method: methodMatch[2].toUpperCase(), name: urlMatch[2],
+          receiver: normalizeReceiver(match[1]) });
       }
     }
-    let match = probe.match(ROUTE_CALL) || probe.match(ROUTE_CHAIN);
-    if (match) {
-      const isChain = ROUTE_CHAIN.test(probe) &&
-        !ROUTE_CALL.test(probe);
-      const method = (isChain ? match[3]
-        : (match[1] || match[2])).toUpperCase();
-      const routePath = isChain ? match[2] : match[4];
-      registrations.push({ index, kind: 'http-route', method, name: routePath });
-      return;
-    }
-    match = line.match(NEST_ROUTE);
-    if (match) {
-      const sub = (match[3] || '').replace(/^\/+|\/+$/g, '');
-      const full = [controllerPrefix, sub].filter(Boolean).join('/');
-      registrations.push({ index, kind: 'http-route', method: match[1].toUpperCase(),
-        name: full ? '/' + full : '/' });
-      return;
-    }
-    if (/(^|\/)route\.[^.]+$/.test(relative) || /(^|\/)app\/api\//.test(relative)) {
-      match = line.match(NEXT_HANDLER);
-      if (match) {
-        registrations.push({ index, kind: 'http-route',
-          method: (match[1] || match[2]).toUpperCase(), name: relative });
-        return;
+    // Route chains: router.route('/x').get(h).post(h) — every
+    // chained method, same line or on following '.' lines.
+    ROUTE_CHAIN_START.lastIndex = 0;
+    while ((match = ROUTE_CHAIN_START.exec(probe)) !== null) {
+      if (!startsHere(match) || !isRouteReceiver(match[1])) continue;
+      const receiver = normalizeReceiver(match[1]);
+      const routePath = match[3];
+      const methods = [];
+      const rest = probe.slice(match.index + match[0].length);
+      const chainPattern = new RegExp(
+        '^\\s*(?:\\.\\s*(' + ROUTE_METHODS + ')\\s*\\()', 'i');
+      let segment = rest;
+      for (;;) {
+        const chained = chainPattern.exec(segment);
+        if (chained) {
+          methods.push(chained[1].toUpperCase());
+          // Skip this call's argument list (balanced parens) so
+          // a .post inside a handler is not a chained method.
+          let depth = 1;
+          let i = chained[0].length;
+          while (i < segment.length && depth > 0) {
+            if (segment[i] === '(') depth += 1;
+            else if (segment[i] === ')') depth -= 1;
+            i += 1;
+          }
+          segment = segment.slice(i);
+          continue;
+        }
+        break;
+      }
+      if (!methods.length) {
+        for (let look = index + 1;
+            look < Math.min(lines.length, index + 8); look += 1) {
+          const cont = new RegExp(
+            '^\\s*\\.\\s*(' + ROUTE_METHODS + ')\\s*\\(', 'i')
+            .exec(lines[look]);
+          if (!cont) break;
+          methods.push(cont[1].toUpperCase());
+        }
+      }
+      for (const method of methods) {
+        push({ index, column: match.index, kind: 'http-route',
+          method, name: routePath, receiver });
       }
     }
-    match = probe.match(MCP_TOOL);
-    if (match) {
-      registrations.push({ index, kind: 'mcp-tool', name: match[2] });
-      return;
+    // Direct route calls, every match on the line, array paths
+    // inventorying each literal path.
+    ROUTE_CALL.lastIndex = 0;
+    while ((match = ROUTE_CALL.exec(probe)) !== null) {
+      if (!startsHere(match) || !isRouteReceiver(match[1])) continue;
+      const method = (match[2] || match[3]).toUpperCase();
+      const paths = match[5] !== undefined ? [match[5]]
+        : [...match[6].matchAll(/(['"`])(\/[^'"`]*)\1/g)]
+          .map((m) => m[2]);
+      for (const routePath of paths) {
+        push({ index, column: match.index, kind: 'http-route',
+          method, name: routePath,
+          receiver: normalizeReceiver(match[1]) });
+      }
     }
-    match = line.match(JOB_CALL);
-    if (match) {
-      registrations.push({ index, kind: 'job',
-        name: match[2] || match[4] || match[6] || 'scheduled job' });
-      return;
+    // Mount handlers: app.use('/transfer', handler) is an entry
+    // point for every method. A use() whose arguments are only
+    // gates (app.use('/admin', requireAdmin)) or a mounted
+    // router (app.use('/api', apiRouter)) is not itself a
+    // handler; known middleware factories are not handlers.
+    const usePattern =
+      /([A-Za-z_$][\w$]*(?:\s*(?:\?\.)?\s*\.\s*[A-Za-z_$][\w$]*)*)\s*(?:\?\.)?\s*\.\s*use\s*\(\s*(?:(['"`])(\/[^'"`]*)\2|\[\s*((?:['"`]\/[^'"`]*['"`]\s*,?\s*)+)\])\s*,([^;]*)/g;
+    while ((match = usePattern.exec(probe)) !== null) {
+      if (!startsHere(match) || !isRouteReceiver(match[1])) continue;
+      const argsText = match[5] || '';
+      const argIdents = [...argsText.matchAll(
+        /([A-Za-z_$][\w$]*)/g)].map((m) => m[1]);
+      const KNOWN_MIDDLEWARE = new Set(['cors', 'helmet', 'morgan',
+        'compression', 'cookieParser', 'session', 'passport',
+        'express', 'static', 'json', 'urlencoded', 'require',
+        'next', 'req', 'res', 'request', 'response']);
+      const handlerish = argIdents.some((name) =>
+        !ALL_GATE_NAMES.includes(name) &&
+        !KNOWN_MIDDLEWARE.has(name) &&
+        !/router$/i.test(name) &&
+        !PUBLIC_SIGNAL.test(name)) ||
+        /(?:async\s*)?(?:function\s*\(|\([^)]*\)\s*=>)/.test(argsText);
+      if (!handlerish) continue;
+      const paths = match[3] !== undefined ? [match[3]]
+        : [...match[4].matchAll(/(['"`])(\/[^'"`]*)\1/g)]
+          .map((m) => m[2]);
+      for (const routePath of paths) {
+        push({ index, column: match.index, kind: 'http-route',
+          method: 'ALL', name: routePath,
+          receiver: normalizeReceiver(match[1]) });
+      }
+    }
+    if (isPython) {
+      PY_ROUTE.lastIndex = 0;
+      while ((match = PY_ROUTE.exec(probe)) !== null) {
+        if (!startsHere(match)) continue;
+        let methods;
+        if (match[2] !== 'route') {
+          methods = [match[2].toUpperCase()];
+        } else {
+          const methodsMatch = /methods\s*=\s*\[([^\]]*)\]/
+            .exec(match[5] || '');
+          methods = methodsMatch
+            ? [...methodsMatch[1].matchAll(
+                /['"](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)['"]/gi)]
+              .map((m) => m[1].toUpperCase())
+            : ['GET'];
+          if (!methods.length) methods = ['ALL'];
+        }
+        for (const method of methods) {
+          push({ index, column: match.index, kind: 'http-route',
+            method, name: match[4], receiver: null });
+        }
+      }
+    } else {
+      NEST_ROUTE.lastIndex = 0;
+      while ((match = NEST_ROUTE.exec(line)) !== null) {
+        const sub = (match[3] || '').replace(/^\/+|\/+$/g, '');
+        for (const prefix of controllerPrefixes) {
+          const full = [prefix, sub].filter(Boolean).join('/');
+          push({ index, column: match.index, kind: 'http-route',
+            method: match[1].toUpperCase(),
+            name: full ? '/' + full : '/', receiver: null });
+        }
+      }
+      if (/(^|\/)route\.[^.]+$/.test(relative) ||
+          /(^|\/)app\/api\//.test(relative)) {
+        NEXT_HANDLER.lastIndex = 0;
+        while ((match = NEXT_HANDLER.exec(line)) !== null) {
+          push({ index, column: match.index, kind: 'http-route',
+            method: (match[1] || match[2]).toUpperCase(),
+            name: relative, receiver: null });
+        }
+      }
+    }
+    MCP_TOOL.lastIndex = 0;
+    while ((match = MCP_TOOL.exec(probe)) !== null) {
+      if (!startsHere(match)) continue;
+      push({ index, column: match.index, kind: 'mcp-tool',
+        name: match[3], receiver: normalizeReceiver(match[1]) });
+    }
+    MCP_TOOL_OBJECT.lastIndex = 0;
+    while ((match = MCP_TOOL_OBJECT.exec(probe)) !== null) {
+      if (!startsHere(match)) continue;
+      const window = lines.slice(index, index + 12).join(' ');
+      const nameMatch = window.match(
+        /\bname\s*:\s*(['"`])([^'"`]+)\1/);
+      if (nameMatch &&
+          !registrations.some((r) => r.index === index &&
+            r.column === match.index && r.name === nameMatch[2])) {
+        push({ index, column: match.index, kind: 'mcp-tool',
+          name: nameMatch[2], receiver: normalizeReceiver(match[1]) });
+      }
+    }
+    JOB_CALL.lastIndex = 0;
+    while ((match = JOB_CALL.exec(line)) !== null) {
+      push({ index, column: match.index, kind: 'job',
+        name: match[2] || match[4] || match[6] || 'scheduled job',
+        receiver: null });
     }
     if (JOB_FILE.test(relative) && INTERVAL_JOB.test(line)) {
-      registrations.push({ index, kind: 'job', name: 'setInterval in ' + relative });
+      push({ index, column: line.search(INTERVAL_JOB), kind: 'job',
+        name: 'setInterval in ' + relative, receiver: null });
     }
   });
   // MCP tools declared as manifest objects ({ name: 'x', inputSchema })
@@ -551,16 +1019,18 @@ function scanFile(relative, text) {
       const chunk = lines.slice(index, index + 12).join('\n');
       if (/inputSchema|input_schema/.test(chunk) &&
           !registrations.some((r) => r.index === index)) {
-        registrations.push({ index, kind: 'mcp-tool', name: match[2] });
+        registrations.push({ index, column: match.index,
+          kind: 'mcp-tool', name: match[2], receiver: null });
       }
     });
   }
+  registrations.sort((a, b) => a.index - b.index ||
+    (a.column || 0) - (b.column || 0));
 
-  const registrationLines = registrations.map((r) => r.index).sort((a, b) => a - b);
   const entries = [];
   for (const reg of registrations) {
     const chunk = maskCommentsAndStrings(
-      windowText(lines, reg.index, registrationLines));
+      windowText(lines, reg, registrations));
     const isWebhook = /webhook/i.test(reg.name || '') ||
       (reg.kind === 'http-route' &&
         /webhook/i.test(maskCommentsAndStrings(lines[reg.index])));
@@ -584,17 +1054,13 @@ function scanFile(relative, text) {
     } else if (kind === 'job') {
       stateChanging = true; // jobs exist to change state; assume so
     }
-    const globalAuth = kind === 'job' ? null : globalAuthBefore(lines, reg.index, reg.name);
-    let classifyChunk = chunk;
-    const scopedGates = [...lines[reg.index].matchAll(
-      /\.(?:use|addHook)\s*\(\s*(['"`])(\/[^'"`]*)\1/g)];
-    if (scopedGates.some((gate) => reg.name !== gate[2] &&
-        !(reg.name || '').startsWith(gate[2] + '/'))) {
-      classifyChunk = classifyChunk.replace(
-        /\b[\w$]+\s*\.\s*(?:use|addHook)\s*\([^;]*\);?/g, ' ');
-    }
-    const verdict = classify(classifyChunk,
-      { kind, name: reg.name, globalAuth });
+    const globalAuth = kind === 'job' ? null
+      : globalAuthBefore(lines, reg);
+    const negatedNames = negatedGateNamesBefore(maskCommentsAndStrings(
+      lines.slice(0, reg.index).join('\n') + '\n' +
+      lines[reg.index].slice(0, reg.column || 0)));
+    const verdict = classify(chunk,
+      { kind, name: reg.name, globalAuth, negatedNames });
     const label = kind === 'http-route' || kind === 'webhook'
       ? reg.method + ' ' + reg.name : reg.name;
     entries.push({
@@ -675,8 +1141,11 @@ function inventoryEntryPoints(root) {
       'Test files, fixtures, vendored and build output, symlinked directories, and ' +
         'secret-named files are not inspected.',
       'Plain non-sensitive reads are out of scope; sensitive reads match a keyword list.',
-      'Fastify route({method, url}) objects are detected only with literal method/url in a bounded window; dynamic route objects and project-specific wrappers can be missed.',
-      'Nest @Controller() literal prefixes are resolved from the last prefix seen in the file; dynamic prefixes, multiple controllers per file, and controller-level guards in another file are not resolved.',
+      'Route calls are detected on any receiver (renamed routers included) with a literal path or array of literal paths, chained route() methods, mount handlers via use(path, handler), Flask/FastAPI decorators in Python files, and FastMCP addTool({name}) objects; dynamic paths, computed methods, project-specific wrappers, and routes registered through variables or loops can be missed.',
+      'Fastify route({method, url}) objects are detected only with literal method/url in a bounded window; dynamic route objects can be missed.',
+      'Nest @Controller() literal and array prefixes are resolved from the last prefix seen in the file (each array prefix inventoried); dynamic prefixes are named <dynamic>, and multiple controllers per file and controller-level guards in another file are not resolved.',
+      'A file-level gate counts only on the same receiver as the route (or the app-like receiver conventionally mounting its router), unconditionally, with a literal scope covering the route; a gate on a differently-named router does not classify the route, and mounting itself is not traced.',
+      'Negated ({requireLogin: false}), dead (if (false) {...}), and conditional (if (env) app.use(...)) gates never classify a route as gated; gate enforcement inside handler helpers in another file is not visible.',
     ],
     filesInspected,
     entryPoints,

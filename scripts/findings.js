@@ -17,6 +17,7 @@ const { validateCoverage, isPartial } = require('./coverage-ledger');
 const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
+  SECRET_NAME,
 } = require('./lib');
 
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
@@ -27,7 +28,7 @@ const VERDICTS = new Set(['confirmed', 'unclear', 'conditional', 'refuted', 'unc
 // name its level; source-only evidence never proves runtime behaviour.
 const EVIDENCE_LEVELS = new Set(['source', 'build', 'runtime']);
 // Invariant ids cited from SECURITY_MODEL.md (see docs/security-model.md).
-const INVARIANT_ID = /^INV-[1-9]\d*$/;
+const INVARIANT_ID = /^INV-[1-9]\d{0,8}$/; // capped: INV-<100k digits> is not an id
 // Variant sweep (docs/variant-sweep-pr-drive.md): after a fix, the same
 // root cause is hunted elsewhere by generalizing one axis at a time.
 // variant_query records the reproducible git grep patterns of that
@@ -163,6 +164,112 @@ function validateVariantFields(record, label, ownFingerprint) {
   return errors;
 }
 
+// Shared scope-negation vocabulary: baseline scopeCovers and
+// security-model exclusionScope must agree on what negates a
+// scope mention, so the set lives here (both import it).
+const SCOPE_NEGATIONS = new Set([
+  'not', 'never', 'no', 'except', 'excluding', 'excluded',
+  'excludes', 'exclude', 'exclusion', 'uncovered', 'outside',
+  'without', 'beyond', 'non', "doesn't", 'doesnt', "isn't",
+  'isnt', "don't", 'dont', "can't", 'cannot', 'neither', 'nor',
+  'omit', 'omits', 'omitted', 'omitting', 'skip', 'skips',
+  'skipped', 'skipping', 'ignore', 'ignores', 'ignored',
+  'ignoring', 'out',
+  'exception', 'exceptions', 'exemption', 'exemptions', 'exempt',
+  'exempted', 'waive', 'waives', 'waived', 'waiving', 'waiver',
+  'drop', 'drops', 'dropped', 'dropping', 'remove', 'removes',
+  'removed', 'removing', 'removal',
+  'excepted', 'deleted', 'delete', 'disregarded', 'disregard',
+  'bypassed', 'bypass', 'excepting', 'exempting', 'minus',
+  'apart', 'other', 'carved', 'left',
+  'ineligible', 'forbidden', 'barred', 'disallowed', 'ruled',
+  'untested', 'gone', 'pending', 'todo', 'missing',
+  'needed', 'required', 'wanted', 'awaited', 'awaiting',
+  'lacking', 'absent', 'outstanding', 'overdue', 'waiting',
+  'gap', 'none', 'will', 'shall', 'scheduled', 'planned',
+  'due', 'intend', 'intends', 'forthcoming', 'tbd', 'tbc',
+  'incomplete', 'partial', 'wip', 'underway', 'expected',
+  'coming', 'progress', 'follow', 'deferred', 'postponed',
+  'delayed', 'upcoming', 'anticipated', 'promised', 'blocked',
+  'backlog', 'unstarted', 'zero', 'hold', 'later', 'almost',
+  'mostly', 'partially', 'largely', 'eventually', 'someday',
+  'sorta', 'theory', 'paper', 'principle', 'subject',
+  'contingent', 'depending', 'assuming', 'provided', 'barring',
+  'tentatively', 'provisionally', 'theoretically',
+  'hypothetically', 'nominally', 'allegedly', 'apparently', 'seemingly', 'ostensibly',
+  'purportedly', 'reputedly', 'supposedly',
+  'reportedly', 'pipeline', 'roadmap', 'following',
+  'presumably', 'probably', 'likely', 'maybe', 'hopefully',
+  'perhaps', 'caveats', 'exceptions', 'draft', 'review',
+  'temporarily', 'unverified', 'assumed', 'believed', 'looks',
+  'half', 'afaik', 'must',
+  'taken', 'kept', 'aside', 'off',
+  'unreviewed', 'unexamined', 'unchecked', 'uninspected',
+  'unaudited', 'unverified', "hasn't", 'hasnt', "haven't",
+  'havent', "hadn't", 'hadnt', "wasn't", 'wasnt', "weren't",
+  'werent', 'falls', 'fall', 'but', 'untracked',
+]);
+
+// Placeholder owners, structurally (see docs/security-model.md):
+// any placeholder token anywhere in the owner is no owner.
+const PLACEHOLDER_OWNER_TOKENS = new Set([
+  'none', 'tbd', 'tba', 'tbc', 'pending', 'awaiting', 'unassigned',
+  'unowned', 'nobody', 'no', 'not', 'never', 'null', 'undefined',
+  'unknown', 'vacant', 'unclaimed', 'ownerless', 'nil', 'yet',
+  'later', 'future', 'determined', 'decided', 'unresolved',
+  'missing', 'empty', 'blank', 'anyone', 'someone', 'open',
+  'placeholder', 'unconfirmed', 'provisional', 'dummy', 'example',
+  'inactive', 'departed', 'former', 'confirmed',
+  'anybody', 'somebody', 'everyone', 'everybody', 'whoever',
+  'undecided', 'unallocated', 'anonymous', 'na', 'named',
+  'appointed', 'left', 'resigned', 'ex',
+  'noone', 'anon', 'whomever', 'any', 'chosen', 'selected',
+  'unfilled', 'orphaned', 'gone', 'quit', 'retired', 'leave',
+  'away', 'maybe', 'tentative', 'tentatively', 'probably',
+  'formerly', 'terminated', 'previous', 'temporary', 'interim',
+]);
+// Placeholder stems that also reject with a numeric suffix
+// (tbd123, pending2): listed in docs/security-model.md.
+const PLACEHOLDER_NUMERIC_STEMS = [
+  'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'dummy',
+  'example', 'unconfirmed', 'provisional', 'unknown', 'nobody',
+  'former', 'none',
+];
+
+function ownerTokens(owner) {
+  return String(owner).toLowerCase().split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+}
+
+function validOwner(owner) {
+  if (typeof owner !== 'string' || !owner.trim()) return false;
+  if (/\bn\s*[./]\s*a\b/i.test(owner)) return false;
+  if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
+  const tokens = ownerTokens(owner);
+  if (!tokens.length) return false;
+  return !tokens.some((token) =>
+    PLACEHOLDER_OWNER_TOKENS.has(token) ||
+    token.startsWith('assign') ||
+    PLACEHOLDER_NUMERIC_STEMS.some((stem) =>
+      token.startsWith(stem) &&
+      /^\d+$/.test(token.slice(stem.length))));
+}
+
+// Secret/private citation paths: a poc artifact or control
+// citation must never point at credential material (its path
+// would ride into SARIF/baseline exports).
+function isSecretCitationPath(file) {
+  if (typeof file !== 'string') return true;
+  const segments = file.split('/');
+  const base = segments[segments.length - 1] || '';
+  return segments.some((segment) =>
+    ['.aws', '.ssh', '.gnupg', '.kube', '.docker', '.azure',
+      'secrets', 'credentials'].includes(segment.toLowerCase())) ||
+    SECRET_NAME.test(base) ||
+    /access[-_]?tokens?/i.test(base) ||
+    /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/i.test(base);
+}
+
 // Outcome + control citation + scanner evidence (docs/scanner-leads-fp-loop.md).
 // A false-positive justification must name the control that kills the
 // claim at file:line — "the framework handles it" without a location is
@@ -199,6 +306,22 @@ function validateOutcomeFields(finding, label, verdict, options = {}) {
       'verdict ("confirmed" or "conditional"); an unchecked claim cannot ' +
       'be accepted, only ignored');
   }
+  // Accepted risk needs a named owner, placeholder-checked with
+  // the same structural rule as SECURITY_MODEL.md owners: an
+  // ownerless acceptance is suppression with nobody accountable.
+  if (finding.outcome === 'accepted-risk' &&
+      !validOwner(finding.outcomeOwner)) {
+    errors.push(label + ': outcome "accepted-risk" requires ' +
+      'outcomeOwner naming a real owner (placeholder owners ' +
+      'like "tbd"/"nobody"/"alice (tentative)" are no owner)');
+  } else if (finding.outcomeOwner !== undefined &&
+      (finding.outcome !== 'accepted-risk' ||
+       typeof finding.outcomeOwner !== 'string' ||
+       finding.outcomeOwner.length > 200 ||
+       CONTROL_OR_BIDI.test(finding.outcomeOwner))) {
+    errors.push(label + ': outcomeOwner is only for outcome ' +
+      '"accepted-risk" and must be a string <=200 chars');
+  }
   // Expiry: an accepted risk and a recorded false positive both go stale.
   // The baseline re-raises a rejected finding past its expiry or when the
   // cited control code changes, so the date is mandatory, not decoration.
@@ -234,10 +357,14 @@ function validateOutcomeFields(finding, label, verdict, options = {}) {
       errors.push(...unknownKeyErrors(control, new Set(
         ['file', 'lineStart', 'lineEnd', 'name']), label + '.control'));
       if (!isRepoRelativePath(control.file) ||
-          /^(?:\.loupe|\.git)\//.test(control.file)) {
+          /^(?:\.loupe|\.git)\//.test(control.file) ||
+          isSecretCitationPath(control.file)) {
         errors.push(label + ': control.file must be a canonical ' +
-          'repository-relative source path (never .loupe/ or .git/: a ' +
-          'private or metadata file is not a control)');
+          'repository-relative source path (never .loupe/, .git/, ' +
+          'or a secret/private path like .env, credentials.json, ' +
+          'src/id_rsa, .aws/credentials: a private or metadata ' +
+          'file is not a control, and its path must not ride ' +
+          'into SARIF/baseline exports)');
       }
       if (finding.outcome === 'used-in-tests' &&
           isRepoRelativePath(control.file) &&
@@ -376,6 +503,7 @@ function validateFixVerification(fv, label) {
       ['file', 'failsOnPreFix', 'name']), label + '.regressionTest'));
     if (!isPlainObject(test) || !isRepoRelativePath(test.file) ||
         /^(?:\.loupe|\.git)\//.test(test.file) ||
+        isSecretCitationPath(test.file) ||
         !TEST_PATH.test(test.file)) {
       errors.push(label + ': regressionTest.file must be a canonical ' +
         'repository-relative test path (the durable asset is a test, ' +
@@ -426,7 +554,7 @@ function validatePocFields(finding, label, verdict) {
         'marker', 'reproducesOnBaseline',
       ]), label + '.poc'));
       if (!isRepoRelativePath(poc.artifact) ||
-          /(?:^|\/)(?:\.env[^/]*|[^/]*\.(?:pem|key|p12|pfx))$/.test(poc.artifact)) {
+          isSecretCitationPath(poc.artifact)) {
         errors.push(label + ': poc.artifact must be a canonical ' +
           'repository-relative path (e.g. .loupe/poc/<id>.js), never a ' +
           'secret-named file');
@@ -567,7 +695,7 @@ const FINDING_FIELDS = new Set([
   'file', 'lineStart', 'lineEnd', 'sink', 'invariants', 'entryPoint',
   'evidenceLevel', 'variantOf', 'family', 'variant_query', 'standards',
   'specVerdict', 'outcome', 'outcomeReason', 'outcomeExpiresAt',
-  'outcomeScope', 'control', 'scannerEvidence', 'poc', 'pocWaiver',
+  'outcomeScope', 'outcomeOwner', 'control', 'scannerEvidence', 'poc', 'pocWaiver',
   'trace', 'fixVerification',
 ]);
 
@@ -1011,6 +1139,11 @@ module.exports = {
   SPEC_VERDICTS,
   validateSpecVerdict,
   validateOutcomeFields,
+  SCOPE_NEGATIONS,
+  PLACEHOLDER_OWNER_TOKENS,
+  PLACEHOLDER_NUMERIC_STEMS,
+  validOwner,
+  isSecretCitationPath,
   findDuplicateJsonKeys,
   parseJsonStrict,
   gitInvocation,

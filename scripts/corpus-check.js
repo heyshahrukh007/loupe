@@ -48,7 +48,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   SECRET_NAME, skipDirs, relPosix, isPlainObject, unknownKeyErrors,
-  writeGuarded, cliGate,
+  writeGuarded, cliGate, parseJsonStrict,
   DECL_FILE,
 } = require('./lib');
 
@@ -56,7 +56,12 @@ const DEFAULT_SKILL_DIR = path.join(
   __dirname, '..', 'skills', 'review-insecure-defaults');
 
 const SKIP_DIRS = skipDirs('vendor', 'out', '.cache');
-const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|json|ya?ml|toml)$/i;
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|json|ya?ml|toml|py|rb|go|java|php|sh|bash|zsh|ini|cfg|conf|xml|tf|sql|properties|env|cs|rs|kt|kts|scala|pl|pm|lua|hs|ml|clj|ex|exs|erl|groovy|ps1|bat|cmd|vb|fs|dart|r|jl|nim|zig|proto|graphql|gradle|swift|c|h|cpp|cc|hpp)$/i;
+const SCAN_NAMED_FILES = /^(Dockerfile(\..+)?|Makefile|Jenkinsfile|Gemfile|Rakefile|Procfile|Vagrantfile|Brewfile|\.gitlab-ci\.ya?ml|docker-compose\.ya?ml)$/i;
+// Code-like files outside the scan set are a named gap, never
+// silently unscanned (a secret default in config.py or a
+// Dockerfile must not read clean because of its extension).
+const CODE_LIKE_EXT = /\.(vue|svelte|astro|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd)$/i;
 const TEST_OR_EXAMPLE = /(^|\/)(__tests__|__mocks__|tests?|spec|fixtures?|examples?|samples?|docs?)(\/|$)|\.(test|spec)\.[^.]+$/i;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_FILES = 20000;
@@ -813,7 +818,7 @@ function compilePattern(entry, errors, where) {
     return null;
   }
   errors.push(...unknownKeyErrors(entry, new Set(
-    ['id', 'category', 'regex', 'flags', 'note']), where));
+    ['id', 'category', 'regex', 'flags', 'note', 'example']), where));
   if (typeof entry.id !== 'string' || !SLUG.test(entry.id)) {
     errors.push(where + ': pattern id must be a slug');
   }
@@ -901,7 +906,7 @@ function validateCorpus(skillDir) {
 
   let seed;
   try {
-    seed = JSON.parse(seedRaw);
+    seed = parseJsonStrict(seedRaw);
   } catch (error) {
     errors.push('seed-patterns.json is not valid JSON: ' + error.message);
     return result(true, []);
@@ -1023,10 +1028,175 @@ function validateCorpus(skillDir) {
 // Derived stack patterns supplied by the auditor for one target.
 // Accepts {"patterns":[...]} or a bare array. Throws InvalidInput on a
 // malformed file; an empty list is the caller's named coverage gap.
+// A derived pattern must be evidence, not a token gesture: one
+// trivial pattern in any category (regex '(?!)', '.*', 'x')
+// used to satisfy the derived-stack requirement while matching
+// nothing (or everything). A derived pattern is rejected when
+// it matches the empty string, carries fewer than four literal
+// alphanumeric characters, contains an empty-language
+// construct ((?!), [^\s\S]), or cannot match a witness string
+// synthesized from the pattern itself. Supplying an `example`
+// string the pattern matches (a real stack-shaped line) is the
+// escape hatch for patterns the witness synthesizer cannot
+// prove.
+function derivedLiteralCount(regex) {
+  let count = 0;
+  for (let i = 0; i < regex.length; i += 1) {
+    const char = regex[i];
+    if (char === '\\') { i += 1; continue; }
+    if (char === '[') {
+      const close = regex.indexOf(']', i + 1);
+      count += 1;
+      i = close === -1 ? regex.length : close;
+      continue;
+    }
+    if (/[A-Za-z0-9]/.test(char)) count += 1;
+  }
+  return count;
+}
+
+function synthesizeWitness(regex) {
+  let i = 0;
+  const parseAlternation = (inGroup) => {
+    let witness = '';
+    let branch = '';
+    let first = true;
+    const flushBranch = () => {
+      if (first) witness = branch;
+      first = false;
+      branch = '';
+    };
+    while (i < regex.length) {
+      const char = regex[i];
+      if (char === '|' ) { flushBranch(); i += 1; continue; }
+      if (char === ')' && inGroup) break;
+      const atom = parseAtom();
+      if (atom === null) return null;
+      let repeat = 1;
+      const quantifier = /^(\*|\+|\?|\{(\d+)(?:,(\d*))?\})\??/
+        .exec(regex.slice(i));
+      if (quantifier) {
+        i += quantifier[0].length;
+        repeat = quantifier[1] === '+' ? 1
+          : quantifier[2] !== undefined
+            ? Math.max(1, Math.min(Number(quantifier[2]), 8))
+            : 1;
+      }
+      branch += atom.repeat(repeat);
+    }
+    flushBranch();
+    return witness;
+  };
+  const parseAtom = () => {
+    const char = regex[i];
+    if (char === '(') {
+      if (regex.startsWith('(?!', i)) {
+        // Negative lookahead: empty inner is empty language.
+        let depth = 1;
+        let j = i + 3;
+        while (j < regex.length && depth > 0) {
+          if (regex[j] === '(') depth += 1;
+          else if (regex[j] === ')') depth -= 1;
+          j += 1;
+        }
+        const inner = regex.slice(i + 3, j - 1);
+        i = j;
+        return inner === '' ? null : '';
+      }
+      const prefix = /^\(\?(?::|=|<[A-Za-z_$][\w$]*>)/.exec(
+        regex.slice(i));
+      i += prefix ? prefix[0].length : 1;
+      const inner = parseAlternation(true);
+      if (inner === null) return null;
+      if (regex[i] === ')') i += 1;
+      return inner;
+    }
+    if (char === '[') {
+      let j = i + 1;
+      const negated = regex[j] === '^';
+      if (negated) j += 1;
+      if (regex[j] === ']') j += 1;
+      while (j < regex.length && regex[j] !== ']') {
+        if (regex[j] === '\\') j += 1;
+        j += 1;
+      }
+      const body = regex.slice(i + 1, j);
+      i = j + 1;
+      if (/^\\s\\S$|^\\S\\s$/.test(body.replace(/^\^/, '')) && negated) {
+        return null; // [^\s\S] matches nothing
+      }
+      if (negated) {
+        for (const candidate of ['a', 'x', '0', ' ', '_', '-']) {
+          try {
+            if (new RegExp('^[' + body + ']$').test(candidate)) {
+              return candidate;
+            }
+          } catch (_) { return 'a'; }
+        }
+        return null;
+      }
+      const escape = /^\\(.)/.exec(body);
+      if (escape) {
+        return { d: '0', w: 'a', s: ' ', D: 'a', W: ' ', S: 'a' }
+          [escape[1]] || escape[1];
+      }
+      return body[0] || 'a';
+    }
+    if (char === '\\') {
+      const next = regex[i + 1] || '';
+      i += 2;
+      if (next === 'b' || next === 'B') return '';
+      return { d: '0', w: 'a', s: ' ', D: 'a', W: '-', S: 'a',
+        n: ' ', t: '\t', r: ' ' }[next] || next;
+    }
+    if (char === '.') { i += 1; return 'a'; }
+    if (char === '^' || char === '$') { i += 1; return ''; }
+    i += 1;
+    return char;
+  };
+  return parseAlternation(false);
+}
+
+function derivedPatternProblem(entry, compiled) {
+  if (compiled.test('')) {
+    return 'derived pattern matches the empty string (it hits ' +
+      'every line); it is not stack evidence';
+  }
+  if (/\(\?!\)/.test(entry.regex) ||
+      /\[\\^\\s\\S\]|\[\^\\s\\S\]|\[\^\\S\\s\]/.test(entry.regex)) {
+    return 'derived pattern has an empty-language construct ' +
+      '((?!) or [^\\s\\S]); it matches nothing and cannot ' +
+      'satisfy derived-stack coverage';
+  }
+  if (typeof entry.example === 'string' && entry.example.length) {
+    if (entry.example.length > 500 || entry.example.length < 4) {
+      return 'derived pattern example must be 4-500 characters';
+    }
+    return compiled.test(entry.example) ? null
+      : 'derived pattern does not match its own example; ' +
+        'it cannot satisfy derived-stack coverage';
+  }
+  if (entry.example !== undefined) {
+    return 'derived pattern example must be a string';
+  }
+  if (derivedLiteralCount(entry.regex) < 4) {
+    return 'derived pattern is trivial (fewer than four literal ' +
+      'characters); derive a pattern from the target stack shape ' +
+      'or supply an example it matches';
+  }
+  const witness = synthesizeWitness(entry.regex);
+  if (witness === null || !compiled.test(witness)) {
+    return 'derived pattern matches no synthesized witness ' +
+      '(empty language or unprovable); supply an example line ' +
+      'it matches or rewrite it';
+  }
+  return null;
+}
+
 function parseDerived(raw, knownCategoryIds) {
   let parsed;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseJsonStrict(raw);
   } catch (error) {
     throw new InvalidInput('derived patterns file is not valid JSON: ' + error.message);
   }
@@ -1059,6 +1229,11 @@ function parseDerived(raw, knownCategoryIds) {
     seenIds.add(withId.id);
     const compiled = compilePattern(withId, errors, where);
     if (compiled) {
+      const problem = derivedPatternProblem(entry, compiled);
+      if (problem) {
+        errors.push(where + ': ' + problem);
+        return;
+      }
       patterns.push({
         id: withId.id, category: entry.category, regex: entry.regex,
         flags: entry.flags || '', note: entry.note, compiled,
@@ -1102,11 +1277,20 @@ function collectFiles(root, excludeAbsolute) {
       }
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
-      } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
+      } else if (entry.isFile() &&
+          (SOURCE_EXT.test(entry.name) ||
+           SCAN_NAMED_FILES.test(entry.name)) &&
           !DECL_FILE.test(entry.name) && !SECRET_NAME.test(entry.name) &&
           entry.name !== 'seed-patterns.json' &&
           !excludeAbsolute.has(path.resolve(absolute))) {
         files.push(relative);
+      } else if (entry.isFile() && CODE_LIKE_EXT.test(entry.name) &&
+          !SECRET_NAME.test(entry.name)) {
+        gaps.push({
+          scope: relative,
+          reason: 'code-like file outside the scan extension set; ' +
+            'insecure defaults in it were not inspected',
+        });
       }
     }
   };
@@ -1236,6 +1420,13 @@ function scanDefaults(root, options) {
       text = readText(absolute);
     } catch (error) {
       report.gaps.push({ scope: relative, reason: 'unreadable: ' + error.message });
+      continue;
+    }
+    if (text.includes('\0')) {
+      report.gaps.push({
+        scope: relative,
+        reason: 'binary content; not inspected as text',
+      });
       continue;
     }
     totalBytes += stat.size;

@@ -78,12 +78,29 @@ function validateTripwireInput(input) {
   if (!RULE_ID.test(input.id || '')) {
     errors.push('--id must be a lowercase slug (a-z, 0-9, -)');
   }
+  // Category is echoed into YAML metadata and matched against
+  // findings: bounded, no control/bidi (findings cap it at 200).
+  if (input.category !== undefined &&
+      (typeof input.category !== 'string' ||
+       !input.category.trim() || input.category.length > 200 ||
+       CONTROL_OR_BIDI.test(input.category))) {
+    errors.push('--category must be a non-empty string <=200 chars ' +
+      'without control/bidi characters');
+  }
   for (const field of ['pattern', 'message', 'positive', 'negative']) {
     const value = input[field];
+    // Multiline patterns and tabbed fixtures are ordinary code:
+    // newline/tab (and CRLF) are allowed there, every other
+    // control/bidi character is still refused. The message is a
+    // single-line scalar and stays strict.
+    const checked = typeof value === 'string' && field !== 'message'
+      ? value.replace(/\r\n/g, '\n').replace(/[\n\t]/g, '')
+      : value;
     if (typeof value !== 'string' || !value.trim() ||
-        value.length > 2000 || CONTROL_OR_BIDI.test(value)) {
+        value.length > 2000 || CONTROL_OR_BIDI.test(checked)) {
       errors.push('--' + field + ' must be a non-empty string <=2000 chars ' +
-        'without control/bidi characters');
+        'without control/bidi characters' +
+        (field === 'message' ? '' : ' (newline/tab allowed)'));
     }
   }
   if (typeof input.pattern === 'string' &&
@@ -111,6 +128,20 @@ function validateTripwireInput(input) {
         'only; it must contain actual code beyond a ruleid/ok ' +
         'annotation or it proves nothing');
     }
+  }
+  // Annotation polarity: a positive fixture carrying its own
+  // `ok:` annotation (or a negative carrying `ruleid:`) would
+  // teach Semgrep the opposite of what the fixture claims.
+  const annotation = (text, names) => typeof text === 'string' &&
+    text.split('\n').some((line) => new RegExp(
+      '(?:^|//|#|--|/\\*)\\s*(?:' + names + ')\\s*:', 'i').test(line));
+  if (annotation(input.positive, 'ok')) {
+    errors.push('--positive fixture must not contain an ok: ' +
+      'annotation; it is the should-fire example');
+  }
+  if (annotation(input.negative, 'ruleid|todoruleid')) {
+    errors.push('--negative fixture must not contain a ruleid: ' +
+      'annotation; it is the should-not-fire example');
   }
   if (input.positive && input.negative &&
       input.positive.trim() === input.negative.trim()) {

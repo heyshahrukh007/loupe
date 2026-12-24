@@ -390,7 +390,7 @@ describe('SARIF suppressions export', () => {
       fpFinding(),
       finding({ id: 'F-3', verdict: 'refuted', verdictReason: 'nope',
         title: 'Other claim' }),
-      finding({ id: 'F-4', title: 'Accepted eval', outcome: 'accepted-risk',
+      finding({ id: 'F-4', title: 'Accepted eval', outcome: 'accepted-risk', outcomeOwner: 'Alice Chen',
         outcomeReason: 'internal tool, owner accepted',
         outcomeExpiresAt: new Date(Date.now() + 365 * 864e5).toISOString().slice(0, 10) }),
     ] });
@@ -487,7 +487,7 @@ describe('hardening from review rounds', () => {
   it('expired accepted-risk in the baseline surfaces in files-only check', () => {
     const root = tempRepo();
     const baseline = createBaseline(root, { version: 1, findings: [
-      finding({ outcome: 'accepted-risk',
+      finding({ outcome: 'accepted-risk', outcomeOwner: 'Alice Chen',
         outcomeReason: 'owner accepted', outcomeExpiresAt: '2020-01-01' }),
     ] });
     assert.deepEqual(validateBaseline(baseline), []);

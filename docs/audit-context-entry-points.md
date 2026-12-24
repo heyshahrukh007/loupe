@@ -28,18 +28,27 @@ input can change state or read sensitive data:
 
 | Kind | Detected |
 |------|----------|
-| `http-route` | Mutating routes (`POST`/`PUT`/`PATCH`/`DELETE`/`ALL`) in Express/Fastify-style calls, `router.route()` chains, Nest `@Post()`-style decorators, Next.js `route.ts` handlers |
+| `http-route` | Mutating routes (`POST`/`PUT`/`PATCH`/`DELETE`/`ALL`) in Express/Fastify-style calls on **any receiver** (`r.delete(...)`, `expressApp.post(...)`, `v1.post(...)` — renamed routers included; obvious HTTP clients/caches excluded by name), array paths (`app.get(['/a', '/admin'])` inventories each), every route on a line, `router.route()` chains (every chained method), mount handlers (`app.use('/transfer', handler)`), Flask/FastAPI decorators in Python files (`@app.route('/admin', methods=['POST'])`), Nest `@Post()`-style decorators, Next.js `route.ts` handlers |
 | `webhook` | Routes whose path or handler says webhook |
-| `mcp-tool` | `server.tool()` / `registerTool()` / `addTool()` registrations and MCP manifest objects, when the name or annotations say write, or the read is sensitive |
+| `mcp-tool` | `server.tool()` / `registerTool()` / `addTool()` registrations — including the FastMCP object form `addTool({ name: 'delete_user', parameters, execute })` — and MCP manifest objects, when the name or annotations say write (write verbs include `save`/`destroy`/`withdraw`), or the read is sensitive |
 | `job` | `cron.schedule`, `scheduleJob`, `CronJob`, `@Cron`, queue `process`/`Worker`, `agenda.define`, `setInterval` in job/worker files |
 
 Plain non-sensitive reads are out of scope. **Sensitive reads** are in
 scope: `GET` routes and MCP read tools whose path/name/handler matches
 balance, export, admin, invoice, ledger, account, download, statement,
 transaction, profile, settings, token, secret, billing, payment,
-wallet, credential, or report keywords. A gate name assigned
-`false` (`isAdmin: false`, `requireAdmin: false`,
-`internalOnly: false`) is not a gate, and a write-named MCP tool
+wallet, credential, or report keywords. A gate name assigned a
+falsy value (`{requireLogin: false}`, `{withAuth: false}`,
+`{requireAdmin: null}`, `{requireAdmin: 'false'}`) is not a gate
+for any auth-ish name; neither is a dead (`if (false) {
+requireAdmin(); }`) or conditional (`if (process.env.AUTH)
+app.use(requireAuth)`) gate. A file-level gate counts only on
+the same receiver as the route (or the app-like receiver
+conventionally mounting its router — `otherRouter.use(...)`
+never gates `app` routes) with a literal scope covering the
+route: array scopes must cover it, and a variable scope
+(`app.use(adminPath, requireAdmin)`) covers nothing provably.
+A write-named MCP tool
 (`purge_records`) cannot hide behind its own
 `readOnlyHint: true` annotation.
 
@@ -65,8 +74,8 @@ verdict them.
 Exit codes follow the shared checker contract: `0` complete with
 nothing review-required · `1` complete but review-required entries
 need classification · `10` incomplete (zero files or zero entry points
-inspected, unreadable/oversized files, symlinked directories — each
-named in `gaps`) · `64` invalid usage. A checker that inspected zero
+inspected, unreadable/oversized files, symlinked directories and
+symlinked source files — each named in `gaps`) · `64` invalid usage. A checker that inspected zero
 items fails incomplete, never passes.
 
 ### Honest limits
@@ -77,14 +86,18 @@ missed (including dynamic Fastify `route({ method, url })`
 objects — literal method/url objects are detected — routes
 registered through project-specific wrappers, and MCP write tools
 whose names carry no write verb or annotation); Nest
-`@Controller()` literal prefixes are resolved from the last
-prefix seen in the file (dynamic prefixes and controller-level
-guards in another file are not); multiline registrations
-(`router.route('/x')` chained on the next line, a receiver split
-across lines) and bare `scheduleJob(...)` are detected; auth
-enforced in another file
+`@Controller()` literal and array prefixes are resolved from the
+last prefix seen in the file — each array prefix
+(`@Controller(['admin', 'internal'])`) is inventoried, dynamic
+prefixes are named `<dynamic>`, and controller-level guards in
+another file are not resolved; multiline registrations
+(`router.route('/x')` chained on the next line, a receiver or
+method split across lines, `app.post` with the path on the next
+line) and bare `scheduleJob(...)` are detected; mounting
+(`app.use(router)`) is not traced; auth enforced in another file
 is invisible; test files, fixtures, vendored/build output, symlinked
-directories, and secret-named files are not inspected; sensitive
+directories and source files, and secret-named files are not
+inspected (symlinks are named gaps); sensitive
 reads match a keyword list. Treat the inventory as the starting map
 for tracing, and record anything it could not see as a coverage
 gap — missing is not clean.

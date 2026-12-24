@@ -11,8 +11,10 @@ const { spawnSync } = require('child_process');
 const {
   MARK_URL,
   buildFindingsReviewBody,
+  isValidPrArg,
+  boundedCount,
 } = require('./pr-status');
-const { cliGate } = require('./lib');
+const { cliGate, parseJsonStrict } = require('./lib');
 
 function usage() {
   return [
@@ -51,18 +53,19 @@ function parseArgs(argv) {
     round: 1,
     commentsFile: '',
   };
-  if (out.cmd !== 'post' || !out.pr || out.pr.startsWith('--')) {
+  // -Rvictim/repo would be parsed by gh as --repo and redirect
+  // the review write; only a PR number or canonical pull URL.
+  if (out.cmd !== 'post' || !isValidPrArg(out.pr)) {
     return { error: true, exitCode: 64 };
   }
   for (let i = 2; i < args.length; i++) {
     const a = args[i];
     if (a === '--findings' || a === '--round') {
-      const value = args[++i];
-      if (!/^\d+$/.test(String(value)) ||
-          (a === '--round' && Number(value) < 1)) {
+      const value = boundedCount(args[++i]);
+      if (value === null || (a === '--round' && value < 1)) {
         return { error: true, exitCode: 64 };
       }
-      out[a.slice(2)] = Number(value);
+      out[a.slice(2)] = value;
     } else if (a === '--comments-file') out.commentsFile = args[++i];
     else return { error: true, exitCode: 64 };
   }
@@ -89,7 +92,7 @@ function main() {
     'number,url,headRefOid',
   ]);
   const m = String(view.url || '').match(
-    /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i,
+    /github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/pull\/(\d+)/i,
   );
   if (!m) throw new Error('Could not parse owner/repo from PR url');
   const owner = m[1];
@@ -99,8 +102,18 @@ function main() {
   let comments = [];
   if (opts.commentsFile) {
     const raw = fs.readFileSync(path.resolve(opts.commentsFile), 'utf8');
-    comments = JSON.parse(raw);
-    if (!Array.isArray(comments)) throw new Error('comments-file must be a JSON array');
+    try {
+      // Duplicate keys are a parser differential; refuse (64).
+      comments = parseJsonStrict(raw);
+    } catch (error) {
+      error.exitCode = 64;
+      throw error;
+    }
+    if (!Array.isArray(comments)) {
+      const error = new Error('comments-file must be a JSON array');
+      error.exitCode = 64;
+      throw error;
+    }
   }
 
   const body = buildFindingsReviewBody({
@@ -152,7 +165,7 @@ if (require.main === module) {
     main();
   } catch (err) {
     console.error(err.message || err);
-    process.exit(1);
+    process.exit(err.exitCode || 1);
   }
 }
 

@@ -18,6 +18,31 @@ const MARK_ANIMATED_URL =
 const MARK_PX = 28;
 
 const STAGES = ['source', 'evidence', 'finding'];
+const MAX_COUNT = 1000000;
+
+// A PR positional is handed to `gh pr view <pr>`: a value like
+// -Rvictim/repo is parsed by gh as its --repo flag and redirects
+// every later write to another repository. Only a plain PR number
+// or a canonical github.com pull URL is accepted; anything
+// starting with '-' (or any other shape) is invalid usage (64),
+// never passed through.
+function isValidPrArg(value) {
+  if (typeof value !== 'string' || !value || value.startsWith('-')) {
+    return false;
+  }
+  if (/^[1-9]\d{0,8}$/.test(value)) return true;
+  const url = /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/pull\/([1-9]\d{0,8})\/?$/
+    .exec(value);
+  return Boolean(url) && !url[1].includes('..') && !url[2].includes('..');
+}
+
+// Bounded count: a 400-digit --findings/--round must be invalid
+// usage, not Infinity in the GitHub body.
+function boundedCount(value) {
+  if (!/^\d{1,7}$/.test(String(value))) return null;
+  const parsed = Number(value);
+  return parsed <= MAX_COUNT ? parsed : null;
+}
 
 function usage() {
   return [
@@ -137,9 +162,12 @@ function gh(args, input) {
 }
 
 function resolveRepoPr(pr) {
+  if (!isValidPrArg(String(pr))) {
+    throw new Error('invalid PR argument: ' + pr);
+  }
   const view = ghJson(['pr', 'view', String(pr), '--json', 'number,url']);
   const m = String(view.url || '').match(
-    /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i,
+    /github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)\/pull\/(\d+)/i,
   );
   if (m) {
     return { owner: m[1], repo: m[2], number: Number(m[3]), url: view.url };
@@ -154,24 +182,65 @@ function resolveRepoPr(pr) {
   };
 }
 
-function listIssueComments(owner, repo, number) {
-  return (
-    ghJson([
-      'api',
-      'repos/' + owner + '/' + repo + '/issues/' + number + '/comments?per_page=100',
-    ]) || []
-  );
+// Paginate: the status comment may sit past the first 100
+// comments, and missing it posts a duplicate loader every round.
+// Bounded at 100 pages; a full final page means the list was not
+// fully read, which is an error, never a silent "not found".
+function collectCommentPages(fetchPage, maxPages = 100) {
+  const all = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    const batch = fetchPage(page) || [];
+    if (!Array.isArray(batch)) {
+      throw new Error('issue comments response is not an array');
+    }
+    all.push(...batch);
+    if (batch.length < 100) return all;
+  }
+  throw new Error('issue comments exceed ' + maxPages +
+    ' pages; status comment not searched completely');
 }
 
-function findStatusComment(comments) {
-  return (comments || []).find(
-    (c) => typeof c.body === 'string' && c.body.includes(MARKER),
-  );
+function listIssueComments(owner, repo, number) {
+  return collectCommentPages((page) => ghJson([
+    'api',
+    'repos/' + owner + '/' + repo + '/issues/' + number +
+      '/comments?per_page=100&page=' + page,
+  ]));
+}
+
+// The marker alone is forgeable by any commenter: a planted
+// marker comment would be PATCHed (overwritten) instead of
+// Loupe's own, and Loupe's real loader would duplicate. Require
+// the full Loupe signature structure buildBody emits (marker at
+// the start, Loupe headline) and, when the posting identity is
+// known, that the comment author is that identity.
+function findStatusComment(comments, expectedAuthor) {
+  return (comments || []).find((c) => {
+    if (typeof c.body !== 'string' ||
+        !c.body.startsWith(MARKER) ||
+        !c.body.includes('**Loupe**')) return false;
+    if (expectedAuthor) {
+      return Boolean(c.user) && c.user.login === expectedAuthor;
+    }
+    return true;
+  });
+}
+
+function currentGhLogin() {
+  try {
+    const login = gh(['api', 'user', '--jq', '.login']).trim();
+    return /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(login) ? login : null;
+  } catch (_) {
+    // App/installation tokens may not resolve /user; the
+    // signature-structure check still applies on its own.
+    return null;
+  }
 }
 
 function upsertStatus(owner, repo, number, body) {
   const payload = JSON.stringify({ body });
-  const existing = findStatusComment(listIssueComments(owner, repo, number));
+  const existing = findStatusComment(
+    listIssueComments(owner, repo, number), currentGhLogin());
   if (existing) {
     const updated = JSON.parse(
       gh(
@@ -223,13 +292,12 @@ function parseArgs(argv) {
   const pr = args[1];
   const out = { cmd, pr, round: 1, stage: 'source', findings: 0, reviewUrl: '', message: '' };
   if (!['start', 'stage', 'complete', 'fail'].includes(cmd) ||
-      !pr || pr.startsWith('--')) {
+      !isValidPrArg(pr)) {
     return { error: true, exitCode: 64 };
   }
   // Numeric flags are validated as integers here: --findings abc
   // must be invalid usage (64), never NaN in the GitHub body.
-  const nonNegativeInt = (value) =>
-    /^\d+$/.test(String(value)) ? Number(value) : null;
+  const nonNegativeInt = boundedCount;
   const seen = new Set();
   for (let i = 2; i < args.length; i++) {
     const a = args[i];
@@ -330,6 +398,10 @@ module.exports = {
   markImg,
   stageLine,
   findStatusComment,
+  collectCommentPages,
+  isValidPrArg,
+  boundedCount,
+  MAX_COUNT,
   parseArgs,
 };
 

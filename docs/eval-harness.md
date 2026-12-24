@@ -54,15 +54,21 @@ Exit codes are the shared Loupe contract: 0 pass, 1 gate failure,
 10 incomplete, 64 invalid. Zero cases is a loud incomplete, never a
 pass — a harness that inspected nothing proves nothing. A set missing
 a kind, or a pair missing its safe half, is incomplete with the gap
-named. When `evals/` sits next to `skills/` (the shipped layout),
-validation also requires each case's skill to exist and carry a
-`SPEC.md` with the maintenance-contract headings — and `score` /
-`ablation` carry those SPEC gaps too (exit 10), never scoring past
-them. Kind invariants forbid `none`/`refuted`/`unclear` verdicts
+named. Validation requires each case's skill to exist in the
+sibling `skills/` tree (the shipped layout) and carry a `SPEC.md`
+with the maintenance-contract headings — and `score` / `ablation`
+carry those SPEC gaps too (exit 10), never scoring past them. No
+sibling `skills/` tree at all is a named gap, not a pass: fake
+skill names must not validate clean when the tree the cases claim
+to evaluate is absent. Duplicate JSON keys in a case or results
+file are invalid (64), never last-wins. Kind invariants forbid `none`/`refuted`/`unclear` verdicts
 on vulnerable/known-defect cases and confirmed/conditional
 verdicts on no-trigger cases; results must be internally
 consistent (`finding: true` needs a confirmed/conditional verdict);
-`results.run` metadata is sanitized/redacted before echo.
+`results.run` metadata is sanitized/redacted before echo: the
+date must be a strict, valid `YYYY-MM-DD` (a secret riding behind
+a date prefix is redacted whole), and secret-shaped model tokens
+are redacted.
 
 A results file records one run, produced by whoever ran the model
 (Loupe does not run models in CI; fixture CI must not claim to):
@@ -143,9 +149,22 @@ node scripts/stack-classify.js --self-test
 ```
 
 Routing to review packs is derived from what is in the tree — file
-and directory names, and dependency names in `package.json` — never
+and directory names, and dependency names in manifests
+(`package.json`, `requirements.txt`/`pyproject.toml`, `Gemfile`,
+`go.mod`, `Cargo.toml`, `composer.json`, `pom.xml`, ...) — never
 from secret-bearing files (`.env` is noted by presence only, contents
-never read) and never by executing anything. Output lists each
+never read) and never by executing anything. Common surfaces
+route by name or content: JVM/Ruby/PHP/.NET/native/script source,
+`compose.yaml`/`Containerfile`, Kubernetes/Helm YAML (by filename
+or `apiVersion:`+`kind:` content), GitLab/Jenkins/Azure/
+Bitbucket/CircleCI pipeline definitions, and generic config
+files. An unclassified code/config/binary surface beside routed
+code, a non-regular file (FIFO/socket/device), or a duplicate
+JSON key in `package.json` is a named gap (`complete: false`),
+never silently ignored while the routed stack reads complete.
+The walk and the gap list are bounded (entry/file/gap caps with a
+summary gap), so symlink or directory breadth cannot blow up the
+report. Output lists each
 signal with its evidence paths, the routed packs with the signals
 that routed them, and a covers / doesn't-cover matrix for **every**
 pack. Unselected packs carry the caveat that absence of signal is

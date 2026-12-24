@@ -28,6 +28,7 @@
 // incomplete (either snapshot has gaps / zero inspected), 64
 // invalid usage/input. Zero dependencies.
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -37,6 +38,7 @@ const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   unknownKeyErrors, writeGuarded, cliGate,
 } = require('./lib');
+const { parseJsonStrict } = require('./findings');
 
 const MAX_BYTES = 16 * 1024 * 1024;
 // Stronger classification = higher rank; a drop is a weakening
@@ -54,14 +56,28 @@ function cleanText(value) {
     .slice(0, 500);
 }
 
+// Identity text is never truncated at the display bound: two
+// crossings differing only after char 500 used to snapshot to the
+// same identity and diff clean. Long values keep a readable
+// prefix plus a hash of the full untruncated value, so identity
+// stays exact and bounded.
+function identityText(value) {
+  const cleaned = String(value)
+    .replace(new RegExp(CONTROL_OR_BIDI.source, 'gu'), '?');
+  if (cleaned.length <= 500) return cleaned;
+  const hash = crypto.createHash('sha256').update(cleaned)
+    .digest('hex').slice(0, 32);
+  return cleaned.slice(0, 460) + '#sha256:' + hash;
+}
+
 function snapshotStructural(root, options = {}) {
   const inventory = inventoryEntryPoints(root);
   const boundaries = checkBoundaries(root, options.boundaries || {});
   const gaps = [
     ...inventory.gaps.map((gap) => ({ scope: 'entry-points',
-      reason: cleanText(gap.reason || gap.scope || 'gap') })),
+      reason: identityText(gap.reason || gap.scope || 'gap') })),
     ...boundaries.gaps.map((gap) => ({ scope: 'boundaries',
-      reason: cleanText(gap.reason || gap.scope || 'gap') })),
+      reason: identityText(gap.reason || gap.scope || 'gap') })),
   ];
   return {
     version: 1,
@@ -72,22 +88,22 @@ function snapshotStructural(root, options = {}) {
       boundaries: boundaries.filesInspected,
     },
     entryPoints: inventory.entryPoints.map((entry) => ({
-      label: cleanText(entry.label),
-      kind: cleanText(entry.kind),
-      classification: cleanText(entry.classification),
-      file: cleanText(entry.file),
+      label: identityText(entry.label),
+      kind: identityText(entry.kind),
+      classification: identityText(entry.classification),
+      file: identityText(entry.file),
     })).sort((a, b) => a.label.localeCompare(b.label) ||
       a.file.localeCompare(b.file)),
     boundaryFindings: boundaries.findings
       .filter((finding) => finding.verdict === 'confirmed')
       .map((finding) => ({
-        ruleId: cleanText(finding.ruleId),
-        component: cleanText(finding.component),
-        invariant: cleanText(finding.invariant),
+        ruleId: identityText(finding.ruleId),
+        component: identityText(finding.component),
+        invariant: identityText(finding.invariant),
       })).sort((a, b) => a.ruleId.localeCompare(b.ruleId) ||
         a.component.localeCompare(b.component)),
     modules: boundaries.metrics.modules.map((mod) => ({
-      module: cleanText(mod.module), ca: mod.ca, ce: mod.ce,
+      module: identityText(mod.module), ca: mod.ca, ce: mod.ce,
       instability: mod.instability,
     })),
     gaps,
@@ -253,10 +269,40 @@ function diffStructural(oldDoc, newDoc) {
         file: cleanText(entry.file) });
     }
   }
-  const oldCrossings = new Map(oldDoc.boundaryFindings.map((f) =>
-    [crossingKey(f), f]));
-  const newCrossings = new Map(newDoc.boundaryFindings.map((f) =>
-    [crossingKey(f), f]));
+  // Duplicate crossings/modules collapse with a named gap, aligned
+  // with duplicate entry points: a Map last-wins silently dropped
+  // the duplicate (and, for modules, whichever metrics came first).
+  const collapseCrossings = (findings, which) => {
+    const map = new Map();
+    for (const finding of findings) {
+      const key = crossingKey(finding);
+      if (!map.has(key)) { map.set(key, finding); continue; }
+      duplicateGaps.push({ scope: 'structural-snapshot',
+        reason: which + ' snapshot lists boundary crossing ' +
+          cleanText(finding.ruleId) + ' at ' +
+          cleanText(finding.component) +
+          ' more than once; duplicate not silently dropped',
+        snapshot: which });
+    }
+    return map;
+  };
+  const oldCrossings = collapseCrossings(oldDoc.boundaryFindings, 'old');
+  const newCrossings = collapseCrossings(newDoc.boundaryFindings, 'new');
+  const collapseModules = (modules, which) => {
+    const map = new Map();
+    for (const mod of modules) {
+      if (!map.has(mod.module)) { map.set(mod.module, mod); continue; }
+      duplicateGaps.push({ scope: 'structural-snapshot',
+        reason: which + ' snapshot lists module ' +
+          cleanText(mod.module) +
+          ' more than once; first metrics kept, duplicate not ' +
+          'silently dropped (last-wins hid the earlier metrics)',
+        snapshot: which });
+    }
+    return [...map.values()];
+  };
+  const oldModules = collapseModules(oldDoc.modules, 'old');
+  const newModules = collapseModules(newDoc.modules, 'new');
   const pickCrossing = (f) => ({
     ruleId: cleanText(f.ruleId), component: cleanText(f.component),
     invariant: cleanText(f.invariant) });
@@ -266,7 +312,7 @@ function diffStructural(oldDoc, newDoc) {
   const resolvedCrossings = [...oldCrossings.entries()]
     .filter(([key]) => !newCrossings.has(key))
     .map(([, f]) => pickCrossing(f));
-  const trend = couplingTrend(oldDoc.modules, newDoc.modules);
+  const trend = couplingTrend(oldModules, newModules);
   const triggers = [
     ...newEntryPoints.map((entry) => ({ kind: 'new-entry-point',
       detail: entry.label + ' (' + entry.classification + ') in ' +
@@ -282,8 +328,54 @@ function diffStructural(oldDoc, newDoc) {
       action: 'incremental design review: the crossing is a ' +
         'confirmed design finding until fixed or accepted via ADR' })),
   ];
+  // Snapshot consistency: a producer snapshot that inspected
+  // files but found no entry points records that as a gap, and
+  // one that inspected boundaries lists modules. A crafted
+  // snapshot claiming filesInspected > 0 with no entries/modules
+  // and no gaps is not a clean empty surface; it is incomplete.
+  const consistencyGaps = [];
+  for (const [doc, which] of [[oldDoc, 'old'], [newDoc, 'new']]) {
+    const gapScopes = new Set(doc.gaps.map((gap) => gap.scope));
+    if (doc.filesInspected.entryPoints > 0 &&
+        doc.entryPoints.length === 0 &&
+        !gapScopes.has('entry-points')) {
+      consistencyGaps.push({ scope: 'structural-snapshot',
+        reason: which + ' snapshot claims ' +
+          doc.filesInspected.entryPoints +
+          ' entry-point file(s) inspected but lists no entry ' +
+          'points and no entry-points gap; inconsistent snapshot, ' +
+          'not a clean empty surface',
+        snapshot: which });
+    }
+    if (doc.filesInspected.boundaries > 0 &&
+        doc.modules.length === 0 &&
+        !gapScopes.has('boundaries')) {
+      consistencyGaps.push({ scope: 'structural-snapshot',
+        reason: which + ' snapshot claims ' +
+          doc.filesInspected.boundaries +
+          ' boundary file(s) inspected but lists no modules and ' +
+          'no boundaries gap; inconsistent snapshot',
+        snapshot: which });
+    }
+    if (doc.filesInspected.entryPoints === 0 &&
+        doc.entryPoints.length > 0) {
+      consistencyGaps.push({ scope: 'structural-snapshot',
+        reason: which + ' snapshot lists entry points but claims ' +
+          'zero entry-point files inspected; inconsistent snapshot',
+        snapshot: which });
+    }
+    if (doc.filesInspected.boundaries === 0 &&
+        (doc.modules.length > 0 || doc.boundaryFindings.length > 0)) {
+      consistencyGaps.push({ scope: 'structural-snapshot',
+        reason: which + ' snapshot lists modules/crossings but ' +
+          'claims zero boundary files inspected; inconsistent ' +
+          'snapshot',
+        snapshot: which });
+    }
+  }
   const gaps = [
     ...duplicateGaps,
+    ...consistencyGaps,
     ...oldDoc.gaps.map((g) => ({ scope: cleanText(g.scope),
       reason: cleanText(g.reason), snapshot: 'old' })),
     ...newDoc.gaps.map((g) => ({ scope: cleanText(g.scope),
@@ -330,7 +422,7 @@ function readSnapshot(file, label) {
     throw new Invalid(label + ' snapshot exceeds size cap');
   }
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parseJsonStrict(fs.readFileSync(file, 'utf8'));
   } catch (_) {
     throw new Invalid(label + ' snapshot is not valid JSON');
   }

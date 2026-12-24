@@ -33,6 +33,8 @@ const path = require('node:path');
 const { loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete,
   gitInvocation } = require('./findings');
 const { scopeCovers } = require('./baseline');
+const { sanitizeText } = require('./scanner-leads');
+const { validOwner, isSecretCitationPath } = require('./findings');
 const {
   cweIdsOf, cweName, standardsSignature,
   OWASP_TOP10_2025, OWASP_API_TOP10_2023, OWASP_LLM_TOP10_2025,
@@ -59,6 +61,21 @@ const SEVERITY = {
 
 // GitHub precision from Loupe confidence (evidence strength).
 const PRECISION = { CONFIRMED: 'high', LIKELY: 'medium', POSSIBLE: 'low' };
+
+// Exported finding text is redacted like scanner-lead text: a
+// title/attackPath quoting "password hunter2" or an Authorization
+// header must not ride verbatim into code scanning.
+const clean = (value, max = 10000) =>
+  sanitizeText(typeof value === 'string' ? value : String(value ?? ''), max);
+const cleanFields = (object, fields) => {
+  const picked = pickFields(object, fields);
+  for (const field of fields) {
+    if (typeof picked[field] === 'string') {
+      picked[field] = clean(picked[field]);
+    }
+  }
+  return picked;
+};
 
 function ruleId(finding) {
   const category = String(finding.category);
@@ -136,9 +153,9 @@ function designRun(doc, version) {
     if (!rules.has(id)) {
       rules.set(id, {
         id,
-        name: finding.ruleId + ' (' + finding.severity + ')',
+        name: clean(finding.ruleId, 500) + ' (' + finding.severity + ')',
         shortDescription: {
-          text: 'Loupe design ' + finding.severity + ': ' + finding.ruleId,
+          text: 'Loupe design ' + finding.severity + ': ' + clean(finding.ruleId, 500),
         },
         helpUri: 'https://github.com/heyshahrukh007/loupe/blob/main/docs/design-findings.md',
         defaultConfiguration: { level: DESIGN_LEVEL[finding.severity] },
@@ -158,11 +175,11 @@ function designRun(doc, version) {
     results: included.map((finding) => ({
       ruleId: 'loupe-design/' + slug(finding.ruleId) + '/' + finding.severity,
       level: DESIGN_LEVEL[finding.severity],
-      message: { text: finding.title + ' — ' + finding.consequence },
+      message: { text: clean(finding.title) + ' — ' + clean(finding.consequence) },
       locations: [{
         physicalLocation: {
           artifactLocation: {
-            uri: finding.location.file.split('/')
+            uri: clean(finding.location.file, 500).split('/')
               .map(encodeURIComponent).join('/'),
           },
           region: {
@@ -181,12 +198,12 @@ function designRun(doc, version) {
         verdict: designVerdictOf(finding),
         evidenceKind: pickFields(finding.evidenceKind,
           ['state', 'source', 'strength']),
-        flow: finding.flow,
-        component: finding.component,
-        invariant: finding.invariant,
-        smallestFix: finding.smallestFix,
+        flow: clean(finding.flow),
+        component: clean(finding.component),
+        invariant: clean(finding.invariant),
+        smallestFix: clean(finding.smallestFix),
         reversibility: finding.reversibility,
-        blastRadius: finding.blastRadius,
+        blastRadius: clean(finding.blastRadius),
         ...(finding.gate ? { gate: finding.gate } : {}),
       },
     })),
@@ -199,6 +216,8 @@ const SUPPRESSING_OUTCOMES = new Set([
 
 function suppressionOf(finding, now = new Date()) {
   if (!SUPPRESSING_OUTCOMES.has(finding.outcome)) return undefined;
+  if (finding.outcome === 'accepted-risk' &&
+      !validOwner(finding.outcomeOwner)) return undefined;
   // A scope that does not cover this finding's file (negated, or
   // naming another file) suppresses nothing here.
   if (finding.outcomeScope !== undefined &&
@@ -210,12 +229,15 @@ function suppressionOf(finding, now = new Date()) {
   const justification = [finding.outcome + ': ' +
     (finding.outcomeReason || finding.verdictReason || ''),
   finding.control
-    ? 'control ' + finding.control.file + ':' + finding.control.lineStart
+    ? 'control ' + (isSecretCitationPath(finding.control.file)
+        ? '[redacted-path]' : finding.control.file) + ':' +
+      finding.control.lineStart
     : '',
   finding.outcomeScope ? 'scope ' + finding.outcomeScope : '',
   finding.outcomeExpiresAt ? 'expires ' + finding.outcomeExpiresAt : '']
     .filter(Boolean).join('; ');
-  return [{ kind: 'external', status: 'accepted', justification }];
+  return [{ kind: 'external', status: 'accepted',
+    justification: clean(justification) }];
 }
 
 function toSarif(doc, version, options = {}) {
@@ -243,8 +265,8 @@ function toSarif(doc, version, options = {}) {
       const cwes = cweIdsOf(finding);
       rules.set(id, {
         id,
-        name: finding.category + ' (' + finding.severity + ')',
-        shortDescription: { text: 'Loupe ' + finding.severity + ' finding: ' + finding.category },
+        name: clean(finding.category, 500) + ' (' + finding.severity + ')',
+        shortDescription: { text: 'Loupe ' + finding.severity + ' finding: ' + clean(finding.category, 500) },
         helpUri: 'https://github.com/heyshahrukh007/loupe/blob/main/docs/findings-baseline-sarif.md',
         defaultConfiguration: { level: SEVERITY[finding.severity].level },
         // Spec layer: relationships into the CWE taxonomy declared in
@@ -268,7 +290,7 @@ function toSarif(doc, version, options = {}) {
   const runProperties = {};
   if (gapsOf(doc).length) {
     runProperties.loupeCoverageGaps = gapsOf(doc).map((gap) =>
-      pickFields(gap, ['scope', 'reason', 'id']));
+      cleanFields(gap, ['scope', 'reason', 'id']));
   }
   if (coverageOf(doc)) runProperties.loupeCoverage = summarizeCoverage(doc);
   return {
@@ -299,11 +321,12 @@ function toSarif(doc, version, options = {}) {
       results: included.map((finding) => ({
         ruleId: ruleId(finding),
         level: SEVERITY[finding.severity].level,
-        message: { text: finding.title + ' — ' + finding.impact },
+        message: { text: clean(finding.title) + ' — ' + clean(finding.impact) },
         locations: [{
           physicalLocation: {
             artifactLocation: {
-              uri: finding.file.split('/').map(encodeURIComponent).join('/'),
+              uri: clean(finding.file, 500).split('/')
+                .map(encodeURIComponent).join('/'),
             },
             region: {
               startLine: finding.lineStart,
@@ -320,15 +343,23 @@ function toSarif(doc, version, options = {}) {
           verdict: verdictOf(finding),
           ...(finding.outcome ? {
             outcome: finding.outcome,
-            outcomeReason: finding.outcomeReason,
+            outcomeReason: clean(finding.outcomeReason),
             ...(finding.outcomeScope
-              ? { outcomeScope: finding.outcomeScope } : {}),
+              ? { outcomeScope: clean(finding.outcomeScope, 500) } : {}),
+            ...(finding.outcomeOwner
+              ? { outcomeOwner: clean(finding.outcomeOwner, 200) } : {}),
             outcomeExpiresAt: finding.outcomeExpiresAt,
-            ...(finding.control ? { control: pickFields(finding.control,
-              ['file', 'lineStart', 'lineEnd', 'name']) } : {}),
+            ...(finding.control ? { control: (() => {
+              const control = cleanFields(finding.control,
+                ['file', 'lineStart', 'lineEnd', 'name']);
+              if (isSecretCitationPath(finding.control.file)) {
+                control.file = '[redacted-path]';
+              }
+              return control;
+            })() } : {}),
           } : {}),
           ...(finding.scannerEvidence ? { scannerEvidence:
-            finding.scannerEvidence.map((lead) => pickFields(lead,
+            finding.scannerEvidence.map((lead) => cleanFields(lead,
               ['tool', 'ruleId', 'cwe', 'file', 'lineStart', 'leadId'])) }
             : {}),
           ...(finding.poc ? { poc: {
@@ -338,8 +369,8 @@ function toSarif(doc, version, options = {}) {
             reproducesOnBaseline: finding.poc.reproducesOnBaseline,
           } } : {}),
           ...(finding.pocWaiver
-            ? { pocWaiver: { reason: finding.pocWaiver.reason } } : {}),
-          ...(finding.trace ? { trace: pickFields(finding.trace,
+            ? { pocWaiver: { reason: clean(finding.pocWaiver.reason) } } : {}),
+          ...(finding.trace ? { trace: cleanFields(finding.trace,
             ['source', 'sink', 'precondition']) } : {}),
           ...(finding.fixVerification ? { fixVerification: {
             pocBefore: finding.fixVerification.pocBefore,
@@ -347,15 +378,15 @@ function toSarif(doc, version, options = {}) {
             variantsTried: finding.fixVerification.variantsTried,
             siblingPathsChecked: finding.fixVerification.siblingPathsChecked,
             ...(finding.fixVerification.regressionTest
-              ? { regressionTest: pickFields(
+              ? { regressionTest: cleanFields(
                   finding.fixVerification.regressionTest,
                   ['file', 'failsOnPreFix', 'name']) }
               : {}),
           } } : {}),
-          ...(finding.condition ? { condition: finding.condition } : {}),
+          ...(finding.condition ? { condition: clean(finding.condition) } : {}),
           ...(finding.invariants ? { invariants: finding.invariants } : {}),
           ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
-          ...(finding.entryPoint ? { entryPoint: finding.entryPoint } : {}),
+          ...(finding.entryPoint ? { entryPoint: clean(finding.entryPoint, 500) } : {}),
           ...(finding.variantOf ? { variantOf: finding.variantOf } : {}),
           ...(finding.family ? { family: finding.family } : {}),
           ...(finding.standards ? { standards: {
@@ -364,15 +395,15 @@ function toSarif(doc, version, options = {}) {
             ...(Array.isArray(finding.standards.asvs) ? { asvs:
               finding.standards.asvs.map((tag) => pickFields(tag,
                 ['version', 'chapter', 'requirement'])) } : {}),
-            ...(finding.standards.cvss ? { cvss: pickFields(
+            ...(finding.standards.cvss ? { cvss: cleanFields(
               finding.standards.cvss,
               ['version', 'vector', 'baseScore', 'justification']) } : {}),
           } } : {}),
-          ...(finding.specVerdict ? { specVerdict: pickFields(
+          ...(finding.specVerdict ? { specVerdict: cleanFields(
             finding.specVerdict, ['verdict', 'requirement', 'source']) }
             : {}),
-          attackPath: finding.attackPath,
-          fix: finding.fix,
+          attackPath: clean(finding.attackPath),
+          fix: clean(finding.fix),
         },
       })),
     }, ...(extraRun ? [extraRun] : [])],

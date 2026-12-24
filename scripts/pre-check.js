@@ -80,10 +80,14 @@ const KEY_PATTERNS = [
   ['slack-token', /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g],
   ['google-api-key', /\bAIza[0-9A-Za-z_-]{35}\b/g],
   ['stripe-live-key', /\b[rs]k_live_[A-Za-z0-9]{16,}\b/g],
-  ['private-key-block', /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/g],
+  ['private-key-block', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g],
   ['jwt', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
+  ['gitlab-token', /\bglpat-[A-Za-z0-9_-]{20,}\b/g],
+  ['npm-token', /\bnpm_[A-Za-z0-9]{36,}\b/g],
+  ['age-secret-key', /\bAGE-SECRET-KEY-1[0-9A-Z]{58}\b/g],
 ];
-const GENERIC_SECRET = /\b(?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*['"`]([^'"`\s]{16,})['"`]/gi;
+// Generic secret assignment shapes are parsed in
+// genericSecretFindings below (quoted/unquoted/concatenated).
 // Placeholder detection is anchored to the value's whole shape,
 // never a substring: exampleX9f8... and fake-but-real-<random>
 // contain a placeholder word and are still live-shaped secrets.
@@ -96,13 +100,21 @@ const PLACEHOLDER_TOKENS = new Set([
   'example', 'fake', 'placeholder', 'dummy', 'sample', 'changeme',
   'change', 'me', 'redacted', 'your', 'yours', 'here', 'token',
   'secret', 'password', 'passwd', 'key', 'api', 'access', 'private',
-  'public', 'test', 'testing', 'demo', 'mock', 'stub', 'todo',
+  'public', 'demo', 'mock', 'stub', 'todo',
   'insert', 'replace', 'enter', 'value', 'values', 'credential',
   'credentials', 'auth', 'bearer', 'session', 'cookie', 'user',
-  'username', 'admin', 'default', 'dev', 'development', 'staging',
-  'local', 'none', 'null', 'undefined', 'empty', 'missing',
+  'username', 'none', 'null', 'undefined', 'empty', 'missing',
   'required', 'config', 'my', 'the', 'a', 'an', 'this', 'is',
-  'not', 'realkey', 'apikey', 'testkey', 'examplekey',
+  'not', 'apikey', 'testkey', 'examplekey',
+]);
+// Environment words (test/dev/local/admin/default/staging) are
+// what real default credentials are made of:
+// test-dev-local-admin-default-123456 is a live-shaped default,
+// not a placeholder. A placeholder needs an explicit marker.
+const EXPLICIT_PLACEHOLDER = new Set([
+  'example', 'fake', 'placeholder', 'dummy', 'sample', 'changeme',
+  'redacted', 'your', 'yours', 'insert', 'replace', 'todo',
+  'demo', 'mock', 'stub', 'testkey', 'examplekey',
 ]);
 function isPlaceholder(value) {
   const text = String(value);
@@ -111,11 +123,99 @@ function isPlaceholder(value) {
   if (/^(.)\1{7,}$/.test(text)) return true;
   const tokens = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   if (!tokens.length) return true;
+  const hasExplicit = tokens.some((token) =>
+    EXPLICIT_PLACEHOLDER.has(token) || /^x{3,}$/.test(token) ||
+    /^(example|fake|dummy|sample|placeholder|changeme|redacted|testkey)\d+$/
+      .test(token));
+  if (!hasExplicit) return false;
   return tokens.every((token) =>
     PLACEHOLDER_TOKENS.has(token) || /^\d+$/.test(token) ||
     /^x+$/.test(token) ||
     /^(example|fake|dummy|sample|placeholder|changeme|redacted|testkey)\d+$/
       .test(token));
+}
+
+// Is an assignment target name secret-shaped? Segment the name
+// on snake/kebab/camel boundaries so clientSecret, authToken,
+// sessionSecret, privateKey, apiKey, aws_secret_access_key and
+// API_KEY count, while secretary (one segment) does not.
+function isSecretName(name) {
+  const segments = String(name)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/).filter(Boolean)
+    .map((segment) => segment.toLowerCase());
+  const joined = segments.join('');
+  if (segments.some((segment) =>
+      ['secret', 'token', 'password', 'passwd', 'credential',
+        'credentials'].includes(segment))) return true;
+  return ['apikey', 'privatekey', 'accesskey', 'secretkey',
+    'authkey', 'signingkey', 'encryptionkey', 'masterkey',
+    'clientsecret', 'sessionsecret', 'jwtsecret'].includes(joined) ||
+    joined.endsWith('apikey') || joined.endsWith('privatekey') ||
+    joined.endsWith('secretkey');
+}
+
+function genericSecretFindings(file, lineNo, text) {
+  const findings = [];
+  const report = (value) => {
+    if (value.length >= 16 && /[0-9]/.test(value) &&
+        /[A-Za-z]/.test(value) && !isPlaceholder(value) &&
+        !KEY_PATTERNS.some(([, pattern]) => {
+          pattern.lastIndex = 0;
+          return pattern.test(value);
+        })) {
+      findings.push({ file, line: lineNo,
+        kind: 'generic-secret-assignment', check: 'live-key' });
+    }
+  };
+  // Quoted value, optionally concatenated: const secret =
+  // 'abcd1234' + 'efgh5678'; "apiKey": "..."; clientSecret: '...'
+  const quoted = /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(['"`])([^'"`\s]+)\2((?:\s*\+\s*(['"`])[^'"`\s]+\5)*)/g;
+  let match;
+  while ((match = quoted.exec(text)) !== null) {
+    if (!isSecretName(match[1])) continue;
+    let value = match[3];
+    if (match[4]) {
+      for (const part of match[4].matchAll(
+          /(['"`])([^'"`\s]+)\1/g)) value += part[2];
+    }
+    report(value);
+  }
+  // Unquoted env/YAML value: API_KEY=..., aws_secret_access_key=...,
+  // clientSecret: value. Env references ($VAR, ${VAR}) and
+  // template lookups are not literals.
+  const unquoted =
+    /(?:^|[\s{,;])(?:export\s+)?["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*([:=])\s*([^\s'"`,;}\]]{16,})/g;
+  while ((match = unquoted.exec(text)) !== null) {
+    if (!isSecretName(match[1])) continue;
+    // Unquoted '=' values are env-style only: snake/upper names
+    // or env/config files. In code, secret = someVariable is an
+    // expression, not a literal.
+    if (match[2] === '=' && !match[1].includes('_') &&
+        match[1] !== match[1].toUpperCase() &&
+        !/(^|\/)\.env|\.(env|ini|cfg|conf|ya?ml|toml|properties)$/i
+          .test(file)) continue;
+    match[2] = match[3];
+    if (match[2].startsWith('$') || match[2].includes('${')) continue;
+    // An expression is not a literal: sessionToken =
+    // Math.random().toString(36) and token = config.value are
+    // code, not env/YAML literal values.
+    if (/[()]/.test(match[2]) ||
+        /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/.test(match[2])) {
+      continue;
+    }
+    report(match[2]);
+  }
+  // Authorization: Bearer <token> (header literal in code/config).
+  const bearer = /Authorization["']?\s*:\s*["']?Bearer\s+([A-Za-z0-9._~+/=-]{16,})/gi;
+  while ((match = bearer.exec(text)) !== null) {
+    if (!isPlaceholder(match[1])) {
+      findings.push({ file, line: lineNo,
+        kind: 'authorization-bearer', check: 'live-key' });
+    }
+  }
+  return findings;
 }
 
 function keyFindingsInLine(file, lineNo, text) {
@@ -129,22 +229,7 @@ function keyFindingsInLine(file, lineNo, text) {
       }
     }
   }
-  GENERIC_SECRET.lastIndex = 0;
-  let generic;
-  while ((generic = GENERIC_SECRET.exec(text)) !== null) {
-    const value = generic[1];
-    // A long mixed alphanumeric literal assigned to a secret-named
-    // variable. Env lookups and placeholders never match the shape.
-    if (!isPlaceholder(value) && /[0-9]/.test(value) &&
-        /[A-Za-z]/.test(value) &&
-        !KEY_PATTERNS.some(([, pattern]) => {
-          pattern.lastIndex = 0;
-          return pattern.test(value);
-        })) {
-      findings.push({ file, line: lineNo, kind: 'generic-secret-assignment',
-        check: 'live-key' });
-    }
-  }
+  findings.push(...genericSecretFindings(file, lineNo, text));
   return findings;
 }
 
@@ -189,11 +274,25 @@ function parseAddedLines(diffText) {
   let current = null;
   let newLine = 0;
   let inHunk = false;
+  let combined = false;
+  const push = (text) => {
+    if (!files.has(current)) files.set(current, []);
+    files.get(current).push({ line: newLine, text });
+    newLine += 1;
+  };
   for (const rawLine of diffText.split('\n')) {
     const raw = rawLine.replace(/\r$/, '');
     if (raw.startsWith('diff --git ')) {
       current = null;
       inHunk = false;
+      combined = false;
+      continue;
+    }
+    const combinedHeader = /^diff --(?:cc|combined) (.+)$/.exec(raw);
+    if (combinedHeader) {
+      current = decodeGitPath(combinedHeader[1].trim());
+      inHunk = false;
+      combined = true;
       continue;
     }
     if (!inHunk && raw.startsWith('+++ ')) {
@@ -203,17 +302,30 @@ function parseAddedLines(diffText) {
       inHunk = false;
       continue;
     }
-    const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    // Hunk headers: @@ -1,2 +3,4 @@, @@ -0,0 +1@@ (no space or
+    // count), and combined @@@ -1,2 -1,2 +1,3 @@@.
+    const hunk = combined
+      ? /^@@@+(?: -\d+(?:,\d+)?)+ \+(\d+)(?:,\d+)? ?@@@+/.exec(raw)
+      : /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? ?@@/.exec(raw);
     if (hunk) {
       newLine = Number(hunk[1]);
       inHunk = true;
       continue;
     }
     if (!inHunk || !current) continue;
+    if (combined) {
+      // Two prefix columns, one per parent: '++' added vs both,
+      // ' +' / '+ ' added vs one, '  ' context, '--'/'- '/' -'
+      // removed. Result lines advance on ' ' or '+' in column 2.
+      const first = raw[0] || ' ';
+      const second = raw[1] || ' ';
+      if (second === '+') push(raw.slice(2));
+      else if (second === ' ' && first === '+') push(raw.slice(2));
+      else if (second === ' ') newLine += 1;
+      continue;
+    }
     if (raw.startsWith('+')) {
-      if (!files.has(current)) files.set(current, []);
-      files.get(current).push({ line: newLine, text: raw.slice(1) });
-      newLine += 1;
+      push(raw.slice(1));
     } else if (raw.startsWith('-') || raw.startsWith('\\')) {
       // removed / no-newline marker: new-file line does not advance
     } else {
@@ -221,6 +333,28 @@ function parseAddedLines(diffText) {
     }
   }
   return files;
+}
+
+// A diff with no recognizable structure is invalid input (64),
+// not a clean zero-file scan: garbage in a --diff-file used to
+// exit 0. Empty text is a legitimately empty diff.
+function diffStructureProblem(diffText) {
+  if (!diffText.trim()) return null;
+  const hasHeader = /^diff --(?:git|cc|combined) /m.test(diffText) ||
+    /^Binary files .* differ$/m.test(diffText) ||
+    (/^--- /m.test(diffText) && /^\+\+\+ /m.test(diffText));
+  if (!hasHeader) {
+    return 'no diff headers found; not a unified diff';
+  }
+  for (const rawLine of diffText.split('\n')) {
+    const raw = rawLine.replace(/\r$/, '');
+    if (/^@@/.test(raw) &&
+        !/^@@@+(?: -\d+(?:,\d+)?)+ \+\d+(?:,\d+)? ?@@@+/.test(raw) &&
+        !/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? ?@@/.test(raw)) {
+      return 'malformed hunk header: ' + raw.slice(0, 80);
+    }
+  }
+  return null;
 }
 
 // Git C-quotes paths with non-ASCII/control bytes:
@@ -292,6 +426,11 @@ function diffSectionSkips(diffText) {
           ? 'mode change alongside content; the mode escalation ' +
             'itself was not inspected'
           : 'mode-only change; no content inspected' });
+    } else if (!section.hasHunk && !section.binary &&
+        !section.specialMode && !section.rename && !section.copy &&
+        !section.newOrDeleted) {
+      skips.push({ file: section.file,
+        reason: 'diff section without hunks; content not inspected' });
     } else if (!section.hasHunk && section.rename) {
       skips.push({ file: section.file,
         reason: 'rename-only change from ' + section.rename +
@@ -312,9 +451,13 @@ function diffSectionSkips(diffText) {
     const raw = rawLine.replace(/\r$/, '');
     const header = raw.startsWith('diff --git ')
       ? diffHeaderPaths(raw) : null;
-    if (header) {
+    const combinedHeader = /^diff --(?:cc|combined) (.+)$/.exec(raw);
+    if (header || combinedHeader) {
       flush();
-      section = { file: header[1], binary: false, hasHunk: false,
+      section = {
+        file: header ? header[1]
+          : decodeGitPath(combinedHeader[1].trim()),
+        binary: false, hasHunk: false,
         modeChange: false, rename: null, copy: null,
         newOrDeleted: false, specialMode: null };
       continue;
@@ -330,7 +473,7 @@ function diffSectionSkips(diffText) {
     }
     if (/^Binary files .* differ$/.test(raw) || raw === 'GIT binary patch') {
       section.binary = true;
-    } else if (/^@@ /.test(raw)) section.hasHunk = true;
+    } else if (/^@@/.test(raw)) section.hasHunk = true;
     else if (/^(old mode|new mode) /.test(raw)) {
       section.modeChange = true;
       const special = /^(?:old|new) mode (120000|160000)$/.exec(raw);
@@ -364,6 +507,7 @@ function diffSectionSkips(diffText) {
 }
 
 function scanDiff(diffText) {
+  const invalid = diffStructureProblem(diffText);
   const added = parseAddedLines(diffText);
   const findings = [];
   const skipped = diffSectionSkips(diffText);
@@ -383,7 +527,7 @@ function scanDiff(diffText) {
     findings.push(...scanLines(file, slice));
   }
   return { findings, skipped, filesScanned: added.size, linesScanned,
-    truncated };
+    truncated, invalid };
 }
 
 function scanFiles(root, inputRelatives) {
@@ -542,7 +686,7 @@ function resolveGuidance(root, forPath) {
 // .devcontainer/ lifecycle commands, .pre-commit-config.yaml,
 // Makefile/justfile recipes, and .npmrc (registry/script config)
 // all run code or redirect installs when the repo is opened.
-const SENSITIVE_PATCH_PATH = /(^|\/)(\.github\/workflows|\.loupe|hooks|\.vscode|\.husky|\.devcontainer)(\/|$)|(^|\/)(package\.json|SECURITY_MODEL\.md|\.yarnrc\.ya?ml|\.pre-commit-config\.ya?ml|(?:GNU)?[Mm]akefile|[Jj]ustfile|\.npmrc)$/;
+const SENSITIVE_PATCH_PATH = /(^|\/)(\.github\/workflows|\.github\/actions|\.loupe|hooks|\.vscode|\.husky|\.devcontainer|\.githooks|\.circleci)(\/|$)|(^|\/)(package\.json|SECURITY_MODEL\.md|\.yarnrc\.ya?ml|\.pre-commit-config\.ya?ml|(?:GNU)?[Mm]akefile|[Jj]ustfile|\.npmrc|\.devcontainer\.json|action\.ya?ml|\.gitlab-ci\.ya?ml|Jenkinsfile|Dockerfile(\..+)?|docker-compose\.ya?ml|\.envrc|\.gitconfig|bunfig\.toml|azure-pipelines\.ya?ml|\.travis\.ya?ml|bitbucket-pipelines\.ya?ml|\.drone\.ya?ml|Earthfile|Taskfile\.ya?ml)$|\.code-workspace$/;
 function checkPatch(root, patchFile) {
   const problems = [];
   const stat = fs.lstatSync(patchFile);
@@ -567,7 +711,26 @@ function checkPatch(root, patchFile) {
     }
     files.push(match[2]);
   }
+  for (const match of text.matchAll(
+      /^diff --(?:cc|combined) (.+?)\r?$/gm)) {
+    const candidate = decodeGitPath(match[1].trim());
+    allPaths.push(candidate);
+    if (candidate.startsWith('/') ||
+        candidate.split('/').includes('..') ||
+        candidate.startsWith('.git/')) {
+      problems.push('unsafe patch path refused: ' + candidate);
+    }
+    files.push(candidate);
+  }
   if (!files.length) problems.push('no diff --git file headers found; not a git patch');
+  const structureProblem = diffStructureProblem(text);
+  if (structureProblem && files.length) {
+    problems.push('malformed patch: ' + structureProblem);
+  }
+  // Added lines are scanned exactly like a diff: a secret or
+  // eval riding an ordinary file in a panel patch is a finding,
+  // not something only git apply --check waves through.
+  const addedScan = scanDiff(text);
   const sensitivePaths = [...new Set(allPaths.filter((file) =>
     SENSITIVE_PATCH_PATH.test(file)))];
   // A patch creating a symlink (120000) or gitlink (160000) changes
@@ -604,6 +767,8 @@ function checkPatch(root, patchFile) {
     files,
     sensitivePaths,
     sensitiveModes,
+    findings: addedScan.findings,
+    skipped: addedScan.skipped,
     problems,
     applied: false,
     panelReview: [
@@ -781,6 +946,10 @@ function main(argv) {
       }
       const result = scanDiff(diffText);
       console.log(JSON.stringify(result, null, 2));
+      if (result.invalid) {
+        console.error('invalid diff: ' + result.invalid);
+        return 64;
+      }
       if (result.findings.length) return 1;
       return result.skipped.length || result.truncated ? 10 : 0;
     }
@@ -811,9 +980,9 @@ function main(argv) {
       }
       const result = checkPatch(root, args._[0]);
       console.log(JSON.stringify(result, null, 2));
-      if (result.problems.length) return 1;
+      if (result.problems.length || result.findings.length) return 1;
       return result.sensitivePaths.length ||
-        result.sensitiveModes.length ? 10 : 0;
+        result.sensitiveModes.length || result.skipped.length ? 10 : 0;
     }
     console.error(USAGE);
     return 64;
@@ -827,7 +996,7 @@ if (require.main === module) process.exitCode = main(process.argv);
 
 module.exports = {
   classifyPath, scanLines, scanDiff, scanFiles, parseAddedLines,
-  diffSectionSkips,
+  diffSectionSkips, diffStructureProblem, isSecretName,
   resolveGuidance, checkPatch, main,
   GUIDANCE_FILE_BUDGET, GUIDANCE_TOTAL_BUDGET,
 };

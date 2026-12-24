@@ -12,7 +12,12 @@
 // behaviour without opting in: removed/renamed tool or field, newly
 // required input, narrowed input enum/type/constraints, widened
 // output enum/type, changed default, changed error contract, changed
-// auth scope. A breaking change is not automatically wrong; it needs
+// auth scope. Unknown tool fields (security, permissions, _meta,
+// rateLimit, custom annotation hints, ...) are breaking until
+// classified, like unknown schema keywords, and snapshot values
+// that may be secrets (enum/const/pattern/$ref/scope/default) are
+// reported by count, never echoed. A breaking change is not
+// automatically wrong; it needs
 // a recorded versioning, deprecation, or shim decision, so each one
 // is also emitted as a kind:"design" finding (axis
 // contract-compatibility) for the design baseline/verifier flow.
@@ -27,6 +32,7 @@
 
 const fs = require('node:fs');
 const { CONTROL_OR_BIDI, isPlainObject, cliGate } = require('./lib');
+const { parseJsonStrict } = require('./findings');
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_DEPTH = 40;
@@ -51,14 +57,6 @@ function canonical(value, depth = 0) {
     return text;
   }
   return JSON.stringify(value === undefined ? null : value);
-}
-
-function summarizeList(values) {
-  const shown = values.slice(0, 10).join(', ');
-  const suffix = values.length > 10
-    ? ', … (' + values.length + ' total)' : '';
-  const text = shown + suffix;
-  return text.length > 500 ? text.slice(0, 497) + '...' : text;
 }
 
 // Finding text is built from snapshot-controlled names/values; strip
@@ -184,7 +182,7 @@ function loadSnapshot(file) {
   }
   let doc;
   try {
-    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    doc = parseJsonStrict(fs.readFileSync(file, 'utf8'));
   } catch (_) {
     throw new Invalid('snapshot is not valid JSON: ' + file);
   }
@@ -349,9 +347,45 @@ function validateToolShape(tool, path) {
       validateSchemaShape(tool[key], path + '.' + key, 0);
     }
   }
-  if (tool.description !== undefined &&
-      typeof tool.description !== 'string') {
-    throw new Invalid(path + ': description must be a string');
+  for (const key of ['description', 'title']) {
+    if (tool[key] !== undefined && typeof tool[key] !== 'string') {
+      throw new Invalid(path + ': ' + key + ' must be a string');
+    }
+  }
+  // Malformed known fields are invalid input (64), never a field
+  // this differ silently drops: errors: "oops" or scopes: [{}]
+  // used to diff clean against a well-formed other side.
+  for (const key of ['errors', 'x-errors']) {
+    if (tool[key] === undefined) continue;
+    if (!Array.isArray(tool[key]) || tool[key].some((entry) =>
+      !(typeof entry === 'string' && entry) &&
+      !(isPlainObject(entry) &&
+        ((typeof entry.code === 'string' && entry.code) ||
+         (typeof entry.code === 'number' &&
+          Number.isFinite(entry.code))) &&
+        (entry.message === undefined ||
+         typeof entry.message === 'string')))) {
+      throw new Invalid(path + ': ' + key + ' must be an array of ' +
+        'error code strings or {code, message?} objects');
+    }
+  }
+  const scopeListOk = (value) =>
+    (typeof value === 'string' && Boolean(value)) ||
+    (Array.isArray(value) && value.every((scope) =>
+      typeof scope === 'string' && scope));
+  for (const key of ['scopes', 'requiredScopes', 'x-auth-scopes']) {
+    if (tool[key] !== undefined && !scopeListOk(tool[key])) {
+      throw new Invalid(path + ': ' + key +
+        ' must be a scope string or array of scope strings');
+    }
+  }
+  if (tool.auth !== undefined &&
+      !scopeListOk(tool.auth) &&
+      !(isPlainObject(tool.auth) &&
+        (tool.auth.scopes === undefined ||
+         scopeListOk(tool.auth.scopes)))) {
+    throw new Invalid(path + ': auth must be a scope string, an ' +
+      'array of scope strings, or an object with scopes');
   }
   if (tool.annotations !== undefined) {
     if (!isPlainObject(tool.annotations)) {
@@ -387,8 +421,8 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
 
   if (oldObj.$ref !== newObj.$ref) {
     push(changes, 'breaking', 'ref-changed', path,
-      '$ref changed from ' + short(oldObj.$ref) + ' to ' +
-      short(newObj.$ref) + '; compatibility cannot be proven from the snapshot');
+      '$ref changed (values redacted); compatibility cannot be ' +
+      'proven from the snapshot');
     return;
   }
   for (const key of ['allOf', 'anyOf', 'oneOf', 'not']) {
@@ -444,16 +478,20 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
           added.includes('number')) {
         push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
           'type-widened', path, 'type widened from integer to number');
-      } else {
-        if (removed.length) {
-          push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
-            'type-narrowed', path,
-            'type(s) removed: ' + removed.join(', '));
-        }
-        if (added.length) {
-          push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
-            'type-widened', path, 'type(s) added: ' + added.join(', '));
-        }
+      } else if (removed.length && added.length) {
+        // One aspect, one classification: a type swap both removes
+        // and adds, so it breaks existing clients in either
+        // direction; never breaking+compatible for the same change.
+        push(changes, 'breaking', 'type-changed', path,
+          'type(s) removed: ' + removed.join(', ') +
+          '; type(s) added: ' + added.join(', '));
+      } else if (removed.length) {
+        push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
+          'type-narrowed', path,
+          'type(s) removed: ' + removed.join(', '));
+      } else if (added.length) {
+        push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
+          'type-widened', path, 'type(s) added: ' + added.join(', '));
       }
     } else if (newTypes && !oldTypes) {
       push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
@@ -465,26 +503,40 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     }
   }
 
-  // Enum / const.
+  // Enum / const. Values are snapshot-controlled and may be
+  // secrets: report counts, never the values (like defaults).
   const oldEnum = enumValues(oldObj);
   const newEnum = enumValues(newObj);
   if (oldEnum && newEnum) {
     const removed = oldEnum.filter((v) => !newEnum.includes(v));
     const added = newEnum.filter((v) => !oldEnum.includes(v));
-    if (removed.length) {
+    if (removed.length && added.length) {
+      // const x -> y, or an enum swap: one change, one (breaking)
+      // classification in either direction, not a breaking
+      // narrowing plus a compatible widening at the same path.
+      push(changes, 'breaking',
+        ('const' in oldObj || 'const' in newObj)
+          ? 'const-changed' : 'enum-changed', path,
+        'enum/const value(s) changed: ' + removed.length +
+        ' removed, ' + added.length +
+        ' added (values redacted); existing clients can send or ' +
+        'receive a value the other side no longer allows');
+    } else if (removed.length) {
       push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
         'enum-narrowed', path,
-        'enum value(s) removed: ' + summarizeList(removed));
-    }
-    if (added.length) {
+        'enum value(s) removed: ' + removed.length +
+        ' value(s) (values redacted)');
+    } else if (added.length) {
       push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
         'enum-widened', path,
-        'enum value(s) added: ' + summarizeList(added));
+        'enum value(s) added: ' + added.length +
+        ' value(s) (values redacted)');
     }
   } else if (!oldEnum && newEnum) {
     push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
       'enum-narrowed', path,
-      'enum constraint added: ' + summarizeList(newEnum));
+      'enum constraint added: ' + newEnum.length +
+      ' value(s) (values redacted)');
   } else if (oldEnum && !newEnum) {
     push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
       'enum-widened', path, 'enum constraint removed');
@@ -508,17 +560,75 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     if (oldObj[key] === newObj[key]) continue;
     if (oldObj[key] !== undefined && newObj[key] !== undefined) {
       push(changes, 'breaking', key + '-changed', path,
-        key + ' changed from ' + short(oldObj[key]) + ' to ' + short(newObj[key]));
+        key + ' changed (values redacted)');
     } else if (newObj[key] !== undefined) {
       push(changes, narrowedBreaks(direction) ? 'breaking' : 'compatible',
-        key + '-added', path, key + ' constraint added: ' + short(newObj[key]));
+        key + '-added', path, key + ' constraint added (value redacted)');
     } else {
       push(changes, widenedBreaks(direction) ? 'breaking' : 'compatible',
         key + '-removed', path, key + ' constraint removed');
     }
   }
 
-  for (const key of [...LOWER_BOUNDS, ...UPPER_BOUNDS]) {
+  // Numeric bound pairs are one effective bound, not two changes:
+  // minimum: 0 -> exclusiveMinimum: 0 narrows (x >= 0 to x > 0);
+  // judging each key alone emitted a compatible widening beside
+  // the breaking narrowing at the same path.
+  const effectiveBound = (schema, inclusiveKey, exclusiveKey, lower) => {
+    const candidates = [];
+    if (typeof schema[inclusiveKey] === 'number') {
+      candidates.push({ value: schema[inclusiveKey], exclusive: false });
+    }
+    if (typeof schema[exclusiveKey] === 'number') {
+      candidates.push({ value: schema[exclusiveKey], exclusive: true });
+    }
+    if (!candidates.length) return null;
+    return candidates.sort((a, b) => lower
+      ? (b.value - a.value) ||
+        (Number(b.exclusive) - Number(a.exclusive))
+      : (a.value - b.value) ||
+        (Number(b.exclusive) - Number(a.exclusive)))[0];
+  };
+  for (const [inclusiveKey, exclusiveKey, lower] of [
+    ['minimum', 'exclusiveMinimum', true],
+    ['maximum', 'exclusiveMaximum', false],
+  ]) {
+    if (oldObj[inclusiveKey] === newObj[inclusiveKey] &&
+        oldObj[exclusiveKey] === newObj[exclusiveKey]) continue;
+    const oldBound = effectiveBound(oldObj, inclusiveKey, exclusiveKey,
+      lower);
+    const newBound = effectiveBound(newObj, inclusiveKey, exclusiveKey,
+      lower);
+    const describe = (bound) => bound === null ? 'unbounded'
+      : (bound.exclusive ? (lower ? '> ' : '< ') : (lower ? '>= ' : '<= ')) +
+        bound.value;
+    let narrowed = false;
+    let widened = false;
+    if (oldBound === null && newBound !== null) narrowed = true;
+    else if (oldBound !== null && newBound === null) widened = true;
+    else if (oldBound && newBound) {
+      if (newBound.value !== oldBound.value) {
+        narrowed = lower ? newBound.value > oldBound.value
+          : newBound.value < oldBound.value;
+        widened = !narrowed;
+      } else if (newBound.exclusive !== oldBound.exclusive) {
+        narrowed = newBound.exclusive;
+        widened = !narrowed;
+      }
+    }
+    if (narrowed || widened) {
+      push(changes,
+        (narrowed ? narrowedBreaks(direction)
+          : widenedBreaks(direction)) ? 'breaking' : 'compatible',
+        narrowed ? 'constraint-narrowed' : 'constraint-widened', path,
+        inclusiveKey + '/' + exclusiveKey + ' bound ' +
+        (narrowed ? 'tightened' : 'loosened') + ' from ' +
+        describe(oldBound) + ' to ' + describe(newBound));
+    }
+  }
+  for (const key of [...LOWER_BOUNDS, ...UPPER_BOUNDS]
+      .filter((key) => !['minimum', 'exclusiveMinimum', 'maximum',
+        'exclusiveMaximum'].includes(key))) {
     const o = oldObj[key];
     const n = newObj[key];
     if (o === n) continue;
@@ -577,9 +687,8 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   for (const key of ['$id', '$schema']) {
     if (oldObj[key] !== newObj[key]) {
       push(changes, 'breaking', 'schema-identity-changed', path,
-        key + ' changed from ' + short(oldObj[key]) + ' to ' +
-        short(newObj[key]) +
-        '; identity/origin moved, $ref resolution may follow it');
+        key + ' changed (values redacted); identity/origin moved, ' +
+        '$ref resolution may follow it');
     }
   }
 
@@ -701,8 +810,7 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
         path + '.*', direction, changes, depth + 1);
     } else {
       push(changes, 'breaking', 'additional-properties-changed', path,
-        'additionalProperties changed from ' + short(oldAdditional) +
-        ' to ' + short(newAdditional));
+        'additionalProperties changed (values redacted)');
     }
   }
 
@@ -732,9 +840,9 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
 function errorCodes(tool) {
   const raw = tool.errors !== undefined ? tool.errors : tool['x-errors'];
   if (!Array.isArray(raw)) return null;
-  return raw.map((entry) => isPlainObject(entry)
-    ? String(entry.code !== undefined ? entry.code : canonical(entry))
-    : String(entry)).sort();
+  // The whole entry is the contract: a changed message/retryable/
+  // status beside the same code is still a changed error contract.
+  return raw.map((entry) => canonical(entry)).sort();
 }
 
 function authScopes(tool) {
@@ -806,8 +914,11 @@ function diffTool(oldTool, newTool, changes) {
   const newErrors = errorCodes(newTool);
   if (canonical(oldErrors) !== canonical(newErrors)) {
     push(changes, 'breaking', 'error-contract-changed', path,
-      'error contract changed from ' + short(oldErrors) + ' to ' +
-      short(newErrors) + '; clients branching on error codes need a decision');
+      'error contract changed (' +
+      (oldErrors ? oldErrors.length : 0) + ' code(s) to ' +
+      (newErrors ? newErrors.length : 0) +
+      ' code(s), values redacted); clients branching on error ' +
+      'codes need a decision');
   }
   const oldScopes = authScopes(oldTool);
   const newScopes = authScopes(newTool);
@@ -818,9 +929,11 @@ function diffTool(oldTool, newTool, changes) {
       (!isPlainObject(oldTool.auth) && !isPlainObject(newTool.auth) &&
        canonical(oldScopes) !== canonical(newScopes))) {
     push(changes, 'breaking', 'auth-scope-changed', path,
-      'auth scope changed from ' + short(oldScopes) + ' to ' +
-      short(newScopes) + '; existing credentials may stop working ' +
-      '(or silently gain reach)');
+      'auth scope changed (' +
+      (oldScopes ? oldScopes.length : 0) + ' scope(s) to ' +
+      (newScopes ? newScopes.length : 0) +
+      ' scope(s), values redacted); existing credentials may ' +
+      'stop working (or silently gain reach)');
   }
   const oldAnn = isPlainObject(oldTool.annotations) ? oldTool.annotations : {};
   const newAnn = isPlainObject(newTool.annotations) ? newTool.annotations : {};
@@ -845,6 +958,42 @@ function diffTool(oldTool, newTool, changes) {
       (oldTool.description === undefined ? 'added'
         : newTool.description === undefined ? 'removed' : 'changed') +
       ' (wording only; verify semantics did not move)');
+  }
+  if (oldTool.title !== newTool.title) {
+    push(changes, 'compatible', 'description-changed', path,
+      'tool title changed (wording only)');
+  }
+  // Unknown tool fields are unprovable, like unknown schema
+  // keywords: security/permissions/execution/version/deprecated/
+  // _meta/rateLimit (or anything else this differ does not
+  // classify) appearing, disappearing, or changing is breaking
+  // until a human classifies it — never a silent clean diff.
+  // Custom annotation hints get the same treatment; the four
+  // known hints and annotation title are handled above.
+  const HANDLED_TOOL_KEYS = new Set(['name', 'title', 'description',
+    'inputSchema', 'input_schema', 'parameters', 'outputSchema',
+    'output_schema', 'annotations', 'errors', 'x-errors', 'scopes',
+    'requiredScopes', 'x-auth-scopes', 'auth']);
+  const unhandledTool = [...new Set([...Object.keys(oldTool),
+    ...Object.keys(newTool)])]
+    .filter((key) => !HANDLED_TOOL_KEYS.has(key) &&
+      canonical(oldTool[key]) !== canonical(newTool[key]));
+  if (unhandledTool.length) {
+    push(changes, 'breaking', 'unhandled-tool-change', path,
+      'tool field(s) changed that this differ cannot prove ' +
+      'compatible: ' + unhandledTool.join(', ') +
+      ' (values redacted)');
+  }
+  const customAnnotations = [...new Set([...Object.keys(oldAnn),
+    ...Object.keys(newAnn)])]
+    .filter((key) => !TOOL_HINTS.includes(key) && key !== 'title' &&
+      canonical(oldAnn[key]) !== canonical(newAnn[key]));
+  if (customAnnotations.length) {
+    push(changes, 'breaking', 'unhandled-tool-change', path,
+      'custom annotation field(s) changed that this differ ' +
+      'cannot prove compatible: annotations.' +
+      customAnnotations.join(', annotations.') +
+      ' (values redacted)');
   }
 }
 

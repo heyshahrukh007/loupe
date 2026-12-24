@@ -82,9 +82,12 @@ Zero dependencies; read-only; never executes, installs, or follows
 symlinks in the audited tree; bounded reads (file/depth/size caps
 are named gaps). Leads are kind/file/line with a plain-language
 detail — matched text is never echoed, since it may itself be an
-instruction or a secret. Structural leads: frontmatter hooks and hooks config, shipped MCP
-server definitions,
-load-time shell injection in skill markdown, install scripts
+instruction or a secret. Structural leads: frontmatter hooks (block or flow-mapping) and
+hooks config, shipped MCP server definitions — in JSON, JSONC,
+YAML, TOML, INI, or XML config (`config.yaml` hooks,
+`config.toml` `mcp_servers`, ...), not only JSON — load-time
+shell injection in `.md`/`.markdown` skill text (inline ``!`...` ``
+and fenced ```` ```! ```` blocks), install scripts
 (`preinstall`/`install`/`postinstall`/`prepare`), escaping and
 internal symlinks, PNG text-chunk metadata (`tEXt`/`zTXt`/`iTXt`,
 keyword + instruction-shaped flag, payload never printed; a forged
@@ -97,8 +100,18 @@ in any JSON config (e.g. `.claude/settings.local.json`,
 extensionless executable/shebang script content, hidden
 zero-width/bidi characters, bundled scripts, executable bits,
 process spawning, network calls, environment access, broad tool
-allowlists, script inside SVG/HTML, and instructions targeting
-durable agent memory/config.
+allowlists, script and event-handler attributes (`onload=`,
+`javascript:` hrefs) inside SVG/HTML, memory/config writes from
+code or shell (`appendFileSync('MEMORY.md')`, `echo >> MEMORY.md`),
+network reach in any bundled language (`fetch`, `httpx`,
+`os/exec` + curl in Go, `os.execute` in Lua, ...), and instructions
+targeting durable agent memory/config. Unknown code, archive,
+native-binary, or config files are never tier-0 clean: archives
+and binaries (`.zip`, `.node`, `.wasm`, `.jar`, ...) are a lead
+plus a named gap (contents uninspected), and unknown-extension
+files are content-scanned and lead as uninspected-file. Duplicate
+JSON keys in `package.json` or another JSON/JSONC config are a
+manifest lead, never last-wins.
 A permission tier is derived from structural reach only: 0 prose
 only, 1 bundled code/exec/env/hidden characters, 2 network,
 memory/config targeting, broad allowlists, or image-metadata text,

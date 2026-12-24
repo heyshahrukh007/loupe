@@ -40,7 +40,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  CONTROL_OR_BIDI, skipDirs, isPlainObject, cliGate,
+  CONTROL_OR_BIDI, skipDirs, isPlainObject, cliGate, parseJsonStrict,
 } = require('./lib');
 
 const MAX_LOCK_BYTES = 32 * 1024 * 1024;
@@ -97,8 +97,9 @@ function readBounded(file, maxBytes, label) {
 // {name, version, resolved, integrity, dev, hasInstallScript}.
 function parsePackageLock(text) {
   let doc;
-  try { doc = JSON.parse(text); } catch (_) {
-    throw new Invalid('package-lock.json is not valid JSON');
+  try { doc = parseJsonStrict(text); } catch (error) {
+    throw new Invalid('package-lock.json is not valid JSON: ' +
+      error.message);
   }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new Invalid('package-lock.json must be a JSON object');
@@ -267,8 +268,8 @@ function parsePnpmLock(text) {
 // introduced/fixed semver events when present.
 function parseOsv(text) {
   let doc;
-  try { doc = JSON.parse(text); } catch (_) {
-    throw new Invalid('OSV file is not valid JSON');
+  try { doc = parseJsonStrict(text); } catch (error) {
+    throw new Invalid('OSV file is not valid JSON: ' + error.message);
   }
   let vulns = [];
   if (Array.isArray(doc)) vulns = doc;
@@ -303,7 +304,8 @@ function parseOsv(text) {
             ? entry.package.ecosystem : null,
           versions: entry && Array.isArray(entry.versions)
             ? [...new Set(entry.versions.map((version) =>
-                String(version).trim().replace(/^v(?=\d)/, '')))]
+                normalizeVersion(version) ||
+                String(version).trim()))]
             : entry && entry.versions !== undefined ? 'malformed'
             : null,
           // Non-array ranges (an object, a string) are malformed,
@@ -322,10 +324,25 @@ function parseOsv(text) {
     }));
 }
 
-function semverParts(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
-    .exec(String(version || ''));
+// Version spellings normalize symmetrically on both sides of
+// every comparison: v1.0.0, 1.0, and 1 are the same version as
+// 1.0.0 (an OSV versions list ['1.0.0'] must match a lockfile
+// 1.0, and a range bound v2.0 must bound 2.0.0). Anything that
+// is not semver-shaped after normalization stays undecidable,
+// never provably safe.
+function normalizeVersion(version) {
+  const match = /^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+    .exec(String(version || '').trim());
   if (!match) return null;
+  return [match[1], match[2] || '0', match[3] || '0']
+    .map((part) => String(Number(part))).join('.') +
+    (match[4] ? '-' + match[4] : '');
+}
+
+function semverParts(version) {
+  const normalized = normalizeVersion(version);
+  if (!normalized) return null;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/.exec(normalized);
   return {
     core: match.slice(1, 4).map(Number),
     prerelease: match[4] ? match[4].split('.') : null,
@@ -444,7 +461,9 @@ function osvMatches(vuln, pkg) {
         (affected.versions && !pkg.version)) {
       undecidable = true;
     } else if (affected.versions && pkg.version) {
-      if (affected.versions.includes(pkg.version)) return true;
+      if (affected.versions.includes(
+          normalizeVersion(pkg.version) || pkg.version)) return true;
+      if (!normalizeVersion(pkg.version)) undecidable = true;
       if (affected.versions.some((version) =>
           !semverParts(version))) {
         undecidable = true;
@@ -503,7 +522,7 @@ function installedMetadata(root, packages) {
       const stat = fs.lstatSync(file);
       if (stat.isSymbolicLink() || !stat.isFile() ||
           stat.size > 1024 * 1024) continue;
-      const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const doc = parseJsonStrict(fs.readFileSync(file, 'utf8'));
       // Metadata for a different name/version than the lockfile
       // measured is not evidence about the measured package: a
       // stale node_modules tree must not satisfy publisher or
@@ -564,7 +583,8 @@ function importedPackages(root) {
         for (const match of specifiers) {
           const spec = match[1];
           if (spec.startsWith('.') || spec.startsWith('/') ||
-              spec.startsWith('node:')) continue;
+              spec.startsWith('node:') || spec.startsWith('@/') ||
+              spec.startsWith('~/') || spec.startsWith('#')) continue;
           const parts = spec.split('/');
           imported.add(spec.startsWith('@')
             ? parts.slice(0, 2).join('/') : parts[0]);
@@ -617,7 +637,7 @@ function scanSupplyChain(root, options = {}) {
   try {
     let pkg;
     try {
-      pkg = JSON.parse(readBounded(
+      pkg = parseJsonStrict(readBounded(
         path.join(root, 'package.json'), 1024 * 1024, 'package.json'));
     } catch (error) {
       if (error instanceof Invalid) throw error;
@@ -649,7 +669,7 @@ function scanSupplyChain(root, options = {}) {
   if (options.boundariesReport) {
     let report;
     try {
-      report = JSON.parse(readBounded(
+      report = parseJsonStrict(readBounded(
         path.isAbsolute(options.boundariesReport)
           ? options.boundariesReport
           : path.join(root, options.boundariesReport),
@@ -680,6 +700,68 @@ function scanSupplyChain(root, options = {}) {
   for (const pkg of packages) {
     if (!byName.has(pkg.name)) byName.set(pkg.name, []);
     byName.get(pkg.name).push(pkg);
+  }
+
+  // Declared or imported but absent from the lockfile: the
+  // lockfile does not measure what package.json declares
+  // (evil:*, a git+https source) or what source imports, so a
+  // clean lockfile must not read as a clean tree.
+  if (lockfile) {
+    const NON_REGISTRY_RANGE =
+      /^(?:git\+|git:|github:|gitlab:|bitbucket:|https?:|file:|link:|portal:|workspace:)/i;
+    for (const [name, range] of declared) {
+      const rangeText = String(range);
+      if (/^(?:workspace:|file:|link:|portal:)/i.test(rangeText)) {
+        gaps.push({ scope: 'declared-dependency',
+          reason: name + ' is declared as a local/workspace ' +
+            'dependency (' + redactUrl(rangeText) + '); its ' +
+            'contents are not measured by the lockfile' });
+        continue;
+      }
+      const alias = /^npm:((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@/i
+        .exec(rangeText);
+      const lockedName = alias ? alias[1] : name;
+      const locked = byName.get(lockedName) || byName.get(name);
+      if (!locked && rangeText === '(pnpm importer)') {
+        gaps.push({ scope: 'declared-dependency',
+          reason: name + ' is a pnpm importer dependency absent ' +
+            'from the packages section (workspace/link dependency ' +
+            'or stale lockfile); it is not measured' });
+      } else if (!locked) {
+        flags.push({ kind: 'declared-not-locked', package: name,
+          version: null, reachability: reachabilityOf(name),
+          detail: 'declared in package.json (' +
+            redactUrl(rangeText) + ') but absent from the ' +
+            'lockfile; the installed tree is not what was measured',
+          action: 'regenerate the lockfile from package.json ' +
+            'and re-scan; do not trust a lockfile that does not ' +
+            'cover the declared dependencies' });
+      } else if (NON_REGISTRY_RANGE.test(rangeText) &&
+          locked.every((pkg) => !pkg.resolved ||
+            /^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
+              .test(pkg.resolved))) {
+        flags.push({ kind: 'declared-source-not-locked',
+          package: name, version: locked[0].version,
+          reachability: reachabilityOf(name),
+          detail: 'declared from a non-registry source (' +
+            redactUrl(rangeText) + ') but the lockfile resolves ' +
+            'it from the registry; package.json and lockfile ' +
+            'disagree about what installs',
+          action: 'regenerate the lockfile and confirm the ' +
+            'non-registry source is intended' });
+      }
+    }
+    const builtins = new Set(require('node:module').builtinModules
+      .map((name) => name.replace(/^node:/, '')));
+    for (const name of imported) {
+      if (byName.has(name) || declared.has(name) ||
+          builtins.has(name)) continue;
+      gaps.push({ scope: 'imported-dependency',
+        reason: name + ' is imported in source but absent from ' +
+          'the lockfile and package.json (workspace package, ' +
+          'path alias, or undeclared dependency); it is not ' +
+          'measured' });
+    }
   }
 
   // Measured flags.
@@ -1038,5 +1120,5 @@ if (require.main === module) {
 
 module.exports = {
   scanSupplyChain, parsePackageLock, parsePnpmLock, parseOsv,
-  osvMatches, redactUrl, selfTest, Invalid, main,
+  osvMatches, normalizeVersion, redactUrl, selfTest, Invalid, main,
 };

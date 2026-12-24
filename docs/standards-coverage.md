@@ -159,8 +159,10 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
 
 - **`covered` is an evidence claim.** It requires non-empty
   `reviewed_paths` (canonical repository-relative paths, never
-  private/secret paths — `.loupe/`, `.git/`, `.env`,
-  credentials/secrets, or key files cannot mint coverage) and at
+  private/secret paths — `.loupe/`, `.git/`, `.aws/`, `.ssh/`,
+  `.docker/` (e.g. `.docker/config.json`), `.azure/` (e.g.
+  `.azure/accessTokens.json`), `.env`, credentials/secrets,
+  access-token files, or key files cannot mint coverage) and at
   least
   one check naming `invariant`, `method`, and `result`
   (`no_issue_found` | `finding_raised` | `inconclusive`). An

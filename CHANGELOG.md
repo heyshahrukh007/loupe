@@ -58,6 +58,58 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 21 (review round 21)
+
+- Scope negation survives punctuation/markdown (`excluded!`,
+  `**excluded**`, `excluded/omitted`, `covered?` uncertainty) and
+  predicate negation binds to the preceding path (`src/a.js is
+  excluded, src/b.js covered` excludes a.js; `but` negates).
+  SECURITY_MODEL shares the same negation vocabulary, broad
+  scopes (`.`/`*`/`**`, `category: *`) resolve nothing, setext
+  headings and `+`/numbered bullets are policy, indented code
+  blocks are not, duplicate Owner/Status is ambiguous, and
+  tentative/future-dated confirmation does not confirm.
+- Mitigated-conditional controls are verified and hashed like
+  rejected ones; severity/confidence downgrades un-know, closing
+  the re-baseline closure bypass. Accepted-risk requires
+  `outcomeOwner`; secret/private poc/control citation paths are
+  rejected; SARIF text is redacted on export.
+- Scanner leads: failed SARIF runs and lead-cap truncation are
+  incomplete, quoted/dotted/anchored YAML exclusion keys audit
+  broad, redaction covers bare/JSON/Basic/Cookie/AccountKey and
+  `aws_secret_access_key`/`pypi-`/`dop_v1_`/`hf_` shapes,
+  `**.{js,ts}` and dot-segment trees are broad, sanitize/config
+  audit are bounded, malformed controls exit 64.
+- Entry-points: any-receiver routes, array paths, Flask
+  `route(methods=)`, FastMCP `addTool` objects, chained/mount/
+  split-line registrations inventoried; negated auth names,
+  dead/conditional gates, wrong-receiver and scoped global gates
+  no longer authenticate; save/destroy/withdraw are write verbs;
+  symlinked source files are named gaps; Nest array controller
+  prefixes resolve.
+- Boundaries: asset imports are rule-checked edges, narrowing
+  hides no cycles, cycle allowlists except only named edges,
+  `obj.require`/`__webpack_require__`/AMD/Worker loaders edge or
+  gap. Corpus-check rejects trivial derived patterns and scans
+  non-JS defaults. Supply-chain flags declared-but-unlocked
+  dependencies and normalizes OSV version spellings.
+- Pre-check: broader secret assignments/providers, garbage and
+  combined diffs are invalid/incomplete, patch-check scans added
+  lines, more auto-executing config paths are sensitive.
+  pr-ledger `--base` is cross-checked against the ledger;
+  pr-status/pr-review reject `gh` flag injection, paginate
+  comments, and require the Loupe signature. Install refuses
+  symlinked `.cursor` parents and cmd-unsafe Windows paths.
+- check-deps flags string timers, `constructor.constructor`,
+  computed global access, `node:vm`, and `require.cache`
+  poisoning, and scans hooks/TS trees. Contract-diff treats
+  unknown tool fields as breaking and redacts echoed values.
+  Skill-audit never tier-0s unknown code/archive/config
+  surfaces. Structural-diff identity is truncation-proof.
+  Duplicate JSON keys are invalid in every checker loader.
+  Regression tests: `tests/whole-stack-r21a.test.js`, `r21b`,
+  `r21c`.
+
 ### Whole-stack hardening round 20 (review round 20)
 
 - Suppression is scope-gated everywhere: SARIF export and the
