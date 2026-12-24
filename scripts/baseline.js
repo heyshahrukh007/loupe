@@ -1338,7 +1338,13 @@ function parseArgs(argv) {
     }
     const eq = arg.indexOf('=');
     const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
-    if (Object.hasOwn(args, key)) throw new Error('duplicate flag --' + key);
+    if (Object.hasOwn(args, key)) {
+      // Name only known flags; an unknown name may itself
+      // be secret-shaped.
+      throw new Error(BOOL_FLAGS.has(key) || VALUE_FLAGS.has(key)
+        ? 'duplicate flag --' + key
+        : 'duplicate unknown flag (name redacted)');
+    }
     if (BOOL_FLAGS.has(key)) {
       if (eq !== -1) throw new Error('--' + key + ' takes no value');
       args[key] = true;
@@ -1349,7 +1355,7 @@ function parseArgs(argv) {
       if (!value) throw new Error('--' + key + ' needs a value');
       args[key] = value;
     } else {
-      throw new Error('unknown flag --' + key);
+      throw new Error('unknown flag (name redacted)');
     }
   }
   return args;
@@ -1398,7 +1404,28 @@ function scopeCovers(scope, file) {
   const stripToken = (token) => token
     .replace(/^[`'"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013-]+/, '')
     .replace(/[`'"\u201c\u201d\u2018\u2019)\]}>*_~!?\u2026.:;]+$/, '');
-  const tokens = foldConfusables(scope).replace(/[‘’]/g, "'")
+  // Space paths ("src/my file.js covered") tokenize into
+  // fragments that never equal the file, so an accepted-risk
+  // suppression for a space-named file was unrecordable.
+  // Exact-path match before tokenizing: occurrences of the
+  // file (and its space-bearing ancestor prefixes) are
+  // encoded as one token (space -> U+E000, decoded back in
+  // `clean` below), so negation windows judge the mention
+  // exactly like a space-free path.
+  let foldedScope = foldConfusables(scope);
+  if (typeof file === 'string' && file.includes(' ')) {
+    const candidates = [file];
+    let prefix = file;
+    while (prefix.includes('/')) {
+      prefix = prefix.slice(0, prefix.lastIndexOf('/'));
+      if (prefix.includes(' ')) candidates.push(prefix);
+    }
+    for (const candidate of candidates) {
+      foldedScope = foldedScope.split(candidate)
+        .join(candidate.replace(/ /g, '\uE000'));
+    }
+  }
+  const tokens = foldedScope.replace(/[‘’]/g, "'")
     .replace(/[\u2014\u2013]/g, ' ')
     .split(/[\s,;]+/)
     .map(stripToken)
@@ -1436,7 +1463,8 @@ function scopeCovers(scope, file) {
     const attached = Boolean(attachedMatch);
     const clean = stripToken(attachedMatch ? attachedMatch[1] : token)
       .replace(/^\.\//, '').replace(/^\/+/, '')
-      .replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+      .replace(/\/{2,}/g, '/').replace(/\/+$/, '')
+      .replace(/\uE000/g, ' ');
     if (!(clean === file || file.startsWith(clean + '/'))) return;
     // Negation after the path, through a copula/dash window:
     // "src/a.js is excluded", "src/a.js — not covered",

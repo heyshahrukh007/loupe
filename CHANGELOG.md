@@ -58,6 +58,71 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 29 (review round 29)
+
+- Group A: secret run-on/code/link siblings
+  (`passworddump.txt`, `authenticatorcode.txt`,
+  `verificationlink.txt`, `passkey.txt`) and any tail
+  after `docker/config.json`/`gh/hosts.yml`
+  (`.bak.bak`, `.1`, `.txt`) are secret-named; bare
+  secret stems on doc/data extensions (`credentials.md`,
+  `token.sh`, `secret.sql`) are secret while suffixed
+  source stays citable, and the source-extension set
+  gains fish/psm1/htm/markdown/m/mm/v/sv/cr/elm/hx/move/
+  prisma/nix/ejs/erb/jsp/pyw/tcl/d/pas; placeholder
+  evidence is a claim rule (verb+object; noun-stuffed
+  deferrals and sign-off/outstanding/to-be-verified
+  families reject, short real evidence accepts);
+  revocation claim nouns completed with plurals derived
+  programmatically (revoked approvals documented
+  revokes), disposal-verb clauses (expired sessions
+  purged) stay benign, phrase fragments alone do not
+  revoke; redaction covers signing/encryption/master/
+  session/database/service/tenant/client/hmac/pass key,
+  passkey, authenticator/phone code, verification/login/
+  reset/invite/one-time link, connection/database/redis/
+  mongodb/mysql/amqp/jdbc/db uri/url, conn str, pass
+  phrase, adjacent operators (`~`/`&`/`#`/`@`/`/`/`\`),
+  separator forms and comma phrase lists, with prose
+  controls verbatim and multi-level encodings closed;
+  bare role owners (Infrastructure/Finance/HR/Blue Team
+  at Acme/oncall@…) reject, absence offline/changed
+  teams reject, named affiliations stay valid;
+  invisibles are the whole Unicode Cf category minus
+  ZWNJ/ZWJ; control citations reject multiline aliases/
+  overloads, no-brace/else-if/break-unreachable dead
+  code, constant-false conditions, switch mismatch and
+  `.bind` aliases, generator/generic definitions accept;
+  unknown flags/fields and duplicate unit ids are
+  redacted, JSON parse errors carry position only;
+  `not_inspected` secret-prose scopes completed; space
+  paths cover in scope/exclusion/suppression and SARIF
+  encodes path segments literally without collisions.
+  Regression tests: `tests/whole-stack-r29a.test.js`.
+- Group B: eval ablation detection is asymmetric
+  (with-skill requires triggered+finding; without-skill
+  counts the finding alone), so identical findings earn
+  no context; contract-diff identity spellings
+  (`anyOf:[{}]`, minContains defaults/inert,
+  unevaluatedProperties reorder, `not:{not:A}`) are
+  clean; sync-adapters accepts small/heading-less/
+  hardlinked legit rulesets and placeholder-shaped
+  example keys while still refusing empty/stub/secret
+  sources. Regression tests:
+  `tests/whole-stack-r29b.test.js`.
+- Group C: entry-points same-file no-op gates
+  (empty/unconditional-`next()`/constant-return
+  definitions and reassignments) are review-required,
+  never authenticated; semgrep `generateTripwire`
+  validates id/severity internally; install
+  `ensureVendor` fails closed past its 500-file bound;
+  pr-ledger ignored-artifact exceptions cover IDE/
+  cache/build trees and `.DS_Store` kin. Symlinked
+  `--root` is refused (64) by every checker CLI
+  (boundaries/supply-chain/corpus/structural/
+  design-notes aligned with entry-points/stack/skill).
+  Regression tests: `tests/whole-stack-r29c.test.js`.
+
 ### Whole-stack hardening round 28 (review round 28)
 
 - Group A: lowercase run-on and code-stem secret names

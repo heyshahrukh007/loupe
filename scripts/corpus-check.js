@@ -1913,6 +1913,10 @@ function main(argv) {
   if (args.command === 'scan') {
     const root = path.resolve(args.root || '.');
     try {
+      if (fs.lstatSync(root).isSymbolicLink()) {
+        throw new Error('--root is a symlink; refusing to ' +
+          'follow it (pass the real directory): ' + root);
+      }
       if (!fs.statSync(root).isDirectory()) {
         throw new Error('--root is not a directory: ' + root);
       }

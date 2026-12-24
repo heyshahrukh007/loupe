@@ -177,12 +177,18 @@ function validateStandards(standards, label, severity) {
     return [label + ': standards must be an object'];
   }
   const errors = [];
-  for (const field of Object.keys(standards)) {
-    if (!STANDARDS_FIELDS.has(field)) {
-      errors.push(label + ': standards.' + field + ' is not a known field ' +
-        '(cwe, cweSecondary, owaspTop10, apiTop10, llmTop10, asvs, cvss, opencre)');
-    }
-  }
+  const unknownFields = Object.keys(standards)
+    .map((field, at) => STANDARDS_FIELDS.has(field) ? null : at)
+    .filter((at) => at !== null);
+  unknownFields.forEach((at, index) => {
+    // Never echo the raw unknown name: it may itself be
+    // secret-shaped. Count and position instead.
+    errors.push(label + ': standards unknown field ' +
+      (index + 1) + ' of ' + unknownFields.length +
+      ' at position ' + (at + 1) +
+      ' (name redacted) is not a known field ' +
+      '(cwe, cweSecondary, owaspTop10, apiTop10, llmTop10, asvs, cvss, opencre)');
+  });
   if (standards.cwe === undefined) {
     errors.push(label + ': standards.cwe is required when standards is present ' +
       '(a CWE-<n> id or "not_applicable")');

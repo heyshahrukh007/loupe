@@ -237,9 +237,14 @@ function generateTripwire(input) {
   // Category/extra-field shape is enforced here too (the CLI
   // runs full validation first): generating for an unknown
   // category or with smuggled fields is never valid, while
-  // free-text quoting stays generate's own guarantee.
+  // free-text quoting stays generate's own guarantee. Id and
+  // severity are interpolated into the YAML unquoted (and the
+  // id into fixture annotations/file names), so they are
+  // enforced here too: a direct API caller passing a newline
+  // in either must not inject YAML keys past the CLI's check.
   const shapeErrors = validateTripwireInput(input)
-    .filter((error) => /unknown field|--category/.test(error));
+    .filter((error) =>
+      /unknown field|--category|--id|--severity/.test(error));
   if (shapeErrors.length) {
     throw new Error('invalid tripwire input: ' +
       shapeErrors.join('; '));

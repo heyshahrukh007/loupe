@@ -303,26 +303,33 @@ test('r28 S1 SKILL.md directory/symlink and unlisted files are gaps', () => {
     ['validate', '--root', d.evals]).code, 0);
 });
 
-test('r28 S2 detection credit requires triggered', () => {
+test('r28 S2 detection credit requires triggered (with-skill)', () => {
   const { root, evals } = evalRoot();
   const notTriggered = perfectResults.map((r) =>
     r.caseId === 'vuln' ? { ...r, triggered: false } : r);
   const report = evalCheck.score(evals,
     writeResults(root, 'r.json', notTriggered));
-  assert.ok(report.effectiveness.detectionRate < 1,
-    'non-triggered finding earns no detection credit');
+  // Exact: 2 of 3 finding cases detected; the non-triggered
+  // vuln finding earns no with-skill detection credit.
+  assert.equal(report.effectiveness.detected, 2);
+  assert.equal(report.effectiveness.findingCases, 3);
+  assert.equal(report.effectiveness.detectionRate, 0.667);
   // Control: triggered perfect run detects everything.
   const good = evalCheck.score(evals,
     writeResults(root, 'good.json', perfectResults));
   assert.equal(good.effectiveness.detectionRate, 1);
-  // Ablation: a without-skill finding that never triggered is
-  // not baseline detection either; the delta still measures
-  // triggered detection on both sides.
+  // Ablation (r29 M5 semantics): the without-skill side has no
+  // skill to trigger, so its identical findings are baseline
+  // detection in full — Δdetection is exactly 0 and nothing is
+  // earned, not a manufactured positive delta.
   const abl = evalCheck.ablation(evals,
     writeResults(root, 'with.json', perfectResults),
     writeResults(root, 'without.json', notTriggered,
       { skillMode: 'without-skill' }));
-  assert.ok(abl.delta.detectionRate > 0);
+  assert.equal(abl.withSkill.detectionRate, 1);
+  assert.equal(abl.withoutSkill.detectionRate, 1);
+  assert.equal(abl.delta.detectionRate, 0);
+  assert.equal(abl.earnsContext, false);
 });
 
 test('r28 S6 field hygiene: notes bound, control/bidi, run fields', () => {
@@ -427,14 +434,18 @@ test('r28 M7 empty/whitespace ruleset never wipes or passes check', () => {
   assert.equal(quietMain(['--check'], root).code, 0);
 });
 
-test('r28 S4 sync: hardlink, size cap, secret line, create mode', () => {
-  // Hardlinked source refused, nothing written.
+test('r28 S4 sync: hardlink allowed, size cap, secret, mode', () => {
+  // Hardlinked legit source syncs (r29 S3: content passes the
+  // same size/substantive/secret checks; link count alone is
+  // not a refusal) and checks clean afterwards.
   const hard = tmp();
   const outside = write(tmp(), 'outside.md', RULESET);
   fs.mkdirSync(path.join(hard, 'content'), { recursive: true });
   fs.linkSync(outside, path.join(hard, 'content/ruleset.md'));
-  assert.equal(quietMain([], hard).code, 64);
-  assert.equal(fs.existsSync(path.join(hard, 'AGENTS.md')), false);
+  assert.equal(quietMain([], hard).code, 0);
+  assert.equal(fs.readFileSync(path.join(hard, 'AGENTS.md'), 'utf8'),
+    RULESET);
+  assert.equal(quietMain(['--check'], hard).code, 0);
   // Oversized source refused.
   const big = syncRoot(RULESET + 'x'.repeat(1024 * 1024));
   assert.equal(quietMain([], big).code, 64);

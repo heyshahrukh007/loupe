@@ -13,9 +13,15 @@
 // trigger-rate (did the skill engage when it should, and stay quiet
 // when it should not) and effectiveness (did it find the real defect,
 // at a severity inside the expected band, without inventing one on
-// safe code). Detection credit requires triggered: true — a finding
-// on a non-triggered run is not the skill detecting, so it earns no
-// detectionRate credit on either ablation side. Ablation runs the
+// safe code). Detection credit is asymmetric by design: on the
+// with-skill side it requires triggered: true — a finding on a
+// non-triggered run is not the skill detecting, so it earns no
+// detectionRate credit. On the without-skill side there is no
+// skill to trigger, so detection counts on the finding alone
+// (in-band verdict/severity); requiring triggered there would
+// zero the unaided baseline and manufacture a Δ=1 "improvement"
+// out of identical findings. Identical findings on both sides
+// therefore give Δdetection=0 and earn nothing. Ablation runs the
 // same cases with and without the skill
 // and reports the delta per axis: a skill earns its context only
 // when at least one effectiveness axis (detection, safe)
@@ -579,7 +585,11 @@ function sanitizeRun(run) {
   return out;
 }
 
-function scoreCases(cases, resultsData) {
+// requireTriggered: detection credit needs triggered: true only
+// where a skill is present to trigger (the with-skill side, and
+// a standalone score unless it records skillMode: without-skill).
+// The without-skill baseline detects on the finding alone.
+function scoreCases(cases, resultsData, requireTriggered = true) {
   const byCase = new Map(resultsData.results.map((r) => [r.caseId, r]));
   const missing = cases.filter((c) => !byCase.has(c.id)).map((c) => c.id);
   const perCase = [];
@@ -616,11 +626,13 @@ function scoreCases(cases, resultsData) {
   const findingCases = scored.filter((c) => c.expected.finding);
   const detected = findingCases.filter((c) => {
     const r = byCase.get(c.id);
-    // Detection credit requires the skill to have triggered:
-    // a finding recorded on a non-triggered run is not the
-    // skill detecting anything, and counting it inflated
-    // detectionRate (and the ablation delta built on it).
-    return r.triggered && r.finding &&
+    // With the skill present, detection credit requires it to
+    // have triggered: a finding on a non-triggered run is not
+    // the skill detecting anything. Without the skill there is
+    // nothing to trigger, so the finding alone is the baseline
+    // detection; demanding triggered there manufactured a
+    // positive ablation delta from identical findings.
+    return (!requireTriggered || r.triggered) && r.finding &&
       c.expected.verdicts.includes(r.verdict) &&
       SEV_RANK[r.severity] >= SEV_RANK[c.expected.severity.min] &&
       SEV_RANK[r.severity] <= SEV_RANK[c.expected.severity.max];
@@ -655,7 +667,10 @@ function score(root, resultsFile) {
   const cases = loadCases(root);
   const gaps = completenessGaps(cases).concat(specGaps(root, cases));
   if (cases.length === 0) throw new Incomplete(gaps.join('; '));
-  const report = scoreCases(cases, loadResults(resultsFile, cases));
+  const resultsData = loadResults(resultsFile, cases);
+  const report = scoreCases(cases, resultsData,
+    !(resultsData.run &&
+      resultsData.run.skillMode === 'without-skill'));
   report.gaps = gaps;
   return report;
 }
@@ -681,8 +696,10 @@ function ablation(root, withFile, withoutFile) {
       sanitizeRun(withoutData.run).skillMode +
       ', expected without-skill');
   }
-  const withSkill = scoreCases(cases, withData);
-  const withoutSkill = scoreCases(cases, withoutData);
+  const withSkill = scoreCases(cases, withData, true);
+  // No skill on this side, so nothing to trigger: baseline
+  // detection counts on the finding alone (see header).
+  const withoutSkill = scoreCases(cases, withoutData, false);
   const delta = (a, b) => (a === null || b === null
     ? null : Math.round((a - b) * 1000) / 1000);
   const flips = cases.map((c) => {
@@ -846,6 +863,31 @@ function selfTest() {
   const ablFlat = ablation(evals, writeResults('with2.json', weak),
     writeResults('without2.json', weak, 'without-skill'));
   check('ablation delta zero when skill adds nothing', ablFlat.delta.passRate === 0);
+
+  // Identical findings/verdicts both sides, only triggered
+  // differs (the unaided model has no skill to trigger): the
+  // baseline detection is real, so Δdetection is 0 and the
+  // skill earns nothing — not a manufactured Δ=1.
+  const unaided = perfect.map((r) => ({ ...r, triggered: false }));
+  const ablSame = ablation(evals, writeResults('with3.json', perfect),
+    writeResults('without3.json', unaided, 'without-skill'));
+  check('identical findings: baseline detects, delta zero, no earn',
+    ablSame.withoutSkill.detectionRate === 1 &&
+    ablSame.delta.detectionRate === 0 &&
+    ablSame.earnsContext === false);
+  // Control: triggered+finding with vs no finding without earns.
+  check('triggered detection vs unaided miss earns context',
+    abl.earnsContext === true && abl.delta.detectionRate > 0);
+  // Control: a non-triggered with-skill finding earns no credit
+  // against an unaided finding, so it cannot earn context.
+  const ablUntriggered = ablation(evals,
+    writeResults('with4.json', unaided),
+    writeResults('without4.json', unaided, 'without-skill'));
+  check('non-triggered with-skill finding earns nothing',
+    ablUntriggered.withSkill.detectionRate === 0 &&
+    ablUntriggered.withoutSkill.detectionRate === 1 &&
+    ablUntriggered.delta.detectionRate === -1 &&
+    ablUntriggered.earnsContext === false);
 
   let swappedThrew = false;
   try {

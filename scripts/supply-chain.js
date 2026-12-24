@@ -2284,9 +2284,13 @@ function main(argv) {
   try {
     let rootStat;
     try {
-      rootStat = fs.statSync(root);
+      rootStat = fs.lstatSync(root);
     } catch (_) {
       throw new Invalid('--root does not exist: ' + root);
+    }
+    if (rootStat.isSymbolicLink()) {
+      throw new Invalid('--root is a symlink; refusing to ' +
+        'follow it (pass the real directory): ' + root);
     }
     if (!rootStat.isDirectory()) {
       throw new Invalid('--root is not a directory: ' + root);

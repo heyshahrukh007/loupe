@@ -589,8 +589,9 @@ function main(argv) {
     ? ['root', 'out'] : ['old', 'new', 'json'];
   for (const key of Object.keys(options)) {
     if (!allowedFlags.includes(key)) {
-      console.error('structural-diff: --' + key +
-        ' is not valid for ' + command);
+      // Never echo the flag name: it may be secret-shaped.
+      console.error('structural-diff: a flag (name redacted) ' +
+        'is not valid for ' + command);
       return 64;
     }
   }
@@ -598,8 +599,12 @@ function main(argv) {
     if (command === 'snapshot') {
       const root = path.resolve(options.root || '.');
       let rootStat;
-      try { rootStat = fs.statSync(root); } catch (_) {
+      try { rootStat = fs.lstatSync(root); } catch (_) {
         throw new Invalid('--root does not exist: ' + root);
+      }
+      if (rootStat.isSymbolicLink()) {
+        throw new Invalid('--root is a symlink; refusing to ' +
+          'follow it (pass the real directory): ' + root);
       }
       if (!rootStat.isDirectory()) {
         throw new Invalid('--root is not a directory: ' + root);

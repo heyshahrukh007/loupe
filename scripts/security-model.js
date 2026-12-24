@@ -28,7 +28,8 @@ const {
   QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
   REVOKED_QUALIFIERS,
   foldConfusables, isSecretCitationPath, isWholeTreePattern,
-  stripBenignClauses, benignClauseLength,
+  stripBenignClauses, benignClauseLength, CLAIM_NOUNS,
+  INVISIBLE_STRIP,
 } = require('./lib');
 const {
   PLACEHOLDER_OWNER_TOKENS, ROLE_OWNER_TOKENS,
@@ -362,8 +363,17 @@ function hiddenCharProblems(relative, text) {
 }
 
 function isPathLike(span) {
-  if (/\s/.test(span) || /^[a-z][a-z0-9+.-]*:/i.test(span)) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(span)) return false;
   const bare = span.replace(/:\d+(-\d+)?$/, '');
+  // Space paths (`src/my file.js`) are paths: a backticked
+  // span with a slash and a path extension (or a trailing
+  // slash) is one mention, spaces included. Prose spans
+  // (`require owner`, `src/a.js covered`) have no extension
+  // at the end and stay prose.
+  if (/\s/.test(span)) {
+    return bare.includes('/') &&
+      (PATH_EXT.test(bare) || bare.endsWith('/'));
+  }
   return bare.includes('/') || PATH_EXT.test(bare);
 }
 
@@ -546,7 +556,8 @@ function exclusionScope(entry) {
   // ("\u0435xcluded", "p\u0435nding") tokenizes as the word
   // it reads as, so it cannot slip past the qualifier set.
   const text = foldConfusables(String(entry.text || ''))
-    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\u2800\u3164\ufeff\uffa0]/g, '');
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
+    .replace(INVISIBLE_STRIP, '');
   const isNegToken = (token) => token.replace(/'/g, '').split('-')
     .some((part) => SCOPE_NEGATIONS.has(part));
   const clauseTokens = (chunk) => chunk.toLowerCase()
@@ -862,11 +873,12 @@ function isConfirmedText(text, today) {
       'proposed', 'paused', 'uncertain', 'unclear',
       'ambiguous', 'doubtful', 'inconclusive',
       'undetermined'].includes(token)));
+  // Claim subject/object words: the shared CLAIM_NOUNS
+  // (lib.js, plurals derived there) plus covering/covered,
+  // so "the revoked approvals were documented in the
+  // register" revokes exactly like "exclusion revoked".
   const CLAIM_WORDS = new Set([
-    'exclusion', 'coverage', 'covering', 'covered',
-    'confirmation', 'scope', 'status', 'decision',
-    'approval', 'category', 'path', 'file', 'claim',
-    'finding', 'risk', 'acceptance', 'disposition',
+    ...CLAIM_NOUNS, 'covering', 'covered',
   ]);
   const SCOPE_ONLY = new Set([
     'excluded', 'uncovered', 'omitted', 'waived', 'exempt',
@@ -894,6 +906,25 @@ function isConfirmedText(text, today) {
       return true;
     }
     if (!hasStrong) return false;
+    // Functional guard predicate: "the guard denies
+    // cross-tenant reads" / "control rejects ..." predicates
+    // denial OF the attacker, not revocation of the claim —
+    // guard/control/protection are claim nouns for the
+    // modifier position ("invalid guard verified" revokes),
+    // but as subject of an active denial verb they are the
+    // control working. Only when every strong word is such
+    // a predicate; any other revocation word still revokes.
+    const FUNCTIONAL = new Set(['denies', 'deny', 'rejects',
+      'forbids']);
+    const GUARD_SUBJECTS = new Set(['guard', 'guards',
+      'control', 'controls', 'protection', 'safeguard',
+      'safeguards']);
+    const strongAt = words.map((word, at) => at)
+      .filter((at) => STRONG_REVOCATION.has(words[at]));
+    if (strongAt.every((at) => FUNCTIONAL.has(words[at]) &&
+        GUARD_SUBJECTS.has(words[at - 1]))) {
+      return false;
+    }
     // Field-mention revocation: "Next review: revoked",
     // "Owner: Alice revoked it", "Status: cancelled".
     if (/^\s*(next\s+review|review|status|owner|scope|path|file|category|exclusion|coverage|confirmation|decision|approval)\b[^:]*:/.test(sentenceText)) {
@@ -1486,8 +1517,14 @@ function parseArgs(argv) {
     if (!arg.startsWith('--')) { args._.push(arg); continue; }
     const eq = arg.indexOf('=');
     const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
-    if (Object.hasOwn(args, key)) throw new Error('duplicate flag --' + key);
-    if (!valueFlags.has(key)) throw new Error('unknown flag --' + key);
+    if (Object.hasOwn(args, key)) {
+      throw new Error(valueFlags.has(key)
+        ? 'duplicate flag --' + key
+        : 'duplicate unknown flag (name redacted)');
+    }
+    if (!valueFlags.has(key)) {
+      throw new Error('unknown flag (name redacted)');
+    }
     // argv is cliGate-normalized: a --value here came
     // from --flag=--value and is consumed as the value.
     const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);

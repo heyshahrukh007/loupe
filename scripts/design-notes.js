@@ -1304,6 +1304,19 @@ function main(argv) {
       'scrubbed environment)');
   }
   try {
+    if (fs.lstatSync(path.resolve(root)).isSymbolicLink()) {
+      console.error('design-notes: --root is a symlink; ' +
+        'refusing to follow it (pass the real directory)');
+      return 64;
+    }
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      console.error('design-notes: --root does not exist');
+      return 64;
+    }
+    throw error;
+  }
+  try {
     const report = validateNotes(root, { required, runFitness });
     if (json) {
       console.log(JSON.stringify(report, null, 2));

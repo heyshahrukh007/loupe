@@ -43,7 +43,8 @@ const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
 const {
   designFingerprint, designVerdictOf, effectiveStatus, DESIGN_AXES,
 } = require('./design-findings');
-const { pickFields, writeGuarded, cliGate, isPlainObject } =
+const { pickFields, writeGuarded, cliGate, isPlainObject,
+  CONTROL_OR_BIDI } =
   require('./lib');
 const { execFileSync } = require('node:child_process');
 
@@ -89,11 +90,23 @@ const cleanFields = (object, fields) => {
 };
 // A secret-path location exports as a redaction marker, never
 // the path itself (finding file, design location,
-// scannerEvidence.file, control, regression test).
-const cleanPath = (file) => (typeof file === 'string' &&
-  file && !isSecretCitationPath(file)
-  ? clean(file, 500).split('/').map(encodeURIComponent).join('/')
-  : '[redacted-path]');
+// scannerEvidence.file, control, regression test). A
+// non-secret path encodes literally, segment by segment:
+// running it through sanitizeText redacted path segments
+// that merely look like credential names ("src/secret
+// value.js" -> "src/secret%20%5Bredacted%5D", extension
+// eaten, distinct files colliding). Space/#/% round-trip
+// as %20/%23/%25; control/invisible characters (never in a
+// validated path) become U+FFFD before encoding.
+const cleanPath = (file) => {
+  if (typeof file !== 'string' || !file ||
+      isSecretCitationPath(file)) {
+    return '[redacted-path]';
+  }
+  const literal = file.slice(0, 500).replace(
+    new RegExp(CONTROL_OR_BIDI.source, 'gu'), '\uFFFD');
+  return literal.split('/').map(encodeURIComponent).join('/');
+};
 
 // Allowlist helpers for unvalidated documents: identifier-shaped
 // fields export only when they match the identifier grammar —
@@ -443,8 +456,8 @@ function toSarif(doc, version, options = {}) {
   if (gapsOf(doc).length) {
     runProperties.loupeCoverageGaps = gapsOf(doc).map((gap) => {
       const cleaned = cleanFields(gap, ['scope', 'reason', 'id']);
-      if (typeof cleaned.scope === 'string' &&
-          isSecretCitationPath(cleaned.scope)) {
+      if (isPlainObject(gap) &&
+          isSecretCitationPath(gap.scope)) {
         cleaned.scope = '[redacted-path]';
       }
       return cleaned;
@@ -533,10 +546,7 @@ function toSarif(doc, version, options = {}) {
             ...(isPlainObject(finding.control) ? { control: (() => {
               const control = cleanFields(finding.control,
                 ['file', 'lineStart', 'lineEnd', 'name']);
-              if (typeof control.file !== 'string' ||
-                  isSecretCitationPath(control.file)) {
-                control.file = '[redacted-path]';
-              }
+              control.file = cleanPath(finding.control.file);
               if (!Number.isInteger(control.lineStart) ||
                   control.lineStart < 1) delete control.lineStart;
               if (!Number.isInteger(control.lineEnd) ||
@@ -563,10 +573,14 @@ function toSarif(doc, version, options = {}) {
                       cleaned.lineStart < 1) {
                     delete cleaned.lineStart;
                   }
-                  if (typeof cleaned.file !== 'string' ||
-                      isSecretCitationPath(cleaned.file)) {
-                    cleaned.file = '[redacted-path]';
-                  }
+                  // Judge the raw path, not the sanitized one:
+                  // sanitizeText rewrites secret paths
+                  // ('secrets/SECRET.key' -> 'secrets=[redacted]')
+                  // into strings the secret check no longer
+                  // recognizes. cleanPath redacts secret paths
+                  // and encodes the rest literally.
+                  cleaned.file = cleanPath(
+                    isPlainObject(lead) ? lead.file : undefined);
                   return cleaned;
                 }) }
             : {}),
@@ -609,10 +623,9 @@ function toSarif(doc, version, options = {}) {
                       if (typeof test.failsOnPreFix !== 'boolean') {
                         delete test.failsOnPreFix;
                       }
-                      if (typeof test.file !== 'string' ||
-                          isSecretCitationPath(test.file)) {
-                        test.file = '[redacted-path]';
-                      }
+                      test.file = cleanPath(
+                        finding.fixVerification
+                          .regressionTest.file);
                       return test;
                     })() }
                   : {}),

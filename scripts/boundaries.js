@@ -3461,6 +3461,12 @@ function main(argv) {
   }
   const root = path.resolve(args.root || '.');
   try {
+    // Symlinked --root refused (64), aligned across checkers:
+    // following it inspects a tree the caller did not name.
+    if (fs.lstatSync(root).isSymbolicLink()) {
+      throw new Error('--root is a symlink; refusing to follow ' +
+        'it (pass the real directory): ' + root);
+    }
     if (!fs.statSync(root).isDirectory()) {
       throw new Error('--root is not a directory: ' + root);
     }

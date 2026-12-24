@@ -21,6 +21,25 @@ function fail(message, exitCode = 1) {
 }
 
 function ensureVendor(root = ROOT) {
+  // A symlinked install root is refused like a symlinked
+  // vendor component: every component check below would
+  // otherwise resolve through a tree outside the checkout
+  // the caller named. (The CLI root is this checkout, whose
+  // real path Node already resolves; this guards API callers
+  // and a checkout reached through a link.)
+  try {
+    if (fs.lstatSync(root).isSymbolicLink()) {
+      const error = new Error(
+        'install root is a symlink; refusing to install hook ' +
+        'code or templates through it. Run install from the ' +
+        'real Loupe checkout and re-run.');
+      error.exitCode = 1;
+      throw error;
+    }
+  } catch (error) {
+    if (error.exitCode) throw error;
+    // Missing root: the component check below reports it.
+  }
   // A symlinked vendor/ponytail (or hooks/scripts component)
   // must not supply install code/templates from outside the
   // checkout.
@@ -190,6 +209,22 @@ function ensureVendor(root = ROOT) {
             .split(path.sep).join('/'),
       });
     }
+  }
+  // Fail closed on truncation: stopping at the 500-file bound
+  // with transitive requires still queued would install hook
+  // code whose remaining files were never checked for
+  // symlinks/existence — silently, in exactly the oversized
+  // tree where a planted link hides. Name the truncation.
+  const unchecked = [...new Set(queue
+    .map((entry) => path.resolve(entry.absolute))
+    .filter((absolute) => !seen.has(absolute)))];
+  if (unchecked.length) {
+    refuse('vendor/ponytail transitive require graph exceeds ' +
+      'the 500-file check bound; ' + unchecked.length +
+      ' required file(s) were not checked for symlinks or ' +
+      'existence, so install would proceed over uninspected ' +
+      'hook code. Restore the real submodule checkout (or ' +
+      'shrink its require graph) and re-run.');
   }
   return true;
 }

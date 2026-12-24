@@ -95,7 +95,13 @@ contradictory and invalid.
   weight. Neither says anything about correctness.
 - **Effectiveness**: of the finding cases, how many were detected
   with an in-band severity and expected verdict (detection rate);
-  of the safe cases, how many stayed clean (safe rate)?
+  of the safe cases, how many stayed clean (safe rate)? Detection
+  credit is asymmetric: with the skill loaded it requires
+  `triggered: true` as well as the finding — a finding on a
+  non-triggered run is not the skill detecting anything. Without
+  the skill there is nothing to trigger, so baseline detection
+  counts on the finding alone. (A standalone `score` follows the
+  recorded `skillMode` the same way.)
 
 These are never averaged into one score. A change can improve
 triggering while destroying precision, and the report must show that.
@@ -110,8 +116,13 @@ node scripts/eval-check.js ablation --with with.json --without without.json
 ```
 
 The report gives Δ (with minus without) for pass rate, trigger-rate,
-detection rate, and safe rate, plus the per-case flips. The skill
-earns its context only when at least one effectiveness axis
+detection rate, and safe rate, plus the per-case flips. Because
+baseline detection needs no trigger (above), identical findings on
+both sides give Δdetection = 0: an unaided model that already finds
+everything proves the skill earns nothing, however the `triggered`
+flags differ. Demanding `triggered` on the without-skill side would
+zero that baseline and manufacture a Δ=1 improvement from
+nothing. The skill earns its context only when at least one effectiveness axis
 (detection, safe) improves and no gating axis regresses: any
 negative Δ on trigger, detection or safe gates (exit 1) —
 including a trigger regression alongside a detection

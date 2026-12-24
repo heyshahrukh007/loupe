@@ -48,7 +48,7 @@ const {
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   writeGuarded, cliGate, inside, isWholeTreePattern,
   isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
-  foldConfusables, controlNameAt,
+  foldConfusables, controlNameAt, INVISIBLE_STRIP,
 } = require('./lib');
 const { assertNoSymlinkDirs, scopeCovers, dispositionSuppresses } =
   require('./baseline');
@@ -89,6 +89,7 @@ const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
   '[A-Za-z0-9_-]*|' +
   '[A-Za-z0-9_-]*?(?:private|secret|access|encryption|' +
   'signing|account|master|api|auth|session|jwt|ssh|deploy|' +
+  'database|db|service|tenant|client|user|hmac|pass|' +
   'license|consumer|subscription|storage)[_-]?key' +
   '[A-Za-z0-9_-]*|' +
   '[A-Za-z0-9]+[_-](?:pass|pwd|password|passwd|secret|token|key)' +
@@ -117,10 +118,15 @@ const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
   // csrf=/jwt=, seed/recovery-words= are credential names.
   '(?:security|access|login|pin|pass|key|mfa|sms|email|' +
   'reset|confirmation|device|pairing|invite|activation|' +
-  'unlock)[_-]?codes?(?:value|data|hash)?|' +
-  'two[_-]?factor[_-]?codes?|magic[_-]?link|' +
-  'connection[_-]?string|conn[_-]?string|dsn|' +
-  'database[_-]?url|redis[_-]?url|mongodb[_-]?uri|' +
+  'unlock|authenticator|phone)[_-]?codes?' +
+  '(?:value|data|hash)?|' +
+  'two[_-]?factor[_-]?codes?|' +
+  '(?:magic|verification|login|reset|invite|' +
+  'one[_-]?time)[_-]?links?|passkeys?|pass[_-]?phrase|' +
+  'connection[_-]?(?:string|uri|url)|conn[_-]?(?:string|str)|' +
+  'connectionstr|dsn|database[_-]?(?:url|uri)|' +
+  'redis[_-]?(?:url|uri)|mongodb[_-]?(?:uri|url)|' +
+  '(?:mysql|amqp|jdbc|db)[_-]?url|' +
   'bearer|csrf(?:[_-]?token)?|jwt|' +
   '(?:seed|recovery)[_-]?words?|' +
   'otp(?:value|data)|pin(?:value|data)?|cvv(?:value|data)?|' +
@@ -141,13 +147,26 @@ const PROSE_VALUE = '(?!(?:documented|documentation|' +
   'options?|address|balance|provider|service|support|team|' +
   'owner|lifetime|creation|usage|authentication|' +
   'authorization|verification|entry|token|secret|key|' +
+  'configuration|parsing|bucket|algorithm|manager|' +
+  'adoption|timeout|attributes|renewal|cookie|' +
   'the|a|an|and|or|for|to|in|on|of|is|are|was|were)\\b)';
 const OPERATOR = '(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])';
+// Adjacent single-char operators (token~<v>, token~~=,
+// token&<v>, token#<v>, token@<v>, token/<v>, token\\<v>,
+// password~<v>, password/<v>) and separator forms
+// (mfa code; <v> via the code pattern, consumer key; <v>
+// via GENERIC_BARE_RE, token; <v> here) are assignments
+// too. Single-char operators must be adjacent, so prose
+// ("token & refresh") keeps its words; separator forms
+// keep the prose guard.
+const OPERATOR_OR_SEPARATOR =
+  '(?:\\s*' + OPERATOR + '\\s*|~~=|[~&#@/\\\\]|' +
+  '\\s*[;,.]\\s+' + PROSE_VALUE + ')';
 const KEYWORD_VALUE_RE = new RegExp(
-  '["\'\\[]?\\b(' + KEYWORD + ')["\'\\]]?\\s*' +
-  OPERATOR + '\\s*' + VALUE, 'gi');
+  '["\'\\[]?\\b(' + KEYWORD + ')["\'\\]]?' +
+  OPERATOR_OR_SEPARATOR + VALUE, 'gi');
 const KEY_AUTH_VALUE_RE = new RegExp(
-  '\\b(key|auth)\\s*' + OPERATOR + '\\s*' + VALUE, 'gi');
+  '\\b(key|auth)' + OPERATOR_OR_SEPARATOR + VALUE, 'gi');
 // Word operators: "password is: <v>", "password is = <v>",
 // "password equals <v>", "password set to <v>",
 // "password is set to <v>", "password value is <v>",
@@ -182,15 +201,21 @@ const GENERIC_BARE_RE = new RegExp('\\b(aws\\s+secret\\s+access\\s+key|' +
       'signingKey|account[\\s_-]?key|accountKey|master[_-]?key|' +
       'masterKey|consumer[\\s_-]?key|subscription[\\s_-]?key|' +
       'storage[\\s_-]?key|access[\\s_-]?key|' +
-      'connection[\\s_-]?string|conn[\\s_-]?string|dsn|' +
-      'database[\\s_-]?url|redis[\\s_-]?url|' +
-      'mongodb[\\s_-]?uri|jwt[_-]?secret|jwtSecret|' +
+      '(?:signing|encryption|master|session|database|db|' +
+      'service|tenant|client|user|hmac|pass)[\\s_-]key|' +
+      'passkeys?|session[\\s_-]cookie|' +
+      'connection[\\s_-]?(?:string|uri|url)|' +
+      'conn[\\s_-]?(?:string|str)|connectionstr|dsn|' +
+      'database[\\s_-]?(?:url|uri)|redis[\\s_-]?(?:url|uri)|' +
+      'mongodb[\\s_-]?(?:uri|url)|' +
+      '(?:mysql|amqp|jdbc|db)[\\s_-]url|' +
+      'jwt[_-]?secret|jwtSecret|' +
       'jsessionid|phpsessid|connect\\.sid|db[_-]?pass|' +
       'mysql[_-]?pwd|smtp[_-]?pass|x-api-key|api[_-]?key|' +
       'access[_-]?token|refresh[_-]?token|auth[_-]?token|' +
       'secret[_-]?key|session(?!\\s+id\\b)(?:[_-]?id)?|' +
-      'credentials?|secret(?!\\s+answer\\b)|token)' +
-      '\\s+(?:is\\s+)?' + PROSE_VALUE +
+      'credentials?|secret(?!\\s+(?:answer|phrase)\\b)|token)' +
+      '(?:\\s*[;,.]\\s+|\\s+(?:is\\s+)?)' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
       '|[^\\s,;}\\]\\]]+)', 'gi');
 const KEY_AUTH_IS_RE = new RegExp('\\b(key|auth)\\s+is\\s+' +
@@ -219,10 +244,19 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   // are the assignment they read as. Only operator/quote
   // entities and percent-encoded keyword chunks decode, so
   // ordinary encoded prose survives.
-  const decoded = bounded
-    // Double-encoded operators first: password%253D<v> is
-    // password%3D<v> is password=<v>.
-    .replace(/%25(3d|3a|22|27|7c)/gi, '%$1')
+  // Multi-encoded operators decode level by level (bounded):
+  // password%25253D<v> is password%253D<v> is
+  // password%3D<v> is password=<v>; pass%2577ord is
+  // pass%77ord is password; password%2520<v> is
+  // password%20<v> is "password <v>".
+  let unpeeled = bounded;
+  for (let level = 0; level < 4; level += 1) {
+    const next = unpeeled.replace(
+      /%25([0-9a-f]{2})/gi, '%$1');
+    if (next === unpeeled) break;
+    unpeeled = next;
+  }
+  const decoded = unpeeled
     .replace(/\\u(003d|003a|0022|0027|007c)/gi,
       (match, hex) => String.fromCharCode(parseInt(hex, 16)))
     .replace(/\\x(3d|3a|22|27|7c)/gi,
@@ -234,19 +268,37 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(/&#0*124;|&#x0*7c;|&verbar;/gi, '|')
     .replace(/&Tab;|&#0*9;|&#x0*9;/gi, ' ')
     .replace(/&NewLine;|&#0*10;|&#x0*a;/gi, ' ')
+    .replace(/&#0*32;|&#x0*20;|&nbsp;/gi, ' ')
+    .replace(/&#0*59;|&#x0*3b;/gi, ';')
+    .replace(/&#0*44;|&#x0*2c;/gi, ',')
     .replace(/%3d/gi, '=')
-    .replace(/%3a/gi, ':');
+    .replace(/%3a/gi, ':')
+    .replace(/%20|%09/gi, ' ');
   let text = decoded
-    .replace(/[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\u2800\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]/gu, '')
+    .replace(INVISIBLE_STRIP, '')
     .replace(CONTROL_OR_BIDI_GLOBAL, ' ')
     .replace(/\s+/g, ' ').trim()
     .replace(/[^\s]+/g, (chunk) => {
-      const percentDecoded = chunk.replace(
-        /%([0-9a-f]{2})/gi,
-        (match, hex) => String.fromCharCode(parseInt(hex, 16)));
-      const candidate = percentDecoded !== chunk &&
-        /(?:password|passwd|passphrase|secret|token|credentials?|cookie|session|mnemonic|wallet|api[_-]?key|auth|otp|pin|cvv|bearer|csrf|jwt)/i
+      let percentDecoded = chunk;
+      for (let level = 0; level < 3; level += 1) {
+        const next = percentDecoded.replace(
+          /%([0-9a-f]{2})/gi,
+          (match, hex) =>
+            String.fromCharCode(parseInt(hex, 16)));
+        if (next === percentDecoded) break;
+        percentDecoded = next;
+      }
+      let candidate = percentDecoded !== chunk &&
+        /(?:password|passwd|passphrase|secret|token|credentials?|cookie|session|mnemonic|wallet|api[_-]?key|auth|otp|pin|cvv|bearer|csrf|jwt|mfa|code|link|passkey)/i
           .test(percentDecoded) ? percentDecoded : chunk;
+      // Plus-joined credential names: mfa+code+<v> is
+      // "mfa code <v>". Only name-initial chunks without an
+      // assignment, so a value containing "+" survives.
+      if (!candidate.includes('=') &&
+          /^(?:mfa|otp|totp|token|secret|password|passwd|passphrase|auth|api|session|cookie|connection|consumer|subscription|magic|verification|login|reset|invite|backup|recovery|security|access|confirmation|activation|email|sms|device|pairing|unlock|passkey|dsn)[A-Za-z0-9_-]*\+/i
+            .test(candidate)) {
+        candidate = candidate.replace(/\+/g, ' ');
+      }
       const folded = foldConfusables(candidate);
       return folded !== candidate &&
         /(?:password|passwd|passphrase|secret|token|credentials?|cookie|session|mnemonic|wallet|api[_-]?key|auth|otp|pin|cvv|bearer|csrf|jwt)/i
@@ -373,7 +425,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // multi-word: redact the whole phrase, not one word
     // ("mnemonic is alpha bravo ...", "seed phrase: alpha
     // bravo ...", "recovery phrase alpha bravo ...").
-    .replace(/\b((?:mnemonic(?:\s+phrase|[-_]phrase|Phrase)?|(?:seed|recovery|backup|secret)(?:\s+phrase|[-_]phrase|Phrase))(?:Value|Data)?\s*(?:[:=]\s*|\s+is\s+|\s+))(?!(?:policy|handling|rotation|documented|required|flow|page|management|reviewed|the|a|an)\b)(?:\"[^\"]*\"|'[^']*'|[^.;,]+)/gi,
+    .replace(/\b((?:mnemonic(?:\s+phrase|[-_]phrase|Phrase)?|(?:seed|recovery|backup|secret|pass)(?:\s+phrase|[-_]phrase|Phrase))(?:Value|Data)?\s*(?:[:=]\s*|\s+is\s+|\s+))(?!(?:policy|handling|rotation|documented|required|flow|page|management|reviewed|configuration|expiry|generation|verification|renewal|the|a|an)\b)(?:\"[^\"]*\"|'[^']*'|[^.;]+)/gi,
       '$1[redacted]')
     // Seed/recovery words, and bare seed/recovery word lists:
     // "seed words alpha bravo ...", "recovery words: alpha
@@ -388,7 +440,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // ("recovery code is 123456", "access code 123456",
     // "backup-code 1111 2222", "security codes: 1111 2222",
     // "backupCode 1111 2222", "totp 123456").
-    .replace(/\b((?:(?:recovery|backup|auth|verification|security|access|login|pin|pass|key|otp|totp|2fa|mfa|sms|email|reset|confirmation|device|pairing|invite|activation|unlock|one[-\s]?time|two[-\s]?factor)[-_\s]?codes?|magic[-_\s]?link|(?:recovery|backup|auth|verification|security|access|login|otp|totp|mfa|sms|email|reset|confirmation|device|pairing|invite|activation|unlock)Code(?:Value|Data)?|magicLink(?:Value|Data)?)\s*(?:(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*|\s+(?:is|are)\s+|\s+equals?\s+|\s+))(?!(?:policy|required|handling|management|flow|page|entry|pad|documented|rotation|reviewed|the|a|an)\b)(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]/]+(?:(?:\s*[,/;]\s*|\s+)(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]*)*)/gi,
+    .replace(/\b((?:(?:recovery|backup|auth|verification|security|access|login|pin|pass|key|otp|totp|2fa|mfa|sms|email|reset|confirmation|device|pairing|invite|activation|unlock|authenticator|phone|one[-\s]?time|two[-\s]?factor)[-_\s]?codes?|(?:magic|verification|login|reset|invite|one[-\s]?time)[-_\s]?links?|(?:recovery|backup|auth|verification|security|access|login|otp|totp|mfa|sms|email|reset|confirmation|device|pairing|invite|activation|unlock|authenticator|phone)Code(?:Value|Data)?|(?:magic|verification|login|reset|invite)Link(?:Value|Data)?)\s*(?:(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*|\s*[;,.]\s+|\/|\s+(?:is|are)\s+|\s+equals?\s+|\s+))(?!(?:policy|required|handling|management|flow|page|entry|pad|documented|rotation|reviewed|expiry|generation|verification|renewal|configuration|parsing|attributes|timeout|bucket|algorithm|manager|adoption|cookie|the|a|an)\b)(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]/]+(?:(?:\s*[,/;]\s*|\s+)(?=[A-Za-z0-9-]*\d)[A-Za-z0-9][A-Za-z0-9-]*)*)/gi,
       '$1[redacted]')
     .replace(/\b((?:otp|totp|2fa)\s*(?:[:=]\s*|\s+is\s+))\S+/gi,
       '$1[redacted]')
@@ -396,13 +448,13 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // whole answer goes ("secret answer correct horse
     // battery", "secret-answer is fluffy bunny"), prose
     // ("secret answer policy") stays.
-    .replace(/\b((?:secret|security)[-_\s]answer\s*(?:(?::=|=>|===|==|!=|->|<-|[:=|])\s*|\s+(?:is|equals?)\s+|\s+set\s+to\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+))(?!(?:policy|required|handling|management|flow|page|the|a|an)\b)(?:\"[^\"]*\"|'[^']*'|[^.;,]+)/gi,
+    .replace(/\b((?:secret|security)[-_\s]answer\s*(?:(?::=|=>|===|==|!=|->|<-|[:=|])\s*|\s+(?:is|equals?)\s+|\s+set\s+to\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+))(?!(?:policy|required|handling|management|flow|page|the|a|an)\b)(?:\"[^\"]*\"|'[^']*'|[^.;]+)/gi,
       '$1[redacted]')
     // Password values are multi-word too: "password correct
     // horse battery staple", "password is correct horse",
     // "password equals/set to/value is ..." redact whole;
     // prose ("password policy/rotation/reset flow") stays.
-    .replace(/\b(password|passwd|pwd)(\s*(?:(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*|\s*[;,.]\s+|\s+is\s*[:=]\s*|\s+is\s+set\s+to\s+|\s+set\s+to\s+|\s+equals?\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+is\s+|\s+))(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|documented|documentation|refresh|scanning|enabled|the|a|an|and|or|for|to|in|on|of)\b)(?:\"[^\"]*\"|'[^']*'|[^.;,]+)/gi,
+    .replace(/\b(password|passwd|pwd)(\s*(?:(?:::=|~~=|~=|:=|=>|===|==|!=|->|<-|[:=|~&#@/\\])\s*|\s*[;,.]\s+|\s+is\s*[:=]\s*|\s+is\s+set\s+to\s+|\s+set\s+to\s+|\s+equals?\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+is\s+|\s+))(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|documented|documentation|refresh|scanning|enabled|manager|adoption|bucket|algorithm|configuration|parsing|attributes|timeout|renewal|cookie|the|a|an|and|or|for|to|in|on|of)\b)(?:\"[^\"]*\"|'[^']*'|[^.;]+)/gi,
       (match, name, sep) =>
         // "password correct horse battery staple is a
         // famous example" discusses the example; it is not
@@ -430,11 +482,11 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // "session id <v>"): the value goes, prose stays
     // ("cookie policy page", "api key rotation",
     // "session id handling" are not values).
-    .replace(/\b(cookie|otp|pin|cvv|wallet|ssh[\s_-]key|deploy\s+key|license\s+key|api\s+key|session\s+id|client\s+id|clientId|client[_-]id|sid|csrf(?:\s+token|[_-]token)?|jwt(?:\s+token)?|bearer(?:\s+token)?)(\s*(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*|\s+is\s*[:=]\s*|\s+is\s+set\s+to\s+|\s+set\s+to\s+|\s+equals?\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+is\s+|\s+)(?!(?:policy|page|banner|consent|settings?|handling|rotation|management|required|checks?|review(?:ed|s)?|documented|documentation|refresh|scanning|enabled|token|is|are|was|were|auth\w*|headers?|jar|store|storage|security|protection|notice|preferences?|options?|address|balance|provider|service|support|team|owner|expiry|expiration|lifetime|length|format|validation|verification|generation|creation|usage|use|based|only|flow|scheme|the|a|an|and|or|for|to|in|on|of)\b)(?!\[redacted\])(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)/gi,
+    .replace(/\b(cookie|otp|pin|cvv|wallet|ssh[\s_-]key|deploy\s+key|license\s+key|api\s+key|session\s+id|client\s+id|clientId|client[_-]id|sid|csrf(?:\s+token|[_-]token)?|jwt(?:\s+token)?|bearer(?:\s+token)?)(\s*(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*|\s+is\s*[:=]\s*|\s+is\s+set\s+to\s+|\s+set\s+to\s+|\s+equals?\s+|\s+value\s+(?:is\s+|[:=]\s*)|\s+is\s+|\s+)(?!(?:policy|page|banner|consent|settings?|handling|rotation|management|required|checks?|review(?:ed|s)?|documented|documentation|refresh|scanning|enabled|attributes|timeout|configuration|parsing|bucket|algorithm|manager|adoption|renewal|token|is|are|was|were|auth\w*|headers?|jar|store|storage|security|protection|notice|preferences?|options?|address|balance|provider|service|support|team|owner|expiry|expiration|lifetime|length|format|validation|verification|generation|creation|usage|use|based|only|flow|scheme|the|a|an|and|or|for|to|in|on|of)\b)(?!\[redacted\])(?:\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)/gi,
       '$1$2[redacted]')
     .replace(IS_VALUE_RE, '$1 is [redacted]')
     // Bare space-separated password: "password hunter2secret".
-    .replace(/\b(password|passwd|pwd|passphrase)\s+(?![^.;]*\bis an? (?:famous )?example\b)(?!is\b)(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|the|a|an|and|or|for|to|in|on|of)\b)(?:\S+)/gi,
+    .replace(/\b(password|passwd|pwd|passphrase)\s+(?![^.;]*\bis an? (?:famous )?example\b)(?!is\b)(?!(?:policy|rotation|reset|handling|management|security|expiry|length|format|validation|generation|storage|field|input|form|page|flow|required|checks?|review(?:ed|s)?|manager|adoption|the|a|an|and|or|for|to|in|on|of)\b)(?:\S+)/gi,
       '$1 [redacted]')
     // Bare keyword + value for the other credential names:
     // "secret <v>", "token <v>", "api-key <v>", "x-api-key <v>",
@@ -2222,7 +2274,7 @@ function parseFlags(argv, start, valueFlags, boolFlags, multiFlags = new Set()) 
         args[key] = value;
       }
     } else {
-      throw new Error('unknown flag --' + key);
+      throw new Error('unknown flag (name redacted)');
     }
   }
   return args;
@@ -2329,7 +2381,7 @@ function main(argv) {
           new Set(['force']), new Set()],
       }[command];
       const args = parseFlags(rest, 1, ...commandFlags);
-      if (args._.length) throw new Error('unexpected argument: ' + args._[0]);
+      if (args._.length) throw new Error('unexpected argument (redacted)');
       const root = path.resolve(args.root || '.');
       if (!fs.statSync(root).isDirectory()) {
         throw new Error('--root is not a directory: ' + root);

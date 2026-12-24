@@ -181,6 +181,34 @@ function validateUnit(unit, index) {
   return errors;
 }
 
+// Prose scope naming credential material (see the
+// not_inspected check below). "private key rotation
+// policy" is the one private-key scope that stays valid:
+// it names a policy surface, not key material.
+function secretScopeProse(scope) {
+  const text = String(scope).trim().toLowerCase();
+  const privateKeyPolicy =
+    /^private[-\s]key\s+(rotation|policy)(\s+policy)?$/
+      .test(text);
+  const patterns = [
+    /\bid_(rsa|ed25519|ecdsa|dsa)\b/,
+    /\bdocker\s+config\b/,
+    /\b(?:gh|github)\s+hosts\b/,
+    /\baws\s+credentials?\b/,
+    /\bcredentials\b/,
+    /\benv\s+file\b/,
+    /\bsecrets\s+handling\b/,
+    /\b(?:kubeconfig|netrc|pgpass|htpasswd|keystore|truststore|keychain)\b/,
+    /\b(?:mnemonic|seed\s+phrase|recovery\s+phrase|backup\s+codes?)\b/,
+    /\bservice\s+account\s+key\b/,
+    /\b(?:credential|secret|token|password)s?\s+store\b/,
+    /\b(?:connection\s+string|dsn|database\s+url)\b/,
+  ];
+  if (!privateKeyPolicy &&
+      /\bprivate[-\s]key\b/.test(text)) return true;
+  return patterns.some((pattern) => pattern.test(text));
+}
+
 // Validate the optional top-level coverage block of a findings document.
 function validateCoverage(coverage) {
   if (coverage === undefined) return [];
@@ -235,12 +263,19 @@ function validateCoverage(coverage) {
           isSecretCitationPath(token)) ||
           // Prose naming a credential store/file is still
           // naming it: "id_rsa handling", "docker config",
-          // "gh hosts", "aws credentials", "private key
-          // material", "credentials handling". Ordinary
-          // surface words ("token refresh flow", "password
-          // reset flow") stay valid.
-          /\b(id_(rsa|ed25519|ecdsa|dsa)|docker\s+config|gh\s+hosts|aws\s+credentials|private\s+key|credentials)\b/i
-            .test(entry.scope);
+          // "gh hosts", "github hosts", "aws credential",
+          // "private-key handling", "env file handling",
+          // "secrets handling", "kubeconfig/netrc/pgpass/
+          // htpasswd/keystore/truststore/keychain handling",
+          // "mnemonic/seed phrase/recovery phrase/backup
+          // codes handling", "service account key",
+          // "credential/secret/token/password store",
+          // "connection string/dsn/database url handling".
+          // Ordinary surface words stay valid: "private key
+          // rotation policy", "api key rotation", "secret
+          // scanning", "token refresh flow", "password reset
+          // flow" discuss a surface, not a store.
+          secretScopeProse(entry.scope);
         if (secretScope) {
           errors.push(label + ': scope must not name a secret ' +
             'or private path (.env, credentials/secrets, key ' +
@@ -271,7 +306,10 @@ function validateCoverage(coverage) {
       if (!isPlainObject(unit)) return;
       if (typeof unit.id === 'string') {
         if (seenIds.has(unit.id)) {
-          errors.push('coverage.units[' + index + ']: duplicate unit id ' + unit.id);
+          // Never echo the raw id: it may itself be
+          // secret-shaped. Position only.
+          errors.push('coverage.units[' + index +
+            ']: duplicate unit id (id redacted)');
         }
         seenIds.add(unit.id);
       }

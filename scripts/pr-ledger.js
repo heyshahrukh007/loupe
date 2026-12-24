@@ -852,6 +852,25 @@ const IGNORED_ARTIFACT_DIRS = new Set([
   'node_modules', 'vendor', 'dist', 'build', 'coverage', '.next',
   '.turbo', '.cache', '__pycache__', '.venv', 'venv', 'target',
   '.loupe', '.git',
+  // IDE state, tool caches, and build-output trees present in
+  // ordinary repos: naming them made convergence permanently
+  // incomplete wherever an editor or a second toolchain had
+  // run. Source-shaped names stay named (.env, debug.log,
+  // ignored src/*.js, dirty submodules are still gaps).
+  '.idea', '.vscode', '.vs', '.fleet', '.settings',
+  '.terraform', '.terragrunt-cache', '.gradle', '.pytest_cache',
+  '.mypy_cache', '.ruff_cache', '.tox', '.nox', '.svelte-kit',
+  '.nuxt', '.angular', '.expo', '.parcel-cache', '.dart_tool',
+  '.stack-work', '.zig-cache', '.cxx', '.externalNativeBuild',
+  '.vercel', '.netlify', '.serverless', '.aws-sam', 'cdk.out',
+  '.direnv', '.devenv', '.nyc_output', 'htmlcov', 'out', 'bin',
+  'obj', 'bazel-out', 'Pods', 'DerivedData', 'TestResults',
+  'storybook-static',
+]);
+// OS/editor droppings, by basename anywhere in the tree.
+const IGNORED_ARTIFACT_FILES = new Set([
+  '.ds_store', 'thumbs.db', 'ehthumbs.db', 'desktop.ini',
+  '.directory',
 ]);
 function ignoredFiles(root) {
   const entries = gitFiles(root, ['ls-files', '--others',
@@ -863,9 +882,14 @@ function ignoredFiles(root) {
   const kept = entries.filter((entry) =>
     !(entry.endsWith('/') &&
       files.some((file) => file.startsWith(entry))));
-  return kept.filter((entry) =>
-    !entry.split('/').some((part) => IGNORED_ARTIFACT_DIRS.has(part)))
-    .sort();
+  return kept.filter((entry) => {
+    const parts = entry.split('/').filter(Boolean);
+    if (parts.some((part) => IGNORED_ARTIFACT_DIRS.has(part))) {
+      return false;
+    }
+    const base = (parts[parts.length - 1] || '').toLowerCase();
+    return !IGNORED_ARTIFACT_FILES.has(base);
+  }).sort();
 }
 
 // A dirty submodule's internal changes are invisible to the

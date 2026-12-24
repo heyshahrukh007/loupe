@@ -438,7 +438,8 @@ function validateSchemaShape(schema, path, depth) {
       ' must be an array of distinct strings');
   }
   for (const key of ['items', 'additionalProperties', 'propertyNames',
-      'not', 'contains', 'if', 'then', 'else']) {
+      'not', 'contains', 'if', 'then', 'else',
+      'unevaluatedProperties', 'unevaluatedItems']) {
     if (schema[key] !== undefined) {
       validateSchemaShape(schema[key], path + '.' + key, depth + 1);
     }
@@ -574,10 +575,18 @@ function validateToolShape(tool, path) {
 // Provably-identical spellings normalize to one form so they
 // are never flagged breaking: composition branch reorder (and
 // duplicate anyOf/allOf branches), identity branches ({} in
-// allOf, not: false), vacuous constraints (pattern ''/'.*'
+// allOf, a {} branch making anyOf vacuous, a lone {} oneOf,
+// not: false, not:{not:A} as A), vacuous constraints
+// (pattern ''/'.*'
 // match every string; minLength/minItems/minProperties 0 bind
 // nothing — identity in both directions, since the accepted
-// set is unchanged), false-valued boolean annotations, a full
+// set is unchanged), minContains spelled at its default (1
+// beside contains; any value without contains, where it binds
+// nothing — but minContains: 0 beside contains is a real
+// loosening and stays), maxContains without contains,
+// unevaluatedProperties/Items spelled true/{} (the default) or
+// with reordered composition branches, false-valued boolean
+// annotations, a full
 // type union, enum/required order and duplicates. Only schema
 // positions recurse; enum/const/default values are data and
 // pass through untouched. oneOf branches sort but never
@@ -594,9 +603,18 @@ function normalizeForCompare(schema, depth = 0) {
     }
     if (['minLength', 'minItems', 'minProperties'].includes(key) &&
         value === 0) continue;
+    // minContains defaults to 1 when contains is present, and
+    // binds nothing at all without contains (likewise
+    // maxContains): spelling the default, or the keyword alone,
+    // is identity. minContains: 0 beside contains is not the
+    // default — it allows zero matches — and is kept.
+    if (key === 'minContains' &&
+        (!('contains' in schema) || value === 1)) continue;
+    if (key === 'maxContains' && !('contains' in schema)) continue;
     if (['uniqueItems', 'readOnly', 'writeOnly', 'deprecated']
         .includes(key) && value === false) continue;
-    if (['additionalProperties', 'items', 'propertyNames']
+    if (['additionalProperties', 'items', 'propertyNames',
+      'unevaluatedProperties', 'unevaluatedItems']
         .includes(key) &&
         (value === true ||
          (isPlainObject(value) &&
@@ -634,6 +652,18 @@ function normalizeForCompare(schema, depth = 0) {
           !(isPlainObject(branch) &&
             Object.keys(branch).length === 0));
       }
+      // A {} branch accepts everything, so an anyOf carrying
+      // one constrains nothing beside its siblings either:
+      // anyOf:[{}] and anyOf:[{}, {type:string}] are both {}.
+      // A lone-{} oneOf is the same; oneOf:[{}, A] is not
+      // (values matching A match two branches and fail).
+      const vacuousBranch = (branch) => isPlainObject(branch) &&
+        Object.keys(branch).length === 0;
+      if ((key === 'anyOf' && branches.some(vacuousBranch)) ||
+          (key === 'oneOf' && branches.length === 1 &&
+           vacuousBranch(branches[0]))) {
+        continue;
+      }
       if (key === 'allOf' || key === 'anyOf') {
         const seen = new Map();
         for (const branch of branches) {
@@ -654,11 +684,23 @@ function normalizeForCompare(schema, depth = 0) {
       continue;
     }
     if (['items', 'additionalProperties', 'propertyNames', 'not',
-        'contains', 'if', 'then', 'else'].includes(key)) {
+        'contains', 'if', 'then', 'else',
+        'unevaluatedProperties', 'unevaluatedItems'].includes(key)) {
       out[key] = normalizeForCompare(value, depth + 1);
       continue;
     }
     out[key] = value;
+  }
+  // not:{not:A} accepts exactly A (vacuous siblings have
+  // already dropped, so a sole remaining not is the whole
+  // schema). With real siblings the merge is not attempted:
+  // that spelling stays a composition change to decide.
+  const outKeys = Object.keys(out);
+  if (outKeys.length === 1 && outKeys[0] === 'not' &&
+      isPlainObject(out.not) &&
+      Object.keys(out.not).length === 1 &&
+      Object.hasOwn(out.not, 'not')) {
+    return out.not.not;
   }
   return out;
 }
@@ -716,10 +758,14 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   // contains, if/then, dependentRequired, ...) is compatibility this
   // differ cannot prove: breaking until a human decides, never a
   // silent clean. Pure annotations are exempt.
+  // Compare normalized forms: an identity spelling (default
+  // minContains, reordered unevaluatedProperties branches, a
+  // vacuous contains) beside a real change elsewhere must not
+  // add a false unprovable-change breaking of its own.
   const unhandled = [...new Set([...Object.keys(oldObj),
     ...Object.keys(newObj)])]
     .filter((key) => !HANDLED_SCHEMA_KEYS.has(key) &&
-      canonical(oldObj[key]) !== canonical(newObj[key]));
+      canonical(oldNorm[key]) !== canonical(newNorm[key]));
   if (unhandled.length > 0) {
     push(changes, 'breaking', 'unhandled-schema-change', path,
       'schema keyword(s) changed that this differ cannot prove ' +

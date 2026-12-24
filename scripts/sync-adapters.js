@@ -7,12 +7,64 @@ const { cliGate, writeGuarded, assertNoSymlinkDirs } =
   require('./lib');
 const { scanLines } = require('./pre-check');
 
-// A ruleset is a substantive markdown document (the real one is
-// ~40 KB with a top-level heading). An empty/whitespace/truncated
-// source must never wipe every adapter and then pass --check:
-// refuse before any write, in check mode too (never clean).
+// A ruleset needs meaningful body content, not a particular
+// size or shape: a tiny '# Rules\nBe careful.' and a substantive
+// heading-less document are both legitimate. But an
+// empty/whitespace/heading-only/stub source must never wipe
+// every adapter and then pass --check: refuse before any
+// write, in check mode too (never clean).
 const MAX_RULESET_BYTES = 1024 * 1024;
-const MIN_RULESET_CHARS = 32;
+// Body bar: at least two words and six alphanumeric characters
+// outside headings/comments, and not stub vocabulary alone.
+const MIN_BODY_WORDS = 2;
+const MIN_BODY_ALNUM = 6;
+const STUB_WORDS = new Set(['todo', 'tbd', 'tba', 'placeholder',
+  'lorem', 'ipsum', 'coming', 'soon', 'stub', 'draft', 'wip',
+  'under', 'construction']);
+
+// Documented placeholder examples are not live keys: a token
+// whose every segment is placeholder/prefix vocabulary, digits
+// or an x-run, with an explicit marker (XXXX run, EXAMPLE,
+// redacted, ...), plus the AWS-shaped spellings whose marker
+// is fused to the prefix (AKIA + 16 X's, AKIA...EXAMPLE).
+// Masking only such tokens and rescanning means a real-shaped
+// key beside the word "example" still refuses: its own token
+// is not placeholder-shaped and survives the mask.
+const PLACEHOLDER_SEGMENTS = new Set([
+  'example', 'redacted', 'placeholder', 'fake', 'dummy',
+  'sample', 'changeme', 'your', 'yours', 'here', 'token',
+  'secret', 'password', 'passwd', 'key', 'api', 'access',
+  'private', 'public', 'demo', 'mock', 'stub', 'todo',
+  'insert', 'replace', 'enter', 'value', 'values',
+  'credential', 'credentials', 'auth', 'bearer', 'session',
+  'cookie', 'user', 'username', 'none', 'null', 'undefined',
+  'testkey', 'examplekey', 'live', 'test',
+  // Known key prefixes, so sk-/ghp_/rk_live_ + XXXX masks.
+  'akia', 'asia', 'sk', 'rk', 'ant', 'proj', 'ghp', 'gho',
+  'ghu', 'ghs', 'ghr', 'github', 'pat', 'glpat', 'npm',
+  'pypi', 'hf', 'sg', 'aiza', 'xoxb', 'xoxp', 'xoxa', 'xoxr',
+  'xoxs',
+]);
+const PLACEHOLDER_MARKERS = new Set(['example', 'redacted',
+  'placeholder', 'fake', 'dummy', 'sample', 'changeme']);
+function isPlaceholderToken(token) {
+  if (/^(?:AKIA|ASIA)(?:X{16}|0{16})$/.test(token)) return true;
+  if (/^(?:AKIA|ASIA)(?:[0-9A-Z]{9}EXAMPLE|EXAMPLE[0-9A-Z]{9})$/
+    .test(token)) return true;
+  const segments = token.toLowerCase().split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (!segments.length) return false;
+  const hasMarker = segments.some((segment) =>
+    PLACEHOLDER_MARKERS.has(segment) || /^x{4,}$/.test(segment));
+  if (!hasMarker) return false;
+  return segments.every((segment) =>
+    PLACEHOLDER_SEGMENTS.has(segment) ||
+    /^\d+$/.test(segment) || /^x+$/.test(segment));
+}
+function maskPlaceholderTokens(line) {
+  return line.replace(/[A-Za-z0-9][A-Za-z0-9_-]{7,}/g,
+    (token) => (isPlaceholderToken(token) ? 'placeholder' : token));
+}
 
 const ROOT = path.join(__dirname, '..');
 const TARGETS = [
@@ -66,13 +118,13 @@ function sync(checkOnly, root = ROOT) {
       throw new Error('content/ruleset.md is not a regular file');
     }
     if (part === 'ruleset.md') {
-      // A hardlink aliases a file outside the repo exactly like a
-      // symlink does, just without the link to observe: outside
-      // content must not sync in as the repo ruleset.
-      if (stat.nlink > 1) {
-        throw new Error('refusing to sync from hardlinked source: ' +
-          'content/ruleset.md (nlink ' + stat.nlink + ')');
-      }
+      // A hardlinked source is allowed: sync never writes the
+      // source, and its content passes the same size,
+      // substantive-body and secret checks below on every run,
+      // so a legit hardlink is not refused for its link count.
+      // A symlink is still refused above: it can retarget
+      // between the check and the read in a way a hardlink's
+      // inode cannot.
       if (stat.size > MAX_RULESET_BYTES) {
         throw new Error('content/ruleset.md exceeds ' +
           MAX_RULESET_BYTES + ' bytes; refusing to sync');
@@ -81,21 +133,35 @@ function sync(checkOnly, root = ROOT) {
   }
   const body = fs.readFileSync(
     path.join(root, 'content', 'ruleset.md'), 'utf8');
-  const nonEmptyLines = body.split('\n')
-    .filter((line) => line.trim().length > 0);
-  if (body.trim().length < MIN_RULESET_CHARS ||
-      nonEmptyLines.length < 2 ||
-      !nonEmptyLines.some((line) => /^#\s+\S/.test(line))) {
+  // Meaningful body: words outside headings and HTML comments.
+  // No heading is required and no size beyond the body bar, so
+  // tiny and heading-less rulesets sync; empty, whitespace,
+  // heading-only and stub-vocabulary sources still refuse.
+  const bodyText = body.replace(/<!--[\s\S]*?-->/g, '')
+    .split('\n')
+    .filter((line) => line.trim().length > 0 &&
+      !/^\s{0,3}#{1,6}\s/.test(line) &&
+      !/^\s*(?:=+|-+)\s*$/.test(line))
+    .join('\n');
+  const bodyWords = bodyText.match(/[\p{L}\p{N}]+/gu) || [];
+  const bodyAlnum = bodyText.replace(/[^\p{L}\p{N}]/gu, '').length;
+  if (bodyWords.length < MIN_BODY_WORDS ||
+      bodyAlnum < MIN_BODY_ALNUM ||
+      bodyWords.every((word) =>
+        STUB_WORDS.has(word.toLowerCase()))) {
     throw new Error('content/ruleset.md is empty or not a ' +
-      'substantive ruleset (needs a top-level heading and at ' +
-      'least ' + MIN_RULESET_CHARS + ' non-whitespace characters); ' +
-      'refusing to sync or report clean');
+      'substantive ruleset (needs meaningful body text beyond ' +
+      'any heading); refusing to sync or report clean');
   }
   // A live-key-shaped line in the source would be propagated
   // verbatim into all seven adapters. Refuse, naming only the
-  // count/kinds — never the value.
+  // count/kinds — never the value. Placeholder-shaped example
+  // tokens (AKIA + X's, EXAMPLE/redacted spellings) are masked
+  // before the scan, so documented examples sync while a
+  // real-shaped key on the same line still refuses.
   const secretHits = scanLines('content/ruleset.md',
-    body.split('\n').map((text, index) => ({ line: index + 1, text })))
+    body.split('\n').map((text, index) =>
+      ({ line: index + 1, text: maskPlaceholderTokens(text) })))
     .filter((finding) => finding.check === 'live-key');
   if (secretHits.length > 0) {
     throw new Error('content/ruleset.md contains ' +

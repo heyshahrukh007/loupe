@@ -126,7 +126,8 @@ describe('M1/S1 secret names, pair tails, source extensions', () => {
       checks: [{ invariant: 'owner-only read',
         method: 'source trace', result: 'no_issue_found' }],
     };
-    assert.ok(validateCoverage({ units: [unit] }).length > 0);
+    assert.match(validateCoverage({ units: [unit] }).join('\n'),
+      /secret|private/);
     // Controls: bare names and a docker readme stay citable.
     for (const control of ['config.json', 'hosts.yaml',
       'docker/readme.md']) {
@@ -141,9 +142,13 @@ describe('M1/S1 secret names, pair tails, source extensions', () => {
       'tokenValue.vue', 'tokenValue.sh', 'passwordHash.swift',
       'secretKey.kt',
       ...['pyi', 'kts', 'scala', 'fs', 'c', 'h', 'cpp', 'hpp',
-        'svelte', 'astro', 'mdx', 'html', 'css', 'scss', 'md',
-        'ex', 'erl', 'lua', 'pl', 'hs', 'ml', 'dart', 'groovy',
-        'clj', 'sql', 'sol'].map((ext) => 'src/token.' + ext),
+        'svelte', 'astro', 'ex', 'erl', 'lua', 'pl', 'hs',
+        'ml', 'dart', 'groovy', 'clj', 'sol']
+        .map((ext) => 'src/token.' + ext),
+      // Suffixed names on document/data extensions stay
+      // citable; bare stems there are dumps (round 29).
+      ...['mdx', 'html', 'css', 'scss', 'md', 'sql']
+        .map((ext) => 'src/tokenValue.' + ext),
     ]) {
       assert.equal(isSecretCitationPath(name), false, name);
       assert.equal(SECRET_NAME.test(name), false, name);
@@ -229,7 +234,8 @@ describe('M2/S2 placeholder deferrals vs evidence', () => {
   it('accepted-risk "needs proof" suppresses nothing', () => {
     const entry = accepted({ outcomeReason: 'needs proof' });
     assert.equal(dispositionSuppresses(entry), false);
-    assert.ok(validateFindings(doc([entry])).length > 0);
+    assert.match(validateFindings(doc([entry])).join('\n'),
+      /outcomeReason is a placeholder/);
     assert.equal(gateFindings(doc([entry])).exitCode, 1);
     assert.equal(dispositionSuppresses(accepted()), true);
     assert.equal(gateFindings(doc([accepted()])).exitCode, 0);
@@ -541,9 +547,9 @@ describe('S6 not_inspected scope prose', () => {
     for (const scope of ['id_rsa handling', 'docker config',
       'gh hosts', 'aws credentials', 'private key material',
       'credentials handling']) {
-      assert.ok(validateCoverage({ units: [unit],
+      assert.match(validateCoverage({ units: [unit],
         not_inspected: [{ scope, reason: 'scanner unavailable' }] })
-        .length > 0, scope);
+        .join('\n'), /scope must not name a secret/, scope);
     }
     for (const scope of ['token refresh flow',
       'password reset flow']) {
@@ -609,7 +615,8 @@ describe('B-M9 secret-shaped names never echoed', () => {
     assert.match(errors[0], /unknown field 1 of 1 at position 2/);
     const coverageErrors = validateCoverage(
       { units: [], [VALUE]: 1 });
-    assert.ok(coverageErrors.length > 0);
+    assert.match(coverageErrors.join('\n'),
+      /unknown field at position 2 \(name redacted/);
     assert.ok(!coverageErrors.join('\n').includes(VALUE));
     // Control: a clean record reports nothing.
     assert.deepEqual(unknownKeyErrors({ known: 1 },

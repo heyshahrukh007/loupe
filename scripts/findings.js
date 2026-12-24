@@ -219,7 +219,12 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'reassign', 'handoff',
   // Absence / departure: Alice PTO, Alice OOO, Alice out of
   // office, Alice deactivated, Alice moved teams.
-  'pto', 'ooo', 'deactivated', 'moved', 'office',
+  'pto', 'ooo', 'deactivated', 'moved',
+  // Absence/transition: Alice offline, Alice changed teams.
+  // ("office" alone is not absence — "Alice (Office of the
+  // CISO)" is a named owner; "out of office" rejects as a
+  // phrase in validOwner.)
+  'offline', 'changed',
 ]);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
@@ -266,6 +271,22 @@ const ROLE_OWNER_TOKENS = new Set([
   'contractors', 'vendor', 'vendors', 'partner', 'partners',
   'agency', 'agencies', 'external', 'internal', 'employee',
   'employees', 'member', 'members',
+  // Bare role/org words (round 29): Infrastructure, Sales,
+  // Marketing, Finance, HR, People, Data, Mobile, Web,
+  // Cloud, Quality, Research, Growth, Risk, Audit,
+  // Governance, Architecture, Enablement, Success (Customer
+  // Success), Program Management, Project Manager, Senior/
+  // Junior Engineer, Operator, Responder, App Owner, and
+  // the org-context words that launder a team into a person
+  // (Product Team (Acme), Blue Team at Acme,
+  // @org/security-team, Office of the CISO bare).
+  'infrastructure', 'sales', 'marketing', 'finance', 'hr',
+  'people', 'data', 'mobile', 'web', 'cloud', 'quality',
+  'research', 'growth', 'risk', 'audit', 'governance',
+  'architecture', 'enablement', 'success', 'program',
+  'project', 'senior', 'junior', 'operator', 'operators',
+  'responder', 'responders', 'app', 'org', 'office', 'of',
+  'the', 'at',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -302,6 +323,36 @@ function validOwner(owner) {
   // person is named. A name beside role words is a named
   // owner with an affiliation and stays valid.
   if (tokens.every((token) => ROLE_OWNER_TOKENS.has(token))) {
+    return false;
+  }
+  // Laundering: a role/team token plus an org/domain does
+  // not make a person. An email/handle local part made only
+  // of role words (oncall@, legal@, blue-team@) names a
+  // mailbox, not an owner (alice@company.com is a person);
+  // a role core with a parenthesized org (Product Team
+  // (Acme)) or an "at <org>" tail (Blue Team at Acme) is
+  // still a team. A name before the parenthesis/at is a
+  // named owner with an affiliation (Alice (Blue Team),
+  // Alice (Office of the CISO)).
+  const emailLocal = /^([^\s@]+)@/.exec(owner.trim());
+  if (emailLocal) {
+    const localTokens = ownerTokens(emailLocal[1]);
+    if (localTokens.length && localTokens.every((token) =>
+      ROLE_OWNER_TOKENS.has(token) ||
+      PLACEHOLDER_OWNER_TOKENS.has(token))) {
+      return false;
+    }
+  }
+  const core = owner.split('(')[0];
+  const coreTokens = ownerTokens(core);
+  if (coreTokens.length && coreTokens.every((token) =>
+    ROLE_OWNER_TOKENS.has(token)) &&
+      owner.includes('(')) {
+    return false;
+  }
+  const atIndex = tokens.indexOf('at');
+  if (atIndex > 0 && tokens.slice(0, atIndex).every((token) =>
+    ROLE_OWNER_TOKENS.has(token))) {
     return false;
   }
   // "Alice out of office" is absence, not an owner.
