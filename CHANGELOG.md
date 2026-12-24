@@ -58,6 +58,24 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 13 (review round 13)
+
+- Iteration callbacks: element parameter is first (second for
+  reduce/reduceRight), wrapped element returns flag, sibling
+  methods (findLast/findIndex/findLastIndex/reduceRight) are
+  inspected, and extraction after iteration
+  (`.at(0)`/`.pop()`/`.values().next().value`) reaching a loader
+  flags; benign indexed reads stay clean.
+- Copy callees: optional-call, parenthesized, line-comment,
+  fragment-computed, and `.call` spellings flag; Promise.reject,
+  WeakRef, groupBy, and getOwnPropertyDescriptors added.
+- Baseline scope: `covered in full`/`in tests`/`at 100%` cover
+  again; fronted/future phrasings (will cover, to be covered,
+  scheduled/planned/due, forthcoming/TBD/in progress/WIP,
+  covered on Monday/by Friday, audit required) cover nothing.
+- Scanner patterns: leading-zero ranges, class quantifiers,
+  non-JS named groups, extglob, and `..` segments normalize.
+
 ### Whole-stack hardening round 12 (review round 12)
 
 check-deps: iteration callbacks over `children` that reach a

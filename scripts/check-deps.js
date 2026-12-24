@@ -233,14 +233,24 @@ function scanSpecifiers(text) {
         // Object.assign({}, module), Object.create(module),
         // new Proxy(module, {}), Array.from(module.children).
         if (prevChar === '(') {
-          const callee = /(?:\.|\[\s*['"`])?([A-Za-z_$][\w$]*)['"`]?\s*\]?$/
-            .exec(text.slice(Math.max(0, before - 40), before)
-              .replace(/\/\*[\s\S]*?\*\//g, ' ')
-              .replace(/\s+$/, ''));
+          const calleeText = text
+            .slice(Math.max(0, before - 2000), before)
+            .replace(/\/\*[\s\S]*?\*\//g, ' ')
+            .replace(/\/\/[^\n]*/g, ' ')
+            .replace(/\s+$/, '');
+          const fragment = /\[\s*['"`]([A-Za-z]+)['"`]\s*\+\s*['"`]([A-Za-z]+)['"`]\s*\]$/
+            .exec(calleeText);
+          const callee = fragment
+            ? [null, fragment[1] + fragment[2]]
+            : /(?:\.|\[\s*['"`])?([A-Za-z_$][\w$]*)['"`]?\s*\]?\s*(?:\?\.)?\s*\)?$/
+              .exec(calleeText);
+          if (/(assign|create|freeze|seal|setPrototypeOf)\.(call|apply)$/
+              .test(calleeText)) return true;
           return Boolean(callee && ['assign', 'create', 'freeze', 'seal', 'Proxy', 'from',
             'of', 'setPrototypeOf', 'preventExtensions',
             'revocable', 'entries', 'values', 'fromEntries',
-            'fromAsync', 'Set', 'resolve', 'Array'].includes(callee[1]));
+            'fromAsync', 'Set', 'resolve', 'reject', 'Array',
+            'WeakRef', 'groupBy', 'getOwnPropertyDescriptors'].includes(callee[1]));
         }
         let depth = 0;
         for (let j = before - 1; j >= 0 && before - j < 2000;
@@ -250,16 +260,26 @@ function scanSpecifiers(text) {
           else if (ch === '(' || ch === '[' || ch === '{') {
             if (depth === 0) {
               if (ch === '(') {
-                const callee =
-                  /(?:\.|\[\s*['"`])?([A-Za-z_$][\w$]*)['"`]?\s*\]?$/
-                    .exec(text.slice(Math.max(0, j - 40), j)
-                      .replace(/\/\*[\s\S]*?\*\//g, ' ')
-                      .replace(/\s+$/, ''));
+                const calleeText = text
+                  .slice(Math.max(0, j - 2000), j)
+                  .replace(/\/\*[\s\S]*?\*\//g, ' ')
+                  .replace(/\/\/[^\n]*/g, ' ')
+                  .replace(/\s+$/, '');
+                const fragment =
+                  /\[\s*['"`]([A-Za-z]+)['"`]\s*\+\s*['"`]([A-Za-z]+)['"`]\s*\]$/
+                    .exec(calleeText);
+                const callee = fragment
+                  ? [null, fragment[1] + fragment[2]]
+                  : /(?:\.|\[\s*['"`])?([A-Za-z_$][\w$]*)['"`]?\s*\]?\s*(?:\?\.)?\s*\)?$/
+                    .exec(calleeText);
+                if (/(assign|create|freeze|seal|setPrototypeOf)\.(call|apply)$/
+                    .test(calleeText)) return true;
                 if (callee && ['assign', 'create', 'freeze', 'seal', 'Proxy', 'from',
                     'of', 'setPrototypeOf', 'preventExtensions',
                     'revocable', 'entries', 'values',
                     'fromEntries', 'fromAsync', 'Set', 'resolve',
-                    'Array']
+                    'reject', 'Array', 'WeakRef', 'groupBy',
+                    'getOwnPropertyDescriptors']
                     .includes(callee[1])) return true;
               }
               break;
@@ -559,7 +579,9 @@ function scanSpecifiers(text) {
         continue;
       }
       if (char === '(') {
-        contextStack.push({ kind: '(', call: prev === 'value' });
+        contextStack.push({ kind: '(',
+          call: prev === 'value' ||
+            text.slice(Math.max(0, i - 2), i) === '?.' });
         parenStack.push(pendingControlParen);
         pendingControlParen = false;
         prev = 'operator';
@@ -902,7 +924,8 @@ function scanSpecifiers(text) {
               // call arguments stay clean.
               const last = chain[chain.length - 1];
               const iterationMethod = ['map', 'filter', 'forEach',
-                'some', 'every', 'reduce', 'find', 'flatMap']
+                'some', 'every', 'reduce', 'reduceRight', 'find',
+                'findLast', 'findIndex', 'findLastIndex', 'flatMap']
                 .includes(last);
               let benignTerminal = ['exports', 'filename', 'id',
                 'path', 'paths', 'loaded', 'env', 'length',
@@ -918,12 +941,24 @@ function scanSpecifiers(text) {
                   const cbClose = findCloseParen(cbOpen + 1);
                   const body = cbClose === -1 ? ''
                     : text.slice(cbOpen + 1, cbClose);
-                  const param = /(?:function\s*\w*\s*\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?|\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?|^\s*)([A-Za-z_$][\w$]*)/
-                    .exec(body);
-                  const returnsElement = param && new RegExp(
-                    '=>\\s*\\(?\\s*' + param[1] + '\\s*\\)?\\s*$' +
-                    '|return\\s+' + param[1] + '\\b')
-                    .test(body.trim());
+                  const paramsMatch =
+                    /^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/.exec(body) ||
+                    /(?:function\s*\w*\s*|async\s+)?\(\s*([^)]*)\)/.exec(body);
+                  const params = paramsMatch
+                    ? paramsMatch[1].split(',').map((part) =>
+                        part.trim().split(/[=\s]/)[0])
+                        .filter(Boolean)
+                    : [];
+                  const elementParam =
+                    (last === 'reduce' || last === 'reduceRight')
+                      ? params[1] : params[0];
+                  const returnsElement = elementParam &&
+                    new RegExp(
+                      '=>\\s*\\(?\\s*\\[?\\s*\\(?\\s*\\{?\\s*' +
+                      elementParam + '(?![\\w$.])' +
+                      '|return\\s+\\(?\\s*\\[?\\s*\\(?\\s*\\{?\\s*' +
+                      elementParam + '(?![\\w$.])')
+                      .test(body);
                   iterationLoader = Boolean(returnsElement) ||
                     /(?:\.|\[\s*['"`])(require|_load|parent|children|constructor|mainModule)\b/
                       .test(body);
@@ -960,22 +995,47 @@ function scanSpecifiers(text) {
               }
               if (iterationLoader) {
                 specs.push(NON_LITERAL_SPECIFIER);
-              } else if (iterationMethod && chain.some(
-                  (memberName) => ['parent', 'children',
-                    'constructor', 'mainModule']
-                    .includes(memberName))) {
-                // children.filter(...)[0].require: indexing the
-                // iteration result reaches a child loader.
-                const cbOpen = skipWsComments(cursor);
-                if (text[cbOpen] === '(') {
-                  const cbClose = findCloseParen(cbOpen + 1);
-                  if (cbClose !== -1) {
-                    const follow = readMember(cbClose + 1);
-                    if (follow && (follow.nonLiteral ||
-                        ['require', '_load'].includes(follow.name))) {
+              } else if (chain.some((memberName) =>
+                  ['parent', 'children', 'constructor',
+                    'mainModule'].includes(memberName))) {
+                // Walk members/calls/indexes after the chain:
+                // children.filter(...).at(0).require,
+                // children.values().next().value.require.
+                // A benign terminal read stays clean.
+                let walk = cursor;
+                let sawCall = false;
+                for (let hops = 0; hops < 32; hops += 1) {
+                  const at = skipWsComments(walk);
+                  if (text[at] === '(') {
+                    const closeParen = findCloseParen(at + 1);
+                    if (closeParen === -1) break;
+                    sawCall = true;
+                    walk = closeParen + 1;
+                    continue;
+                  }
+                  const follow = readMember(at);
+                  if (!follow) break;
+                  if (follow.nonLiteral) {
+                    const rest = text.slice(follow.end,
+                      follow.end + 40);
+                    if (/^[^\]]*\]\s*(\.\s*(filename|id|path|paths|loaded|exports|length)\b|;|\)|,|$|&&|\|\|)/
+                        .test(rest)) break;
+                    if (sawCall) {
                       specs.push(NON_LITERAL_SPECIFIER);
                     }
+                    break;
                   }
+                  if (['require', '_load'].includes(follow.name)) {
+                    const end = scanCall(follow.end, true);
+                    if (end === null) {
+                      specs.push(NON_LITERAL_SPECIFIER);
+                    }
+                    break;
+                  }
+                  if (['filename', 'id', 'path', 'paths',
+                      'loaded', 'exports', 'length']
+                      .includes(follow.name)) break;
+                  walk = follow.end;
                 }
               }
               if (loaderBearing && aliasPosition(i, callEnd)) {

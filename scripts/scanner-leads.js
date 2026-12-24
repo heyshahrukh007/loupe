@@ -694,6 +694,7 @@ function isBroadPattern(token) {
       decodeClassChar(parseInt('0' + oct, 8)) || match)
     .replace(/\\([0-7]{2,3})/g, (match, oct) =>
       decodeClassChar(parseInt(oct, 8)) || match)
+    .replace(/[@+?]\(([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/\[([A-Za-z0-9_/-])-\1\]/g, '$1')
     .replace(/\[([A-Za-z0-9_/-])\1+\]/g, '$1')
     .replace(/\((?:\?:)?([A-Za-z0-9_.-])(?:\|\1)+\)/g, '$1')
@@ -715,7 +716,11 @@ function isBroadPattern(token) {
     .replace(/\(([A-Za-z0-9_-]+)\)/g, '$1')
     .replace(/\(\?:([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/([A-Za-z0-9_\])./-])\{0*1(?:,0*1)?\}/g, '$1')
-    .replace(/([A-Za-z.)])\{[01],\d*\}/g, '$1')
+    .replace(/([A-Za-z.)])\{0*[01],0*\d*\}/g, '$1')
+    .replace(/\[([A-Za-z0-9_/-])\][+?]/g, '$1')
+    .replace(/\(\?'[A-Za-z_$][\w$]*'([A-Za-z0-9_.-]+)\)/g, '$1')
+    .replace(/\(\?P<[A-Za-z_$][\w$]*>([A-Za-z0-9_.-]+)\)/g, '$1')
+    .replace(/[@+?]\(([A-Za-z0-9_.-]+)\)/g, '$1')
     .replace(/\/(?:\{0*1(?:,0*1)?\})/g, '/')
     .replace(/([A-Za-z])[+?](?=[A-Za-z/])/g, '$1')
     .replace(/\\\//g, '/')
@@ -730,6 +735,8 @@ function isBroadPattern(token) {
       decodeClassChar(parseInt(oct, 8)) || match)
     .replace(/\((?:\?:)?([A-Za-z0-9_.-])\)/g, '$1')
     .replace(/^(\^|\\A)?(?:\.\/)+/, '$1');
+  value = value.replace(/(?:^|\/)[A-Za-z0-9_.-]+\/\.\.\//g,
+    (match) => (match.startsWith('/') ? '/' : ''));
   // Grouped tree segment, capturing or not, nested or not:
   // (src|lib)/.*, ((?:src|lib))/.*, (?i:src)/.*,
   // (?<name>src)/.*, (?:src)/.* all normalize to the brace or
