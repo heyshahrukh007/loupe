@@ -23,6 +23,12 @@ function finding(overrides = {}) {
     attackPath: 'GET /invoices/:id without ownership check',
     impact: 'Cross-tenant invoice disclosure',
     fix: 'Check ownership on the server before returning the invoice',
+    poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+      usesLiveCredentials: false, usesRealData: false,
+      marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
+    trace: { source: 'GET /invoices/:id id parameter',
+      sink: 'invoice query without owner scope',
+      precondition: 'attacker holds any valid account' },
     ...overrides,
   };
 }
@@ -113,8 +119,22 @@ describe('baseline', () => {
 
     fs.writeFileSync(path.join(root, 'src', 'invoices.js'), 'export const x = 2;\n');
     assert.deepEqual(compareBaseline(root, baseline, null).changedFiles, ['src/invoices.js']);
-    const resolved = compareBaseline(root, baseline, doc([]));
+    // HIGH absence alone is closurePending, not resolved; complete
+    // fix-verification is what closes it.
+    const absent = compareBaseline(root, baseline, doc([]));
+    assert.deepEqual(absent.resolved, []);
+    assert.equal(absent.closurePending.length, 1);
+    const resolved = compareBaseline(root, baseline, {
+      ...doc([]),
+      fixVerifications: [{ finding: fingerprint(finding()),
+        pocBefore: 'reproduced', pocAfter: 'blocked',
+        marker: 'LOUPE-POC-F1', variantsTried: 2,
+        siblingPathsChecked: true,
+        regressionTest: { file: 'tests/invoices.test.js',
+          failsOnPreFix: true } }],
+    });
     assert.deepEqual(resolved.resolved, [fingerprint(finding())]);
+    assert.deepEqual(resolved.closurePending, []);
   });
 
   it('excludes refuted findings and rejects escaping baseline paths', () => {

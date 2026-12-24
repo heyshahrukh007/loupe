@@ -120,3 +120,18 @@ themselves; none is bundled, vendored, installed, or required, and
 no endorsement is implied. SARIF is the OASIS Static Analysis Results
 Interchange Format; Loupe reads and writes the format, no SARIF
 material is reproduced.
+
+Tiered proof-of-concept requirements, fix-verification closure
+(reproducing a PoC on the baseline, blocking it after the fix, and
+pinning the fix with a regression test), the model-free pattern and
+added-lines live-key pre-check with its inclusion/exclusion taxonomy,
+per-repo guidance files with precedence and symlink refusal, effort
+tiers with invariant verification, and panel-reviewed patch-file mode
+were implemented in Loupe's own words from widely used
+security-review practices surveyed in public skills (including
+Anthropic's claude-security and security-guidance material and Trail
+of Bits' post-patch-validation / fp-check skills, CC-BY-SA-4.0, read
+for ideas only; no hooks or SDK machinery was adopted). No code, key
+pattern corpora, or text was copied; Loupe's patterns, schema, and
+wording are its own. Provider names in key-shape kinds are nominative
+only; no endorsement is implied.

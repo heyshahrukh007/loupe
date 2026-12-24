@@ -14,6 +14,12 @@
 // forever. Accepted-risk findings export suppressed the same way: the
 // claim is true, an owner accepted it until outcomeExpiresAt. A
 // refutation without an outcome/justification suppresses nothing.
+// Tiered proof propagates as a summary, never the exploit itself:
+// poc exports {bounded, usesLiveCredentials, usesRealData,
+// reproducesOnBaseline} without artifact path or marker (those stay in
+// the private findings document); pocWaiver exports its reason (the
+// justification is the point); trace/precondition export in full;
+// fixVerification exports without its marker.
 // Design findings (kind:"design") export as a separate "Loupe Design"
 // run, never mixed into the security run: only confirmed, locatable,
 // effectively-open defects (blocker->error, major->warning,
@@ -290,6 +296,24 @@ function toSarif(doc, version) {
           } : {}),
           ...(finding.scannerEvidence
             ? { scannerEvidence: finding.scannerEvidence } : {}),
+          ...(finding.poc ? { poc: {
+            bounded: finding.poc.bounded,
+            usesLiveCredentials: finding.poc.usesLiveCredentials,
+            usesRealData: finding.poc.usesRealData,
+            reproducesOnBaseline: finding.poc.reproducesOnBaseline,
+          } } : {}),
+          ...(finding.pocWaiver
+            ? { pocWaiver: { reason: finding.pocWaiver.reason } } : {}),
+          ...(finding.trace ? { trace: finding.trace } : {}),
+          ...(finding.fixVerification ? { fixVerification: {
+            pocBefore: finding.fixVerification.pocBefore,
+            pocAfter: finding.fixVerification.pocAfter,
+            variantsTried: finding.fixVerification.variantsTried,
+            siblingPathsChecked: finding.fixVerification.siblingPathsChecked,
+            ...(finding.fixVerification.regressionTest
+              ? { regressionTest: finding.fixVerification.regressionTest }
+              : {}),
+          } } : {}),
           ...(finding.condition ? { condition: finding.condition } : {}),
           ...(finding.invariants ? { invariants: finding.invariants } : {}),
           ...(finding.evidenceLevel ? { evidenceLevel: finding.evidenceLevel } : {}),
@@ -316,6 +340,9 @@ function selfTest() {
     category: 'authz', title: 'x', file: 'src/a.js', lineStart: 1,
     attackPath: 'a', impact: 'i', fix: 'f',
     standards: { cwe: 'CWE-862', owaspTop10: 'A01:2025' },
+    poc: { artifact: '.loupe/poc/f-2.js', bounded: true,
+      usesLiveCredentials: false, usesRealData: false,
+      marker: 'LOUPE-POC-F2', reproducesOnBaseline: true },
   }] }, '0.0.0').runs[0];
   const designDoc = { version: 1, findings: [{
     kind: 'design', id: 'D-1', ruleId: 'dual-write', axis: 'data-consistency',
@@ -362,6 +389,9 @@ function selfTest() {
     tagged.tool.driver.rules[0].relationships[0].target.id === 'CWE-862',
     tagged.tool.driver.rules[0].properties.tags.includes('external/cwe/cwe-862'),
     tagged.tool.driver.rules[0].properties.precision === 'high',
+    tagged.results[0].properties.poc.reproducesOnBaseline === true &&
+      !JSON.stringify(tagged).includes('.loupe/poc/f-2.js') &&
+      !JSON.stringify(tagged).includes('LOUPE-POC-F2'),
   ];
   if (checks.some((ok) => !ok)) {
     console.error('findings-to-sarif self-test FAILED');

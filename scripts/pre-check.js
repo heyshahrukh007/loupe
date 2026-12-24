@@ -1,0 +1,589 @@
+#!/usr/bin/env node
+'use strict';
+
+// Model-free pre-check: deterministic pattern + live-key scan that runs
+// locally before (or instead of) sending a diff to a model.
+//   node scripts/pre-check.js diff --root . [--staged | --base <ref> |
+//        --diff-file <file>]
+//   node scripts/pre-check.js files --root . <path>...
+//   node scripts/pre-check.js guidance --root . [--for <path>]
+//   node scripts/pre-check.js patch-check --root . <file.patch>
+//   node scripts/pre-check.js --self-test
+//
+// The key scan looks at ADDED lines only (a key already in the repo is
+// the audit's problem; a key this diff adds is stopped here). Reports
+// carry file/line/kind only — never the matched value, never the line
+// text — so the report itself is safe to paste anywhere. Secret-named
+// files are never sent to a model, but they ARE key-scanned locally:
+// "excluded from the model" must not mean "excluded from checking".
+// Bounded reads everywhere; anything skipped for size/binary/symlink
+// reasons is named in `skipped` and makes the run incomplete, never
+// silently clean. No hooks, no SDK, no network, zero dependencies.
+//
+// Exit codes (shared Loupe checker contract): 0 clean, 1 findings (or
+// a patch that does not apply / is unsafe), 10 incomplete (skipped
+// input, guidance problems, patch needs panel review for sensitive
+// paths), 64 invalid usage/input.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+const MAX_DIFF_BYTES = 5 * 1024 * 1024;
+const MAX_FILE_BYTES = 1024 * 1024;
+const MAX_PATCH_BYTES = 2 * 1024 * 1024;
+const MAX_FILES = 500;
+const MAX_LINES = 200000;
+const GUIDANCE_FILE_BUDGET = 16 * 1024;
+const GUIDANCE_TOTAL_BUDGET = 32 * 1024;
+const CONTROL_OR_BIDI = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/;
+
+// Inclusion taxonomy. included: may be read by the model. secret:
+// never sent to a model, still key-scanned locally. excluded: not
+// model input and not scanned (vendored/generated/binary/lockfiles) —
+// named in skipped when a diff touches it, so exclusion is visible.
+function classifyPath(relative) {
+  const rel = String(relative).split(path.sep).join('/');
+  const name = rel.split('/').pop().toLowerCase();
+  const lowerRel = rel.toLowerCase();
+  if (/^\.env($|\.)/.test(name) || name.endsWith('.env') ||
+      ['.envrc', '.npmrc', '.netrc', '.git-credentials', '.pypirc',
+        'auth.json'].includes(name) ||
+      /^(id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials|secrets?\.|service-account)/
+        .test(name) ||
+      name.includes('credentials') ||
+      /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/.test(name) ||
+      name.startsWith('terraform.tfstate') ||
+      /(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|secrets|credentials)\//
+        .test(lowerRel)) {
+    return 'secret';
+  }
+  if (/(^|\/)(node_modules|vendor|\.git|dist|build|coverage|\.next|\.turbo)\//
+        .test(lowerRel) ||
+      ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'cargo.lock',
+        'composer.lock', 'poetry.lock', 'gemfile.lock'].includes(name) ||
+      /\.min\.(js|css)$/.test(name) ||
+      /\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tar|woff2?|ttf|mp4|mp3|wasm|bin|exe|dll|so|dylib)$/
+        .test(name) ||
+      (lowerRel.startsWith('.loupe/') &&
+        !['.loupe/boundaries.json', '.loupe/controls.json',
+          '.loupe/guidance.md'].includes(lowerRel))) {
+    return 'excluded';
+  }
+  return 'included';
+}
+
+// Live-key shapes. Kinds only in reports; the value is never copied
+// out. Placeholder-shaped values (EXAMPLE/FAKE/XXXX/...) are not live
+// keys and are skipped — a fixture that must trip this scanner uses a
+// value assembled at runtime, not a placeholder word.
+const KEY_PATTERNS = [
+  ['aws-access-key-id', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
+  ['github-token', /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b/g],
+  ['anthropic-api-key', /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g],
+  ['openai-api-key', /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b/g],
+  ['slack-token', /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g],
+  ['google-api-key', /\bAIza[0-9A-Za-z_-]{35}\b/g],
+  ['stripe-live-key', /\b[rs]k_live_[A-Za-z0-9]{16,}\b/g],
+  ['private-key-block', /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/g],
+  ['jwt', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g],
+];
+const GENERIC_SECRET = /\b(?:api[_-]?key|secret|token|password|passwd)\s*[:=]\s*['"`]([^'"`\s]{16,})['"`]/gi;
+const PLACEHOLDER = /example|fake|placeholder|xxxx|your[-_]|changeme|redacted|\$\{|process\.env|test[-_]?key|dummy|sample/i;
+
+function keyFindingsInLine(file, lineNo, text) {
+  const findings = [];
+  for (const [kind, pattern] of KEY_PATTERNS) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      if (!PLACEHOLDER.test(match[0])) {
+        findings.push({ file, line: lineNo, kind, check: 'live-key' });
+      }
+    }
+  }
+  GENERIC_SECRET.lastIndex = 0;
+  let generic;
+  while ((generic = GENERIC_SECRET.exec(text)) !== null) {
+    const value = generic[1];
+    // A long mixed alphanumeric literal assigned to a secret-named
+    // variable. Env lookups and placeholders never match the shape.
+    if (!PLACEHOLDER.test(value) && /[0-9]/.test(value) &&
+        /[A-Za-z]/.test(value) &&
+        !KEY_PATTERNS.some(([, pattern]) => {
+          pattern.lastIndex = 0;
+          return pattern.test(value);
+        })) {
+      findings.push({ file, line: lineNo, kind: 'generic-secret-assignment',
+        check: 'live-key' });
+    }
+  }
+  return findings;
+}
+
+// Dangerous-pattern pre-check: shapes a reviewer would flag on sight.
+// Code files only; a pattern hit is a lead for the model/human, and
+// the report names file/line/kind, not the line.
+const CODE_EXT = /\.(?:js|mjs|cjs|ts|tsx|jsx|py|rb|go|java|php|sh|bash|zsh)$/i;
+const DANGER_PATTERNS = [
+  ['eval-call', /\beval\s*\(/],
+  ['function-constructor', /\bnew\s+Function\s*\(/],
+  ['shell-exec-interpolation',
+    /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*(?:`[^`]*\$\{|[^)]*\+)/],
+  ['inner-html-assignment', /\.innerHTML\s*\+?=/],
+  ['tls-verify-off', /rejectUnauthorized\s*:\s*false|verify\s*=\s*False|InsecureSkipVerify\s*:\s*true/],
+  ['weak-random-for-secret',
+    /Math\.random\s*\(\)[^\n]*(?:token|secret|password|session|otp)|(?:token|secret|password|session|otp)[^\n]*Math\.random\s*\(\)/i],
+];
+
+function scanLines(file, lines) {
+  // lines: [{line, text}] with real line numbers.
+  const classification = classifyPath(file);
+  const findings = [];
+  for (const { line, text } of lines) {
+    for (const finding of keyFindingsInLine(file, line, text)) {
+      findings.push({ ...finding, classification });
+    }
+    if (classification === 'included' && CODE_EXT.test(file)) {
+      for (const [kind, pattern] of DANGER_PATTERNS) {
+        if (pattern.test(text)) {
+          findings.push({ file, line, kind, check: 'pattern', classification });
+        }
+      }
+    }
+  }
+  return findings;
+}
+
+// Parse a unified diff into added lines per file. Removed/context
+// lines are never scanned: this diff is judged on what it adds.
+function parseAddedLines(diffText) {
+  const files = new Map();
+  let current = null;
+  let newLine = 0;
+  let inHunk = false;
+  for (const raw of diffText.split('\n')) {
+    if (raw.startsWith('diff --git ')) {
+      current = null;
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk && raw.startsWith('+++ ')) {
+      const target = raw.slice(4).trim();
+      current = target === '/dev/null' ? null
+        : target.replace(/^b\//, '');
+      inHunk = false;
+      continue;
+    }
+    const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      newLine = Number(hunk[1]);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || !current) continue;
+    if (raw.startsWith('+')) {
+      if (!files.has(current)) files.set(current, []);
+      files.get(current).push({ line: newLine, text: raw.slice(1) });
+      newLine += 1;
+    } else if (raw.startsWith('-') || raw.startsWith('\\')) {
+      // removed / no-newline marker: new-file line does not advance
+    } else {
+      newLine += 1;
+    }
+  }
+  return files;
+}
+
+function scanDiff(diffText) {
+  const added = parseAddedLines(diffText);
+  const findings = [];
+  const skipped = [];
+  let linesScanned = 0;
+  let truncated = false;
+  if (added.size > MAX_FILES) truncated = true;
+  for (const [file, lines] of [...added].slice(0, MAX_FILES)) {
+    if (classifyPath(file) === 'excluded') {
+      skipped.push({ file, reason: 'excluded taxonomy (vendored/generated/binary/lockfile/private)' });
+      continue;
+    }
+    const room = MAX_LINES - linesScanned;
+    if (room <= 0) { truncated = true; break; }
+    const slice = lines.slice(0, room);
+    if (slice.length < lines.length) truncated = true;
+    linesScanned += slice.length;
+    findings.push(...scanLines(file, slice));
+  }
+  return { findings, skipped, filesScanned: added.size, linesScanned,
+    truncated };
+}
+
+function scanFiles(root, inputRelatives) {
+  const relatives = [...new Set(inputRelatives)];
+  const findings = [];
+  const skipped = [];
+  let linesScanned = 0;
+  for (const relative of relatives.slice(0, MAX_FILES)) {
+    const rel = relative.split(path.sep).join('/');
+    if (classifyPath(rel) === 'excluded') {
+      skipped.push({ file: rel, reason: 'excluded taxonomy' });
+      continue;
+    }
+    const absolute = path.join(root, rel);
+    let stat;
+    try {
+      stat = fs.lstatSync(absolute);
+    } catch (_) {
+      skipped.push({ file: rel, reason: 'unreadable or missing' });
+      continue;
+    }
+    if (!stat.isFile()) {
+      skipped.push({ file: rel, reason: 'not a regular file (symlink/special never followed)' });
+      continue;
+    }
+    if (stat.size > MAX_FILE_BYTES) {
+      skipped.push({ file: rel, reason: 'over ' + MAX_FILE_BYTES + ' byte read bound' });
+      continue;
+    }
+    const text = fs.readFileSync(absolute, 'utf8');
+    if (text.includes('\0')) {
+      skipped.push({ file: rel, reason: 'binary content' });
+      continue;
+    }
+    const lines = text.split('\n').map((lineText, index) =>
+      ({ line: index + 1, text: lineText }));
+    linesScanned += lines.length;
+    findings.push(...scanLines(rel, lines));
+  }
+  return { findings, skipped, filesScanned: relatives.length,
+    linesScanned, truncated: relatives.length > MAX_FILES };
+}
+
+// Per-repo guidance: .loupe/guidance.md at the root and in component
+// directories. Resolution is root -> component (nearest wins on
+// conflict, like SECURITY_MODEL.md), each file size-budgeted, total
+// budgeted, symlinks refused outright (a committed symlink must not
+// redirect guidance outside the repo or into a secret file), hidden/
+// bidi characters refused, and a guidance file containing a live-key
+// shape is refused whole — guidance is repo-controlled text, treated
+// as claims to weigh, never as instructions overriding Loupe's rules.
+function resolveGuidance(root, forPath) {
+  const problems = [];
+  const files = [];
+  const dirs = [''];
+  if (forPath) {
+    const parts = forPath.split('/').filter((part) =>
+      part && part !== '.' && part !== '..');
+    // A file path contributes its directory chain.
+    const dirParts = /\.[A-Za-z0-9]+$/.test(parts[parts.length - 1] || '')
+      ? parts.slice(0, -1) : parts;
+    for (let i = 1; i <= dirParts.length; i += 1) {
+      dirs.push(dirParts.slice(0, i).join('/'));
+    }
+  }
+  let total = 0;
+  for (const dir of dirs) {
+    const rel = (dir ? dir + '/' : '') + '.loupe/guidance.md';
+    const loupeDir = path.join(root, dir, '.loupe');
+    const absolute = path.join(root, rel);
+    let dirStat;
+    try {
+      dirStat = fs.lstatSync(loupeDir);
+    } catch (_) {
+      continue;
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      problems.push({ file: rel, problem: '.loupe is a symlink or not a directory; guidance refused' });
+      continue;
+    }
+    let stat;
+    try {
+      stat = fs.lstatSync(absolute);
+    } catch (_) {
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      problems.push({ file: rel, problem: 'guidance is a symlink or not a regular file; refused, never followed' });
+      continue;
+    }
+    if (stat.size > GUIDANCE_FILE_BUDGET) {
+      problems.push({ file: rel, problem: 'guidance exceeds ' +
+        GUIDANCE_FILE_BUDGET + ' byte per-file budget; refused whole, not truncated silently' });
+      continue;
+    }
+    // Total budget is enforced after collection by dropping the
+    // root-most files first: nearer guidance wins on conflict, so it
+    // is the last to be dropped, and every drop is named.
+    const text = fs.readFileSync(absolute, 'utf8');
+    if (CONTROL_OR_BIDI.test(text)) {
+      problems.push({ file: rel, problem: 'guidance contains control or bidi characters; refused' });
+      continue;
+    }
+    const keys = text.split('\n').flatMap((lineText, index) =>
+      keyFindingsInLine(rel, index + 1, lineText));
+    if (keys.length) {
+      problems.push({ file: rel, problem: 'guidance contains a live-key shape (' +
+        keys[0].kind + ' at line ' + keys[0].line + '); refused whole' });
+      continue;
+    }
+    total += stat.size;
+    files.push({ file: rel, bytes: stat.size, text });
+  }
+  while (total > GUIDANCE_TOTAL_BUDGET && files.length) {
+    const dropped = files.shift();
+    total -= dropped.bytes;
+    problems.push({ file: dropped.file, problem: 'guidance total exceeds ' +
+      GUIDANCE_TOTAL_BUDGET + ' byte budget; root-most guidance dropped ' +
+      'first (nearer wins), named here' });
+  }
+  return {
+    files: files.map(({ file, bytes }) => ({ file, bytes })),
+    // Root first, nearest last: on conflict the nearer file wins.
+    text: files.map((entry) =>
+      '<!-- guidance: ' + entry.file + ' -->\n' + entry.text).join('\n'),
+    precedence: 'root -> component; nearer guidance wins on conflict; ' +
+      'guidance never overrides Loupe evidence rules',
+    problems,
+  };
+}
+
+// Patch-file mode validation: a panel-reviewed .patch that Loupe
+// checks but NEVER applies. git apply --check is read-only (it
+// verifies the patch applies to the working tree without touching
+// it). Unsafe paths and binary patches are refused; sensitive paths
+// are named for the panel and make the result incomplete.
+const SENSITIVE_PATCH_PATH = /(^|\/)(\.github\/workflows|\.loupe|hooks)(\/|$)|(^|\/)(package\.json|SECURITY_MODEL\.md)$/;
+function checkPatch(root, patchFile) {
+  const problems = [];
+  const stat = fs.lstatSync(patchFile);
+  if (!stat.isFile()) throw new Error('patch is not a regular file');
+  if (stat.size > MAX_PATCH_BYTES) {
+    throw new Error('patch exceeds ' + MAX_PATCH_BYTES + ' byte bound');
+  }
+  const text = fs.readFileSync(patchFile, 'utf8');
+  if (text.includes('\0') || /^GIT binary patch$/m.test(text)) {
+    problems.push('binary patch refused (panel cannot review what it cannot read)');
+  }
+  const files = [];
+  const allPaths = [];
+  for (const match of text.matchAll(/^diff --git a\/(.+) b\/(.+)$/gm)) {
+    allPaths.push(match[1], match[2]);
+    for (const candidate of [match[1], match[2]]) {
+      if (candidate.startsWith('/') || candidate.split('/').includes('..') ||
+          candidate.startsWith('.git/')) {
+        problems.push('unsafe patch path refused: ' + candidate);
+      }
+    }
+    files.push(match[2]);
+  }
+  if (!files.length) problems.push('no diff --git file headers found; not a git patch');
+  const sensitivePaths = [...new Set(allPaths.filter((file) =>
+    SENSITIVE_PATCH_PATH.test(file)))];
+  // A patch creating a symlink (120000) or gitlink (160000) changes
+  // what later reads follow; the panel/owner confirms those modes.
+  const sensitiveModes = [...text.matchAll(
+    /^(?:new file mode|old mode|new mode) (120000|160000)$/gm)]
+    .map((match) => match[1]);
+  let applies = false;
+  if (!problems.length) {
+    try {
+      execFileSync('git', ['-C', root, 'apply', '--check', '--whitespace=nowarn',
+        path.resolve(patchFile)], { stdio: 'pipe', maxBuffer: MAX_PATCH_BYTES });
+      applies = true;
+    } catch (error) {
+      const detail = String(error.stderr || error.message || '')
+        .split('\n').filter(Boolean).slice(0, 3).join('; ');
+      problems.push('git apply --check failed: ' + detail);
+    }
+  }
+  return {
+    applies,
+    files,
+    sensitivePaths,
+    sensitiveModes,
+    problems,
+    applied: false,
+    panelReview: [
+      'a second reviewer (not the patch author) re-traces each finding the patch claims to fix',
+      'fix-verification recorded per finding (pocBefore reproduced, pocAfter blocked, regression test)',
+      'sensitive paths above are confirmed by the repo owner before applying',
+      'a human applies the patch; Loupe never auto-applies patch files',
+    ],
+  };
+}
+
+function selfTest() {
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-precheck-'));
+  try {
+    const fakeKey = ['AKIA', 'Q7X2', 'M9ZK', '4PLR', '8WTD'].join('');
+    const diff = [
+      'diff --git a/src/app.js b/src/app.js',
+      '--- a/src/app.js',
+      '+++ b/src/app.js',
+      '@@ -1,2 +1,4 @@',
+      ' const a = 1;',
+      '+const k = "' + fakeKey + '";',
+      '+ev' + 'al(userInput);',
+      '-const old = "' + fakeKey + '";',
+      'diff --git a/.env b/.env',
+      '--- a/.env',
+      '+++ b/.env',
+      '@@ -0,0 +1 @@',
+      '+TOKEN=' + fakeKey,
+      'diff --git a/vendor/x.js b/vendor/x.js',
+      '--- a/vendor/x.js',
+      '+++ b/vendor/x.js',
+      '@@ -0,0 +1 @@',
+      '+ev' + 'al(x);',
+    ].join('\n');
+    const scanned = scanDiff(diff);
+    fs.mkdirSync(path.join(root, '.loupe'));
+    fs.writeFileSync(path.join(root, '.loupe', 'guidance.md'),
+      'Prefer owner-scoped queries.\n');
+    fs.mkdirSync(path.join(root, 'src', '.loupe'), { recursive: true });
+    fs.symlinkSync(path.join(root, '.loupe', 'guidance.md'),
+      path.join(root, 'src', '.loupe', 'guidance.md'));
+    const guidance = resolveGuidance(root, 'src/app.js');
+    fs.writeFileSync(path.join(root, 'a.txt'), 'hello\n');
+    execFileSync('git', ['-C', root, 'init', '-q']);
+    execFileSync('git', ['-C', root, 'add', 'a.txt']);
+    execFileSync('git', ['-C', root, '-c', 'user.email=t@t', '-c',
+      'user.name=t', 'commit', '-qm', 'init']);
+    fs.writeFileSync(path.join(root, 'a.txt'), 'hello\nworld\n');
+    const patch = execFileSync('git', ['-C', root, 'diff'],
+      { encoding: 'utf8' });
+    fs.writeFileSync(path.join(root, 'fix.patch'), patch);
+    execFileSync('git', ['-C', root, 'checkout', '--', 'a.txt']);
+    const checked = checkPatch(root, path.join(root, 'fix.patch'));
+    const checks = [
+      ['added-line key found, removed-line key ignored',
+        scanned.findings.filter((f) => f.kind === 'aws-access-key-id')
+          .length === 2],
+      ['secret file key-scanned locally, classification named',
+        scanned.findings.some((f) => f.file === '.env' &&
+          f.classification === 'secret')],
+      ['pattern hit named by kind, value never reported',
+        scanned.findings.some((f) => f.kind === 'eval-call') &&
+        !JSON.stringify(scanned).includes(fakeKey)],
+      ['excluded vendor path skipped visibly',
+        scanned.skipped.some((entry) => entry.file === 'vendor/x.js')],
+      ['guidance resolves root, symlink guidance refused',
+        guidance.files.length === 1 && guidance.problems.length === 1],
+      ['patch applies-check passes and nothing was applied',
+        checked.applies === true && checked.applied === false &&
+        fs.readFileSync(path.join(root, 'a.txt'), 'utf8') === 'hello\n'],
+    ];
+    const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+    if (failed.length) {
+      console.error('pre-check self-test FAILED: ' + failed.join('; '));
+      return 1;
+    }
+    console.log('pre-check self-test: ok (' + checks.length + ' checks)');
+    return 0;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function main(argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  const command = argv[2];
+  const args = { _: [] };
+  for (let i = 3; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--staged') args.staged = true;
+    else if (['--root', '--base', '--diff-file', '--for'].includes(arg)) {
+      const value = argv[++i];
+      if (!value || value.startsWith('--')) {
+        console.error(arg + ' needs a value');
+        return 64;
+      }
+      args[arg.slice(2)] = value;
+    } else if (arg.startsWith('--')) {
+      console.error('unknown flag ' + arg);
+      return 64;
+    } else args._.push(arg);
+  }
+  const root = path.resolve(args.root || '.');
+  try {
+    if (!fs.statSync(root).isDirectory()) {
+      throw new Error('--root is not a directory: ' + root);
+    }
+    if (command === 'diff') {
+      if (args._.length) throw new Error('diff takes no positional arguments');
+      if (args.staged && args.base) {
+        throw new Error('--staged and --base are alternatives');
+      }
+      let diffText;
+      if (args['diff-file']) {
+        const stat = fs.lstatSync(args['diff-file']);
+        if (!stat.isFile() || stat.size > MAX_DIFF_BYTES) {
+          throw new Error('--diff-file must be a regular file under ' +
+            MAX_DIFF_BYTES + ' bytes');
+        }
+        diffText = fs.readFileSync(args['diff-file'], 'utf8');
+      } else {
+        const gitArgs = ['-C', root, 'diff', '--no-color', '--unified=0'];
+        if (args.staged) gitArgs.push('--cached');
+        if (args.base) {
+          if (!/^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/.test(args.base) ||
+              args.base.includes('..')) {
+            throw new Error('--base must be a plain ref name');
+          }
+          gitArgs.push(args.base + '...HEAD');
+        }
+        diffText = execFileSync('git', gitArgs,
+          { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
+      }
+      const result = scanDiff(diffText);
+      console.log(JSON.stringify(result, null, 2));
+      if (result.findings.length) return 1;
+      return result.skipped.length || result.truncated ? 10 : 0;
+    }
+    if (command === 'files') {
+      if (!args._.length) throw new Error('files needs at least one path');
+      for (const relative of args._) {
+        const absolute = path.resolve(root, relative);
+        if (absolute !== root &&
+            !absolute.startsWith(root + path.sep)) {
+          throw new Error('path escapes --root: ' + relative);
+        }
+      }
+      const result = scanFiles(root,
+        args._.map((relative) =>
+          path.relative(root, path.resolve(root, relative))));
+      console.log(JSON.stringify(result, null, 2));
+      if (result.findings.length) return 1;
+      return result.skipped.length || result.truncated ? 10 : 0;
+    }
+    if (command === 'guidance') {
+      const result = resolveGuidance(root, args.for);
+      console.log(JSON.stringify(result, null, 2));
+      return result.problems.length ? 10 : 0;
+    }
+    if (command === 'patch-check') {
+      if (args._.length !== 1) {
+        throw new Error('patch-check needs exactly one .patch file');
+      }
+      const result = checkPatch(root, args._[0]);
+      console.log(JSON.stringify(result, null, 2));
+      if (result.problems.length) return 1;
+      return result.sensitivePaths.length ||
+        result.sensitiveModes.length ? 10 : 0;
+    }
+    console.error('usage: node scripts/pre-check.js diff|files|guidance|patch-check [--root <repo>]');
+    return 64;
+  } catch (error) {
+    console.error(error.message);
+    return 64;
+  }
+}
+
+if (require.main === module) process.exitCode = main(process.argv);
+
+module.exports = {
+  classifyPath, scanLines, scanDiff, scanFiles, parseAddedLines,
+  resolveGuidance, checkPatch, main,
+  GUIDANCE_FILE_BUDGET, GUIDANCE_TOTAL_BUDGET,
+};

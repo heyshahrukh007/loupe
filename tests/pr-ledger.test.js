@@ -32,7 +32,14 @@ const finding = (overrides = {}) => ({
   severity: 'HIGH', confidence: 'CONFIRMED', verdict: 'confirmed',
   file: 'src/invoices/read.js', lineStart: 10,
   attackPath: 'GET /invoices/:id', impact: 'cross-tenant read',
-  fix: 'scope the query by owner', ...overrides,
+  fix: 'scope the query by owner',
+  poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+    usesLiveCredentials: false, usesRealData: false,
+    marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
+  trace: { source: 'GET /invoices/:id id parameter',
+    sink: 'invoice query without owner scope',
+    precondition: 'attacker holds any valid account' },
+  ...overrides,
 });
 const sweep = (overrides = {}) => ({
   patterns: ['findInvoiceById'], axes: ['route', 'entry-point'],

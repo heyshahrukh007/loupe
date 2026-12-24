@@ -43,6 +43,12 @@ function securityFinding(overrides = {}) {
     title: 'Record readable by any user id', file: 'src/a.js',
     lineStart: 1, attackPath: 'GET /records/:id',
     impact: 'disclosure', fix: 'check owner',
+    poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+      usesLiveCredentials: false, usesRealData: false,
+      marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
+    trace: { source: 'GET /invoices/:id id parameter',
+      sink: 'invoice query without owner scope',
+      precondition: 'attacker holds any valid account' },
     ...overrides,
   };
 }

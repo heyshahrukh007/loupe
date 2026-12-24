@@ -63,6 +63,12 @@ function finding(overrides = {}) {
     verdict: 'confirmed', category: 'injection',
     title: 'Eval on user input', file: 'src/app.js', lineStart: 1,
     attackPath: 'GET /run?code=', impact: 'RCE', fix: 'remove eval',
+    poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+      usesLiveCredentials: false, usesRealData: false,
+      marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
+    trace: { source: 'GET /invoices/:id id parameter',
+      sink: 'invoice query without owner scope',
+      precondition: 'attacker holds any valid account' },
     ...overrides,
   };
 }

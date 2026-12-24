@@ -25,6 +25,12 @@ function selfTest() {
       evidenceLevel: 'source', attackPath: 'GET /records/:id',
       standards: { cwe: 'CWE-862', owaspTop10: 'A01:2025', apiTop10: 'API1:2023' },
       impact: 'Cross-tenant disclosure', fix: 'Check ownership server-side',
+    poc: { artifact: '.loupe/poc/f-1.js', bounded: true,
+      usesLiveCredentials: false, usesRealData: false,
+      marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
+    trace: { source: 'GET /invoices/:id id parameter',
+      sink: 'invoice query without owner scope',
+      precondition: 'attacker holds any valid account' },
     }],
   };
   const checks = [
