@@ -385,17 +385,28 @@ function exclusionScope(entry) {
   return { paths, categories };
 }
 
-const PLACEHOLDER_OWNER = /^(none|tbd|n\/?a|unknown|unassigned|pending|-+|\?+)$/i;
+// Placeholder owners, including qualified forms ("none yet",
+// "n/a - pending", "tbd (assign later)"): a placeholder word at the
+// start means nobody owns it, whatever trails after.
+const PLACEHOLDER_OWNER =
+  /^(none|tbd|n\/?a|unknown|unassigned|pending|no owner|not assigned|-+|\?+)(\b|\s|[-–—(:]|$)/i;
 
 function validOwner(owner) {
   return typeof owner === 'string' && owner.trim().length > 0 &&
     !PLACEHOLDER_OWNER.test(owner.trim());
 }
 
-// Negation-aware: "not confirmed", "unconfirmed", "to be confirmed"
-// must not read as confirmed just because the substring is present.
+// Negation-aware: "not confirmed", "not yet confirmed",
+// "confirmed: no", "isn't confirmed", "never been confirmed",
+// "unconfirmed", "to be confirmed" must not read as confirmed just
+// because the substring is present. A negation word within a small
+// window before "confirmed", or a no/false value after it, wins.
 function isConfirmedText(text) {
-  if (/\b(not|never|no|non|un)[-\s]?confirmed\b|\bunconfirmed\b|to be confirmed|pending confirmation|needs confirmation|awaiting confirmation/i
+  if (/\bconfirmed\s*[:=]\s*(no|false|not|never|pending|tbd)\b/i
+    .test(text)) return false;
+  if (/\b(not|never|no|non|un|isn'?t|hasn'?t|haven'?t|wasn'?t|weren'?t|ain'?t)[-\s]+(?:\w+[-\s]+){0,2}?confirmed\b/i
+    .test(text)) return false;
+  if (/\b(not|never|no|non|un)[-\s]?confirmed\b|\bunconfirmed\b|to be confirmed|pending confirmation|needs confirmation|awaiting confirmation|confirmation pending/i
     .test(text)) return false;
   return /\bconfirmed\b/i.test(text);
 }
@@ -731,7 +742,7 @@ function parseArgs(argv) {
     if (Object.hasOwn(args, key)) throw new Error('duplicate flag --' + key);
     if (!valueFlags.has(key)) throw new Error('unknown flag --' + key);
     const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-    if (!value || value.startsWith('--')) throw new Error('--' + key + ' needs a value');
+    if (!value || (eq === -1 && value.startsWith('--'))) throw new Error('--' + key + ' needs a value');
     args[key] = value;
   }
   return args;

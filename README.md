@@ -107,7 +107,7 @@ System Design is read-only by default and emits evidence-backed findings and Mer
 ## Docs
 
 - [INSTALL.md](./INSTALL.md) — hosts and advanced options
-- [CHANGELOG.md](./CHANGELOG.md)
+- [CHANGELOG.md](./CHANGELOG.md) — release history and breaking changes
 - [System Design methodology](./docs/system-design/methodology.md)
 - [System Design output examples](./docs/system-design/output-examples.md)
 - [docs/brand.md](./docs/brand.md) — identity, colors, PR status voice
@@ -128,9 +128,11 @@ System Design is read-only by default and emits evidence-backed findings and Mer
 - [docs/skill-spec-template.md](./docs/skill-spec-template.md) — per-skill SPEC.md maintenance-contract template
 - PR loader: `node scripts/pr-status.js start|stage|complete|fail <pr>`
 - [docs/vendor-ponytail.md](./docs/vendor-ponytail.md) — submodule bump
-- [docs/agent-portability.md](./docs/agent-portability.md)
+- [docs/agent-portability.md](./docs/agent-portability.md) — running Loupe across agent hosts
+- [docs/cursor-hooks.md](./docs/cursor-hooks.md) — Cursor session hooks (`scripts/cursor-hooks.js install|uninstall`)
+- [docs/RELEASE.md](./docs/RELEASE.md) — release checklist
 - [SECURITY.md](./SECURITY.md) — vulnerability reports
-- [CONTRIBUTING.md](./CONTRIBUTING.md)
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — contribution guide
 
 ## License
 

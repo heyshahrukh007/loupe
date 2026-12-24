@@ -196,7 +196,10 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   write `**/*.md` for Markdown anywhere). Declare scope at drive
   start from the PR's intent; widening it mid-drive is a decision to
   name in chat, not a silent edit. Out-of-scope files include
-  residue (below).
+  residue (below). A scope glob matching everything (`**`, `**/**`,
+  `*/**`, `*`) is a gap and never converges, glob star counts are
+  bounded against ReDoS-shaped patterns, and unknown ledger fields
+  are rejected, not ignored.
 - **Converged** only when the latest round reports zero blocking, no
   entry is open, no detector fired, and the scope guard ran clean.
   Deferrals and fix-pin waivers make a converged drive **partial**

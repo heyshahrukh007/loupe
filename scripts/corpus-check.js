@@ -49,6 +49,7 @@ const path = require('node:path');
 const {
   SECRET_NAME, skipDirs, relPosix, isPlainObject, unknownKeyErrors,
   writeGuarded, cliGate,
+  DECL_FILE,
 } = require('./lib');
 
 const DEFAULT_SKILL_DIR = path.join(
@@ -56,7 +57,6 @@ const DEFAULT_SKILL_DIR = path.join(
 
 const SKIP_DIRS = skipDirs('vendor', 'out', '.cache');
 const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|json|ya?ml|toml)$/i;
-const DECL_FILE = /\.d\.ts$/i;
 const TEST_OR_EXAMPLE = /(^|\/)(__tests__|__mocks__|tests?|spec|fixtures?|examples?|samples?|docs?)(\/|$)|\.(test|spec)\.[^.]+$/i;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_FILES = 20000;
@@ -96,40 +96,84 @@ const MAX_PATTERN_CHARS = 500;
 const MAX_DERIVED_PATTERNS = 100;
 
 // Reject the classic catastrophic shapes: a quantified group whose
-// body itself contains a quantifier ((a+)+, (a*)*, (\w+\s?)*) and
-// backreferences. Seed/derived patterns are candidate probes, not a
-// regex programming language; a pattern needing these is rewritten.
+// body contains, at any nesting depth, a quantifier ((a+)+,
+// ((a+))+, (a?)+, (\w+\s?)*) or an alternation ((a|aa)+, (a|a)+ —
+// overlapping branches backtrack exponentially, and disjointness
+// cannot be proven cheaply, so alternation inside a quantified
+// group is rejected conservatively even when branches look disjoint
+// like (a|b)*), plus backreferences. Seed/derived patterns are
+// auditor-authored candidate probes, not a regex programming
+// language; a pattern needing these is rewritten (hoist the
+// alternation out of the repetition, or bound the repetition).
 function hasNestedQuantifier(regex) {
   const stack = [];
   let inClass = false;
+  // A ? is a quantifier only when it does not open a group prefix
+  // (?: (?= (?<name> (?flags: and is not the lazy marker after a
+  // quantifier (a+? is one quantifier, not two).
+  let prevQuantifier = false;
+  let prevOpenParen = false;
+  const markQuantifier = () => {
+    if (stack.length) stack[stack.length - 1].quantified = true;
+    prevQuantifier = true;
+    prevOpenParen = false;
+  };
   for (let i = 0; i < regex.length; i++) {
     const char = regex[i];
     if (char === '\\') {
       if (/[1-9]/.test(regex[i + 1] || '')) return true; // backreference
       i++;
+      prevQuantifier = false;
+      prevOpenParen = false;
       continue;
     }
     if (inClass) {
-      if (char === ']') inClass = false;
+      if (char === ']') { inClass = false; prevQuantifier = false; }
       continue;
     }
-    if (char === '[') { inClass = true; continue; }
-    if (char === '(') { stack.push({ quantified: false }); continue; }
+    if (char === '[') { inClass = true; prevOpenParen = false; continue; }
+    if (char === '(') {
+      stack.push({ quantified: false, alternation: false });
+      prevQuantifier = false;
+      prevOpenParen = true;
+      continue;
+    }
     if (char === ')') {
       const group = stack.pop();
       const next = regex[i + 1] || '';
-      const quantified = next === '*' || next === '+' ||
+      const quantified = next === '*' || next === '+' || next === '?' ||
         (next === '{' && /^\{\d+(,\d*)?\}/.test(regex.slice(i + 1)));
-      if (quantified && group && group.quantified) return true;
-      if (quantified && stack.length) {
-        stack[stack.length - 1].quantified = true;
+      if (quantified && group &&
+          (group.quantified || group.alternation)) return true;
+      if (stack.length && group) {
+        // Propagate inner shape upward at any depth: ((a+))+$ and
+        // ((a|aa))+$ hide the dangerous body one level down.
+        const parent = stack[stack.length - 1];
+        parent.quantified = parent.quantified || group.quantified ||
+          quantified;
+        parent.alternation = parent.alternation || group.alternation;
       }
+      prevQuantifier = false;
+      prevOpenParen = false;
+      continue;
+    }
+    if (char === '|') {
+      if (stack.length) stack[stack.length - 1].alternation = true;
+      prevQuantifier = false;
+      prevOpenParen = false;
       continue;
     }
     if (char === '*' || char === '+' ||
         (char === '{' && /^\{\d+(,\d*)?\}/.test(regex.slice(i)))) {
-      if (stack.length) stack[stack.length - 1].quantified = true;
+      markQuantifier();
+      continue;
     }
+    if (char === '?' && !prevOpenParen && !prevQuantifier) {
+      markQuantifier();
+      continue;
+    }
+    prevQuantifier = false;
+    prevOpenParen = false;
   }
   return false;
 }
@@ -153,7 +197,8 @@ function compilePattern(entry, errors, where) {
   if (hasNestedQuantifier(entry.regex)) {
     errors.push(where + ': pattern regex has a nested quantifier or ' +
       'backreference (catastrophic-backtracking shape); rewrite it ' +
-      'without quantifying a group that contains a quantifier');
+      'without quantifying a group that contains a quantifier or ' +
+      'an alternation at any nesting depth');
     return null;
   }
   const flags = entry.flags === undefined ? '' : entry.flags;

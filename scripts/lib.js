@@ -130,6 +130,19 @@ function assertNoSymlinkDirs(targetPath, boundPath) {
   // checked: a committed symlink inside the repo is the attack; the
   // user's own home/tmp symlinks above the repo are their environment.
   const bound = boundPath ? path.resolve(boundPath) : process.cwd();
+  // The bound root itself must not be a symlink when explicitly
+  // named: root -> /elsewhere would redirect every guarded write
+  // while each component below it looks clean.
+  if (boundPath) {
+    try {
+      if (fs.lstatSync(bound).isSymbolicLink()) {
+        throw new Error('refusing to write through symlinked root: ' +
+          bound);
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
   const base = inside(bound, target) ? bound : path.parse(target).root;
   const parts = path.relative(base, path.dirname(target))
     .split(path.sep).filter((part) => part && part !== '.');
@@ -233,7 +246,13 @@ function normalizeCliArgs(argv, spec = {}) {
         if (inlineValue === '') {
           throw new CliUsageError(name + ' requires a non-empty value');
         }
-        out.push(name, inlineValue);
+        // --flag=--value stays atomic: splitting it would make the
+        // value look like a new flag to downstream parsers, which
+        // reject it. Parsers that accept = form (baseline, design,
+        // scanner-leads, security-model) consume it as the value;
+        // other parsers reject it as before, never misread it.
+        if (inlineValue.startsWith('--')) out.push(arg);
+        else out.push(name, inlineValue);
       } else {
         const next = argv[i + 1];
         if (next === undefined || next.startsWith('--')) {
@@ -297,7 +316,12 @@ function assertNotBackdated(flag, ymd, now = new Date()) {
   }
 }
 
+// TypeScript declaration files are not runtime source; one
+// definition so checkers cannot drift (.d.ts/.d.mts/.d.cts).
+const DECL_FILE = /\.d\.(ts|mts|cts)$/i;
+
 module.exports = {
+  DECL_FILE,
   SECRET_NAME,
   CONTROL_OR_BIDI,
   SEVERITY_RANK,

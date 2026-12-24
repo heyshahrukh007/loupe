@@ -29,8 +29,13 @@ Categories are derived for TS/Node/Mongo/MCP stacks:
 
 - the category sets in workflow rows, seed JSON, and reference files
   are identical (drift in any direction is named);
-- every pattern compiles, has a slug id and a note, and uses no
-  stateful `g`/`y` flags;
+- every pattern compiles, has a slug id and a note, uses no
+  stateful `g`/`y` flags, and has no catastrophic-backtracking
+  shape: a quantified group containing a quantifier or an
+  alternation at any nesting depth (`((a+))+$`, `(a|aa)+$`,
+  `(a?)+$`) and backreferences are rejected conservatively —
+  patterns are auditor-authored probes, so rewrite rather than
+  argue disjointness;
 - every reference has Report-when / Skip-when / Vulnerable / Secure
   sections;
 - the vulnerable example matches at least one of its category's seed

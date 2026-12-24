@@ -347,5 +347,4 @@ module.exports = {
   effectiveStatus,
   isGatingDesignFinding,
   normalizeForFingerprint,
-  CONTROL_OR_BIDI,
 };

@@ -95,6 +95,14 @@ every allowlist/exclusion/ignored-vuln/stopword/inline-suppression
 entry at file:line. A **broad** entry — `.*`, `**`, a whole source
 tree — trips the gate (exit 1); a narrow entry is reported for a human
 to judge. Rules that follow from this:
+  Broad spellings include `(?s:.*)`, `.+.*`, `./**`, `**/src/**`,
+  and `src/*`. Configs outside the audited file list are a named
+  `not_inspected` gap, so `config-audit` exits **10** (incomplete)
+  even when nothing broad is found — it never reports clean for
+  configs it did not look at. Outcome/control expiries and
+  controls-registry `expiresAt` must be **within 2 years**;
+  unknown fields in findings, controls, and lead records are
+  rejected, not ignored.
 
 - A scanner-config change inside a PR is a **policy change**: an
   allowlist added in that PR does not suppress that PR's leads without

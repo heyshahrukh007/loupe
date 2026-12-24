@@ -53,7 +53,11 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   execute (no shell, bounded time/output). Every other command is
   referenced and reported `not-executed`, never silently passed:
   arbitrary shell from a registry file is not something a validator
-  runs.
+  runs. That includes `npm run <name>` / `npm test` checks: under
+  `--run-fitness` they are `not-executed` and the run exits **10**
+  (incomplete) — write the check as `command: node <script>` to
+  have it executed. Unknown fields in snapshot/report documents
+  are rejected, not ignored.
 
 ```bash
 node scripts/design-notes.js validate --root . --require fitness
@@ -177,9 +181,14 @@ gate is intended; treat the crossing as a confirmed design finding
 until fixed or accepted via ADR. Removed entry points, resolved
 crossings, and strengthened classifications are reported without
 gating. Gaps or zero inspected in either snapshot make the diff
-incomplete (10), never "no structural change". Entry-point identity
-is kind+label from a heuristic inventory, so a renamed route reads
-as removed+new — erring toward re-audit, never toward silence.
+incomplete (10), never "no structural change". `filesInspected`
+must name positive counts for both scans (`{}` is invalid, a zero
+count is incomplete), and duplicate entry-point identities within
+a snapshot keep the **weakest** classification and are named as a
+gap — duplicates never collapse silently. Entry-point identity
+is file+kind+label from a heuristic inventory, so a renamed route
+reads as removed+new — erring toward re-audit, never toward
+silence.
 
 Coupling trend (`boundaries.js --trend`, and inside the structural
 diff) reports per-module Ca/Ce/Instability deltas plus new/removed

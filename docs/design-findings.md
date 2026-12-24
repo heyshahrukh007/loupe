@@ -178,7 +178,13 @@ node <loupe>/scripts/design.js baseline check  --root . --findings .loupe/findin
   with no design findings cannot create a design baseline (exit 10;
   `--allow-empty` overrides) — a checker that inspected zero design
   findings must not report clean.
-- `--now <ISO date>` pins the expiry clock for reproducible checks.
+- `--now <ISO date>` pins the expiry clock for reproducible checks,
+  but a `--now` in the past is **refused** (exit 64): backdating
+  revives expired acceptances silently. Inject a clock through the
+  library API in tests instead. Acceptance/debt `expiresAt` must be
+  **within 2 years** of the validation date, and unknown fields in
+  design findings and the design baseline are rejected, not
+  ignored.
 
 ## Decision records: `.loupe/decisions/`
 

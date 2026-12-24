@@ -78,8 +78,15 @@ function checkString(errors, value, label, max = 10000) {
 
 function isScopeGlob(value) {
   if (typeof value !== 'string' || !value || value.length > 500) return false;
-  // Bound glob->regex complexity like boundaries: few ** segments.
+  // Bound glob->regex complexity like boundaries: few ** segments,
+  // and few single stars overall/per segment — *a repeated 30 times
+  // in one segment compiles to nested [^/]* backtracking (ReDoS)
+  // against a long non-matching path. Conservative rejection: a
+  // scope glob needing more stars is rewritten narrower.
   if ((value.match(/\*\*/g) || []).length > 4) return false;
+  if ((value.match(/\*/g) || []).length > 8) return false;
+  if (value.split('/').some((part) =>
+    (part.match(/\*/g) || []).length > 2)) return false;
   if (/[\0-\x20\x7f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\\]/.test(value)) {
     return false;
   }
@@ -452,8 +459,11 @@ function analyzeLedger(doc, options = {}) {
       entry.history.some((step) => step.status === 'fixed'))
     .map((entry) => entry.id);
   const gaps = [];
+  // Broad = matches everything: segments all wildcards (**, **/**,
+  // **/*, *, */**). A scope guard that cannot fail is not a guard.
   const broadScope = scopeGlobs
-    ? scopeGlobs.filter((glob) => ['**', '**/*', '*'].includes(glob))
+    ? scopeGlobs.filter((glob) => glob.split('/')
+      .every((part) => part === '*' || part === '**'))
     : [];
   if (broadScope.length) {
     gaps.push('scope glob "' + broadScope.join('", "') + '" matches ' +

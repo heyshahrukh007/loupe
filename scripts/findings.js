@@ -1,20 +1,22 @@
 'use strict';
 
 // Shared findings.json schema, validation, and stable fingerprints.
-// Zero dependencies. Used by validate-findings.js, findings-to-sarif.js,
-// and baseline.js so all three agree on what a finding is.
+// Zero dependencies. Used by the findings consumers (validate-findings,
+// findings-to-sarif, baseline, design, scanner-leads, pr-ledger,
+// boundaries, coverage, semgrep-tripwire) so they all agree on what a
+// finding is. Shared constants live in scripts/lib.js, not here.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { validateStandards } = require('./standards');
 const {
   validateDesignFinding, designFingerprint, designVerdictOf,
-  effectiveStatus, normalizeForFingerprint, CONTROL_OR_BIDI,
+  effectiveStatus, normalizeForFingerprint,
 } = require('./design-findings');
 const { validateCoverage, isPartial } = require('./coverage-ledger');
 const {
-  isPlainObject, isRepoRelativePath, validCalendarDate,
-  expiryWithinHorizon, unknownKeyErrors,
+  CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
+  validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
 } = require('./lib');
 
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);

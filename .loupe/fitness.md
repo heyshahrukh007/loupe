@@ -22,5 +22,5 @@ mode) with
 
 ## FF-4 Ruleset copies stay in sync
 - Protects: invariant: content/ruleset.md is the single source for AGENTS.md and IDE copies
-- Check: command: npm run sync:check
+- Check: command: node scripts/sync-adapters.js --check
 - Mode: tracked

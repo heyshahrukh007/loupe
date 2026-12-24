@@ -82,17 +82,18 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { isIsoDate, DESIGN_SEVERITIES } = require('./design-findings');
-const { validateFindings, isRepoRelativePath } = require('./findings');
+const { validateFindings } = require('./findings');
 const { toSarif } = require('./findings-to-sarif');
 const {
   SECRET_NAME, CONTROL_OR_BIDI, skipDirs, relPosix, isPlainObject,
   expiryWithinHorizon, unknownKeyErrors, writeGuarded, cliGate,
   assertNotBackdated,
+  DECL_FILE,
+  isRepoRelativePath,
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
 const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
-const DECL_FILE = /\.d\.(ts|mts|cts)$/i;
 const ASSET_EXT = /\.(json|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf|eot|md|txt|wasm|node)$/i;
 const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 const MAX_FILES = 20000;
@@ -170,8 +171,13 @@ function validPattern(value) {
     !CONTROL_OR_BIDI.test(value) && !value.startsWith('/') &&
     !value.includes('\\') &&
     !value.split('/').some((part) => part === '..') &&
-    // Bound regex complexity from a hostile config: few ** and {a,b}.
+    // Bound regex complexity from a hostile config: few ** and
+    // {a,b}, and few single stars overall/per segment — *a repeated
+    // compiles to nested [^/]* backtracking (ReDoS).
     (value.match(/\*\*/g) || []).length <= 4 &&
+    (value.match(/\*/g) || []).length <= 8 &&
+    !value.split('/').some((part) =>
+      (part.match(/\*/g) || []).length > 2) &&
     (value.match(/\{/g) || []).length <= 4 &&
     !/\{[^}]*\{/.test(value);
 }
@@ -695,6 +701,23 @@ function collectFiles(root, config, gaps) {
           excludedTargets[0] + '); those crossings are not checked' });
     }
   }
+  // Same for include: narrowing the scan to src/domain/** silently
+  // disables every rule whose target lives outside the include set.
+  if (include && include.length && rules.length) {
+    const keptSet = new Set(kept);
+    const narrowedTargets = files.filter((file) => !keptSet.has(file) &&
+      !include.some((pattern) => matchPattern(pattern, file)) &&
+      rules.some((rule) => matchPattern(rule.to, file) ||
+        matchPattern(rule.from, file)));
+    if (narrowedTargets.length) {
+      gaps.push({ scope: configPathScope(config),
+        reason: 'include patterns (' + include.join(', ') +
+          ') narrow the scan so ' + narrowedTargets.length +
+          ' file(s) that boundary rules name as source/target (e.g. ' +
+          narrowedTargets[0] + ') are not inspected; those crossings ' +
+          'are not checked' });
+    }
+  }
   return kept;
 }
 
@@ -939,10 +962,18 @@ function checkBoundaries(root, options = {}) {
         'import cycles are not checked' });
   }
   for (const entry of allowlist) {
-    const broad = (pattern) => ['**', '*', '**/*'].includes(pattern);
+    // Broad = matches everything: **, *, **/*, **/**, */**, ./ **
+    // (segments all wildcards), on either side. A specific-rule
+    // entry from **/** to **/**, or any entry to **, suppresses
+    // crossings wholesale even when the rule id is narrow.
+    const broad = (pattern) => {
+      const segments = String(pattern).replace(/^\.\//, '')
+        .split('/').filter((part) => part !== '');
+      return segments.length > 0 &&
+        segments.every((part) => part === '*' || part === '**');
+    };
     if (!entry.expired &&
-        ((entry.rule === '*' && (broad(entry.from) || broad(entry.to))) ||
-         (broad(entry.from) && broad(entry.to)))) {
+        (broad(entry.from) || broad(entry.to))) {
       gaps.push({ scope: configPath || '.loupe/boundaries.json',
         reason: 'broad allowlist entry (rule "' + entry.rule + '", from "' +
           entry.from + '", to "' + entry.to + '") suppresses crossings ' +

@@ -24,7 +24,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { cliGate } = require('./lib');
+const { cliGate, CONTROL_OR_BIDI } = require('./lib');
 
 const MAX_FILES = 2000;
 const MAX_DEPTH = 12;
@@ -40,9 +40,11 @@ const SCRIPT_EXT = new Set([
   '.js', '.mjs', '.cjs', '.ts', '.py', '.sh', '.bash', '.zsh', '.ps1',
   '.rb', '.pl', '.php',
 ]);
-// Zero-width, bidi-control, and BOM characters: invisible instruction
-// carriers in prose a human reviewer reads as clean.
-const HIDDEN_CHARS = /[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u00ad\u061c\u{e0000}-\u{e007f}]/u;
+// Invisible instruction carriers in prose a human reviewer reads as
+// clean: the shared control/bidi/zero-width/tag set from lib (a
+// superset of the old local HIDDEN_CHARS subset).
+const HIDDEN_CHARS = { test: (line) =>
+  CONTROL_OR_BIDI.test(line.replace(/\t/g, '')) };
 // Load-time shell injection in skill markdown (dynamic context): the
 // command runs when the skill is loaded, before any user intent.
 const SHELL_INJECTION = /!`[^`\n]+`/;

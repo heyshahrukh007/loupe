@@ -44,14 +44,14 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
   loadFindings, fingerprint, verdictOf, gapsOf, isIncomplete, SEVERITIES,
-  CONTROL_OR_BIDI, INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
-  isRepoRelativePath, validCalendarDate,
+  INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
   validatePocFields, fixVerificationGaps, validateSpecVerdict,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
 const { checkSecurityModel } = require('./security-model');
 const {
+  CONTROL_OR_BIDI, isRepoRelativePath, validCalendarDate,
   SECRET_NAME, SEVERITY_RANK, skipDirs, isPlainObject, inside,
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
   cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
@@ -106,10 +106,39 @@ const MAX_HASH_FILES = 200000;
 const MAX_HASH_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_HASH_DEPTH = 100;
 
+// Symlink marker: hash of the target's class only — inside/outside
+// the repo, depth, and basename extension — never the target path
+// itself, so a baseline reader cannot guess where a link points
+// (SS14), while a retarget across classes (src/a.js -> /etc/passwd,
+// .js -> .pem, shallow -> deep) still changes the marker and is
+// re-reviewed. Residual: a retarget within the same class
+// (src/a.js -> src/b.js) is not detected; that is the documented
+// price of not storing a guessable target hash.
+function linkClassHash(root, linkDir, target) {
+  const resolved = path.resolve(linkDir, target);
+  const relative = path.relative(path.resolve(root), resolved);
+  const inside = relative === '' ||
+    (!relative.startsWith('..' + path.sep) && relative !== '..' &&
+     !path.isAbsolute(relative));
+  const segments = target.split(/[\\/]/).filter((part) =>
+    part && part !== '.');
+  const depth = Math.min(segments.length, 8);
+  const base = segments[segments.length - 1] || '';
+  const dot = base.lastIndexOf('.');
+  const ext = dot > 0 ? base.slice(dot + 1).toLowerCase()
+    .replace(/[^a-z0-9]/g, '').slice(0, 12) : '';
+  const klass = [inside ? 'inside' : 'outside',
+    path.isAbsolute(target) ? 'absolute' : 'relative',
+    'depth' + depth, 'ext:' + ext].join('|');
+  return 'link:' + crypto.createHash('sha256').update(klass)
+    .digest('hex');
+}
+
 function hashTree(root, only, exclude) {
   const files = Object.create(null);
   const wanted = only ? new Set(only) : null;
   let hashedBytes = 0;
+  let fileCount = 0; // counter, not Object.keys(files).length per file
   const walk = (dir, depth = 0) => {
     if (depth > MAX_HASH_DEPTH) {
       throw new Error('directory tree deeper than ' + MAX_HASH_DEPTH +
@@ -125,19 +154,24 @@ function hashTree(root, only, exclude) {
       const absolute = path.join(dir, entry.name);
       const relative = path.relative(root, absolute).split(path.sep).join('/');
       if (entry.isSymbolicLink()) {
-        // Record the link itself (never follow it): adding or retargeting
-        // a symlink is a change incremental audit must re-review.
+        // Record the link itself (never follow it): adding a symlink,
+        // or retargeting it across target classes, is a change
+        // incremental audit must re-review (see linkClassHash).
         if (!wanted || wanted.has(relative)) {
-          // Presence+type only: hashing the target string would let a
-          // baseline reader guess link targets offline.
-          files[relative] = 'link:present';
+          let target = '';
+          try { target = fs.readlinkSync(absolute); } catch (_) {
+            target = '';
+          }
+          files[relative] = target
+            ? linkClassHash(root, dir, target) : 'link:present';
+          fileCount += 1;
         }
         continue;
       }
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
       } else if (relative !== exclude && (!wanted || wanted.has(relative))) {
-        if (Object.keys(files).length >= MAX_HASH_FILES) {
+        if (fileCount >= MAX_HASH_FILES) {
           throw new Error('tree exceeds ' + MAX_HASH_FILES +
             ' files; use --files to scope the baseline');
         }
@@ -153,8 +187,10 @@ function hashTree(root, only, exclude) {
           // detected, but no hash of secret content rides in the baseline.
           files[relative] = isSecretFile(relative, entry.name)
             ? 'secret:present' : hashFile(absolute);
+          fileCount += 1;
         } else if (!entry.isFile() && !entry.isDirectory()) {
           files[relative] = 'special:present';
+          fileCount += 1;
         }
       }
     }
@@ -838,7 +874,7 @@ function parseArgs(argv) {
       args[key] = true;
     } else if (VALUE_FLAGS.has(key)) {
       const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-      if (!value || value.startsWith('--')) throw new Error('--' + key + ' needs a value');
+      if (!value || (eq === -1 && value.startsWith('--'))) throw new Error('--' + key + ' needs a value');
       args[key] = value;
     } else {
       throw new Error('unknown flag --' + key);
@@ -853,15 +889,22 @@ function assertNoSymlinkDirs(root, target) {
   assertNoSymlinkDirsBelow(target, root);
 }
 
-// Does an outcome scope cover this finding file? Exact file, a
-// directory prefix, or a scope sentence naming the file. Anything
-// else is scoped to somewhere else and suppresses nothing here.
+// Does an outcome scope cover this finding file? A scope token must
+// equal the file or be a directory prefix at a path boundary —
+// substring naming is not coverage ("src/a.js.bak" does not cover
+// src/a.js), and a negated scope ("does NOT cover src/a.js")
+// covers nothing. Anything else suppresses nothing here.
 function scopeCovers(scope, file) {
   if (typeof scope !== 'string' || !scope.trim()) return false;
-  const trimmed = scope.trim();
-  return trimmed === file ||
-    file.startsWith(trimmed.replace(/\/+$/, '') + '/') ||
-    trimmed.includes(file);
+  if (/\b(not|never|no|excludes?|excluding|except|doesn'?t|isn'?t)\b/i
+    .test(scope)) return false;
+  const tokens = scope.split(/[\s,;]+/)
+    .map((token) => token.replace(/^[`'"(\[]+|[`'")\].:]+$/g, ''))
+    .filter(Boolean);
+  return tokens.some((token) => {
+    const clean = token.replace(/^\.\//, '').replace(/\/+$/, '');
+    return clean === file || file.startsWith(clean + '/');
+  });
 }
 
 function isTracked(root, file) {
@@ -965,7 +1008,9 @@ function selfTest() {
 
 const USAGE = 'usage: node scripts/baseline.js create|check --root <repo> ' +
   '[--findings <findings.json>] [--out <file>] [--baseline <file>] ' +
-  '[--files a.js,b.js] [--force] [--fail-on-new] | --self-test';
+  '[--files a.js,b.js] [--force] [--fail-on-new] [--fail-on-unclear] ' +
+  '[--allow-unignored] [--allow-tracked-baseline] [--allow-gaps] ' +
+  '[--allow-incomplete] | --self-test';
 
 function main(argv) {
   const gated = cliGate(argv.slice(2), {

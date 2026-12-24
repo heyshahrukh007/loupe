@@ -31,8 +31,10 @@
 //
 // Exit codes (shared Loupe checker contract): 0 ok, 1 gate tripped
 // (gate command, broad scanner-config allowlist, canary not detected),
-// 10 incomplete (no scanner evidence, stale controls registry, partial
-// findings document), 64 invalid usage/input.
+// 10 incomplete (no scanner evidence, config-audit not-inspected
+// configs, stale controls registry, partial findings document),
+// 64 invalid usage/input. config-audit therefore never exits 0
+// while configs outside the audited list remain uninspected.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -86,6 +88,11 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '[redacted-jwt]')
     .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+):[^\s/@]+@/gi,
       '$1:[redacted]@')
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(/\b(Authorization\s*:\s*(?:Basic|Bearer|Digest|Token)\s+)\S+/gi,
+      '$1[redacted]')
+    .replace(/\bglpat-[A-Za-z0-9_-]{15,}\b/g, '[redacted-token]')
+    .replace(/\bnpm_[A-Za-z0-9]{30,}\b/g, '[redacted-token]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [redacted]')
     .replace(/\b(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+/gi,
       '$1=[redacted]')
@@ -372,18 +379,32 @@ const CONFIG_PATTERNS = [
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
 ];
-// Broad = matches (nearly) everything: .*, .+, ^.*$, **, *, whole
-// source-tree prefixes (src, src/, src/**, ./src/**), root itself.
+// Broad = matches (nearly) everything: .*, .+, ^.*$, inline-flag
+// and grouped spellings ((?s:.*), (?s).*), repetitions of them
+// (.+.*), **, *, whole-tree globs (./**, **/src/**), whole
+// source-tree prefixes (src, src/, src/*, src/**, ./src/**),
+// root itself.
 function isBroadPattern(token) {
-  const value = String(token).trim().replace(/^['"]|['"],?$/g, '');
+  let value = String(token).trim().replace(/^['"]|['"],?$/g, '');
   if (['.*', '.+', '^.*$', '^.+$', '**', '*', '**/*', '.', './', '/',
     '.*.*'].includes(value)) return true;
-  if (/^\^?\.\*[+$]?\$?$/.test(value)) return true;
-  if (/^(?:\.\/)?(?:src|app|lib|packages|services)(?:\/\*\*)?\/?$/
-    .test(value)) return true;
-  if (/^(?:\.\/)?\*\*\//.test(value) &&
-      !/[a-z0-9]/i.test(value.slice(value.indexOf('**/') + 3)
-        .replace(/\*/g, ''))) return true;
+  // Unwrap inline flags / flag groups: (?s:.*) -> .*, (?s).* -> .*
+  value = value.replace(/^\(\?[a-z]+:/i, '').replace(/\)$/, '')
+    .replace(/^\(\?[a-z]+\)/i, '');
+  if (/^\^?(?:\.[*+?]?)+(?:\$)?$/.test(value) &&
+      /\.[*+]/.test(value)) return true; // .*, .+.*, .*.* ...
+  if (/^\^?\(\.[*+]\)[*+]$/.test(value)) return true;
+  const glob = value.replace(/^\.\//, '');
+  const segments = glob.split('/').filter((part) => part !== '');
+  if (segments.length &&
+      segments.every((part) => part === '*' || part === '**' ||
+        part === '.')) return true; // ./**, **/**, */**, ...
+  if (/^(?:src|app|lib|packages|services)(?:\/(?:\*\*|\*))?\/?$/
+    .test(glob)) return true; // src, src/*, src/**
+  if (/^\*\*\/(?:src|app|lib|packages|services)(?:\/(?:\*\*|\*))?\/?$/
+    .test(glob)) return true; // **/src/** and friends
+  if (/^\*\*\//.test(glob) &&
+      !/[a-z0-9]/i.test(glob.slice(3).replace(/\*/g, ''))) return true;
   return false;
 }
 
@@ -731,7 +752,7 @@ function parseFlags(argv, start, valueFlags, boolFlags, multiFlags = new Set()) 
       args[key] = true;
     } else if (valueFlags.has(key) || multiFlags.has(key)) {
       const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-      if (!value || value.startsWith('--')) {
+      if (!value || (eq === -1 && value.startsWith('--'))) {
         throw new Error('--' + key + ' needs a value');
       }
       if (multiFlags.has(key)) {
@@ -873,7 +894,10 @@ function main(argv) {
       if (command === 'config-audit') {
         const audit = auditScannerConfigs(root);
         console.log(JSON.stringify(audit, null, 2));
-        return audit.findings.some((finding) => finding.broad) ? 1 : 0;
+        // A named not-inspected gap is incomplete, never clean:
+        // configs outside the audited list were not looked at.
+        if (audit.findings.some((finding) => finding.broad)) return 1;
+        return audit.notInspected.length ? 10 : 0;
       }
       if (command === 'canary-fixture') {
         const out = path.resolve(root, args.out || path.join('.loupe', 'canary'));

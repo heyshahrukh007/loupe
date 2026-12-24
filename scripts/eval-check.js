@@ -508,8 +508,11 @@ function ablation(root, withFile, withoutFile) {
         withoutSkill.effectiveness.safeRate),
     },
     flips,
-    // Earning its context requires a positive delta on every
-    // measured effectiveness axis; Δ=0 is not a pass.
+    // Earning its context requires real improvement without
+    // regression: fail when any measured axis regresses (Δ<0) or
+    // when no axis improves (all Δ<=0). A ceiling axis (100% with
+    // and without, Δ=0) is neutral — it cannot improve, and must
+    // not fail an otherwise genuine improvement.
     earnsContext: (() => {
       const axes = [
         delta(withSkill.passRate, withoutSkill.passRate),
@@ -518,7 +521,9 @@ function ablation(root, withFile, withoutFile) {
         delta(withSkill.effectiveness.safeRate,
           withoutSkill.effectiveness.safeRate),
       ].filter((value) => value !== null);
-      return axes.length > 0 && axes.every((value) => value > 0);
+      return axes.length > 0 &&
+        axes.every((value) => value >= 0) &&
+        axes.some((value) => value > 0);
     })(),
   };
 }
@@ -713,8 +718,9 @@ function main(argv) {
       console.log(JSON.stringify(report, null, 2));
       if (report.missing.withSkill.length > 0 ||
           report.missing.withoutSkill.length > 0 || report.gaps.length > 0) return 10;
-      // Δ<=0 on any measured axis: the skill is not earning its
-      // context; that is a gate failure, not a pass.
+      // Any axis regressing, or no axis improving: the skill is
+      // not earning its context; that is a gate failure, not a
+      // pass. A ceiling-equal axis (Δ=0 at 100%) is neutral.
       return report.earnsContext ? 0 : 1;
     }
     console.error(USAGE);

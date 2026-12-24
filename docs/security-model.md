@@ -89,7 +89,12 @@ Rules the checker enforces or the review follows:
   **suppresses nothing**. It is an open question for the owner, and
   the finding is reported normally.
 - **Accepted risks (`AR-n`)** always carry an owner and a
-  `Review by:` date. Acceptance without expiry is permanent
+  `Review by:` date.
+  Review-by dates (exclusions and accepted risks alike) must be
+  **within 2 years**: further out is permanent suppression wearing
+  a date. Confirmation is negation-aware — "not yet confirmed",
+  "confirmed: no", "isn't confirmed" never read as confirmed — and
+  placeholder owners ("none yet", "n/a - pending") are no owner. Acceptance without expiry is permanent
   suppression, so a missing date is a problem and a passed date is
   surfaced on every incremental/baseline run until the owner
   re-decides; it never silently renews.

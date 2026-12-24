@@ -107,6 +107,19 @@ function validateSnapshot(doc, label) {
   if (doc.kind !== 'structural-baseline') {
     errors.push(label + ': kind must be "structural-baseline"');
   }
+  // filesInspected must name positive inspection counts: {} (or a
+  // missing/non-integer count) used to defeat the zero-inspected
+  // check and read as a clean diff of nothing.
+  if (!isPlainObject(doc.filesInspected) ||
+      unknownKeyErrors(doc.filesInspected,
+        ['entryPoints', 'boundaries'], label + ' filesInspected').length ||
+      !['entryPoints', 'boundaries'].every((field) =>
+        Number.isInteger(doc.filesInspected[field]) &&
+        doc.filesInspected[field] >= 0)) {
+    errors.push(label + ': filesInspected must be ' +
+      '{entryPoints: <count>, boundaries: <count>} with ' +
+      'non-negative integer counts, no unknown fields');
+  }
   for (const field of ['entryPoints', 'boundaryFindings', 'modules',
     'gaps']) {
     if (!Array.isArray(doc[field])) {
@@ -189,10 +202,29 @@ function diffStructural(oldDoc, newDoc) {
   const errors = [...validateSnapshot(oldDoc, 'old'),
     ...validateSnapshot(newDoc, 'new')];
   if (errors.length) throw new Invalid(errors.join('; '));
-  const oldEntries = new Map(oldDoc.entryPoints.map((e) =>
-    [entryKey(e), e]));
-  const newEntries = new Map(newDoc.entryPoints.map((e) =>
-    [entryKey(e), e]));
+  // Duplicate identities within one snapshot must not collapse
+  // silently: the weakest classification wins (an unauthenticated
+  // duplicate beside an authenticated one is the surface an
+  // attacker reaches), and the duplication itself is a gap.
+  const duplicateGaps = [];
+  const collapseEntries = (entries, which) => {
+    const map = new Map();
+    for (const entry of entries) {
+      const key = entryKey(entry);
+      const prior = map.get(key);
+      if (!prior) { map.set(key, entry); continue; }
+      duplicateGaps.push({ scope: 'structural-snapshot',
+        reason: which + ' snapshot lists entry point ' + entry.label +
+          ' in ' + entry.file + ' more than once; weakest ' +
+          'classification kept, duplicate not silently dropped',
+        snapshot: which });
+      if (CLASS_RANK[entry.classification] <
+          CLASS_RANK[prior.classification]) map.set(key, entry);
+    }
+    return map;
+  };
+  const oldEntries = collapseEntries(oldDoc.entryPoints, 'old');
+  const newEntries = collapseEntries(newDoc.entryPoints, 'new');
   const pickEntry = (e) => pickFields(e,
     ['label', 'kind', 'classification', 'file']);
   const newEntryPoints = [...newEntries.entries()]
@@ -245,14 +277,15 @@ function diffStructural(oldDoc, newDoc) {
         'confirmed design finding until fixed or accepted via ADR' })),
   ];
   const gaps = [
+    ...duplicateGaps,
     ...oldDoc.gaps.map((g) => ({ scope: cleanText(g.scope),
       reason: cleanText(g.reason), snapshot: 'old' })),
     ...newDoc.gaps.map((g) => ({ scope: cleanText(g.scope),
       reason: cleanText(g.reason), snapshot: 'new' }))];
   const zeroInspected = [oldDoc, newDoc].some((doc) =>
-    !doc.filesInspected ||
-    (doc.filesInspected.entryPoints === 0 &&
-     doc.filesInspected.boundaries === 0));
+    !isPlainObject(doc.filesInspected) ||
+    !(doc.filesInspected.entryPoints > 0) ||
+    !(doc.filesInspected.boundaries > 0));
   const exitCode = triggers.length ? 1
     : (gaps.length || zeroInspected) ? 10 : 0;
   return {

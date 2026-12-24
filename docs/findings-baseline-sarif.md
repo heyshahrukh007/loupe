@@ -67,8 +67,9 @@ One document per audit/review run:
 | `trace` | MEDIUM/LOW `confirmed` requires `{source, sink, precondition}` naming the exact path |
 | `fixVerification` | Closure evidence for a baselined CRITICAL/HIGH finding: `{pocBefore, pocAfter, marker, variantsTried, siblingPathsChecked, regressionTest}`; absence never closes (see [poc-fix-verification.md](./poc-fix-verification.md)) |
 | `outcome` / `outcomeReason` / `outcomeScope` / `outcomeExpiresAt` | Refuted-lead disposition: `false-positive` / `accepted-risk` / `mitigated` / `used-in-tests`, with reason, scope, and expiry (≤2 years out). Expired outcomes stop suppressing — in the baseline and in SARIF export |
-| `control` | `{file, lineStart, lineEnd?}` citation of the control that refutes/mitigates; its content hash gates suppression |
-| `scannerEvidence` | Array of `{tool, ruleId, cwe?, file, lineStart}` leads attached only after a Loupe trace (see [scanner-leads-fp-loop.md](./scanner-leads-fp-loop.md)) |
+| `kind` | Optional finding kind; absent means security, `design` is the system-design envelope (see [design-findings.md](./design-findings.md)) — design findings never enter the security baseline |
+| `control` | `{file, lineStart, lineEnd?, name?}` citation of the control that refutes/mitigates; its content hash gates suppression, and `name` (when present) is verified at the cited lines |
+| `scannerEvidence` | Array of `{tool, ruleId, cwe?, file, lineStart, leadId?}` leads attached only after a Loupe trace; `leadId` is the `lead-<16 hex>` id from scanner-leads ingest (see [scanner-leads-fp-loop.md](./scanner-leads-fp-loop.md)) |
 | `variant_query` | Variant sweep record `{patterns, axes, filesScanned, outcome}` (≤40 files) |
 | `variantOf` / `family` | Variant link to the original finding's fingerprint family |
 | `specVerdict` | `{verdict, requirement, source}` spec-to-code verdict; `undecidable` cannot be `confirmed` |
@@ -154,9 +155,16 @@ node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json
 ```
 
 The baseline records a content hash per file (streamed; executable bit
-included; symlinks are recorded by presence only — `link:present`,
-never a hash of the target path, which would leak where the link
-points; `.git`, `node_modules`, `.loupe`, `dist`,
+included; symlinks are recorded as `link:<hash>` of the target's
+**class only** (inside/outside the repo, depth, basename
+extension) — never the target path or a hash of it, which would
+leak where the link points and let a reader guess targets
+offline. A retarget across classes (`src/a.js` → `/etc/passwd`)
+changes the marker and is re-reviewed; a retarget within the same
+class (`src/a.js` → `src/b.js`) is the documented residual.
+Unknown fields in the baseline document (and in findings,
+coverage, ledger, snapshot, and report documents generally) are
+rejected, not ignored; `.git`, `node_modules`, `.loupe`, `dist`,
 `build`, `.next`, `coverage`, `.turbo`, and secret-named files such as
 `.env*`, `*.pem`, `*.key`, `credentials*`, `secrets*`,
 `service-account*` are not hashed — a finding in

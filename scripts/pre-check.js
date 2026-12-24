@@ -164,7 +164,7 @@ function parseAddedLines(diffText) {
       continue;
     }
     if (!inHunk && raw.startsWith('+++ ')) {
-      const target = raw.slice(4).trim();
+      const target = decodeGitPath(raw.slice(4).trim());
       current = target === '/dev/null' ? null
         : target.replace(/^b\//, '');
       inHunk = false;
@@ -190,9 +190,49 @@ function parseAddedLines(diffText) {
   return files;
 }
 
+// Git C-quotes paths with non-ASCII/control bytes:
+// diff --git "a/caf\303\251.bin" "b/caf\303\251.bin". Decode the
+// quoted form (octal escapes are UTF-8 bytes) so such sections are
+// recognised at all — an unrecognised header used to read as clean.
+function decodeGitPath(token) {
+  const value = token.trim();
+  if (!value.startsWith('"')) return value;
+  const inner = value.replace(/^"|"$/g, '');
+  const bytes = [];
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === '\\' && /^[0-7]{3}$/.test(inner.slice(i + 1, i + 4))) {
+      bytes.push(parseInt(inner.slice(i + 1, i + 4), 8));
+      i += 3;
+    } else if (inner[i] === '\\' && i + 1 < inner.length) {
+      const esc = { n: 10, t: 9, '"': 34, '\\': 92 }[inner[i + 1]];
+      bytes.push(esc === undefined ? inner.charCodeAt(i + 1) : esc);
+      i += 1;
+    } else {
+      for (const byte of Buffer.from(inner[i], 'utf8')) bytes.push(byte);
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function diffHeaderPaths(raw) {
+  // diff --git <a-path> <b-path>, either side possibly C-quoted.
+  const rest = raw.slice('diff --git '.length);
+  const quoted = /^("(?:[^"\\]|\\.)*")\s+("(?:[^"\\]|\\.)*")$/
+    .exec(rest);
+  if (quoted) {
+    return [decodeGitPath(quoted[1]).replace(/^a\//, ''),
+      decodeGitPath(quoted[2]).replace(/^b\//, '')];
+  }
+  const plain = /^a\/(.+) b\/(.+)$/.exec(rest);
+  return plain ? [plain[1], plain[2]] : null;
+}
+
 // Sections with no added lines are not automatically clean: a binary
-// change, a mode-only change, or a rename carries no scannable text,
-// so it is named in skipped (incomplete), never silently clean.
+// change, a mode-only change, a rename, or a copy carries no
+// scannable text, so it is named in skipped (incomplete), never
+// silently clean. A mode change is named even when content hunks
+// follow: an exec-bit escalation riding a content change is still
+// a change no line scan inspected.
 function diffSectionSkips(diffText) {
   const skips = [];
   let section = null;
@@ -201,12 +241,20 @@ function diffSectionSkips(diffText) {
     if (section.binary) {
       skips.push({ file: section.file,
         reason: 'binary diff; content not inspected' });
-    } else if (!section.hasHunk && section.modeChange) {
+    }
+    if (section.modeChange) {
       skips.push({ file: section.file,
-        reason: 'mode-only change; no content inspected' });
+        reason: section.hasHunk
+          ? 'mode change alongside content; the mode escalation ' +
+            'itself was not inspected'
+          : 'mode-only change; no content inspected' });
     } else if (!section.hasHunk && section.rename) {
       skips.push({ file: section.file,
         reason: 'rename-only change from ' + section.rename +
+          '; content not inspected' });
+    } else if (!section.hasHunk && section.copy) {
+      skips.push({ file: section.file,
+        reason: 'copy-only change from ' + section.copy +
           '; content not inspected' });
     } else if (!section.hasHunk && section.newOrDeleted) {
       skips.push({ file: section.file,
@@ -215,17 +263,20 @@ function diffSectionSkips(diffText) {
     section = null;
   };
   for (const raw of diffText.split('\n')) {
-    const header = raw.match(/^diff --git a\/(.+) b\/(.+)$/);
+    const header = raw.startsWith('diff --git ')
+      ? diffHeaderPaths(raw) : null;
     if (header) {
       flush();
-      section = { file: header[2], binary: false, hasHunk: false,
-        modeChange: false, rename: null, newOrDeleted: false };
+      section = { file: header[1], binary: false, hasHunk: false,
+        modeChange: false, rename: null, copy: null,
+        newOrDeleted: false };
       continue;
     }
     if (!section) {
-      const binary = raw.match(/^Binary files a\/(.+) and b\/(.+) differ$/);
+      const binary = raw.match(
+        /^Binary files (?:"a\/(.+)"|a\/(.+)) and (?:"b\/(.+)"|b\/(.+)) differ$/);
       if (binary) {
-        skips.push({ file: binary[2],
+        skips.push({ file: decodeGitPath(binary[3] || binary[4]),
           reason: 'binary diff; content not inspected' });
       }
       continue;
@@ -234,8 +285,15 @@ function diffSectionSkips(diffText) {
       section.binary = true;
     } else if (/^@@ /.test(raw)) section.hasHunk = true;
     else if (/^(old mode|new mode) /.test(raw)) section.modeChange = true;
-    else if (/^rename from /.test(raw)) section.rename = raw.slice(12);
-    else if (/^rename to /.test(raw)) section.file = raw.slice(10);
+    else if (/^rename from /.test(raw)) {
+      section.rename = decodeGitPath(raw.slice(12));
+    } else if (/^rename to /.test(raw)) {
+      section.file = decodeGitPath(raw.slice(10));
+    } else if (/^copy from /.test(raw)) {
+      section.copy = decodeGitPath(raw.slice(10));
+    } else if (/^copy to /.test(raw)) {
+      section.file = decodeGitPath(raw.slice(8));
+    }
     else if (/^(new file mode|deleted file mode) /.test(raw)) {
       section.newOrDeleted = true;
     }

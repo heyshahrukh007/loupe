@@ -18,6 +18,109 @@ const { cliGate } = require('./lib');
 const BUILTINS = new Set(builtinModules.flatMap((name) =>
   [name, name.replace(/^node:/, '')]));
 
+// Comment/string-aware specifier scan, so scanning sees code only: an apostrophe in a comment ("don't") must not flip
+// quote parity and hide a later require, and a require spelled
+// inside a string fixture is not a dependency. Specifiers are
+// captured before masking from the same scan.
+function scanSpecifiers(text) {
+  const specs = [];
+  let i = 0;
+  const readString = (quote) => {
+    // text[i] is the opening quote; returns {value, end} or null
+    // for a template with interpolation (not a literal specifier).
+    let value = '';
+    let j = i + 1;
+    while (j < text.length) {
+      const char = text[j];
+      if (char === '\\') { value += text[j + 1] || ''; j += 2; continue; }
+      if (char === quote) return { value, end: j + 1 };
+      if (quote === '`' && char === '$' && text[j + 1] === '{') {
+        return null;
+      }
+      if (char === '\n' && quote !== '`') return null;
+      value += char;
+      j += 1;
+    }
+    return null;
+  };
+  while (i < text.length) {
+    const two = text.slice(i, i + 2);
+    if (two === '//') {
+      const end = text.indexOf('\n', i);
+      i = end === -1 ? text.length : end;
+      continue;
+    }
+    if (two === '/*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end === -1 ? text.length : end + 2;
+      continue;
+    }
+    const char = text[i];
+    if (char === "'" || char === '"' || char === '`') {
+      const read = readString(char);
+      i = read ? read.end : i + 1;
+      if (!read && char === '`') {
+        // Interpolated template: skip to its close, expressions
+        // inside are not specifier positions we judge here.
+        let depth = 0;
+        while (i < text.length) {
+          if (text[i] === '\\') { i += 2; continue; }
+          if (text[i] === '$' && text[i + 1] === '{') { depth += 1; i += 2; continue; }
+          if (text[i] === '}' && depth > 0) { depth -= 1; i += 1; continue; }
+          if (text[i] === '`' && depth === 0) { i += 1; break; }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    const call = /^(?:require(?:\.resolve)?|import)\s*\(\s*/.exec(text.slice(i));
+    if (call && !/[\w$.]/.test(text[i - 1] || '')) {
+      const quoteAt = i + call[0].length;
+      const quote = text[quoteAt];
+      if (quote === "'" || quote === '"' || quote === '`') {
+        const saved = i;
+        i = quoteAt;
+        const read = readString(quote);
+        if (read) specs.push(read.value);
+        i = read ? read.end : saved + call[0].length;
+        continue;
+      }
+      // Non-literal specifier: not judgeable here, never counted
+      // as a clean literal.
+      i += call[0].length;
+      continue;
+    }
+    // Side-effect import: import 'spec'
+    const sideEffect = /^import\s+/.exec(text.slice(i));
+    if (sideEffect && !/[\w$.]/.test(text[i - 1] || '')) {
+      const quoteAt = i + sideEffect[0].length;
+      const quote = text[quoteAt];
+      if (quote === "'" || quote === '"' || quote === '`') {
+        i = quoteAt;
+        const read = readString(quote);
+        if (read) specs.push(read.value);
+        i = read ? read.end : quoteAt + 1;
+        continue;
+      }
+    }
+    // Static import/export-from: import x from 'spec'
+    const from = /^from\s+/.exec(text.slice(i));
+    if (from && !/[\w$]/.test(text[i - 1] || '')) {
+      const quoteAt = i + from[0].length;
+      const quote = text[quoteAt];
+      if (quote === "'" || quote === '"' || quote === '`') {
+        i = quoteAt;
+        const read = readString(quote);
+        if (read) specs.push(read.value);
+        i = read ? read.end : quoteAt + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return specs;
+}
+
 function checkDeps(root) {
   const problems = [];
   const pkgFile = path.join(root, 'package.json');
@@ -43,16 +146,7 @@ function checkDeps(root) {
   }
   for (const name of names.sort()) {
     const text = fs.readFileSync(path.join(scriptsDir, name), 'utf8');
-    for (const match of text.matchAll(
-      /require\(\s*['"]([^'"]+)['"]\s*\)/g)) {
-      // Skip matches inside string literals (self-test fixtures
-      // embed sample code as strings): odd quote count before the
-      // match on its line means we are inside a string.
-      const lineStart = text.lastIndexOf('\n', match.index) + 1;
-      const before = text.slice(lineStart, match.index);
-      const quotes = (before.match(/['"`]/g) || []).length;
-      if (quotes % 2 === 1) continue;
-      const spec = match[1];
+    for (const spec of scanSpecifiers(text)) {
       if (spec.startsWith('.') || spec.startsWith('node:') ||
           BUILTINS.has(spec)) continue;
       problems.push('scripts/' + name + ' requires non-builtin "' +
@@ -96,7 +190,16 @@ function main(argv) {
     if (gated.args[i] === '--root') { root = gated.args[i + 1]; i += 1; }
     else { console.error(USAGE); return 64; }
   }
-  const result = checkDeps(path.resolve(root));
+  const resolvedRoot = path.resolve(root);
+  let rootStat = null;
+  try { rootStat = fs.statSync(resolvedRoot); } catch (_) { /* below */ }
+  if (!rootStat || !rootStat.isDirectory() ||
+      !fs.existsSync(path.join(resolvedRoot, 'package.json'))) {
+    console.error('check-deps: --root is not a package directory: ' +
+      resolvedRoot);
+    return 64;
+  }
+  const result = checkDeps(resolvedRoot);
   if (!result.ok) {
     for (const problem of result.problems) {
       console.error('check-deps: ' + problem);
@@ -112,4 +215,4 @@ if (require.main === module) {
   process.exitCode = main(process.argv.slice(2));
 }
 
-module.exports = { checkDeps, selfTest, main };
+module.exports = { checkDeps, scanSpecifiers, selfTest, main };

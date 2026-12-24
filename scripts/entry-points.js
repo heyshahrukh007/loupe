@@ -35,12 +35,12 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   SECRET_NAME, skipDirs, relPosix, writeGuarded, cliGate,
+  DECL_FILE,
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__tests__', '__mocks__', 'fixtures');
 const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts)$/i;
 const TEST_FILE = /\.(test|spec)\.[^.]+$/i;
-const DECL_FILE = /\.d\.ts$/i;
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -117,10 +117,31 @@ function collectFiles(root) {
   return { files, gaps };
 }
 
-// Length-preserving mask of comments and string contents, so auth
-// signals are matched on code only: `// requireAuth TODO` or a
-// "requireAuth" string must not classify a route as authenticated.
+// Length-preserving mask of comments, string contents, and regex
+// literals, so auth signals are matched on code only:
+// `// requireAuth TODO`, a "requireAuth" string, or a /requireAuth/
+// regex in handler args must not classify a route as authenticated.
 // The literal 'admin' survives (hasRole('admin') is a real signal).
+// A slash opens a regex literal only in expression position (after
+// an operator/opener/keyword, never after an identifier, number,
+// string, or closing bracket — that slash is division).
+function regexLiteralAt(text, index) {
+  let j = index - 1;
+  while (j >= 0 && /[ \t]/.test(text[j])) j--;
+  if (j < 0) return true;
+  const prev = text[j];
+  if ('(,=:[!&|?{};+-*%<>^~'.includes(prev)) return true;
+  if (/[\w$]/.test(prev)) {
+    let k = j;
+    while (k >= 0 && /[\w$]/.test(text[k])) k--;
+    const word = text.slice(k + 1, j + 1);
+    return ['return', 'typeof', 'case', 'in', 'of', 'new', 'delete',
+      'void', 'instanceof', 'yield', 'await', 'do', 'else']
+      .includes(word);
+  }
+  return false;
+}
+
 function maskCommentsAndStrings(text) {
   const chars = [...text];
   const blank = (from, to) => {
@@ -140,6 +161,19 @@ function maskCommentsAndStrings(text) {
       const stop = end === -1 ? text.length : end + 2;
       blank(i, stop);
       i = stop;
+    } else if (text[i] === '/' && regexLiteralAt(text, i)) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < text.length && text[j] !== '\n') {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '[') inClass = true;
+        else if (text[j] === ']') inClass = false;
+        else if (text[j] === '/' && !inClass) break;
+        j++;
+      }
+      blank(i + 1, j);
+      i = j + 1;
+      while (i < text.length && /[a-z]/i.test(text[i])) i++; // flags
     } else if (text[i] === "'" || text[i] === '"' || text[i] === '`') {
       const quote = text[i];
       let j = i + 1;
@@ -189,10 +223,14 @@ function windowText(lines, index, registrationLines) {
 // File-level gates registered before a route (app.use(requireAuth),
 // fastify addHook) plausibly cover it; gates after it do not.
 function globalAuthBefore(lines, index, routeName) {
+  // Mask the whole prefix at once: a block comment spanning lines
+  // (/* ... app.use(requireAuth); ... */) must hide the gate on its
+  // middle lines too — per-line masking cannot see the opener.
+  const maskedLines = maskCommentsAndStrings(
+    lines.slice(0, index).join('\n')).split('\n');
   for (let i = 0; i < index; i += 1) {
     const line = lines[i];
-    if (isCommentLine(line)) continue;
-    const masked = maskCommentsAndStrings(line);
+    const masked = maskedLines[i] || '';
     if (!/\.(use|addHook)\s*\(/.test(masked) ||
         !(AUTH_SIGNAL.test(masked) || ADMIN_SIGNAL.test(masked) || INTERNAL_SIGNAL.test(masked))) {
       continue;

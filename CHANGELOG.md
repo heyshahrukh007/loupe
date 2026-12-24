@@ -33,15 +33,20 @@ below can change exit codes or invalidate previously accepted input:
   change vs the baseline un-knows the finding (no silent renewal,
   including accepted→deferred flips); gaps make `design.js baseline
   check` exit 10.
-- **PR ledger**: broad scope globs (`**`, `*`) are gaps, HIGH+
-  entries cannot be `blocking: false`, and deferral headers now say
-  NOT fully converged.
+- **PR ledger**: broad scope globs (`**`, `**/**`, `*/**`, `*`) are
+  gaps, HIGH+ entries cannot be `blocking: false`, and deferral
+  headers now say NOT fully converged.
 - **`--run-fitness` requires `--i-trust-this-repo`** (it executes
   repo scripts; scrubbed environment, loud warning).
-- **Backdated `--now`/`--today` are refused**; **eval ablation
-  Δ≤0 fails** (skill not earning its context); **boundaries**
-  `cycles: false`, broad allowlists, and exclude-of-target are gaps,
-  never clean; **contract-diff** opening `additionalProperties` on
+- **Backdated `--now`/`--today` are refused**; **eval ablation**
+  fails when no effectiveness axis improves or any regresses (a
+  ceiling-equal axis is neutral); **boundaries** `cycles: false`,
+  broad allowlists (either side matching everything), and
+  exclude/include-of-target are gaps, never clean;
+  **scanner-leads `config-audit`** exits 10 while configs outside
+  the audited list are uninspected (never clean), and
+  **fitness `npm` checks** under `--run-fitness` are not-executed
+  (exit 10) — only `command: node <script>` executes; **contract-diff** opening `additionalProperties` on
   output is breaking; **supply-chain** OSV matching now honors
   ecosystem and event order (some previously matched advisories no
   longer match, some reintroduced-range ones now do).
@@ -64,13 +69,43 @@ scanner secret redaction breadth, structural-diff entry identity,
 zero-covered coverage, eval ablation Δ≤0, boundaries broad
 allowlist/cycles-off/exclude gaps, PR-ledger scope/blocking/rename
 escapes, walk/read caps, contract-diff quadratic canonicalization,
-Unicode tag characters, baseline symlink presence markers, and git
+Unicode tag characters, baseline symlink class markers, and git
 `--no-textconv --no-ext-diff`. Quality: shared `scripts/lib.js` leaf
 (unified secret-name/control-char constants, CLI parser, guarded
 writer) migrated across CLIs, coverage-ledger extraction removing
 the coverage→findings cycle (boundaries allowlist now empty),
 missing-root crashes exit 64, controls registry name-at-line
 verification, fitness entries pointing at real repo checks.
+
+### Whole-stack hardening round 2 (review round 2)
+
+A second fresh-eyes whole-stack review was fixed in full:
+catastrophic-regex shapes hidden at nesting depth or behind
+alternation (`((a+))+$`, `(a|aa)+$`, `(a?)+$` — conservative
+rejection, documented), single-star glob ReDoS bounds in PR-ledger
+and boundaries patterns, security-model negation/placeholder
+spellings ("not yet confirmed", "confirmed: no", "none yet"),
+entry-point auth signals inside multi-line block comments and
+regex literals, pre-check C-quoted binary paths / copy-only
+sections / mode-change-with-content, scanner broad-pattern
+spellings (`(?s:.*)`, `.+.*`, `./**`, `**/src/**`, `src/*`) and
+`config-audit` exiting 10 on its named not-inspected gap, OSV
+fixed-only/last-affected-only ranges, prerelease ordering, and
+ecosystem trim/unknown handling, baseline scope token boundaries
+(negated/suffixed scopes cover nothing) and symlink target-class
+markers (same-class retarget is the documented residual),
+boundaries broad-allowlist/include gaps, PR-ledger broad-scope
+spellings, structural-diff duplicate identities (weakest wins) and
+`filesInspected` honesty, redaction breadth (Basic auth,
+token@host, `glpat-`, `npm_`), guarded-writer symlinked-root
+refusal and guarded sync-adapters writes, eval ceiling-axis
+neutrality, check-deps invalid-root exit 64 and template/dynamic
+specifier scanning, `--flag=--value` consumption in
+baseline/design/scanner-leads/security-model, and fitness FF-4 as
+an executable node command with npm checks not-executed (exit 10)
+under `--run-fitness`. Regression tests:
+`tests/whole-stack-r2.test.js`; round-1 tests that could not fail
+were repaired to assert the real guard/verdict.
 
 - Fitness/MADR confirmation + supply-chain subset + structural diff + ASVS/CVSS (final adoption slice): accepted decisions get executable checks via the committed `.loupe/fitness.md` registry (`FF-n` entries protecting an `ADR-####`, `INV-n`, or free-text invariant, with a `command:`/`script:`/`reference:` check and `Mode: blocking|tracked`), validated by `scripts/design-notes.js validate --require fitness [--run-fitness --i-trust-this-repo]` — validation never executes, `--run-fitness` runs only `command: node <repo-relative .js>` checks with no shell and reports everything else not-executed, never silently passed; drift (missing/failed check, stale ADR/invariant, an accepted ADR no fitness entry protects) is a fingerprinted `kind:"design"` finding for the design baseline (blocking exit 1, tracked 10, malformed 64), and `scripts/design.js decisions validate` stale-checks ADR confirmation references (backticked paths, `scripts/...`, `node <path>`, `npm run <script>` must still exist). Loupe ships its own fitness registry and passes it with checks executed. New zero-dependency offline `scripts/supply-chain.js scan --root . [--lockfile] [--osv <osv.json>] [--boundaries-report]` parses package-lock v1/v2/v3 and a documented pnpm-lock subset itself: install/build scripts, missing integrity, non-registry sources, publisher concentration from offline `node_modules` metadata (absent metadata is `not_inspected`, not zero), duplicate versions, measured counts separated from narrative judgement; advisories arrive only as user-supplied OSV JSON (never a network query by default, absence is a named gap) and are judged by direct-imported / direct-declared / transitive-only reachability (direct flagged for the reachable-path trace, transitive-only guidance, never dismissed); verdicts clean/flagged/unassessable with zero measured refusing clean (exit 0/1/10/64, fixture lockfiles in tests). Structural growth triggers incremental audit via `scripts/structural-diff.js snapshot|diff` (private snapshot composing entry-point inventory + boundary report; new entry points, weakened auth classification, and new boundary crossings gate at exit 1, gaps/zero-inspected incomplete at 10) and Ca/Ce/Instability trend via `boundaries.js --trend <old-report.json>` (evidence, never a gate); bounded context packets for subagents documented. Findings gain optional strict `standards.asvs` chapter tags (`{version: "4.0.3"|"5.0", chapter: "V<n>", requirement: null|<id>}`, no level/conformance fields), evidence-justified `standards.cvss` v4.0 (`{version, vector, baseScore, justification}`; base-vector shape + severity-band consistency validated, score deliberately not recomputed), and `standards.opencre` ids (identifiers only, no crosswalk claim); SARIF exports ASVS tags and the full standards block while `security-severity` stays the fixed Loupe band map, retagging un-knows baselined findings, and severity calibration anchors are documented. Architecture/system-design/supply-config/audit/help skills and the ruleset wired. `docs/fitness-supply-chain-structural.md` cross-references the complete adoption program (S1–S13) for merge review. Ideas in Loupe's own words; see NOTICE for MADR (MIT/CC0), OWASP ASVS CC-BY-SA fencing, and FIRST CVSS attribution.
 

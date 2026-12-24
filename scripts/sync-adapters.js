@@ -3,7 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { cliGate } = require('./lib');
+const { cliGate, writeGuarded } = require('./lib');
 
 const ROOT = path.join(__dirname, '..');
 const SOURCE = path.join(ROOT, 'content', 'ruleset.md');
@@ -46,14 +46,19 @@ function sync(checkOnly) {
     const next = target.wrap(body);
     if (checkOnly) {
       let current = null;
-      try { current = fs.readFileSync(abs, 'utf8'); } catch (_) { current = null; }
+      try {
+        current = fs.lstatSync(abs).isSymbolicLink()
+          ? null : fs.readFileSync(abs, 'utf8');
+      } catch (_) { current = null; }
       if (current !== next) {
         console.error('drift: ' + target.file);
         drifted = true;
       }
     } else {
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, next, 'utf8');
+      // Guarded: a committed symlink (AGENTS.md -> /elsewhere, or a
+      // symlinked rules directory) must not redirect the sync write
+      // outside the repo.
+      writeGuarded(abs, next, { force: true, root: ROOT });
       console.log('wrote ' + target.file);
     }
   }

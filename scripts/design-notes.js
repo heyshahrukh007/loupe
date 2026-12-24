@@ -11,7 +11,7 @@
 //   .loupe/fitness.md          fitness-function registry (see below)
 //   node scripts/design-notes.js validate --root . [--json]
 //     [--require context,container,scenarios,reliability,fitness]
-//     [--allow-partial] [--run-fitness]
+//     [--allow-partial] [--run-fitness --i-trust-this-repo]
 //   node scripts/design-notes.js --self-test
 //
 // The validator checks shape and honesty markers, not truth: every
@@ -608,7 +608,12 @@ function parseFitness(root, text, options = {}) {
             scriptName,
           'Restore the script, repoint the entry, or retire it.');
       }
-      entry.status = entry.status === 'drift' ? 'drift' : 'referenced';
+      // npm commands are never executed by --run-fitness (only
+      // node <script> runs, no shell): under --run-fitness they are
+      // not-executed and the run is incomplete (exit 10), never a
+      // silent pass. Without --run-fitness they are referenced.
+      entry.status = entry.status === 'drift' ? 'drift'
+        : options.runFitness ? 'not-executed' : 'referenced';
     } else if (nodeMatch) {
       const state = repoPathState(root, nodeMatch[1]);
       if (state === 'invalid' || state === 'symlink') {
@@ -748,6 +753,14 @@ function validateNotes(root, options = {}) {
   }
   const findings = fitness ? fitness.findings : [];
   const blocking = findings.some((f) => f.fitnessMode === 'blocking');
+  const notExecuted = fitness
+    ? fitness.entries.filter((e) => e.status === 'not-executed')
+    : [];
+  for (const entry of notExecuted) {
+    gaps.push('fitness ' + entry.id + ' check was not executed (' +
+      entry.check + '); --run-fitness executes only ' +
+      'command: node <script> checks');
+  }
   return {
     ok: errors.length === 0 && gaps.length === 0 && findings.length === 0,
     complete: gaps.length === 0,
@@ -1021,6 +1034,8 @@ function main(argv) {
     if (report.errors.length > 0) return 64;
     if (report.findings.some((f) => f.fitnessMode === 'blocking')) return 1;
     if (report.findings.length > 0) return 10;
+    if (report.fitness && report.fitness.entries
+      .some((e) => e.status === 'not-executed')) return 10;
     if (!report.complete) return allowPartial ? 0 : 10;
     return 0;
   } catch (error) {

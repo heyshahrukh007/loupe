@@ -85,14 +85,18 @@ not be redirectable.
   blocker/major gates there).
 - **Allowlist exceptions require a reason and an expiry.** An
   exception without either is a config error, not a suppression.
+  The expiry must be **within 2 years** of the validation date: a
+  far-future expiry is permanent suppression wearing a date, and is
+  a config error. A broad allowlist entry (either side matching
+  everything — `**`, `**/**`, `*/**` — whatever the rule id) and an
+  `include` set that narrows rule sources/targets out of the scan
+  are named gaps (exit 10), never a clean pass. Unknown config,
+  rule, allowlist, module, and metrics fields are rejected.
   Expired exceptions stop suppressing and the violation returns —
   acceptance never silently renews — and expired/unused entries are
   listed in the report for re-decision. `"rule": "cycle"` allowlists
   one import cycle (name a `from`/`to` pair inside it); `"rule": "*"`
-  matches any rule. Loupe's own config carries one such exception:
-  `scripts/coverage.js` lazily requires `scripts/findings.js`, so
-  there is no load-time cycle; the exception expires and names the
-  extraction that removes it.
+  matches any rule.
 - `cycles: false` disables cycle detection (say why in the commit;
   a disabled check is a coverage decision). With no config file at
   all, only cycles and metrics run, and the report says so.

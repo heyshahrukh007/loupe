@@ -160,6 +160,10 @@ describe('whole-stack r1: guarded writer + CLI convention (M3/QS1/QM1)', () => {
     ['entry-points.js', ['--root', '/nonexistent-xyz']],
     ['validate-system-design-report.js',
       ['--repo', '/nonexistent-xyz', '--report', '/nonexistent.json']],
+    ['check-deps.js', ['--root', '/nonexistent-xyz']],
+    ['cursor-hooks.js', ['bogus-command']],
+    ['pr-review.js', ['post']],
+    ['pr-status.js', ['start']],
   ];
   it('missing root exits 64 without a stack trace (QM1 table)', () => {
     for (const [script, args] of CHECKERS) {
@@ -180,7 +184,8 @@ describe('whole-stack r1: guarded writer + CLI convention (M3/QS1/QM1)', () => {
       'validate-findings.js', 'findings-to-sarif.js', 'baseline.js',
       'design.js', 'security-model.js', 'entry-points.js',
       'install.js', 'uninstall.js', 'sync-adapters.js',
-      'validate-system-design-report.js']) {
+      'validate-system-design-report.js', 'check-deps.js',
+      'cursor-hooks.js', 'pr-review.js', 'pr-status.js']) {
       assert.equal(run(script, ['--help']).status, 0, script + ' --help');
     }
     assert.equal(run('supply-chain.js',
@@ -198,16 +203,25 @@ describe('whole-stack r1: guarded writer + CLI convention (M3/QS1/QM1)', () => {
       ['--root', '.', '--now', '2020-01-01']).status, 64);
     assert.equal(run('security-model.js',
       ['check', '--root', '.', '--today', '2020-01-01']).status, 64);
-    assert.equal(run('design.js',
-      ['baseline', 'check', '--root', '.', '--now', '2020-01-01'])
-      .status, 64);
+    const dir = tempDir();
+    const findingsFile = path.join(dir, 'findings.json');
+    fs.writeFileSync(findingsFile,
+      JSON.stringify({ version: 1, findings: [] }));
+    const backdated = run('design.js',
+      ['baseline', 'check', '--root', dir, '--findings', findingsFile,
+        '--now', '2020-01-01']);
+    assert.equal(backdated.status, 64);
+    assert.match(backdated.stderr, /past|backdat/i,
+      'the backdating guard itself must be what fails');
   });
 });
 
 describe('whole-stack r1: regex/glob bounds (M4)', () => {
   it('nested quantifiers and backreferences rejected', () => {
     assert.equal(hasNestedQuantifier('(a+)+$'), true);
-    assert.equal(hasNestedQuantifier('(a|b)*c'), false);
+    // Conservative: alternation inside a quantified group is
+    // rejected even when branches look disjoint (r2 M4a).
+    assert.equal(hasNestedQuantifier('(a|b)*c'), true);
     assert.equal(hasNestedQuantifier('(a)\\1'), true);
     assert.equal(hasNestedQuantifier('[(+)]+'), false);
   });
@@ -369,7 +383,7 @@ describe('whole-stack r1: pre-check, baseline, structural, coverage', () => {
       .some((s) => JSON.stringify(s).includes('old.js')));
   });
 
-  it('baseline scopeCovers + symlink presence marker (M12/SS14)', () => {
+  it('baseline scopeCovers + symlink class marker (M12/SS14)', () => {
     assert.equal(scopeCovers('src/a.js', 'src/a.js'), true);
     assert.equal(scopeCovers('src/', 'src/a.js'), true);
     assert.equal(scopeCovers('src/b.js', 'src/a.js'), false);
@@ -378,9 +392,15 @@ describe('whole-stack r1: pre-check, baseline, structural, coverage', () => {
     fs.symlinkSync(path.join(dir, 'real.txt'),
       path.join(dir, 'link.txt'));
     const tree = hashTree(dir);
-    const entry = JSON.stringify(tree);
-    assert.ok(entry.includes('link:present'));
-    assert.ok(!/link:[0-9a-f]{64}/.test(entry));
+    // Class hash only (inside/outside+depth+extension): the marker
+    // is link:<sha256 of class>, never the target path or a hash of
+    // it a reader could guess offline (r2 S3).
+    assert.match(tree['link.txt'], /^link:[0-9a-f]{64}$/);
+    assert.ok(!tree['link.txt'].includes('real'));
+    fs.unlinkSync(path.join(dir, 'link.txt'));
+    fs.symlinkSync('/etc/passwd', path.join(dir, 'link.txt'));
+    assert.notEqual(hashTree(dir)['link.txt'], tree['link.txt'],
+      'retarget across classes changes the marker');
   });
 
   it('structural identity includes file; gaps validated (SS6)', () => {
@@ -405,7 +425,7 @@ describe('whole-stack r1: pre-check, baseline, structural, coverage', () => {
 
   it('zero covered units is partial unless opted out (SS7)', () => {
     const doc = { version: 1, findings: [], coverage: { units: [
-      { id: 'a/b/a01-2025', surface: 'a', boundary: 'b',
+      { id: 'a/b/a01-2025', surface: 'a', trust_boundary: 'b',
         attack_class: 'A01:2025', status: 'not_applicable',
         reason: 'none' },
     ] } };
@@ -436,12 +456,29 @@ describe('whole-stack r1: boundaries, eval, contract, fitness, lib', () => {
   });
 
   it('eval ablation delta zero does not earn context (SS8)', () => {
-    const { ablation } = require('../scripts/eval-check');
-    // Unit-level: earnsContext logic via a flat fixture is covered by
-    // self-test data; here pin the CLI gate shape exists.
-    assert.equal(typeof ablation, 'function');
-    const result = run('eval-check.js', ['--self-test']);
-    assert.equal(result.status, 0);
+    const { ablation, loadCases } = require('../scripts/eval-check');
+    const dir = tempDir();
+    const cases = loadCases(path.join(ROOT, 'evals'));
+    const flat = cases.map((c) => ({
+      caseId: c.id, triggered: true, finding: false,
+      verdict: 'none', severity: 'NONE',
+    }));
+    const write = (name, skillMode) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, JSON.stringify(
+        { run: { skillMode }, results: flat }));
+      return file;
+    };
+    const report = ablation(path.join(ROOT, 'evals'),
+      write('with.json', 'with-skill'),
+      write('without.json', 'without-skill'));
+    assert.equal(report.delta.passRate, 0);
+    assert.equal(report.earnsContext, false);
+    const cli = run('eval-check.js', ['ablation',
+      '--root', path.join(ROOT, 'evals'),
+      '--with', path.join(dir, 'with.json'),
+      '--without', path.join(dir, 'without.json')]);
+    assert.equal(cli.status, 1, cli.stdout + cli.stderr);
   });
 
   it('contract-diff: additionalProperties opened on output breaks (SS12)', () => {
@@ -474,6 +511,15 @@ describe('whole-stack r1: boundaries, eval, contract, fitness, lib', () => {
       path.join(ROOT, '.loupe/fitness.md'), 'utf8');
     assert.ok(!registry.includes('--self-test'),
       'fitness entries must not be tool self-tests');
+    const entries = [...registry.matchAll(
+      /^## (FF-\d+) .*\n- Protects: .*\n- Check: command: node (\S+\.js)/gm)];
+    assert.ok(entries.length >= 4,
+      'every FF entry is an executable node command: ' +
+      entries.map((e) => e[1]).join(','));
+    for (const [, id, script] of entries) {
+      assert.ok(fs.existsSync(path.join(ROOT, script)),
+        id + ' script exists: ' + script);
+    }
     assert.equal(checkDeps(ROOT).ok, true);
   });
 

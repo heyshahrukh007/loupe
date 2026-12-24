@@ -32,14 +32,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadFindings, gapsOf, isIncomplete } = require('./findings');
 const {
-  isPlainObject, unknownKeyErrors, pickFields, writeGuarded, cliGate,
+  CONTROL_OR_BIDI, isPlainObject, unknownKeyErrors, pickFields,
+  writeGuarded, cliGate,
   assertNotBackdated,
 } = require('./lib');
 const {
   DESIGN_SEVERITY_RANK, CONFIDENCE_RANK, REVERSIBILITY_RANK, BLAST_RANK,
   isIsoDate, validateDesignFinding, designFingerprint, designVerdictOf,
   isExpiredAcceptance, effectiveStatus, isGatingDesignFinding,
-  CONTROL_OR_BIDI,
 } = require('./design-findings');
 const {
   inside, assertNoSymlinkDirs, isTracked, isIgnored,
@@ -617,7 +617,7 @@ function parseArgs(argv) {
       args[key] = true;
     } else if (VALUE_FLAGS.has(key)) {
       const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
-      if (!value || value.startsWith('--')) {
+      if (!value || (eq === -1 && value.startsWith('--'))) {
         throw new Error('--' + key + ' needs a value');
       }
       args[key] = value;
@@ -870,8 +870,12 @@ function selfTest() {
 }
 
 const USAGE = 'usage: node scripts/design.js baseline create|check ' +
-  '--root <repo> --findings <findings.json> | decisions validate ' +
-  '--root <repo> | --self-test';
+  '--root <repo> --findings <findings.json> [--out <file>] ' +
+  '[--baseline <file>] [--now <ISO date>] [--dir <decisions-dir>] ' +
+  '[--debt <file>] [--fail-on-new] [--force] [--allow-unignored] ' +
+  '[--allow-tracked-baseline] [--allow-incomplete] [--allow-empty] ' +
+  '| decisions validate --root <repo> [--dir <decisions-dir>] ' +
+  '| --self-test';
 
 function main(argv) {
   const gated = cliGate(argv.slice(2), {

@@ -201,7 +201,16 @@ node <loupe>/scripts/coverage.js validate .loupe/findings.json --gate
 ```
 
 Exit codes follow the shared checker contract: 0 complete, 1 partial
-under `--gate` (CI gate), 10 partial/incomplete, 64 invalid. A
+under `--gate` (CI gate), 10 partial/incomplete, 64 invalid.
+A ledger whose units are all decisions (`not_applicable` /
+`out_of_scope`) with **zero covered units** is partial
+(`no_covered_units`): deciding not to look everywhere is not
+coverage. `--allow-no-covered` is the recorded exception for a
+surface that genuinely has nothing to cover; it makes that one
+reason not partial, and nothing else. Unknown fields in the
+coverage ledger (units, checks, `not_inspected` entries) are
+rejected, not ignored — a typo'd field must not silently drop a
+unit's evidence. A
 document with **no coverage ledger at all** exits 10 here — absence of
 a ledger is not proof of coverage — while remaining a valid findings
 document for older tooling. `validate-findings.js`,

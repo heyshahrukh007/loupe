@@ -80,7 +80,8 @@ describe('fitness registry (P3-1)', () => {
       const report = designNotes.validateNotes(root,
         { required: ['fitness'], runFitness: true });
       assert.equal(report.fitness.entries[0].status, 'not-executed');
-      assert.equal(report.exitCode, 0);
+      // Not-executed is incomplete, never a silent pass (r2 Q3).
+      assert.equal(report.exitCode, 10);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 

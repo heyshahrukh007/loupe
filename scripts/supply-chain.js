@@ -55,8 +55,15 @@ const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall'];
 class Invalid extends Error {}
 
 function redactUrl(value) {
-  return cleanText(String(value).replace(
-    /([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+):[^\s/@]+@/gi, '$1:[redacted]@'));
+  return cleanText(String(value)
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+):[^\s/@]+@/gi,
+      '$1:[redacted]@')
+    // Token-only userinfo (https://token@host) is a credential too.
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(/\b(Authorization\s*:\s*(?:Basic|Bearer|Digest|Token)\s+)\S+/gi,
+      '$1[redacted]')
+    .replace(/\bglpat-[A-Za-z0-9_-]{15,}\b/g, '[redacted-token]')
+    .replace(/\bnpm_[A-Za-z0-9]{30,}\b/g, '[redacted-token]'));
 }
 
 function cleanText(value) {
@@ -286,15 +293,41 @@ function parseOsv(text) {
 }
 
 function semverParts(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version || ''));
-  return match ? match.slice(1).map(Number) : null;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/
+    .exec(String(version || ''));
+  if (!match) return null;
+  return {
+    core: match.slice(1, 4).map(Number),
+    prerelease: match[4] ? match[4].split('.') : null,
+  };
 }
 function semverCompare(a, b) {
   const pa = semverParts(a);
   const pb = semverParts(b);
   if (!pa || !pb) return null;
   for (let i = 0; i < 3; i += 1) {
-    if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
+    if (pa.core[i] !== pb.core[i]) {
+      return pa.core[i] < pb.core[i] ? -1 : 1;
+    }
+  }
+  // Prerelease ordering: 2.0.0-beta.1 < 2.0.0; numeric identifiers
+  // compare numerically and rank below alphanumeric ones; a shorter
+  // identifier list ranks below a longer one it prefixes.
+  if (!pa.prerelease && !pb.prerelease) return 0;
+  if (!pa.prerelease) return 1;
+  if (!pb.prerelease) return -1;
+  const length = Math.max(pa.prerelease.length, pb.prerelease.length);
+  for (let i = 0; i < length; i += 1) {
+    if (i >= pa.prerelease.length) return -1;
+    if (i >= pb.prerelease.length) return 1;
+    const xa = pa.prerelease[i];
+    const xb = pb.prerelease[i];
+    if (xa === xb) continue;
+    const na = /^\d+$/.test(xa);
+    const nb = /^\d+$/.test(xb);
+    if (na && nb) return Number(xa) < Number(xb) ? -1 : 1;
+    if (na !== nb) return na ? -1 : 1;
+    return xa < xb ? -1 : 1;
   }
   return 0;
 }
@@ -309,7 +342,11 @@ function rangeMatches(range, version) {
   if (!version || !semverParts(version)) return null;
   // Evaluate events in order: introduced/fixed can repeat (a vuln
   // fixed in 1.0.0 and reintroduced in 2.0.0 affects 2.5.0).
-  let affected = false;
+  // Unknown until an event decides: a range naming only
+  // {fixed: 2.0.0} or only {last_affected: 2.0.0} affects versions
+  // before that bound (introduced defaults to the beginning), so
+  // initialising to false would call 1.0.0 provably safe.
+  let affected = null;
   let sawEvent = false;
   for (const event of range.events) {
     if (!isPlainObject(event)) return null;
@@ -320,36 +357,56 @@ function rangeMatches(range, version) {
         const cmp = semverCompare(version, event.introduced);
         if (cmp === null) return null;
         if (cmp >= 0) affected = true;
+        else if (affected === null) affected = false;
       }
     } else if (typeof event.fixed === 'string') {
       sawEvent = true;
       const cmp = semverCompare(version, event.fixed);
       if (cmp === null) return null;
       if (cmp >= 0) affected = false;
+      else if (affected === null) affected = true;
     } else if (typeof event.last_affected === 'string') {
       sawEvent = true;
       const cmp = semverCompare(version, event.last_affected);
       if (cmp === null) return null;
       if (cmp > 0) affected = false;
+      else if (affected === null) affected = true;
     } else if (typeof event.limit === 'string') {
       sawEvent = true;
       const cmp = semverCompare(version, event.limit);
       if (cmp === null) return null;
       if (cmp >= 0) affected = false;
+      else if (affected === null) affected = true;
     }
   }
   return sawEvent ? affected : null;
 }
+
+const KNOWN_ECOSYSTEMS = new Set([
+  'pypi', 'go', 'maven', 'nuget', 'rubygems', 'crates.io',
+  'packagist', 'pub', 'hex', 'hackage', 'cran', 'bitnami', 'linux',
+  'debian', 'alpine', 'ubuntu', 'red hat', 'opensuse', 'oss-fuzz',
+  'ghc', 'swifturl', 'conan center', 'julia', 'android', 'gitlab',
+  'github actions', 'homebrew', 'opam', 'r', 'rocky linux',
+  'suse', 'wolfi', 'chainguard', 'mageia', 'photon os', 'alma linux',
+]);
 
 function osvMatches(vuln, pkg) {
   let undecidable = false;
   for (const affected of vuln.affected) {
     if (affected.name !== pkg.name) continue;
     // Ecosystem is identity: a PyPI "requests" advisory says nothing
-    // about npm "requests". Missing ecosystem is undecidable.
-    if (affected.ecosystem &&
-        affected.ecosystem.toLowerCase() !== 'npm') continue;
-    if (!affected.ecosystem) { undecidable = true; continue; }
+    // about npm "requests". Trim/case-normalize first ("npm " is
+    // npm, not a foreign ecosystem to skip clean); a missing or
+    // unrecognised ecosystem is undecidable, never a clean skip.
+    const ecosystem = typeof affected.ecosystem === 'string'
+      ? affected.ecosystem.trim().toLowerCase() : '';
+    if (!ecosystem) { undecidable = true; continue; }
+    if (ecosystem !== 'npm') {
+      if (KNOWN_ECOSYSTEMS.has(ecosystem)) continue;
+      undecidable = true;
+      continue;
+    }
     if (affected.versions && pkg.version &&
         affected.versions.includes(pkg.version)) return true;
     if (!affected.ranges.length) {
