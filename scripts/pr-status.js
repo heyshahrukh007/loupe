@@ -76,17 +76,21 @@ function sanitizeInline(value, maxChars) {
 // link), ticket and assertion (auth ticket / SAML assertion).
 // Bare code, sid and sig also refuse (OAuth code, session id,
 // signature): rename a benign parameter rather than publish it.
+// One-time / recovery credentials refuse in every spelling:
+// totp, mfa_code, recovery_code, backup_code (and their
+// camelCase/fused forms), plus fused authkey/sessionkey.
 // Benign look-alikes stay valid: page, author, monkey,
 // keyboard, secretary (fused words, not components).
 // Query pairs split on ';' as well as '&' (?a=1;token=... is a
 // credential pair, not a value of a), for validation and for
 // redaction alike; an encoded %3B is a value, not a separator.
 const CREDENTIAL_PARAM =
-  /^(access[-_]?token|api[-_]?key|api[-_]?secret|assertion|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|code[-_]?verifier|cookie|cookies|credential|credentials|id[-_]?token|jwt|key|magic[-_]?link|otp|otp[-_]?code|passwd|password|pat|pin|private|private[-_]?key|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|set[-_]?cookie|sid|sig|signature|ticket|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature)$/i;
+  /^(access[-_]?token|api[-_]?key|api[-_]?secret|assertion|auth|auth[-_]?token|authorization|awsaccesskeyid|bearer|client[-_]?secret|code|code[-_]?verifier|cookie|cookies|credential|credentials|id[-_]?token|jwt|key|magic[-_]?link|otp|otp[-_]?code|passwd|totp|mfa[-_]?code|recovery[-_]?code|backup[-_]?code|authkey|sessionkey|password|pat|pin|private|private[-_]?key|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|set[-_]?cookie|sid|sig|signature|ticket|token|x-amz-credential|x-amz-security-token|x-amz-signature|x-goog-credential|x-goog-signature)$/i;
 const CREDENTIAL_COMPONENTS = new Set([
   'token', 'tokens', 'secret', 'secrets', 'password',
   'passwords', 'passwd', 'pwd', 'credential', 'credentials',
-  'session', 'bearer', 'jwt', 'otp', 'signature', 'sig',
+  'session', 'bearer', 'jwt', 'otp', 'totp', 'mfa',
+  'signature', 'sig',
   'auth', 'authorization', 'cookie', 'cookies', 'pin', 'pat',
   'ticket', 'assertion',
 ]);
@@ -110,6 +114,7 @@ function isCredentialParamName(key) {
   if (parts.length > 1 && parts.includes('key')) return true;
   if (parts.includes('code') && parts.some((part) =>
       ['oauth', 'auth', 'access', 'verification', 'otp',
+        'totp', 'mfa', 'recovery', 'backup',
         'login'].includes(part))) return true;
   // magic_link is a login link; neither word alone is a
   // credential (a bare link parameter stays benign), the
@@ -120,7 +125,7 @@ function isCredentialParamName(key) {
   // clientsecret, sessionid, apikey): suffix, not substring,
   // so secretary/author/monkey stay benign.
   const joined = parts.join('');
-  return /(?:token|tokens|secret|secrets|password|passwd|credential|credentials|sessionid|apikey|secretkey|accesskey|privatekey|cookie|cookies|pincode|magiclink|ticket|assertion)$/
+  return /(?:token|tokens|secret|secrets|password|passwd|credential|credentials|sessionid|apikey|secretkey|accesskey|privatekey|cookie|cookies|pincode|magiclink|ticket|assertion|totp|mfacode|recoverycode|backupcode|authkey|sessionkey)$/
     .test(joined);
 }
 // Raw pair text split on '&' and ';', separators preserved so

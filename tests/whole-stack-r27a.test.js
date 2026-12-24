@@ -121,7 +121,7 @@ describe('M1 secret stem + any camel suffix, code stems', () => {
     const files = hashTree(root);
     for (const secretPath of ['docker/config.json',
       'gh/hosts.yaml', '.env~', 'jwt.txt']) {
-      assert.equal(files[secretPath], 'secret:present',
+      assert.match(files[secretPath], /^secret:present:[0-7]{3,4}$/,
         secretPath);
     }
     for (const control of ['config.json', 'docker/readme.md',

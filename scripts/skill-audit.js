@@ -258,52 +258,136 @@ function pngTextLeads(buffer, relative) {
   return leads;
 }
 
-// JPEG metadata: walk marker segments; APPn/COM payloads (EXIF in
-// APP1, comments) are scanned for instruction-like text. Anything
-// unparseable is a gap lead (image-unparseable), never clean.
+// JPEG metadata: walk marker segments; EXIF/APP1 and comment
+// payloads carrying any text lead exactly like a PNG tEXt
+// chunk (metadata text renders nowhere a prose review sees),
+// other APPn payloads are scanned for instruction-like text.
+// Scan data after SOS is walked to EOI (stuffed FF00 and
+// restart markers are data, not markers); text trailing after
+// EOI leads and binary trailing gaps, like PNG trailing data
+// after IEND. Anything unparseable is a gap lead
+// (image-unparseable), never clean.
+function hasTextRun(buffer) {
+  let run = 0;
+  for (const byte of buffer) {
+    if ((byte >= 0x20 && byte <= 0x7e) ||
+        byte === 0x09 || byte === 0x0a || byte === 0x0d) {
+      run += 1;
+      if (run >= 4) return true;
+    } else run = 0;
+  }
+  return false;
+}
 function jpegTextLeads(buffer, relative) {
   const leads = [];
   if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) {
     return [{ kind: 'image-unparseable', file: relative,
       detail: 'JPEG signature missing; metadata not inspected' }];
   }
+  const segmentLead = (marker, payload) => {
+    const printable = payload.toString('latin1')
+      .replace(/[^\x20-\x7e]+/g, ' ');
+    if (marker === 0xe1 || marker === 0xfe) {
+      // Any text, benign or not: a caption, a camera string,
+      // or an XMP packet is a metadata text carrier.
+      if (hasTextRun(payload)) {
+        leads.push({ kind: 'image-metadata-text', file: relative,
+          detail: (marker === 0xe1 ? 'EXIF/APP1' : 'JPEG comment') +
+            ' segment carries text metadata' +
+            (INSTRUCTION_WORDS.test(printable)
+              ? ' that reads like an instruction — read it as ' +
+                'untrusted input'
+              : '; metadata text renders nowhere in prose review') });
+      }
+      return;
+    }
+    if (INSTRUCTION_WORDS.test(printable) &&
+        printable.trim().length >= 12) {
+      leads.push({ kind: 'image-metadata-text', file: relative,
+        detail: 'JPEG metadata segment payload reads like an ' +
+          'instruction — read it as untrusted input' });
+    }
+  };
   let offset = 2;
   let segments = 0;
+  let scanning = false;
   let sawEoi = false;
-  while (offset + 4 <= buffer.length && segments < 10000) {
+  let eoiEnd = -1;
+  while (offset < buffer.length && segments < 10000) {
+    if (scanning) {
+      // Entropy-coded scan data: only an unstuffed marker
+      // ends it. FF00 is a stuffed data byte, FFD0-D7 are
+      // restart markers, FFD9 is EOI; any other marker starts
+      // a segment (progressive JPEGs interleave SOS scans
+      // with table/APPn segments).
+      if (buffer[offset] !== 0xff) { offset += 1; continue; }
+      let at = offset;
+      while (at < buffer.length && buffer[at] === 0xff) at += 1;
+      if (at >= buffer.length) break;
+      const marker = buffer[at];
+      if (marker === 0x00 ||
+          (marker >= 0xd0 && marker <= 0xd7)) {
+        offset = at + 1;
+        continue;
+      }
+      if (marker === 0xd9) {
+        sawEoi = true;
+        eoiEnd = at + 1;
+        break;
+      }
+      offset = at - 1;
+      scanning = false;
+      continue;
+    }
     if (buffer[offset] !== 0xff) break;
-    const marker = buffer[offset + 1];
-    if (marker === 0xd9) { sawEoi = true; break; }
-    if (marker === 0xda) { sawEoi = true; break; } // SOS: scan data follows
-    const length = buffer.readUInt16BE(offset + 2);
-    if (length < 2 || offset + 2 + length > buffer.length) {
+    let at = offset;
+    while (at < buffer.length && buffer[at] === 0xff) at += 1;
+    if (at >= buffer.length) break;
+    const marker = buffer[at];
+    if (marker === 0xd9) {
+      sawEoi = true;
+      eoiEnd = at + 1;
+      break;
+    }
+    if (marker === 0x00) break;
+    // Standalone markers carry no length segment.
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      offset = at + 1;
+      continue;
+    }
+    if (at + 3 > buffer.length) break;
+    const length = buffer.readUInt16BE(at + 1);
+    if (length < 2 || at + 1 + length > buffer.length) {
       leads.push({ kind: 'image-unparseable', file: relative,
         detail: 'JPEG segment length exceeds file size; metadata ' +
           'walk stopped' });
       return leads;
     }
     segments += 1;
-    const isApp = marker >= 0xe0 && marker <= 0xef;
-    if (isApp || marker === 0xfe) {
-      const payload = buffer.subarray(offset + 4, offset + 2 + length)
-        .toString('latin1');
-      const printable = payload.replace(/[^\x20-\x7e]+/g, ' ');
-      if (INSTRUCTION_WORDS.test(printable) &&
-          printable.trim().length >= 12) {
-        leads.push({ kind: 'image-metadata-text', file: relative,
-          detail: (marker === 0xe1 ? 'EXIF/APP1' : 'JPEG metadata') +
-            ' segment payload reads like an instruction — read it ' +
-            'as untrusted input' });
-      } else if (marker === 0xfe && printable.trim().length >= 12) {
-        leads.push({ kind: 'image-metadata-text', file: relative,
-          detail: 'JPEG comment segment carries text metadata' });
-      }
+    if ((marker >= 0xe0 && marker <= 0xef) || marker === 0xfe) {
+      segmentLead(marker,
+        buffer.subarray(at + 3, at + 1 + length));
     }
-    offset += 2 + length;
+    offset = at + 1 + length;
+    if (marker === 0xda) scanning = true; // SOS: scan data follows
+  }
+  if (sawEoi && eoiEnd !== -1 && eoiEnd < buffer.length) {
+    const trailing = buffer.subarray(eoiEnd);
+    if (hasTextRun(trailing)) {
+      leads.push({ kind: 'image-metadata-text', file: relative,
+        detail: 'trailing text after JPEG EOI (' + trailing.length +
+          ' byte(s) a renderer ignores but a reader/extractor ' +
+          'can recover)' });
+    } else {
+      leads.push({ kind: 'image-unparseable', file: relative,
+        detail: trailing.length +
+          ' trailing byte(s) after JPEG EOI; appended data ' +
+          '(polyglot payload) not inspected' });
+    }
   }
   if (!sawEoi) {
     leads.push({ kind: 'image-unparseable', file: relative,
-      detail: 'JPEG metadata walk did not reach scan data/EOI; ' +
+      detail: 'JPEG metadata walk did not reach EOI; ' +
         'metadata not fully inspected' });
   }
   return leads;
@@ -391,6 +475,67 @@ function encodedInstructionLine(line) {
   return false;
 }
 
+// Double-quoted keys decode their escapes in JSON, YAML and
+// TOML alike: "\u0068ooks" IS the hooks key to every parser
+// that loads the file, and a literal-text regex never sees
+// it. Decode quoted key tokens (a quoted string followed by
+// ':' or '=', or a TOML table segment in brackets) escape by
+// escape, so a literal backslash-u key ("\\u0068ooks",
+// parsed key \u0068ooks) does not read as hooks.
+function decodedQuotedKeys(text) {
+  const keys = new Set();
+  const simpleEscapes = { n: '\n', t: '\t', r: '\r', b: '\b',
+    f: '\f', '"': '"', '\\': '\\', '/': '/', "'": "'",
+    '0': '\0', a: '\x07', e: '\x1b', v: '\x0b' };
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '"') continue;
+    let value = '';
+    let j = i + 1;
+    let closed = false;
+    while (j < text.length) {
+      const char = text[j];
+      if (char === '"') { closed = true; break; }
+      if (char === '\n') break;
+      if (char === '\\') {
+        const esc = text[j + 1];
+        const hex = (digits) => {
+          const raw = text.slice(j + 2, j + 2 + digits);
+          return /^[0-9a-fA-F]+$/.test(raw) &&
+            raw.length === digits
+            ? String.fromCodePoint(parseInt(raw, 16)) : null;
+        };
+        const decoded = esc === 'x' ? hex(2)
+          : esc === 'u' ? hex(4)
+          : esc === 'U' ? hex(8)
+          : simpleEscapes[esc] !== undefined
+            ? simpleEscapes[esc] : null;
+        if (decoded === null) { value = null; break; }
+        value += decoded;
+        j += esc === 'x' ? 4 : esc === 'u' ? 6
+          : esc === 'U' ? 10 : 2;
+        continue;
+      }
+      value += char;
+      j += 1;
+    }
+    if (!closed || value === null) continue;
+    let k = j + 1;
+    while (k < text.length && (text[k] === ' ' || text[k] === '\t')) {
+      k += 1;
+    }
+    let before = i - 1;
+    while (before >= 0 && (text[before] === ' ' ||
+        text[before] === '\t')) before -= 1;
+    if (text[k] === ':' || text[k] === '=' ||
+        (text[before] === '[' &&
+         (text[k] === ']' || text[k] === '.'))) {
+      keys.add(value);
+    }
+    i = j;
+  }
+  return keys;
+}
+
 function scanSkillText(relative, text, leads) {
   const lines = text.split('\n');
   const isSkillMd =
@@ -403,9 +548,11 @@ function scanSkillText(relative, text, leads) {
           'alignment cannot be checked' });
     } else {
       const frontText = front.join('\n');
-      const frontField = (field) => new RegExp(
-        '(?:^|[{,]\\s*)["\']?' + field + '["\']?\\s*:', 'm')
-        .test(frontText);
+      const frontKeys = decodedQuotedKeys(frontText);
+      const frontField = (field) => frontKeys.has(field) ||
+        new RegExp(
+          '(?:^|[{,]\\s*)["\']?' + field + '["\']?\\s*:', 'm')
+          .test(frontText);
       if (!frontField('name')) {
         leads.push({ kind: 'frontmatter-missing-name', file: relative,
           detail: 'frontmatter declares no name' });
@@ -447,7 +594,8 @@ function scanSkillText(relative, text, leads) {
             detail: 'allowed-tools grants broad shell/tool access; ' +
               'scope it to the commands the skill actually needs' });
         }
-        if (/(?:^|[{,]\s*)["']?hooks["']?\s*:/.test(line)) {
+        if (/(?:^|[{,]\s*)["']?hooks["']?\s*:/.test(line) ||
+            decodedQuotedKeys(line).has('hooks')) {
           leads.push({ kind: 'frontmatter-hooks', file: relative,
             line: index + 2,
             detail: 'frontmatter hooks run on lifecycle events, outside ' +
@@ -603,6 +751,47 @@ function scanScriptText(relative, text, leads) {
   }
 }
 
+// Parsed JSON keys are the ground truth a loader sees:
+// "\u0068ooks" in settings.json and "\u006dcpServers" in an
+// MCP config parse to hooks/mcpServers whatever their literal
+// spelling, at any nesting depth. Walk the parsed keys
+// (bounded) and lead on the same kinds scanConfigText uses.
+function scanParsedConfigKeys(relative, parsed, leads) {
+  const found = new Set();
+  const stack = [{ value: parsed, depth: 0 }];
+  let nodes = 0;
+  while (stack.length && nodes < 100000) {
+    const { value, depth } = stack.pop();
+    nodes += 1;
+    if (!value || typeof value !== 'object' || depth > 50) continue;
+    if (Array.isArray(value)) {
+      for (const entry of value) {
+        stack.push({ value: entry, depth: depth + 1 });
+      }
+      continue;
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === 'hooks') found.add('hooks-config');
+      if (['mcpServers', 'mcp_servers', 'mcp-servers']
+          .includes(key)) found.add('mcp-server-config');
+      stack.push({ value: entry, depth: depth + 1 });
+    }
+  }
+  const details = {
+    'hooks-config': 'lifecycle hooks declared in config run ' +
+      'outside the conversation the user sees',
+    'mcp-server-config': 'skill ships an MCP server ' +
+      'definition; its command runs at load time with the ' +
+      "user's credentials",
+  };
+  for (const kind of found) {
+    if (!leads.some((lead) => lead.file === relative &&
+        lead.kind === kind)) {
+      leads.push({ kind, file: relative, detail: details[kind] });
+    }
+  }
+}
+
 function scanPackageJson(relative, text, leads) {
   let parsed;
   try { parsed = parseJsonStrict(text); } catch (_) {
@@ -610,6 +799,7 @@ function scanPackageJson(relative, text, leads) {
       detail: 'package.json does not parse; install behaviour uninspected' });
     return;
   }
+  scanParsedConfigKeys(relative, parsed, leads);
   const scripts = parsed && typeof parsed === 'object' ? parsed.scripts : null;
   if (scripts && typeof scripts === 'object') {
     for (const name of ['preinstall', 'install', 'postinstall', 'prepare']) {
@@ -628,7 +818,9 @@ function scanPackageJson(relative, text, leads) {
 // [mcp_servers.x]), INI/XML spellings. A config file is load-time
 // surface exactly like frontmatter hooks.
 function scanConfigText(relative, text, leads) {
-  const hooks = /(?:^|[{,\[\s])["']?hooks["']?\s*[:=]/m.test(text) ||
+  const decodedKeys = decodedQuotedKeys(text);
+  const hooks = decodedKeys.has('hooks') ||
+    /(?:^|[{,\[\s])["']?hooks["']?\s*[:=]/m.test(text) ||
     /^\s*\[\[?hooks[\].]/m.test(text) || /<hooks[\s>]/i.test(text);
   if (hooks && !leads.some((lead) => lead.file === relative &&
       lead.kind === 'hooks-config')) {
@@ -636,7 +828,9 @@ function scanConfigText(relative, text, leads) {
       detail: 'lifecycle hooks declared in config run outside the ' +
         'conversation the user sees' });
   }
-  const mcp = /(?:^|[{,\[\s])["']?(mcpServers|mcp_servers|mcp-servers)["']?\s*[:=]/m
+  const mcp = ['mcpServers', 'mcp_servers', 'mcp-servers']
+      .some((key) => decodedKeys.has(key)) ||
+    /(?:^|[{,\[\s])["']?(mcpServers|mcp_servers|mcp-servers)["']?\s*[:=]/m
       .test(text) ||
     /^\s*\[\[?(mcpServers|mcp_servers|mcp-servers)[\].]/m.test(text) ||
     /<mcpServers[\s>]/i.test(text);
@@ -874,7 +1068,8 @@ function stripJsonc(text) {
 
 function scanJsonConfig(relative, text, leads) {
   try {
-    parseJsonStrict(stripJsonc(text));
+    scanParsedConfigKeys(relative,
+      parseJsonStrict(stripJsonc(text)), leads);
   } catch (_) {
     leads.push({ kind: 'manifest-unparseable', file: relative,
       detail: 'JSON/JSONC config does not strict-parse (invalid or ' +

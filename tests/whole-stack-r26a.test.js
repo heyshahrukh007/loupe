@@ -69,7 +69,7 @@ const accepted = (overrides = {}) => finding({
 });
 
 describe('M1 secret citation confusable/zero-width fold', () => {
-  it('lookalike secret names hash secret:present, never citable', () => {
+  it('lookalike secret names hash secret:present:<mode>, never citable', () => {
     const root = tempRepo();
     const secretPaths = [
       'cred\u0435ntials.json', // Cyrillic e
@@ -87,7 +87,7 @@ describe('M1 secret citation confusable/zero-width fold', () => {
     }
     const files = hashTree(root);
     for (const secretPath of secretPaths) {
-      assert.equal(files[secretPath], 'secret:present', secretPath);
+      assert.match(files[secretPath], /^secret:present:[0-7]{3,4}$/, secretPath);
     }
     // Controls: ordinary source hashes content, stays citable.
     for (const control of ['src/a.js', 'lib/guard.js',
@@ -138,7 +138,7 @@ describe('M2 camel-suffix secret names and credential stores', () => {
     const files = hashTree(root);
     for (const secretPath of ['prod.tfstate', 'pgpass', 'gshadow',
       'wg0.conf', 'admin.kubeconfig']) {
-      assert.equal(files[secretPath], 'secret:present', secretPath);
+      assert.match(files[secretPath], /^secret:present:[0-7]{3,4}$/, secretPath);
     }
     for (const control of ['src/a.js', 'wireguard.js', 'state.json',
       'curlrc.js']) {

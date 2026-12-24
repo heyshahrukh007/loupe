@@ -114,7 +114,7 @@ function readJsonFile(file, label) {
 
 // A fixture path must stay inside its case directory: no absolute
 // paths, no .. segments, no symlink at any step we can observe.
-function checkFixture(caseDir, rel, caseId) {
+function checkFixture(caseDir, rel, caseId, caseFileInodes) {
   if (typeof rel !== 'string' || rel.length === 0 || rel.length > 200) {
     throw new Invalid(caseId + ': fixture path must be a short string');
   }
@@ -148,6 +148,15 @@ function checkFixture(caseDir, rel, caseId) {
     throw new Invalid(caseId + ': fixture is the case file itself ' +
       '(same inode); expected answers must not leak into fixtures');
   }
+  // A hardlink alias of ANOTHER case's case.json leaks that
+  // case's expected verdict exactly like its own: the inode
+  // is the identity, whatever name the fixture wears.
+  if (caseFileInodes &&
+      caseFileInodes.has(stat.dev + ':' + stat.ino)) {
+    throw new Invalid(caseId + ': fixture is another case\'s ' +
+      'case file itself (same inode); expected answers must ' +
+      'not leak into fixtures');
+  }
   if (stat.size === 0) {
     throw new Invalid(caseId + ': fixture is empty: ' + safeName(rel));
   }
@@ -161,7 +170,7 @@ function checkFixture(caseDir, rel, caseId) {
     throw new Invalid(caseId + ': fixture resolves outside the ' +
       'case directory: ' + safeName(rel));
   }
-  return realFixture;
+  return { real: realFixture, key: stat.dev + ':' + stat.ino };
 }
 
 function validateExpected(caseId, kind, expected) {
@@ -288,6 +297,23 @@ function loadCases(root) {
   const cases = [];
   const gaps = [];
   const seenIds = new Set();
+  // Every case.json inode up front: a fixture in an early
+  // case hardlinked to a later case's case.json must be
+  // caught before that later case is even loaded. Fixture
+  // inodes are tracked across cases too: a fixture
+  // hardlinked to another case's fixture couples the cases
+  // (one edit rewrites both, a pair stops being a pair).
+  const caseFileInodes = new Map();
+  for (const dirName of caseDirs) {
+    try {
+      const stat = fs.lstatSync(
+        path.join(root, dirName, 'case.json'));
+      if (stat.isFile()) {
+        caseFileInodes.set(stat.dev + ':' + stat.ino, dirName);
+      }
+    } catch (_) { /* missing case.json is reported below */ }
+  }
+  const fixtureInodes = new Map();
   for (const dirName of caseDirs) {
     const caseDir = path.join(root, dirName);
     if (fs.lstatSync(caseDir).isSymbolicLink()) {
@@ -350,11 +376,21 @@ function loadCases(root) {
     }
     const fixtureFiles = new Set();
     for (const fixture of data.fixtures) {
-      const resolved = checkFixture(caseDir, fixture, id);
+      const { real: resolved, key } =
+        checkFixture(caseDir, fixture, id, caseFileInodes);
       // ./fixture.js beside fixture.js is one file listed twice.
       if (fixtureFiles.has(resolved)) {
         throw new Invalid(id + ': fixtures list the same file twice');
       }
+      if (fixtureInodes.has(key)) {
+        const owner = fixtureInodes.get(key);
+        throw new Invalid(id + ': fixture is a hardlink to ' +
+          (owner === id
+            ? 'another fixture in the same case'
+            : 'a fixture in another case (' + owner + ')') +
+          ' (same inode); fixtures must be independent files');
+      }
+      fixtureInodes.set(key, id);
       fixtureFiles.add(resolved);
     }
     validateExpected(id, data.kind, data.expected);
@@ -752,6 +788,23 @@ function ablation(root, withFile, withoutFile) {
       sanitizeRun(withoutData.run).skillMode +
       ', expected without-skill');
   }
+  // A model mismatch confounds the delta: with-skill on
+  // model A against without-skill on model B measures the
+  // model change, not the skill. It is a named gap (10)
+  // and earns no context, however positive the delta
+  // looks. Model names are never echoed in the gap (run
+  // metadata is attacker-influenced). Both sides omitting
+  // the model keeps the legacy comparison; one side
+  // recording it and the other not is not a mismatch of
+  // record.
+  const modelOf = (data) => (data.run &&
+      typeof data.run.model === 'string' &&
+      data.run.model.trim()
+    ? data.run.model.trim().replace(/\s+/g, ' ') : null);
+  const withModel = modelOf(withData);
+  const withoutModel = modelOf(withoutData);
+  const modelMismatch = withModel !== null &&
+    withoutModel !== null && withModel !== withoutModel;
   const withSkill = scoreCases(cases, withData, true);
   // No skill on this side, so nothing to trigger: baseline
   // detection counts on the finding alone (see header).
@@ -804,7 +857,13 @@ function ablation(root, withFile, withoutFile) {
   }).filter((f) => f.withSkill !== f.withoutSkill);
   return {
     cases: cases.length,
-    gaps: completenessGaps(cases).concat(specGaps(root, cases)),
+    gaps: completenessGaps(cases).concat(specGaps(root, cases),
+      modelMismatch
+        ? ['ablation model mismatch: with/without runs record ' +
+           'different models; the delta is confounded and ' +
+           'earns no context']
+        : []),
+    modelMismatch,
     missing: { withSkill: withSkill.missing, withoutSkill: withoutSkill.missing },
     withSkill: {
       passRate: withPassRate, triggerRate: withSkill.triggerRate.rate,
@@ -849,6 +908,7 @@ function ablation(root, withFile, withoutFile) {
       // Missing results on either side: the delta compares
       // different case sets, so it cannot earn context however
       // positive it looks.
+      if (modelMismatch) return false;
       if (withSkill.missing.length || withoutSkill.missing.length) {
         return false;
       }

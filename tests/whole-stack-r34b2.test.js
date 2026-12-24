@@ -192,7 +192,7 @@ test('M5 ensureVendor accepts legit vendored spellings', () => {
     "const {execFileSync}=require('node:child_process');" +
       "execFileSync('git',['ls-files']);",
     "const {spawnSync}=require('node:child_process');" +
-      "spawnSync('git',['rev-parse','--git-common-dir']);",
+      "spawnSync('git',['-C',root,'rev-parse','--path-format=absolute','--git-common-dir']);",
     // Bracket strings as data and a single constructor read
     // are not loaders.
     "const names=['eval','Function'];module.exports=names;",

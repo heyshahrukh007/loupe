@@ -44,6 +44,15 @@ function tempRepo() {
     'export function requireOwner() { return true; }\n');
   return root;
 }
+
+// r35: baseline create requires the poc artifact to exist
+// as a regular in-repo file; fixtures must write it.
+function writePoc(root) {
+  fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f1.js'),
+    'console.log("M1");\n');
+}
+
 function finding(overrides = {}) {
   return {
     id: 'F-1', severity: 'HIGH', confidence: 'LIKELY',
@@ -303,6 +312,7 @@ describe('M6 coverage placeholders and finding_raised', () => {
 describe('M7 refuted-known material changes pend closure', () => {
   it('confidence/classification/claim/PoC changes pend; unchanged resolves', () => {
     const root = tempRepo();
+    writePoc(root);
     const base = finding({
       confidence: 'CONFIRMED',
       standards: { cwe: 'CWE-862', owaspTop10: 'A01:2025' },

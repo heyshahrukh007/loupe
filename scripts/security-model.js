@@ -171,7 +171,31 @@ function applicableModels(models, target) {
   });
 }
 
+// A negated policy heading ("Not exclusions", "Exclusions we
+// rejected", "No accepted risks", "Rejected exclusions") is
+// prose about policy that does NOT apply: it opens no section
+// and ends any live one, at any heading level.
+function isNegatedPolicyHeading(heading) {
+  const text = heading.toLowerCase()
+    .replace(/[*_`#]/g, ' ').replace(/\s+/g, ' ').trim();
+  const noun = '(?:invariants?|exclusions?|accepted\\s+risks?)';
+  if (new RegExp('^(?:not|no|never|non[- ]?|rejected|revoked|' +
+      'removed|former|previous|deprecated|withdrawn|denied|' +
+      'refused|invalid|void|unaccepted)\\b[^.]*\\b' + noun +
+      '\\b').test(text)) return true;
+  if (new RegExp('\\b' + noun + '\\b[^.]*\\b(?:rejected|revoked|' +
+      'removed|withdrawn|denied|refused|invalid|void|' +
+      'not accepted|no longer|we reject|we do not|not granted|' +
+      'not approved|do not accept|' +
+      "don't accept)\\b").test(text)) return true;
+  // A bare rejection subheading ("### Rejected") inside a live
+  // section ends it the same way.
+  return /^(?:rejected|revoked|removed|withdrawn|not accepted|no longer accepted|former|deprecated)$/
+    .test(text);
+}
+
 function sectionOf(heading) {
+  if (isNegatedPolicyHeading(heading)) return null;
   const text = heading.toLowerCase();
   if (/invariant/.test(text)) return 'invariants';
   if (/exclusion/.test(text)) return 'exclusions';
@@ -234,6 +258,75 @@ function fenceTransition(line, fence) {
   return undefined;
 }
 
+// HTML comments and <details> blocks are not policy: a
+// commented-out or collapsed exclusion must not resolve or
+// suppress, and a confirmation inside a comment confirms
+// nothing. Strip them line by line (state carries across
+// lines; nested <details> counts depth), fence-aware: comment
+// markers inside a fenced code block are literal example
+// text, and a fence opener inside a comment/details block
+// opens nothing.
+function visibleLines(lines) {
+  const state = { comment: false, details: 0 };
+  let fence = null;
+  return lines.map((line) => {
+    if (fence) {
+      const transition = fenceTransition(line, fence);
+      if (transition !== undefined) fence = transition;
+      return line;
+    }
+    let rest = line;
+    let visible = '';
+    while (rest) {
+      if (state.comment) {
+        const end = rest.indexOf('-->');
+        if (end === -1) { rest = ''; break; }
+        state.comment = false;
+        rest = rest.slice(end + 3);
+        continue;
+      }
+      if (state.details > 0) {
+        const open = /<details(?:\s[^>]*)?>/i.exec(rest);
+        const close = /<\/details\s*>/i.exec(rest);
+        if (!close) {
+          if (open) state.details += 1;
+          rest = '';
+          break;
+        }
+        if (open && open.index < close.index) {
+          state.details += 1;
+          rest = rest.slice(open.index + open[0].length);
+          continue;
+        }
+        state.details -= 1;
+        rest = rest.slice(close.index + close[0].length);
+        continue;
+      }
+      const commentAt = rest.indexOf('<!--');
+      const detailsMatch = /<details(?:\s[^>]*)?>/i.exec(rest);
+      const detailsAt = detailsMatch ? detailsMatch.index : -1;
+      if (commentAt === -1 && detailsAt === -1) {
+        visible += rest;
+        rest = '';
+        break;
+      }
+      if (detailsAt !== -1 &&
+          (commentAt === -1 || detailsAt < commentAt)) {
+        visible += rest.slice(0, detailsAt);
+        state.details = 1;
+        rest = rest.slice(detailsAt + detailsMatch[0].length);
+      } else {
+        visible += rest.slice(0, commentAt);
+        state.comment = true;
+        rest = rest.slice(commentAt + 4);
+      }
+    }
+    const transition = fenceTransition(visible, fence);
+    if (transition !== undefined) fence = transition;
+    return visible;
+  });
+}
+
 // Parse one model file into invariants / exclusions / accepted risks.
 // Entries are bullets under their section heading; indented
 // continuation lines belong to the entry above them.
@@ -246,7 +339,7 @@ function parseModel(relative, text) {
   let fence = null;
   let indentedCode = false;
   let blankSeen = true;
-  const lines = text.split(/\r?\n/);
+  const lines = visibleLines(text.split(/\r?\n/));
   // Setext headings: a text line underlined with === (level 1) or
   // --- (level 2) is a heading ("Accepted risks\n---"), not prose
   // the parser may skip past an expired risk.
@@ -266,7 +359,10 @@ function parseModel(relative, text) {
     if (setext.has(index)) {
       const named = sectionOf(line);
       const level = setext.get(index);
-      if (named) {
+      if (isNegatedPolicyHeading(line)) {
+        section = null;
+        sectionLevel = 0;
+      } else if (named) {
         section = named;
         sectionLevel = level;
       } else if (!section || level <= sectionLevel) {
@@ -281,7 +377,10 @@ function parseModel(relative, text) {
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const named = sectionOf(heading[2]);
-      if (named) {
+      if (isNegatedPolicyHeading(heading[2])) {
+        section = null;
+        sectionLevel = 0;
+      } else if (named) {
         section = named;
         sectionLevel = heading[1].length;
       } else if (!section || heading[1].length <= sectionLevel) {
@@ -442,7 +541,7 @@ function staleProblems(root, modelFile, text, corpus, symbolCache) {
   const problems = [];
   const modelDir = path.posix.dirname(modelFile);
   let fence = null;
-  text.split(/\r?\n/).forEach((line, index) => {
+  visibleLines(text.split(/\r?\n/)).forEach((line, index) => {
     const transition = fenceTransition(line, fence);
     if (transition !== undefined) { fence = transition; return; }
     if (fence) return;
@@ -537,6 +636,77 @@ function daysBetween(fromYmd, toYmd) {
     Date.parse(fromYmd + 'T00:00:00Z')) / 86400000);
 }
 
+// Glob scope paths: an anchored glob (a literal directory
+// prefix before the first wild segment: `src/admin/**`,
+// `src/*.js`, `src/**/a.js`) matches the files it names —
+// `*`/`?` stay inside one segment, `**` crosses segments.
+// An unanchored or brace/class glob (`**/*.js`, `{src,lib}/**`)
+// is not matched and not inert: exclusionScope reports it
+// broad, so the exclusion is unresolved and suppresses
+// nothing until it is narrowed to an anchored scope.
+function isSupportedGlob(scopePath) {
+  if (!/[*?]/.test(scopePath)) return true;
+  if (/[{}\[\]\\]/.test(scopePath)) return false;
+  const segments = scopePath.split('/');
+  const firstWild = segments.findIndex((segment) =>
+    /[*?]/.test(segment));
+  if (firstWild === -1) return true;
+  // A lone root segment with literal text (`*.js`) matches
+  // root files only; a bare `*`/`**` first segment with more
+  // path after it is unanchored.
+  if (firstWild === 0) {
+    return segments.length === 1 &&
+      segments[0].replace(/[*?]/g, '').length > 0;
+  }
+  return true;
+}
+
+function scopePathMatches(scopePath, file) {
+  if (!/[*?]/.test(scopePath)) {
+    return file === scopePath ||
+      file.startsWith(scopePath.replace(/\/?$/, '/'));
+  }
+  if (!isSupportedGlob(scopePath)) return false;
+  if (scopePath.endsWith('/**') &&
+      file === scopePath.slice(0, -3)) return true;
+  let pattern = '^';
+  for (let i = 0; i < scopePath.length; i += 1) {
+    const char = scopePath[i];
+    if (char === '*') {
+      if (scopePath[i + 1] === '*') {
+        if (scopePath[i + 2] === '/') {
+          pattern += '(?:.*/)?';
+          i += 2;
+        } else {
+          pattern += '.*';
+          i += 1;
+        }
+      } else {
+        pattern += '[^/]*';
+      }
+    } else if (char === '?') {
+      pattern += '[^/]';
+    } else {
+      pattern += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  return new RegExp(pattern + '$').test(file);
+}
+
+// A bare filename scope in a nested model names the file
+// beside the model: `auth.js` in src/SECURITY_MODEL.md is
+// src/auth.js, never the root auth.js. Paths with a slash
+// stay repository-relative, as before.
+function resolvedScopePaths(entry, paths) {
+  const modelDir = entry && entry.file
+    ? path.posix.dirname(String(entry.file).split('\\').join('/'))
+    : '.';
+  if (!modelDir || modelDir === '.') return paths;
+  return paths.map((scopePath) =>
+    scopePath.includes('/') ? scopePath
+      : modelDir + '/' + scopePath);
+}
+
 // An exclusion suppresses only when it is resolved: confirmed status,
 // a named owner, an unexpired review-by date, and a scope (paths
 // and/or categories) that matches the finding. Anything unresolved
@@ -590,7 +760,7 @@ function exclusionScope(entry) {
     });
   }
   const categoryPattern =
-    /categor(?:y|ies)[:\s]+(\*\*?|[a-z][a-z0-9-]*(?:\s*,\s*(?:not\s+)?[a-z][a-z0-9-]*)*)/gi;
+    /categor(?:y|ies)[:\s]+(\*\*?|[a-z][a-z0-9_-]*(?:\s*,\s*(?:not\s+)?[a-z][a-z0-9_-]*)*)/gi;
   let categoryMatch;
   while ((categoryMatch = categoryPattern.exec(text)) !== null) {
     mentions.push({
@@ -728,6 +898,7 @@ function exclusionScope(entry) {
   // is reported broad/unresolved and suppresses nothing.
   const broad = paths.some((scopePath) =>
     ['.', '', '*', '**', '/', '**/*'].includes(scopePath) ||
+    !isSupportedGlob(scopePath) ||
     isWholeTreePattern(scopePath)) ||
     categories.some((name) => ['*', '**', '.'].includes(name));
   return {
@@ -1157,8 +1328,8 @@ function exclusionSuppresses(entry, finding, today) {
   const { paths, categories } = state.scope;
   if (paths.length) {
     const file = finding.file || '';
-    const pathMatches = paths.some((scopePath) =>
-      file === scopePath || file.startsWith(scopePath.replace(/\/?$/, '/')));
+    const pathMatches = resolvedScopePaths(entry, paths)
+      .some((scopePath) => scopePathMatches(scopePath, file));
     if (!pathMatches) return false;
   }
   if (categories.length && !categories.includes(String(finding.category || '').toLowerCase())) {
@@ -1296,9 +1467,12 @@ function checkSecurityModel(root, options = {}) {
     const state = exclusionState(exclusion, today);
     exclusion.resolved = state.resolved;
     exclusion.unresolvedReasons = state.reasons;
-    if (state.scope.broad || (state.resolved && state.scope.paths.some((scopePath) =>
-      scopePath === '.' || (!scopePath.replace(/\/$/, '').includes('/') &&
-        !state.scope.categories.length)))) {
+    if (state.scope.broad || (state.resolved &&
+      resolvedScopePaths(exclusion, state.scope.paths)
+        .some((scopePath) =>
+          scopePath === '.' ||
+          (!scopePath.replace(/\/$/, '').includes('/') &&
+            !state.scope.categories.length)))) {
       warnings.push({
         kind: 'broad-exclusion', file: exclusion.file, line: exclusion.line,
         message: 'exclusion ' + (exclusion.id || '(no id)') +

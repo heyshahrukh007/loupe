@@ -627,6 +627,19 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // first value as codes' value before the keyword
     // pattern can match a credential word inside <v> and
     // eat the list separator as its operator.
+    // OAuth/SAML credential names (round 35), operator and
+    // bare-space forms: client_assertion, code_verifier,
+    // SAMLResponse, assertion, signature, psk, id_token
+    // (camel clientAssertion/codeVerifier/idToken match the
+    // optional-separator spellings). Space forms keep prose
+    // ("signature verification policy"); XML element values
+    // (<saml:Assertion>...</...>) redact whole.
+    .replace(/<((?:[A-Za-z0-9_-]+:)?(?:SAMLResponse|Assertion|Signature))>[^<]+/gi,
+      '<$1>[redacted]')
+    .replace(/\b(client[_-]?assertion|code[_-]?verifier|saml[_-]?response|assertions?|signatures?|psk|id[_-]?token)(\s*(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])\s*)(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+      '$1$2[redacted]')
+    .replace(/\b(client[_-]?assertion|code[_-]?verifier|saml[_-]?response|assertions?|signatures?|psk|id[_-]?token)(\s+(?:is\s+)?)(?!(?:verification|handling|rotation|validation|policy|reviewed|management|required|flow|page|expiry|generation|renewal|configuration|parsing|attributes|timeout|format|length|creation|usage|use|based|only|scheme|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\b)(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+      '$1$2[redacted]')
     .replace(KEY_AUTH_VALUE_RE, '$1=[redacted]')
     .replace(BARE_NAME_VALUE_RE, '$1 [redacted]')
     .replace(KEYWORD_VALUE_RE, '$1=[redacted]')
@@ -679,6 +692,14 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1[redacted]')
     .replace(/(\bcurl\b[^\n]*?\s-u)[^\s:]+:\S+/gi, '$1[redacted]')
     .replace(/(\bsshpass\s+(?:-p\s+|-p|--password(?:\s+|=)))\S+/gi,
+      '$1[redacted]')
+    // mysql/mariadb -p<pass> / -p <pass>, docker login -p,
+    // useradd/usermod -p (the account password hash): the
+    // value after -p is a credential. A bare -p followed by
+    // another flag is the interactive prompt form and keeps
+    // its flags ("mysql -p -u root" is prose, not a value).
+    // docker is login-only: docker run -p publishes a port.
+    .replace(/(\b(?:mysql|mariadb|docker\s+login|useradd|usermod)\b[^\n]*?\s-p)(?:(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1[redacted]')
     // Bare secret-shaped blobs: long hex, and long base64 with mixed
     // case + digits. Over-redacting a hash in a lead message is fine;
@@ -1040,6 +1061,11 @@ function dedupeLeads(leads) {
     }
     if (prior.state === 'scanner-suppressed' &&
         lead.state === 'untriaged') prior.state = 'untriaged';
+    // Level upgrades to the highest seen: a note-level copy
+    // must not bury an error-level twin of the same sink.
+    const LEVEL_RANK = { none: 0, note: 1, warning: 2, error: 3 };
+    if ((LEVEL_RANK[lead.level] ?? 2) >
+        (LEVEL_RANK[prior.level] ?? 2)) prior.level = lead.level;
     if (!prior.message && lead.message) prior.message = lead.message;
     if (!prior.cwe && lead.cwe) prior.cwe = lead.cwe;
   }
@@ -1856,6 +1882,67 @@ function isBroadLine(line) {
 
 const BROAD_RE = { test: (line) => isBroadLine(line) };
 
+// Custom scanner configs are attack surface too: a broad
+// exclude in custom-scanner.yml / config/semgrep.yml /
+// tools/.gitleaks.toml silences the scanner exactly like
+// one in the audited list, so ingest must not exit 0 over
+// it. Discover, bounded and symlink-safe: scanner-named
+// config files anywhere within depth 3, audited-list
+// basenames in subdirectories, and root-level YAML/TOML
+// configs of any name. CI workflows and package manifests
+// are not swept in by name alone.
+function discoverCustomConfigs(root) {
+  const known = new Set(CONFIG_FILES);
+  const knownBases = new Set(CONFIG_FILES.map((file) =>
+    path.posix.basename(file)));
+  const found = [];
+  let visited = 0;
+  const walk = (dir, relative, depth) => {
+    if (depth > 3 || found.length >= 200 || visited > 5000) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_) {
+      return;
+    }
+    for (const entry of entries) {
+      visited += 1;
+      if (visited > 5000 || found.length >= 200) return;
+      const rel = relative ? relative + '/' + entry.name : entry.name;
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        if (!['.git', 'node_modules', '.loupe', 'dist', 'build',
+          'coverage', 'vendor', '.next'].includes(
+            entry.name.toLowerCase())) {
+          walk(path.join(dir, entry.name), rel, depth + 1);
+        }
+        continue;
+      }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      if (known.has(rel)) continue;
+      const name = entry.name.toLowerCase();
+      const scannerNamed =
+        /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner)/.test(name) &&
+        /\.(ya?ml|toml|json|ini|cfg|conf)$/.test(name);
+      const knownBaseElsewhere = knownBases.has(entry.name);
+      const rootConfig = depth <= 1 &&
+        !rel.startsWith('.github/') &&
+        (/\.(ya?ml|toml)$/.test(name) ||
+         (depth === 0 && /\.json$/.test(name) &&
+          !['package.json', 'package-lock.json', 'composer.json',
+            'jsconfig.json'].includes(name) &&
+          !/^tsconfig.*\.json$/.test(name)));
+      const ignoreNamed = /ignore$/.test(name) &&
+        /(scanner|semgrep|gitleaks|trivy|checkov|snyk)/.test(name);
+      if (scannerNamed || knownBaseElsewhere || rootConfig ||
+          ignoreNamed) {
+        found.push(rel);
+      }
+    }
+  };
+  walk(root, '', 0);
+  return found.sort();
+}
+
 function auditScannerConfigs(root) {
   const findings = [];
   // Index findings by file:line: a findings.some() scan per line
@@ -1866,7 +1953,8 @@ function auditScannerConfigs(root) {
     seenLines.add(finding.file + ':' + finding.line);
   };
   const inspected = [];
-  for (const relative of CONFIG_FILES) {
+  for (const relative of [...CONFIG_FILES,
+    ...discoverCustomConfigs(root)]) {
     const absolute = path.join(root, relative);
     let text;
     try {
@@ -2653,9 +2741,9 @@ function main(argv) {
       } else {
         process.stdout.write(serialized);
       }
-      if (!sarifFiles.length) return args['allow-no-evidence'] ? 0 : 10;
       if (report.scannerConfigAudit.findings
           .some((finding) => finding.broad)) return 1;
+      if (!sarifFiles.length) return args['allow-no-evidence'] ? 0 : 10;
       // Dropped/malformed/truncated evidence is incomplete.
       return report.dropped.some((entry) => entry.incomplete) ? 10 : 0;
     }

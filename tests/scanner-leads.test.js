@@ -33,6 +33,15 @@ function tempRepo() {
   tempDirs.push(root);
   return root;
 }
+
+// r35: baseline create requires the poc artifact to exist
+// as a regular in-repo file; fixtures must write it.
+function writePoc(root) {
+  fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+    'console.log("LOUPE-POC-F1");\n');
+}
+
 after(() => {
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -326,6 +335,7 @@ describe('outcome vocabulary and scannerEvidence schema', () => {
 describe('false-positive feedback loop in the baseline', () => {
   it('rejected persists with refutation/scope/expiry/control hash', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root,
       { version: 1, findings: [finding(), fpFinding()] });
     assert.equal(baseline.rejected.length, 1);
@@ -486,6 +496,7 @@ describe('hardening from review rounds', () => {
 
   it('expired accepted-risk in the baseline surfaces in files-only check', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, { version: 1, findings: [
       finding({ outcome: 'accepted-risk', outcomeOwner: 'Alice Chen',
         outcomeReason: 'owner accepted', outcomeExpiresAt: '2020-01-01' }),

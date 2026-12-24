@@ -57,6 +57,14 @@ function selfTest() {
         reason: 'no surface' }] }), { allowNoCovered: true })],
     ['unknown unit field is invalid',
       validateCoverage({ units: [{ ...covered, notez: 'x' }] }).length > 0],
+    ['placeholder reason never echoes its value', (() => {
+      const secret = 'sk-live-selftestsecret';
+      const errors = validateCoverage({ units: [{ ...covered,
+        status: 'deferred', reason: 'TODO ' + secret }] });
+      return errors.length > 0 &&
+        !errors.join(' ').includes(secret) &&
+        /value redacted/.test(errors.join(' '));
+    })()],
   ];
   const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
   if (failed.length) {

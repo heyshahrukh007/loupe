@@ -1034,32 +1034,103 @@ function collectExtraDeclared(pkg) {
   return { entries, problems };
 }
 
-// Simple override-range check: only provable mismatches flag
-// (exact, ^, ~ against every locked version).
+// Simple declared-range check: only provable mismatches flag
+// (exact, ^, ~, including partial spellings ^2, ~1.2, 2,
+// 1.2.x, against every locked version). Anything else
+// (compound ranges, tags, URLs) is undecidable here, never
+// provably mismatched.
 function overrideRangeMismatch(rangeText, locked) {
-  const match = /^([~^]?)(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
-    .exec(rangeText.trim());
+  const match = /^([~^=]?)[vV]?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+    .exec(String(rangeText).trim());
   if (!match || !locked || !locked.length) return false;
-  const base = match[2];
+  const [, op, major, minorRaw, patchRaw, prerelease] = match;
+  const numeric = (part) => part !== undefined && /^\d+$/.test(part);
+  const minor = numeric(minorRaw) ? minorRaw : null;
+  const patch = numeric(patchRaw) ? patchRaw : null;
+  if (patch !== null && minor === null) return false;
+  const base = [major, minor || '0', patch || '0'].join('.') +
+    (prerelease ? '-' + prerelease : '');
+  const strip = (part) => part.replace(/^0+(?=\d)/, '');
   return locked.every((pkg) => {
     if (!pkg.version || semverCompare(pkg.version, base) === null) {
       return false;
     }
-    if (!match[1]) {
-      return normalizeVersion(pkg.version) !== normalizeVersion(base);
-    }
     if (semverCompare(pkg.version, base) < 0) return true;
-    const lockedParts = semverParts(pkg.version).core;
-    const baseParts = semverParts(base).core;
-    if (match[1] === '^') {
-      // Core parts are normalized strings (see semverParts).
-      return baseParts[0] !== '0'
-        ? lockedParts[0] !== baseParts[0]
-        : lockedParts[0] !== '0' || lockedParts[1] !== baseParts[1];
+    const core = semverParts(pkg.version).core;
+    const [lockedMajor, lockedMinor, lockedPatch] = core;
+    if (!op || op === '=') {
+      // Exact full version, or an x-range when partial:
+      // 2 is 2.x, 1.2 is 1.2.x.
+      if (patch !== null) {
+        return normalizeVersion(pkg.version) !==
+          normalizeVersion(base);
+      }
+      if (minor !== null) {
+        return lockedMajor !== strip(major) ||
+          lockedMinor !== strip(minor);
+      }
+      return lockedMajor !== strip(major);
     }
-    return lockedParts[0] !== baseParts[0] ||
-      lockedParts[1] !== baseParts[1];
+    if (op === '~') {
+      // ~2 is <3.0.0; ~1.2 and ~1.2.3 are <1.3.0.
+      return minor === null
+        ? lockedMajor !== strip(major)
+        : lockedMajor !== strip(major) ||
+          lockedMinor !== strip(minor);
+    }
+    // ^2 and ^2.0.0 are <3.0.0; ^0.2(.3) is <0.3.0;
+    // ^0.0.3 is exactly 0.0.3; ^0 is <1.0.0.
+    if (strip(major) !== '0' || minor === null) {
+      return lockedMajor !== strip(major);
+    }
+    if (strip(minor) !== '0' || patch === null) {
+      return lockedMajor !== '0' || lockedMinor !== strip(minor);
+    }
+    return lockedMajor !== '0' || lockedMinor !== '0' ||
+      lockedPatch !== strip(patch);
   });
+}
+
+// Resolved tarball identity: a registry URL must name the
+// package and version the lockfile entry claims
+// (/<name>/-/<unscoped-name>-<version>.tgz). A tarball for a
+// different name or version installs different code than the
+// measured entry, however trustworthy the registry host is.
+function resolvedIdentityMismatch(pkg) {
+  if (!pkg.resolved ||
+      !/^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
+        .test(pkg.resolved)) return false;
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(pkg.resolved).pathname);
+  } catch (_) {
+    return true;
+  }
+  const match = /^\/(.+?)\/-\/([^/]+)\.tgz$/.exec(pathname);
+  if (!match || !pkg.name || !pkg.version) return true;
+  const urlName = match[1].toLowerCase();
+  const fileBase = match[2];
+  if (urlName !== String(pkg.name).toLowerCase()) return true;
+  const unscoped = urlName.split('/').pop();
+  if (!fileBase.toLowerCase().startsWith(unscoped + '-')) {
+    return true;
+  }
+  const urlVersion = fileBase.slice(unscoped.length + 1);
+  const normalizedUrl = normalizeVersion(urlVersion);
+  const normalizedLocked = normalizeVersion(pkg.version);
+  return normalizedUrl && normalizedLocked
+    ? normalizedUrl !== normalizedLocked
+    : urlVersion !== pkg.version;
+}
+
+// Cheap integrity format sanity: an SRI hash list
+// (sha1/sha256/sha384/sha512-<base64>), nothing more. The
+// digest length is not judged; a value that is not even
+// hash-shaped records no integrity at all.
+function malformedIntegrity(integrity) {
+  if (!integrity) return false;
+  return String(integrity).trim().split(/\s+/).some((token) =>
+    !/^sha(1|256|384|512)-[A-Za-z0-9+/]+={0,2}(\?[^\s]*)?$/.test(token));
 }
 
 function scanSupplyChain(root, options = {}) {
@@ -1702,6 +1773,21 @@ function scanSupplyChain(root, options = {}) {
           action: 'regenerate the lockfile from package.json ' +
             'and re-scan; do not trust a lockfile that does not ' +
             'cover the declared dependencies' });
+      } else if (!NON_REGISTRY_RANGE.test(rangeText) &&
+          overrideRangeMismatch(rangeText, locked)) {
+        // Declared ^2 with 1.0.0 locked (or any provable
+        // range mismatch): the lockfile does not measure
+        // what package.json declares, however clean the
+        // locked entry itself looks.
+        flags.push({ kind: 'declared-not-locked', package: name,
+          version: locked[0].version,
+          reachability: reachabilityOf(name),
+          detail: 'declared in package.json (' +
+            redactUrl(rangeText) + ') but the lockfile measures ' +
+            name + '@' + locked[0].version +
+            '; the declared range is not what is locked',
+          action: 'regenerate the lockfile from package.json ' +
+            'and re-scan' });
       } else if (NON_REGISTRY_RANGE.test(rangeText) &&
           locked.every((pkg) => !pkg.resolved ||
             /^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
@@ -2026,6 +2112,27 @@ function scanSupplyChain(root, options = {}) {
         version: pkg.version, reachability: reachabilityOf(pkg.name),
         detail: 'package without an integrity hash in the lockfile',
         action: 'regenerate the lockfile so integrity is recorded' });
+    }
+    if (malformedIntegrity(pkg.integrity)) {
+      flags.push({ kind: 'malformed-integrity', package: pkg.name,
+        version: pkg.version, reachability: reachabilityOf(pkg.name),
+        detail: 'integrity value is not a well-formed SRI hash ' +
+          '(sha1/sha256/sha384/sha512-<base64>); it records no ' +
+          'usable integrity for the tarball',
+        action: 'regenerate the lockfile so a real integrity ' +
+          'hash is recorded' });
+    }
+    if (resolvedIdentityMismatch(pkg)) {
+      flags.push({ kind: 'resolved-identity-mismatch',
+        package: pkg.name, version: pkg.version,
+        reachability: reachabilityOf(pkg.name),
+        detail: 'resolved tarball identity does not match the ' +
+          'locked package: ' + redactUrl(pkg.resolved) +
+          ' is not the ' + pkg.name + '@' + pkg.version +
+          ' tarball',
+        action: 'regenerate the lockfile; a resolved URL ' +
+          'naming a different package or version installs ' +
+          'code the lockfile entry does not measure' });
     }
     if (!pkg.resolved && escapingLocalRange(pkg.version || '')) {
       flags.push({ kind: 'non-registry-source', package: pkg.name,

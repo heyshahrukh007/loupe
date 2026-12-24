@@ -65,7 +65,7 @@ function maskVendorCode(text) {
           // Keep the interpolation marker in the value so an
           // interpolated specifier is refused downstream;
           // skip the balanced expression.
-          value += '${';
+          const innerStart = j + 2;
           let depth = 1;
           j += 2;
           while (j < text.length && depth > 0) {
@@ -73,7 +73,13 @@ function maskVendorCode(text) {
             else if (text[j] === '}') depth -= 1;
             j += 1;
           }
-          value += '}';
+          // Preserve a sole-identifier interpolation
+          // (${pid}) so an exact template can be pinned;
+          // any other expression stays an opaque ${}.
+          const inner = text.slice(innerStart, j - 1);
+          value += '${' +
+            (/^[A-Za-z_$][\w$]*$/.test(inner) ? inner : '') +
+            '}';
           continue;
         }
         if (c === char) break;
@@ -650,8 +656,16 @@ function ensureVendor(root = ROOT) {
     // stay: node itself (process.execPath) running a
     // vendored script, which is then queued for the same
     // inspection as a require, and the named tools the real
-    // vendored hooks run (git, ps, cp, powershell.exe with
-    // its fixed flags). A shell name (sh/bash/cmd/curl/...),
+    // vendored hooks run, each in its one exact shape
+    // (see validateNamedCommand and docs/vendor-ponytail
+    // .md): git ls-files, git -C root rev-parse
+    // --path-format=absolute --git-common-dir, ps -o
+    // lstart= -p String(pid), cp -p source staged (the
+    // write-capable one), the ledger powershell.exe
+    // Get-Process template, and the config SystemRoot
+    // powershell.exe ACL script. Exact command spellings
+    // and argv, and allowlisted spawn options only. A
+    // shell name (sh/bash/cmd/curl/...),
     // node -e, an absolute or escaping script path, and any
     // unconstrained command/argv are refused: they run a
     // program or code no scan inspected.
@@ -753,60 +767,340 @@ function ensureVendor(root = ROOT) {
       return inner ? splitTop(inner).map((part) => part.trim())
         : [];
     };
-    const validateNamedCommand = (fn, command, args) => {
-      const base = command.split(/[\\/]/).pop().toLowerCase();
-      const elements = argvElements(args);
-      if (base === 'git') {
-        if (!elements) {
-          uninspected('runs git with unconstrained argv');
+    // Provenance for the few variables the real vendored
+    // shapes use (the cp/powershell command, the config
+    // powershell script, the ledger options object): the
+    // name must have exactly one binding in the file — a
+    // const declaration before the call, with no parameter,
+    // destructuring, reassignment, mutation, or alias of
+    // the same name anywhere, so the inspected RHS is the
+    // value the call receives, not a shadowed look-alike.
+    const provenanceRhs = (name, callIndex) => {
+      const decl = new RegExp(
+        '(?<![\\w$.])const\\s+' + name + '\\s*=\\s*', 'g');
+      const found = [...code.matchAll(decl)];
+      const bindings = [...code.matchAll(new RegExp(
+        '(?<![\\w$.])(?:const|let|var)\\s+' + name + '\\b' +
+        '|\\bfunction\\s*\\*?\\s*(?:[A-Za-z_$][\\w$]*)?\\s*' +
+        '\\([^)]*\\b' + name + '\\b[^)]*\\)' +
+        '|\\([^)]*\\b' + name + '\\b[^)]*\\)\\s*=>' +
+        '|(?<![\\w$.])' + name + '\\s*=>' +
+        '|\\bcatch\\s*\\(\\s*' + name + '\\b' +
+        '|\\{[^}]*\\b' + name + '\\b[^}]*\\}\\s*=', 'g'))];
+      if (found.length !== 1 || bindings.length !== 1 ||
+          found[0].index > callIndex) return null;
+      const mutated = new RegExp(
+        '(?<![\\w$.])' + name + '\\s*(?:\\+\\+|--|' +
+        '\\+=|-=|\\*=|/=|%=|\\*\\*=|&&=|\\|\\|=|\\?\\?=|' +
+        '=(?![=>])|\\.\\s*[A-Za-z_$][\\w$]*\\s*=(?![=>])|' +
+        '\\[[^\\]]*\\]\\s*=(?![=>]))' +
+        '|\\bObject\\s*\\.\\s*assign\\s*\\(\\s*' + name + '\\b' +
+        '|\\bdelete\\s+' + name + '\\b' +
+        '|(?<![\\w$.])[A-Za-z_$][\\w$]*\\s*=\\s*' + name +
+        '\\s*(?=[;,)\\n])');
+      const rest = code.slice(0, found[0].index) +
+        ' '.repeat(found[0][0].length) +
+        code.slice(found[0].index + found[0][0].length);
+      if (mutated.test(rest)) return null;
+      const start = found[0].index + found[0][0].length;
+      let depth = 0;
+      for (let i = start; i < code.length; i += 1) {
+        const char = code[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) {
+          if (depth === 0) return code.slice(start, i).trim();
+          depth -= 1;
+        } else if (depth === 0 && (char === ';' || char === ',')) {
+          return code.slice(start, i).trim();
+        } else if (depth === 0 && char === '\n') {
+          const soFar = code.slice(start, i).trimEnd();
+          const next = code.slice(i + 1).trimStart();
+          if (!/[?:,+.\-=(&|]$/.test(soFar) &&
+              !/^[.?:]/.test(next)) return soFar.trim();
         }
-        let at = 0;
-        while (at < elements.length) {
-          const value = placeholderValue(elements[at]);
-          if (value === '-C') { at += 2; continue; }
-          break;
-        }
-        const subcommand = at < elements.length
-          ? placeholderValue(elements[at]) : null;
-        const dangerous = elements.some((element) => {
-          const value = placeholderValue(element);
-          return value && (value === '-c' ||
-            value.startsWith('--exec-path') ||
-            value.startsWith('--upload-pack') ||
-            value.startsWith('--receive-pack'));
-        });
-        if (dangerous ||
-            !['ls-files', 'rev-parse', 'status']
-              .includes(subcommand)) {
-          uninspected('runs git with an uninspected ' +
-            'subcommand or option');
-        }
-        return;
       }
-      if (base === 'ps' || base === 'cp') return;
-      if (base === 'powershell.exe' || base === 'powershell') {
-        const flags = elements && elements.slice(0, 3)
-          .map((element) => placeholderValue(element));
-        const script = elements && elements[3];
-        const scriptValue = script
-          ? placeholderValue(script) : null;
-        if (!elements || elements.length !== 4 ||
-            !flags || flags[0] !== '-NoProfile' ||
-            flags[1] !== '-NonInteractive' ||
-            flags[2] !== '-Command' || !script ||
-            (scriptValue !== null &&
-              !scriptValue.includes('${'))) {
-          uninspected('runs powershell with an uninspected ' +
-            'command');
+      return code.slice(start).trim();
+    };
+    const isIdent = (text, name) =>
+      new RegExp('^' + name + '$').test(text.trim());
+    // Spawn options are part of the allowlist, not a free
+    // variable: shell/env/cwd (and argv0, uid/gid, stdio
+    // descriptors, ...) can redirect an allowlisted bare
+    // command to attacker code (env PATH, cwd, a shell
+    // string) even when command and argv match exactly.
+    // Options must be an object literal — or, for the
+    // ledger shape, a variable/spread with the exact
+    // inspected provenance — whose every key/value is
+    // allowlisted for that shape. shell is refused except
+    // the literal false; env only as the exact
+    // process.env-plus-named-overrides templates; cwd
+    // only as `root` on git ls-files.
+    const optionEntries = (expr, callIndex, depth = 0) => {
+      const text = expr.trim();
+      if (depth > 2) return null;
+      if (/^[A-Za-z_$][\w$]*$/.test(text)) {
+        const rhs = provenanceRhs(text, callIndex);
+        return rhs === null ? null
+          : optionEntries(rhs, callIndex, depth + 1);
+      }
+      if (!text.startsWith('{') || !text.endsWith('}')) {
+        return null;
+      }
+      const inner = text.slice(1, -1).trim();
+      if (!inner) return [];
+      const entries = [];
+      for (const part of splitTop(inner)) {
+        const entry = part.trim();
+        if (!entry) continue;
+        const spread = /^\.\.\.\s*([A-Za-z_$][\w$]*)$/
+          .exec(entry);
+        if (spread) {
+          const rhs = provenanceRhs(spread[1], callIndex);
+          const spreadEntries = rhs === null ? null
+            : optionEntries(rhs, callIndex, depth + 1);
+          if (!spreadEntries) return null;
+          entries.push(...spreadEntries);
+          continue;
         }
-        return;
+        const pair = /^(?:([A-Za-z_$][\w$]*)|(\u0001\d+\u0002))\s*:\s*([\s\S]+)$/
+          .exec(entry);
+        if (!pair) return null;
+        const key = pair[1] || placeholderValue(pair[2]);
+        if (!key) return null;
+        entries.push([key, pair[3].trim()]);
+      }
+      return entries;
+    };
+    const validateEnv = (shape, value) => {
+      // env replaces the child's whole environment, so a
+      // PATH/SystemRoot override redirects even an exact
+      // bare command. Only the two real templates stay:
+      // process.env plus fixed TZ/LC_ALL (ps), or plus the
+      // two named config paths (powershell config).
+      const text = value.trim();
+      if (!text.startsWith('{') || !text.endsWith('}')) {
+        return false;
+      }
+      const parts = splitTop(text.slice(1, -1))
+        .map((part) => part.trim()).filter(Boolean);
+      if (!/^\.\.\.\s*process\s*\.\s*env$/.test(parts[0] || '')) {
+        return false;
+      }
+      const overrides = parts.slice(1).map((part) => {
+        const pair = /^([A-Za-z_$][\w$]*)\s*:\s*([\s\S]+)$/
+          .exec(part);
+        return pair ? [pair[1], pair[2].trim()] : null;
+      });
+      if (overrides.some((pair) => !pair)) return false;
+      const byKey = new Map(overrides);
+      if (byKey.size !== overrides.length) return false;
+      if (shape === 'ps') {
+        return overrides.length === 2 &&
+          placeholderValue(byKey.get('TZ') || '') === 'UTC' &&
+          placeholderValue(byKey.get('LC_ALL') || '') === 'C';
+      }
+      if (shape === 'powershell-config') {
+        return overrides.length === 2 &&
+          isIdent(byKey.get('PONYTAIL_CONFIG_SOURCE') || '',
+            'source') &&
+          isIdent(byKey.get('PONYTAIL_CONFIG_STAGE') || '',
+            'staged');
+      }
+      return false;
+    };
+    const validateOptions = (fn, shape, args, callIndex) => {
+      if (args.length > 3) {
+        uninspected('spawns a child process via ' + fn +
+          ' with uninspected extra arguments');
+      }
+      if (args.length < 3) return;
+      const entries = optionEntries(args[2], callIndex);
+      if (!entries) {
+        uninspected('spawns a child process via ' + fn +
+          ' with uninspected spawn options (shell/env/cwd ' +
+          'cannot be verified)');
+      }
+      const seenKeys = new Set();
+      for (const [key, value] of entries) {
+        if (seenKeys.has(key)) {
+          uninspected('spawns a child process via ' + fn +
+            ' with a duplicate spawn option (' + key + ')');
+        }
+        seenKeys.add(key);
+        const literal = placeholderValue(value);
+        const ok =
+          (key === 'shell' && value === 'false') ||
+          (key === 'encoding' && literal === 'utf8') ||
+          (key === 'stdio' &&
+            (literal === 'pipe' || literal === 'ignore' ||
+              (/^\[[\s\S]*\]$/.test(value) &&
+                splitTop(value.slice(1, -1))
+                  .map((part) => part.trim()).filter(Boolean)
+                  .map((part) => placeholderValue(part))
+                  .every((part) =>
+                    part === 'pipe' || part === 'ignore')))) ||
+          (key === 'timeout' && /^\d+$/.test(value)) ||
+          (key === 'maxBuffer' &&
+            /^\d+(?:\s*\*\s*\d+){0,2}$/.test(value)) ||
+          (key === 'detached' && shape === 'execPath' &&
+            (value === 'true' || value === 'false')) ||
+          (key === 'windowsHide' &&
+            shape === 'powershell-config' &&
+            (value === 'true' || value === 'false')) ||
+          (key === 'cwd' && shape === 'git-ls-files' &&
+            isIdent(value, 'root')) ||
+          (key === 'env' && validateEnv(shape, value));
+        if (!ok) {
+          uninspected('spawns a child process via ' + fn +
+            ' with an uninspected spawn option (' + key +
+            '); shell/env/cwd and other options are refused ' +
+            'outside the allowlisted templates');
+        }
+      }
+    };
+    // Exact argv templates for the real vendored shapes.
+    // Anything else — extra operands/flags after an
+    // allowlisted subcommand, a variable script, cp with
+    // -r/-f or other operands — is uninspected.
+    const LEDGER_PS_SCRIPT =
+      '(Get-Process -Id ${pid}).StartTime' +
+      '.ToUniversalTime().ToString("o")';
+    const CONFIG_PS_LINES = [
+      "$ErrorActionPreference = 'Stop'",
+      '$sections = [Security.AccessControl' +
+        ".AccessControlSections]'Owner,Group,Access'",
+      '$stage = $env:PONYTAIL_CONFIG_STAGE',
+      '$expected = [IO.File]::GetAccessControl' +
+        '($env:PONYTAIL_CONFIG_SOURCE, $sections)' +
+        '.GetSecurityDescriptorSddlForm($sections)',
+      '$copy = [IO.File]::GetAccessControl($stage, $sections)',
+      'if ($copy.GetSecurityDescriptorSddlForm($sections)' +
+        ' -cne $expected) {',
+      '  $copy.SetSecurityDescriptorSddlForm($expected, $sections)',
+      '  [IO.File]::SetAccessControl($stage, $copy)',
+      '  if ([IO.File]::GetAccessControl($stage, $sections)' +
+        '.GetSecurityDescriptorSddlForm($sections)' +
+        " -cne $expected) { throw 'Config access rules " +
+        "could not be preserved' }",
+      '}',
+    ];
+    const isConfigScript = (name, callIndex) => {
+      const rhs = provenanceRhs(name, callIndex);
+      if (rhs === null) return false;
+      const joined = /^\[([\s\S]*)\]\s*\.\s*join\s*\(\s*(\u0001\d+\u0002)\s*\)$/
+        .exec(rhs);
+      if (!joined ||
+          placeholderValue(joined[2]) !== '\\n') return false;
+      const lines = splitTop(joined[1])
+        .map((part) => part.trim()).filter(Boolean)
+        .map((part) => placeholderValue(part));
+      return lines.length === CONFIG_PS_LINES.length &&
+        lines.every((line, at) => line === CONFIG_PS_LINES[at]);
+    };
+    const literalAt = (elements, at, value) =>
+      elements && placeholderValue(elements[at] || '') === value;
+    const validateNamedCommand = (fn, command, args,
+        callIndex) => {
+      // Exact command spellings only: a bare name or the
+      // one specific system path (/bin/cp). Basename-only
+      // identity (/tmp/evil/git, ./cp, C:\\evil\\powershell
+      // .exe, GIT, powershell without .exe) is refused —
+      // it runs a different binary than the allowlist
+      // names. Variable commands are resolved by their
+      // provenance templates in validateChildCall and
+      // arrive here as 'cp' / 'powershell-config'.
+      const elements = argvElements(args);
+      const refuseArgv = (what) => uninspected(
+        'runs ' + what + ' with uninspected argv via ' + fn);
+      if (command === 'git') {
+        if (elements && elements.length === 1 &&
+            literalAt(elements, 0, 'ls-files')) {
+          validateOptions(fn, 'git-ls-files', args, callIndex);
+          return;
+        }
+        if (elements && elements.length === 5 &&
+            literalAt(elements, 0, '-C') &&
+            isIdent(elements[1], 'root') &&
+            literalAt(elements, 2, 'rev-parse') &&
+            literalAt(elements, 3, '--path-format=absolute') &&
+            literalAt(elements, 4, '--git-common-dir')) {
+          validateOptions(fn, 'git-rev-parse', args, callIndex);
+          return;
+        }
+        refuseArgv('git (only git ls-files and git -C root ' +
+          'rev-parse --path-format=absolute --git-common-dir ' +
+          'are allowlisted)');
+      }
+      if (command === 'ps') {
+        if (elements && elements.length === 4 &&
+            literalAt(elements, 0, '-o') &&
+            literalAt(elements, 1, 'lstart=') &&
+            literalAt(elements, 2, '-p') &&
+            /^String\s*\(\s*pid\s*\)$/.test(elements[3])) {
+          validateOptions(fn, 'ps', args, callIndex);
+          return;
+        }
+        refuseArgv('ps (only ps -o lstart= -p String(pid) ' +
+          'is allowlisted)');
+      }
+      if (command === 'cp' || command === '/bin/cp') {
+        // cp is the one write-capable (destructive)
+        // allowlisted tool: cp -p source staged overwrites
+        // the staged config copy, preserving mode/owner/
+        // ACLs. Disclosed in docs/vendor-ponytail.md; no
+        // other flags or operands are allowlisted.
+        if (elements && elements.length === 3 &&
+            literalAt(elements, 0, '-p') &&
+            isIdent(elements[1], 'source') &&
+            isIdent(elements[2], 'staged')) {
+          validateOptions(fn, 'cp', args, callIndex);
+          return;
+        }
+        refuseArgv('cp (only cp -p source staged is ' +
+          'allowlisted)');
+      }
+      if (command === 'powershell.exe') {
+        // Ledger shape only: the fixed Get-Process start
+        // -time template with ${pid} as its sole
+        // interpolation. A dynamic/arbitrary script (a
+        // variable, another template, a fixed literal
+        // command) is refused.
+        if (elements && elements.length === 4 &&
+            literalAt(elements, 0, '-NoProfile') &&
+            literalAt(elements, 1, '-NonInteractive') &&
+            literalAt(elements, 2, '-Command') &&
+            placeholderValue(elements[3]) === LEDGER_PS_SCRIPT) {
+          validateOptions(fn, 'powershell-ledger', args,
+            callIndex);
+          return;
+        }
+        refuseArgv('powershell.exe (only the fixed ledger ' +
+          'Get-Process template is allowlisted)');
+      }
+      if (command === 'powershell-config') {
+        // Config shape only: SystemRoot powershell.exe
+        // running the known ACL-preservation script whose
+        // variable provenance is the exact literal-line
+        // template above.
+        if (elements && elements.length === 4 &&
+            literalAt(elements, 0, '-NoProfile') &&
+            literalAt(elements, 1, '-NonInteractive') &&
+            literalAt(elements, 2, '-Command') &&
+            /^[A-Za-z_$][\w$]*$/.test(elements[3]) &&
+            isConfigScript(elements[3], callIndex)) {
+          validateOptions(fn, 'powershell-config', args,
+            callIndex);
+          return;
+        }
+        refuseArgv('powershell (only the known config ACL ' +
+          'script template is allowlisted)');
       }
       uninspected('spawns a child process by name via ' + fn +
-        ' (' + base + ')');
+        ' (' + command + ')');
     };
-    const validateExecPathArgv = (fn, args) => {
+    const validateExecPathArgv = (fn, args, callIndex) => {
       const elements = argvElements(args);
-      if (!elements || !elements.length) {
+      if (!elements || elements.length !== 1) {
         uninspected('spawns node via ' + fn +
           ' with unconstrained argv');
       }
@@ -845,10 +1139,11 @@ function ensureVendor(root = ROOT) {
         uninspected('spawns node via ' + fn +
           ' with an unconstrained script argument');
       }
+      validateOptions(fn, 'execPath', args, callIndex);
       queue.push({ absolute: script,
         label: 'spawned by ' + relLabel });
     };
-    const validateChildCall = (fn, argsText) => {
+    const validateChildCall = (fn, argsText, callIndex) => {
       const args = splitTop(argsText).map((part) => part.trim());
       if (!args.length || !args[0]) {
         uninspected('spawns a child process via ' + fn +
@@ -856,41 +1151,48 @@ function ensureVendor(root = ROOT) {
       }
       const first = args[0];
       if (/^process\s*\.\s*execPath$/.test(first)) {
-        validateExecPathArgv(fn, args);
+        validateExecPathArgv(fn, args, callIndex);
         return;
       }
       const literal = placeholderValue(first);
       if (literal !== null) {
-        if (literal.includes('${')) {
-          uninspected('spawns a child process via ' + fn +
-            ' with an interpolated command');
+        if (['git', 'ps', 'cp', '/bin/cp', 'powershell.exe']
+            .includes(literal)) {
+          validateNamedCommand(fn, literal, args, callIndex);
+          return;
         }
-        validateNamedCommand(fn, literal, args);
-        return;
+        uninspected('spawns a child process via ' + fn +
+          ' with an unallowlisted command spelling (' +
+          JSON.stringify(literal.slice(0, 80)) + ')');
       }
       if (/^[A-Za-z_$][\w$]*$/.test(first)) {
-        const assignment = new RegExp(
-          '(?:const|let|var)\\s+' + first + '\\s*=\\s*([^;]+)')
-          .exec(code);
-        const rhs = assignment ? assignment[1].trim() : '';
-        if (/^process\s*\.\s*execPath$/.test(rhs)) {
-          validateExecPathArgv(fn, args);
-          return;
+        const rhs = provenanceRhs(first, callIndex);
+        // cp fallback: /bin/cp when present, else bare cp.
+        // Both branches are exact spellings; any other
+        // ternary/path.join/variable identity is refused.
+        if (rhs !== null &&
+            /^fs\s*\.\s*existsSync\s*\(\s*(\u0001\d+\u0002)\s*\)\s*\?\s*(\u0001\d+\u0002)\s*:\s*(\u0001\d+\u0002)$/
+              .test(rhs)) {
+          const parts = [...rhs.matchAll(/\u0001(\d+)\u0002/g)]
+            .map((part) => strings[Number(part[1])]);
+          if (parts[0] === '/bin/cp' && parts[1] === '/bin/cp' &&
+              parts[2] === 'cp') {
+            validateNamedCommand(fn, 'cp', args, callIndex);
+            return;
+          }
         }
-        const values = [...rhs.matchAll(/\u0001(\d+)\u0002/g)]
-          .map((part) => strings[Number(part[1])]);
-        const bases = values.map((value) =>
-          value.split(/[\\/]/).pop().toLowerCase());
-        if (/^path\s*\.\s*(?:join|resolve)\s*\(/.test(rhs) &&
-            bases.length) {
-          validateNamedCommand(fn, bases[bases.length - 1],
-            args);
-          return;
-        }
-        if (values.length && bases.every((base) =>
-            base === bases[0])) {
-          validateNamedCommand(fn, bases[0], args);
-          return;
+        // Config powershell: the specific SystemRoot path.
+        if (rhs !== null &&
+            /^path\s*\.\s*join\s*\(\s*process\s*\.\s*env\s*\.\s*SystemRoot\s*,\s*(\u0001\d+\u0002)\s*,\s*(\u0001\d+\u0002)\s*,\s*(\u0001\d+\u0002)\s*,\s*(\u0001\d+\u0002)\s*\)$/
+              .test(rhs)) {
+          const parts = [...rhs.matchAll(/\u0001(\d+)\u0002/g)]
+            .map((part) => strings[Number(part[1])]);
+          if (parts.join('/') ===
+              'System32/WindowsPowerShell/v1.0/powershell.exe') {
+            validateNamedCommand(fn, 'powershell-config',
+              args, callIndex);
+            return;
+          }
         }
       }
       uninspected('spawns a child process via ' + fn +
@@ -917,7 +1219,8 @@ function ensureVendor(root = ROOT) {
             /\b(?:function|static|async|get|set)$/.test(before))) {
         continue;
       }
-      validateChildCall(callNames.get(match[1]), text);
+      validateChildCall(callNames.get(match[1]), text,
+        match.index);
     }
     for (const match of code.matchAll(
         /\[\s*\u0001(\d+)\u0002\s*\]\s*(?:\?\.)?\s*\(/g)) {
@@ -925,7 +1228,18 @@ function ensureVendor(root = ROOT) {
       if (!spawnFamily.includes(fn) ||
           !isMemberBracket(match.index)) continue;
       validateChildCall(fn, callArgs(
-        match.index + match[0].length - 1).text);
+        match.index + match[0].length - 1).text, match.index);
+    }
+    // Mutating process.env (PATH/SystemRoot) or chdir
+    // redirects an allowlisted bare command / its cwd
+    // just as surely as a spawn env/cwd option.
+    if (childProcess &&
+        (/\bprocess\s*\.\s*env\s*(?:\.\s*[A-Za-z_$][\w$]*|\[[^\]]*\])\s*=(?![=>])/
+          .test(code) ||
+         /\bdelete\s+process\s*\.\s*env\b/.test(code) ||
+         /\bprocess\s*\.\s*chdir\s*\(/.test(code))) {
+      uninspected('mutates process.env or the working ' +
+        'directory around a child process');
     }
     if (/\bshell\s*:\s*(?:true\b|\u0001)/.test(code) &&
         (childProcess || callNames.size > spawnFamily.length ||

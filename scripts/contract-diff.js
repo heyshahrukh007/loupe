@@ -46,7 +46,8 @@
 // without --allow-empty), 64 invalid usage/input. Zero dependencies.
 
 const fs = require('node:fs');
-const { CONTROL_OR_BIDI, isPlainObject, cliGate } = require('./lib');
+const { CONTROL_OR_BIDI, SECRET_NAME, isPlainObject, cliGate } =
+  require('./lib');
 const { parseJsonStrict } = require('./findings');
 // Same catastrophic-backtracking bound corpus-check applies to
 // seed patterns: a snapshot pattern is attacker-influenced input
@@ -90,6 +91,33 @@ function cleanText(value) {
 function short(value) {
   const text = canonical(value);
   return text.length > 120 ? text.slice(0, 117) + '...' : text;
+}
+
+// Reference applicators: in JSON Schema 2020-12 the target of a
+// $ref/$dynamicRef (and the 2019-09 $recursiveRef) is evaluated
+// beside its siblings, and the snapshot does not show what it
+// declares or marks evaluated. Any canonicalization or drop
+// that assumes no other applicator evaluates the instance is
+// therefore inhibited beside one of these keys.
+const REF_KEYS = ['$ref', '$dynamicRef', '$recursiveRef'];
+const hasRef = (schema) => isPlainObject(schema) &&
+  REF_KEYS.some((key) => key in schema);
+
+// An unknown field/keyword name is snapshot-controlled text: a
+// token pasted as a field name must not ride into the report
+// detail. Ordinary keyword-shaped names stay visible (they are
+// what a human classifies); secret-shaped names (the shared
+// SECRET_NAME vocabulary, a known token prefix, a long opaque
+// run, or anything that is not keyword-shaped at all) redact.
+function displayFieldName(name) {
+  const text = String(name);
+  const secretShaped =
+    !/^[A-Za-z_$][A-Za-z0-9_$.-]{0,63}$/.test(text) ||
+    SECRET_NAME.test(text) ||
+    /^(sk-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[baprs]-|AKIA[0-9A-Z]{12}|AIza|npm_|pypi-|eyJ)/.test(text) ||
+    (/^[A-Za-z0-9+/=_-]{32,}$/.test(text) &&
+     /[0-9]/.test(text) && /[A-Za-z]/.test(text));
+  return secretShaped ? '(name redacted)' : text;
 }
 
 // Normalize a snapshot into {tools: Map, schemas: Map, kind}.
@@ -672,6 +700,23 @@ function validateToolShape(tool, path) {
 function isClosedNormalized(value) {
   return value === false || canonical(value) === '{"not":{}}';
 }
+// Keywords whose evaluated-marking behaviour branchMarksNothing
+// can judge. Anything else in a branch (a $ref target, an
+// unclassified applicator) makes marking unknown.
+const KNOWN_BRANCH_KEYS = new Set([
+  'type', 'enum', 'const', 'default', 'format', 'pattern',
+  'multipleOf', 'uniqueItems', 'title', 'description',
+  'examples', 'example', '$comment', '$id', '$schema',
+  '$defs', 'definitions', 'readOnly', 'writeOnly', 'deprecated',
+  'minimum', 'exclusiveMinimum', 'maximum', 'exclusiveMaximum',
+  'minLength', 'maxLength', 'minItems', 'maxItems',
+  'minProperties', 'maxProperties', 'minContains', 'maxContains',
+  'properties', 'patternProperties', 'additionalProperties',
+  'unevaluatedProperties', 'required', 'propertyNames',
+  'dependentRequired', 'dependentSchemas',
+  'items', 'prefixItems', 'contains', 'unevaluatedItems',
+  'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else',
+]);
 function branchMarksNothing(branch, collects) {
   if (!isPlainObject(branch)) return false;
   const typeExcludes = (type) => !kindPossible(branch, type);
@@ -688,6 +733,14 @@ function branchMarksNothing(branch, collects) {
       return true;
     }
     for (const [key, value] of Object.entries(branch)) {
+      // A reference target, or a keyword this differ does not
+      // classify, may evaluate/mark anything: marking is
+      // unknown, never provably nothing. (A type excluding
+      // the dimension, or a zero maximum, already returned
+      // above: nothing can be marked there whatever the
+      // target declares.)
+      if (REF_KEYS.includes(key) ||
+          !KNOWN_BRANCH_KEYS.has(key)) return false;
       if (dimension === 'props') {
         if (['properties', 'patternProperties'].includes(key) &&
             isPlainObject(value) &&
@@ -792,6 +845,14 @@ function normalizeForCompare(schema, depth = 0, collects = null) {
       'then', 'else', 'dependentSchemas'];
     const hasComposition =
       compositionKeys.some((k) => k in schema);
+    // A $ref sibling evaluates beside these keywords and may
+    // declare/evaluate properties or items this schema does
+    // not show: additionalProperties:false forbids a property
+    // the target declares, unevaluatedProperties:false lets
+    // it through, so the twins below are not identical beside
+    // a reference (likewise items/unevaluatedItems, and the
+    // closed-entry drops governed by an unevaluated*).
+    const refSibling = hasRef(schema);
     // unevaluated* beside additionalProperties/items is
     // vacuous (see effective above): {const: {a: 1},
     // additionalProperties: {}, unevaluatedProperties: false}
@@ -814,12 +875,13 @@ function normalizeForCompare(schema, depth = 0, collects = null) {
     // (likewise items/unevaluatedItems, where contains could
     // evaluate an item beyond the prefix and inhibits).
     if (key === 'additionalProperties' && closedValue(value) &&
-        !hasComposition) {
+        !hasComposition && !refSibling) {
       out.unevaluatedProperties = { not: {} };
       continue;
     }
     if (key === 'items' && closedValue(value) &&
-        !hasComposition && !('contains' in schema)) {
+        !hasComposition && !refSibling &&
+        !('contains' in schema)) {
       out.unevaluatedItems = { not: {} };
       continue;
     }
@@ -835,10 +897,25 @@ function normalizeForCompare(schema, depth = 0, collects = null) {
     // vacuous and the closed entry real, so only a closed
     // additionalProperties, or a closed unevaluated* with
     // no additionalProperties, governs this drop.
+    // Beside a closed additionalProperties the drop stays
+    // identity even with a $ref sibling (the closed
+    // additionalProperties forbids the name either way), but
+    // a patternProperties applicator could evaluate a closed
+    // declared name, and a declared property could match a
+    // closed pattern: either inhibits. Beside a closed
+    // unevaluatedProperties, a $ref target could likewise
+    // evaluate the closed name, so it inhibits there.
     if (['properties', 'patternProperties'].includes(key) &&
         isPlainObject(value) && !hasComposition &&
+        !(key === 'properties' &&
+          isPlainObject(schema.patternProperties) &&
+          Object.keys(schema.patternProperties).length > 0) &&
+        !(key === 'patternProperties' &&
+          isPlainObject(schema.properties) &&
+          Object.keys(schema.properties).length > 0) &&
         (closedValue(schema.additionalProperties) ||
-         (closedValue(schema.unevaluatedProperties) &&
+         (!refSibling &&
+          closedValue(schema.unevaluatedProperties) &&
           !('additionalProperties' in schema)))) {
       const kept = Object.entries(value)
         .filter(([, sub]) => !closedValue(sub));
@@ -858,7 +935,8 @@ function normalizeForCompare(schema, depth = 0, collects = null) {
     if (key === 'prefixItems' && Array.isArray(value) &&
         value.length > 0 && value.every(closedValue) &&
         (closedValue(schema.items) ||
-         (closedValue(schema.unevaluatedItems) &&
+         (!refSibling &&
+          closedValue(schema.unevaluatedItems) &&
           !('items' in schema) && !('contains' in schema) &&
           !hasComposition))) continue;
     if (key === 'not' && value === false) continue;
@@ -1161,7 +1239,7 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
   if (unhandled.length > 0) {
     push(changes, 'breaking', 'unhandled-schema-change', path,
       'schema keyword(s) changed that this differ cannot prove ' +
-      'compatible: ' + unhandled.join(', '));
+      'compatible: ' + unhandled.map(displayFieldName).join(', '));
   }
   for (const key of preciseUnevaluated) {
     const oldValue = oldNorm[key] === undefined ? {} : oldNorm[key];
@@ -1635,6 +1713,18 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
           path + '.' + added,
           'field declared beside an invalid patternProperties ' +
           'pattern; compatibility cannot be proven');
+      } else if (governed && governed.closed &&
+          governed.via === 'unevaluatedProperties' &&
+          hasRef(oldObj)) {
+        // Beside a $ref, a closed unevaluatedProperties does
+        // not prove the field was forbidden: the target may
+        // evaluate it, and declaring it may narrow what the
+        // target allowed. Unprovable from the snapshot.
+        push(changes, 'breaking', 'field-added', path + '.' + added,
+          'field declared beside a $ref and closed ' +
+          'unevaluatedProperties; the reference target may ' +
+          'already evaluate it, so compatibility cannot be ' +
+          'proven from the snapshot');
       } else if (governed && governed.closed) {
         // The field was forbidden and is now declared: a
         // widening, compatible on input and breaking on
@@ -1803,7 +1893,8 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
           // the absent applicator is not simply the
           // unevaluated schema there.
           !['allOf', 'anyOf', 'oneOf', 'if', 'then', 'else',
-            'dependentSchemas'].some((k) => k in schema) &&
+            'dependentSchemas', ...REF_KEYS]
+            .some((k) => k in schema) &&
           !(key === 'items' && 'contains' in schema)
         ? normalizeSubschema(schema[unevaluatedKey]) : {};
   const vacuousMarkingOnly = (key, unevaluatedKey) =>
@@ -2102,7 +2193,8 @@ function diffTool(oldTool, newTool, changes) {
   if (unhandledTool.length) {
     push(changes, 'breaking', 'unhandled-tool-change', path,
       'tool field(s) changed that this differ cannot prove ' +
-      'compatible: ' + unhandledTool.join(', ') +
+      'compatible: ' + unhandledTool.map(displayFieldName)
+        .join(', ') +
       ' (values redacted)');
   }
   const customAnnotations = [...new Set([...Object.keys(oldAnn),
@@ -2113,7 +2205,8 @@ function diffTool(oldTool, newTool, changes) {
     push(changes, 'breaking', 'unhandled-tool-change', path,
       'custom annotation field(s) changed that this differ ' +
       'cannot prove compatible: annotations.' +
-      customAnnotations.join(', annotations.') +
+      customAnnotations.map(displayFieldName)
+        .join(', annotations.') +
       ' (values redacted)');
   }
 }
@@ -2237,8 +2330,10 @@ function diffContracts(oldDoc, newDoc, options = {}) {
     }
     if (!Array.isArray(segments)) return key;
     return segments.map((segment) =>
-      /^[A-Za-z0-9_$-]+$/.test(segment)
-        ? segment : JSON.stringify(segment)).join('.');
+      displayFieldName(segment) !== segment
+        ? displayFieldName(segment)
+        : /^[A-Za-z0-9_$-]+$/.test(segment)
+          ? segment : JSON.stringify(segment)).join('.');
   };
   for (const key of [...new Set([...Object.keys(oldSurfaces),
       ...Object.keys(newSurfaces)])].sort()) {

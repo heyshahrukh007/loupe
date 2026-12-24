@@ -81,6 +81,20 @@ Rules the checker enforces or the review follows:
   enforcement. Findings cite the invariant they break:
   `"invariants": ["INV-1"]` in findings.json, `Invariant: INV-1` in
   chat reports.
+- HTML comments and `<details>` blocks are not policy: a
+  commented-out or collapsed exclusion/invariant/accepted
+  risk resolves nothing and suppresses nothing, and a
+  confirmation inside a comment confirms nothing. A negated
+  heading ("Not exclusions", "Exclusions we rejected",
+  "No accepted risks") opens no policy section and ends a
+  live one. In a nested model a bare filename scope names
+  the file beside the model (`auth.js` in
+  `src/SECURITY_MODEL.md` is `src/auth.js`, never the root
+  file); category names keep underscores (`category: auth_z`
+  is not `auth`); an anchored glob scope (`src/admin/**`,
+  `src/*.js`) matches the files it names, while an
+  unanchored glob (`**/*.js`) is broad/unresolved, never
+  resolved-but-inert.
 - Entries in named sections must be list items: non-bullet prose
   in an exclusions/accepted-risks section is reported as an
   unparsed-entry gap, never silently ignored, and duplicate

@@ -1449,26 +1449,37 @@ function parseSpecifiers(text, relative = '') {
   // jest.mock / vi.mock register (and may load) the named
   // module, jest.requireActual / vi.importActual load it
   // outright, and the doMock/requireMock/unmock/setMock
-  // spellings name the same module. A domain file naming
+  // spellings name the same module. Jest's ESM spelling
+  // jest.unstable_mockModule and node:test's mock.module
+  // (also t.mock.module on a test context) name the same
+  // module again. A domain file naming
   // ../infrastructure/db.js through any of them crosses a
   // domain->infrastructure rule exactly like an import; a
   // non-literal specifier is a named gap.
   const testMockNames = new Set([
     'mock', 'doMock', 'requireActual', 'importActual',
     'requireMock', 'unmock', 'deepUnmock', 'setMock',
+    'unstable_mockModule',
   ]);
   const testMock =
-    /(?<![\w$])(?:jest|vi)\s*(?:\?\.)?\s*(?:\.\s*(mock|doMock|requireActual|importActual|requireMock|unmock|deepUnmock|setMock)\b|\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
-  while ((match = testMock.exec(masked)) !== null) {
-    if (match[2] && !testMockNames.has(
-        (strings[Number(match[2])] || {}).value)) {
-      continue;
-    }
-    if (match[3]) {
-      add(match[3], 'test-mock', match.index, false);
-    } else if (!/^\s*\)/.test(masked.slice(
-        match.index + match[0].length))) {
-      pushDynamic('test-mock', lineAt(match.index));
+    /(?<![\w$])(?:jest|vi)\s*(?:\?\.)?\s*(?:\.\s*(mock|doMock|requireActual|importActual|requireMock|unmock|deepUnmock|setMock|unstable_mockModule)\b|\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+  const nodeMock =
+    /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?mock\s*(?:\?\.)?\s*(?:\.\s*(module)\b|\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(\s*(?:\u0001(\d+)\u0002)?/g;
+  for (const [pattern, names] of [
+    [testMock, testMockNames],
+    [nodeMock, new Set(['module'])],
+  ]) {
+    while ((match = pattern.exec(masked)) !== null) {
+      if (match[2] && !names.has(
+          (strings[Number(match[2])] || {}).value)) {
+        continue;
+      }
+      if (match[3]) {
+        add(match[3], 'test-mock', match.index, false);
+      } else if (!/^\s*\)/.test(masked.slice(
+          match.index + match[0].length))) {
+        pushDynamic('test-mock', lineAt(match.index));
+      }
     }
   }
   // typeof import('./b.js') is a type query: erased at runtime,

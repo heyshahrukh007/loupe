@@ -27,6 +27,15 @@ function tempRepo() {
   fs.writeFileSync(path.join(root, 'src', 'legacy', 'report.js'), 'export const r = 1;\n');
   return root;
 }
+
+// r35: baseline create requires the poc artifact to exist
+// as a regular in-repo file; fixtures must write it.
+function writePoc(root) {
+  fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+    'console.log("LOUPE-POC-F1");\n');
+}
+
 function writeModel(root, relative, body) {
   fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
   fs.writeFileSync(path.join(root, relative), body);
@@ -299,6 +308,7 @@ describe('findings schema: invariants, evidence level, gaps', () => {
 describe('baseline integration', () => {
   it('stores invariant citations; changing them un-knows the finding', () => {
     const root = tempRepo();
+    writePoc(root);
     const doc = { version: 1, findings: [finding()] };
     const baseline = createBaseline(root, doc);
     assert.deepEqual(baseline.findings[0].invariants, ['INV-1']);
@@ -313,6 +323,7 @@ describe('baseline integration', () => {
 
   it('create refuses gaps (10) unless --allow-gaps; check surfaces expiry', () => {
     const root = tempRepo();
+    writePoc(root);
     writeModel(root, 'SECURITY_MODEL.md', [
       '## Invariants',
       '- **INV-1** Owner only. Enforced by `src/authz.js`.',
@@ -343,6 +354,7 @@ describe('baseline integration', () => {
 
   it('check flags invariant citations no model defines', () => {
     const root = tempRepo();
+    writePoc(root);
     writeModel(root, 'SECURITY_MODEL.md', GOOD_MODEL);
     const findingsFile = path.join(root, 'findings.json');
     fs.writeFileSync(findingsFile, JSON.stringify({ version: 1,

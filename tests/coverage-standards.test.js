@@ -72,6 +72,14 @@ function tempRepo() {
   return root;
 }
 
+// r35: baseline create requires the poc artifact to exist
+// as a regular in-repo file; fixtures must write it.
+function writePoc(root) {
+  fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+    'console.log("LOUPE-POC-F1");\n');
+}
+
 function runCli(script, args) {
   return spawnSync(process.execPath,
     [path.join(__dirname, '..', 'scripts', script), ...args],
@@ -396,6 +404,7 @@ describe('sarif two layers', () => {
 describe('baseline interplay', () => {
   it('adding tags to an untagged baselined finding keeps it known', () => {
     const root = tempRepo();
+    writePoc(root);
     const untagged = finding();
     delete untagged.standards;
     const baseline = createBaseline(root, doc([untagged]));
@@ -406,6 +415,7 @@ describe('baseline interplay', () => {
 
   it('reclassifying or dropping tags un-knows; secondary change does not', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     assert.deepEqual(validateBaseline(baseline), []);
     assert.equal(baseline.findings[0].standards.cwe, 'CWE-862');
@@ -428,6 +438,7 @@ describe('baseline interplay', () => {
 
   it('crafted baseline with invalid standards is rejected', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const crafted = JSON.parse(JSON.stringify(baseline));
     crafted.findings[0].standards = { cwe: '862', owaspTop10: 'A01' };
@@ -436,6 +447,7 @@ describe('baseline interplay', () => {
 
   it('partial coverage cannot create a baseline without --allow-incomplete', () => {
     const root = tempRepo();
+    writePoc(root);
     const findingsFile = path.join(root, 'findings.json');
     fs.writeFileSync(findingsFile, JSON.stringify(doc([finding()], {
       coverage: { units: [unit({ status: 'deferred', reason: 'later' })] },

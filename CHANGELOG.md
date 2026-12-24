@@ -180,6 +180,41 @@ below can change exit codes or invalidate previously accepted input:
   anchors foreign, uninstall wording "No recognized
   Loupe hooks". Tests: `tests/whole-stack-r34c.test.js`.
 
+### Whole-stack hardening round 35 (review round 35)
+
+- Group A: HTML-commented/collapsed exclusions and
+  negated headings are not policy; nested-model scopes
+  resolve relative to the model; category scopes do not
+  truncate, anchored globs match, unanchored globs are
+  unresolved; baseline secret/dir markers carry mode,
+  PoC artifacts must exist at baseline create, variant
+  filesScanned >= 1, crafted baseline marker invariants
+  enforced with redacted errors; OAuth/SAML/psk and
+  CLI -p redaction; scanner ingest discovers custom
+  configs, dedupe upgrades level. Tests:
+  `tests/whole-stack-r35a.test.js`.
+- Group B: contract $ref siblings inhibit unevaluated
+  canonicalization/drops, secret-shaped field names
+  redacted; skill-audit unicode-escaped load-time keys
+  and JPEG metadata/trailing text lead; supply declared
+  vs locked and resolved identity mismatch flag,
+  malformed integrity flags; pr-status totp/mfa/recovery
+  credential params; entry Promise/async deferred next;
+  boundaries node:test/jest unstable mock loaders;
+  sync node fetch-eval; design ADR long negation and
+  indented-code naming; eval model mismatch earns
+  nothing, cross-case fixture hardlinks invalid;
+  coverage placeholder errors redact values. Tests:
+  `tests/whole-stack-r35b.test.js`,
+  `tests/whole-stack-r35b2.test.js`.
+- Install allowlist tightened to exact vendored shapes
+  (git/ps/cp/powershell.exe argv templates, shell/env/
+  cwd restrictions); cp disclosed as write-capable in
+  `docs/vendor-ponytail.md`. Tests:
+  `tests/whole-stack-r35c.test.js`.
+- Known limitations add: entry-points heuristic growth
+  (8k lines) false-positive/maintainability risk.
+
 ### Known limitations (backlog, not release blockers)
 
 - pr-ledger canonical grammar false-positives on some
@@ -203,6 +238,8 @@ below can change exit codes or invalidate previously accepted input:
 - `cleanText` helper is duplicated across five scripts
   with divergent bounds/replacement characters
   (consolidation deferred, not behavior-neutral).
+- entry-points.js heuristic is ~8k lines; split/ceiling
+  deferred, false positives fail closed to review.
 - Plain `/evil/loupe/hooks/…` (and vendor Ponytail)
   commands are
   indistinguishable from a moved checkout and are

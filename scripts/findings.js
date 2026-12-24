@@ -151,11 +151,12 @@ function validateVariantFields(record, label, ownFingerprint) {
           [...VARIANT_AXES].join(', ') +
           ' (generalize one axis at a time, record each axis tried)');
       }
-      if (!Number.isInteger(query.filesScanned) || query.filesScanned < 0 ||
+      if (!Number.isInteger(query.filesScanned) || query.filesScanned < 1 ||
           query.filesScanned > MAX_VARIANT_FILES) {
         errors.push(label + ': variant_query.filesScanned must be an ' +
-          'integer 0-' + MAX_VARIANT_FILES + ' (one sweep stays narrow; ' +
-          'split a wider hunt into further sweeps)');
+          'integer 1-' + MAX_VARIANT_FILES + ' (a sweep that scanned ' +
+          'zero files is no sweep, whatever its outcome; one sweep ' +
+          'stays narrow, split a wider hunt into further sweeps)');
       }
       if (!VARIANT_OUTCOMES.has(query.outcome)) {
         errors.push(label + ': variant_query.outcome must be one of ' +

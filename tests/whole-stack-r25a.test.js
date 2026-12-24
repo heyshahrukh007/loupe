@@ -86,7 +86,7 @@ const accepted = (overrides = {}) => finding({
 });
 
 describe('M1 secret definitions unify', () => {
-  it('citation-secret implies secret:present hash, never content', () => {
+  it('citation-secret implies secret:present:<mode> hash, never content', () => {
     const root = tempRepo();
     for (const secretPath of SECRET_PATHS) {
       assert.equal(isSecretCitationPath(secretPath), true, secretPath);
@@ -94,7 +94,7 @@ describe('M1 secret definitions unify', () => {
     }
     const files = hashTree(root);
     for (const secretPath of SECRET_PATHS) {
-      assert.equal(files[secretPath], 'secret:present', secretPath);
+      assert.match(files[secretPath], /^secret:present:[0-7]{3,4}$/, secretPath);
     }
     // Controls: ordinary source hashes content, stays citable.
     for (const control of ['src/a.js', 'lib/guard.js',
@@ -558,6 +558,7 @@ describe('S3 gate unchecked and closure bounds', () => {
     // Baseline closure: over-bound / non-test records pend,
     // the complete record closes.
     const root = tempRepo();
+    write(root, '.loupe/poc/f-1.js', 'console.log("LOUPE-POC-F1");\n');
     const baseline = createBaseline(root, doc([finding({
       pocWaiver: undefined,
       poc: { artifact: '.loupe/poc/f-1.js', bounded: true,

@@ -1326,6 +1326,113 @@ function isNextCall(expr, params) {
         splitTopLevel(promisedCallback[1], ',')[0])) {
     return true;
   }
+  // new Promise(r => r()).then(next): an executor that
+  // resolves unconditionally (directly, in a block, or via
+  // a scheduler) runs the .then callback exactly like
+  // Promise.resolve().then(next). A rejecting executor, a
+  // conditional resolve, or one that never resolves does
+  // not proceed, so those stay real gates.
+  const newPromise = /^new\s+Promise\s*\(/.exec(text);
+  if (newPromise) {
+    const open = newPromise[0].length - 1;
+    const close = matchingClose(text, open, '(', ')');
+    const rest = close === -1 ? '' : text.slice(close + 1).trim();
+    const thenMatch = /^(?:\?\.|\.)\s*then\s*\(/.exec(rest);
+    if (thenMatch) {
+      const thenOpen = thenMatch[0].length - 1;
+      const thenClose = matchingClose(rest, thenOpen, '(', ')');
+      const tail = thenClose === -1 ? 'x'
+        : rest.slice(thenClose + 1).trim();
+      if (thenClose !== -1 && (tail === '' ||
+          /^(?:\?\.|\.)\s*(?:catch|finally)\s*\([\s\S]*\)$/
+            .test(tail))) {
+        const parsed = parseGateFunction(
+          text.slice(open + 1, close).trim(), 0, 'requireAuth');
+        const resolveName = parsed && parsed.params[0];
+        if (resolveName) {
+          const resolveCall = new RegExp(
+            '^' + resolveName + '\\s*(?:\\?\\.)?\\s*\\([\\s\\S]*\\)$');
+          const scheduledResolve = (chunk) => new RegExp(
+            '^(?:(?:globalThis|window|global)\\s*\\.\\s*)?' +
+            '(?:queueMicrotask|setImmediate|setTimeout|' +
+            'process\\s*\\.\\s*nextTick)\\s*\\(\\s*(?:' +
+            resolveName + '\\b|\\(?\\s*\\)?\\s*=>\\s*\\{?\\s*' +
+            '(?:return\\s+)?' + resolveName + '\\s*\\()')
+            .test(chunk);
+          let resolves = false;
+          if (parsed.expression) {
+            const body = stripOuterParens(parsed.body.trim());
+            resolves = resolveCall.test(body) ||
+              scheduledResolve(body);
+          } else {
+            for (const stmt of gateBodyStatements(parsed.body)) {
+              const chunk = stripOuterParens(
+                stmt.trim().replace(/^return\b\s*/, ''));
+              if (!chunk) continue;
+              if (resolveCall.test(chunk) ||
+                  scheduledResolve(chunk)) {
+                resolves = true;
+                break;
+              }
+              // A conditional/throwing/returning statement
+              // before any resolve means the resolve may
+              // never run: not an unconditional proceed.
+              if (/^(?:if|for|while|switch|try|throw|return)\b/
+                  .test(stmt.trim())) break;
+            }
+          }
+          if (resolves && callbackProceeds(splitTopLevel(
+              rest.slice(thenOpen + 1, thenClose), ',')[0])) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  // Immediately-invoked function: (async () => { next(); })()
+  // (and the plain/expression spellings) runs its body now,
+  // so an unconditional next() inside proceeds exactly like
+  // a bare next() after a fallthrough 401. A conditional or
+  // empty body does not proceed. Arguments that pass next
+  // itself ((n) => n())(next) alias it inside.
+  if (text.startsWith('(')) {
+    const fnClose = matchingClose(text, 0, '(', ')');
+    const rest = fnClose === -1 ? ''
+      : text.slice(fnClose + 1).trim();
+    const invoke = /^(?:\?\.)?\s*\(/.exec(rest);
+    if (invoke) {
+      const argsOpen = invoke[0].length - 1;
+      const argsClose = matchingClose(rest, argsOpen, '(', ')');
+      const tail = argsClose === -1 ? 'x'
+        : rest.slice(argsClose + 1).trim();
+      const parsed = parseGateFunction(
+        text.slice(1, fnClose).trim(), 0, 'requireAuth');
+      if (parsed && argsClose !== -1 && (tail === '' ||
+          /^(?:\?\.|\.)\s*(?:catch|finally)\s*\([\s\S]*\)$/
+            .test(tail))) {
+        const args = splitTopLevel(
+          rest.slice(argsOpen + 1, argsClose), ',')
+          .map((arg) => arg.trim());
+        const aliases = parsed.params.filter((param, at) =>
+          names.has(args[at]));
+        const effective = [...(params || [])];
+        while (effective.length < 2) effective.push('req');
+        effective.push(...aliases);
+        if (parsed.expression) {
+          if (isNextCall(parsed.body, effective) ||
+              statementProceeds(parsed.body, 'requireAuth',
+                effective, () => null)) return true;
+        } else {
+          const callsNext = [...nextNames(effective)].some(
+            (name) => new RegExp(
+              '\\b' + name + '\\s*(?:\\?\\.)?\\s*\\(')
+              .test(parsed.body));
+          if (callsNext && gateBodyIsNoop('requireAuth',
+              effective, parsed.body, () => null)) return true;
+        }
+      }
+    }
+  }
   // Respellings that still invoke next unconditionally:
   // Reflect.apply(next, null, []), (0, next)(),
   // next.bind(null)(), Promise.resolve().then(next).

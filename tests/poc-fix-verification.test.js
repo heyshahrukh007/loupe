@@ -56,6 +56,15 @@ function tempRepo() {
     'test placeholder\n');
   return root;
 }
+
+// r35: baseline create requires the poc artifact to exist
+// as a regular in-repo file; fixtures must write it.
+function writePoc(root) {
+  fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+    'console.log("LOUPE-POC-F1");\n');
+}
+
 process.on('exit', () => {
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -166,6 +175,7 @@ describe('fix-verification schema and closure', () => {
 
   it('baseline closes HIGH only on complete fix-verification', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     assert.deepEqual(validateBaseline(baseline), []);
     assert.equal(baseline.findings[0].poc.marker, 'LOUPE-POC-F1');
@@ -212,6 +222,7 @@ describe('fix-verification schema and closure', () => {
 
   it('dropping the poc for a waiver un-knows a baselined finding', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const waived = finding({
       confidence: 'LIKELY',
@@ -225,6 +236,7 @@ describe('fix-verification schema and closure', () => {
 
   it('crafted baseline HIGH without poc/waiver is rejected', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const crafted = JSON.parse(JSON.stringify(baseline));
     delete crafted.findings[0].poc;
@@ -462,6 +474,7 @@ describe('patch-file mode validation', () => {
 describe('review-round regressions', () => {
   it('closure evidence for an unknown fingerprint surfaces', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const result = compareBaseline(root, baseline, doc([], {
       fixVerifications: [{ finding: 'loupe-0000000000000000', ...FV }],
@@ -473,6 +486,7 @@ describe('review-round regressions', () => {
 
   it('closure with a different marker than the baselined PoC pends', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const result = compareBaseline(root, baseline, doc([], {
       fixVerifications: [{ finding: fingerprint(finding()),

@@ -268,7 +268,8 @@ describe('design baseline', () => {
   });
 
   it('security baseline ignores design findings entirely', () => {
-    const dir = tempRepo({ 'src/a.js': 'export const a = 1;\n' });
+    const dir = tempRepo({ 'src/a.js': 'export const a = 1;\n',
+      '.loupe/poc/f-1.js': 'console.log("LOUPE-POC-F1");\n' });
     const doc = { version: 1, findings: [securityFinding(), designFinding()] };
     const baseline = createBaseline(dir, doc);
     assert.equal(baseline.findings.length, 1);

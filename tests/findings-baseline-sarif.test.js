@@ -51,6 +51,14 @@ function tempRepo() {
   return root;
 }
 
+// r35: baseline create requires the poc artifact to exist
+// as a regular in-repo file; fixtures must write it.
+function writePoc(root) {
+  fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+    'console.log("LOUPE-POC-F1");\n');
+}
+
 describe('findings schema', () => {
   it('accepts a valid document', () => {
     assert.deepEqual(validateFindings(doc([finding()])), []);
@@ -94,6 +102,7 @@ describe('findings schema', () => {
 describe('baseline', () => {
   it('creates and compares: known, new, resolved, changed, added, removed', () => {
     const root = tempRepo();
+    writePoc(root);
     fs.mkdirSync(path.join(root, 'docs'));
     fs.writeFileSync(path.join(root, 'docs', 'old.js'), 'old\n');
     const baseline = createBaseline(root, doc([finding()]), {
@@ -151,6 +160,7 @@ describe('baseline', () => {
 
   it('CLI create + check round-trip, fail-on-new exit code', () => {
     const root = tempRepo();
+    writePoc(root);
     const findingsFile = path.join(root, 'findings.json');
     fs.writeFileSync(findingsFile, JSON.stringify(doc([finding()])));
     const script = path.join(__dirname, '..', 'scripts', 'baseline.js');
@@ -250,6 +260,7 @@ describe('review-round regressions', () => {
 
   it('escalated or changed-file findings are not known; unclear never baselined', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([
       finding({ severity: 'LOW', verdict: 'conditional', condition: 'behind proxy' }),
       finding({ id: 'F-2', title: 'Maybe issue', verdict: 'unclear', file: 'src/other.js' }),
@@ -268,6 +279,7 @@ describe('review-round regressions', () => {
 
   it('crafted baseline records are rejected', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const crafted = JSON.parse(JSON.stringify(baseline));
     crafted.findings[0].title = 'Something else entirely';
@@ -323,7 +335,7 @@ describe('review-round regressions', () => {
     const root = tempRepo();
     fs.writeFileSync(path.join(root, '.env'), 'SECRET=1');
     const baseline = createBaseline(root, doc([]));
-    assert.equal(baseline.files['.env'], 'secret:present');
+    assert.match(baseline.files['.env'], /^secret:present:[0-7]{3,4}$/);
     const sarif = toSarif(doc([]), '1.1.0');
     assert.deepEqual(sarif.runs[0].results, []);
     assert.deepEqual(sarif.runs[0].tool.driver.rules, []);
@@ -333,6 +345,7 @@ describe('review-round regressions', () => {
 describe('round-2 regressions', () => {
   it('crafted baseline with stripped identity fields is rejected', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const crafted = JSON.parse(JSON.stringify(baseline));
     delete crafted.findings[0].title;
@@ -367,6 +380,7 @@ describe('round-2 regressions', () => {
 
   it('confidence escalation and same-directory change un-know a finding', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding({ confidence: 'POSSIBLE' })]));
     assert.equal(compareBaseline(root, baseline, doc([finding()])).new.length, 1);
     const baseline2 = createBaseline(root, doc([finding()]));
@@ -376,6 +390,7 @@ describe('round-2 regressions', () => {
 
   it('unclear re-found is surfaced, not resolved', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const result = compareBaseline(root, baseline,
       doc([finding({ verdict: 'unclear' })]));
@@ -400,8 +415,8 @@ describe('round-3 regressions', () => {
     fs.writeFileSync(path.join(root, 'KEY.PEM'), 'x');
     fs.writeFileSync(path.join(root, '.ENV'), 'x');
     const baseline = createBaseline(root, doc([]));
-    assert.equal(baseline.files['KEY.PEM'], 'secret:present');
-    assert.equal(baseline.files['.ENV'], 'secret:present');
+    assert.match(baseline.files['KEY.PEM'], /^secret:present:[0-7]{3,4}$/);
+    assert.match(baseline.files['.ENV'], /^secret:present:[0-7]{3,4}$/);
   });
 
   it('baseline with spaced filenames validates; offset generatedAt is valid', () => {
@@ -417,6 +432,7 @@ describe('round-3 regressions', () => {
 
   it('condition change un-knows; refuted re-found is surfaced', () => {
     const root = tempRepo();
+    writePoc(root);
     const conditional = finding({ verdict: 'conditional', condition: 'only if proxy strips auth' });
     const baseline = createBaseline(root, doc([conditional]));
     const changed = compareBaseline(root, baseline, doc([
@@ -450,8 +466,8 @@ describe('round-4 regressions', () => {
     fs.mkdirSync(path.join(root, 'secrets'));
     fs.writeFileSync(path.join(root, 'secrets', 'prod.json'), 'x');
     const baseline = createBaseline(root, doc([]));
-    assert.equal(baseline.files['prod.tfvars'], 'secret:present');
-    assert.equal(baseline.files['secrets/prod.json'], 'secret:present');
+    assert.match(baseline.files['prod.tfvars'], /^secret:present:[0-7]{3,4}$/);
+    assert.match(baseline.files['secrets/prod.json'], /^secret:present:[0-7]{3,4}$/);
     fs.chmodSync(path.join(root, 'src', 'other.js'), 0o777);
     assert.ok(compareBaseline(root, baseline, null).changedFiles.includes('src/other.js'));
   });
@@ -471,6 +487,7 @@ describe('round-4 regressions', () => {
 describe('round-5 regression', () => {
   it('custom in-repo baseline path does not self-pollute', () => {
     const root = tempRepo();
+    writePoc(root);
     fs.writeFileSync(path.join(root, '.gitignore'), '.loupe/\nbaseline.json\n');
     fs.writeFileSync(path.join(root, 'app.js'), 'x');
     const findingsFile = path.join(root, 'findings.json');

@@ -18,7 +18,7 @@
       "name": "validateOutcomeFields",
       "kind": "validator",
       "file": "scripts/findings.js",
-      "lineStart": 645,
+      "lineStart": 646,
       "protects": [
         "false-positive-suppression"
       ],

@@ -202,7 +202,24 @@ function hashTree(root, only, exclude, limits = {}) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute, depth + 1);
+        if (!SKIP_DIRS.has(entry.name.toLowerCase())) {
+          // Directories are entries too: an added empty
+          // directory and a directory mode flip (chmod 777
+          // src/) are changes incremental audit must see,
+          // exactly like a file mode flip. Marker carries
+          // mode only, never contents.
+          if ((!wanted || wanted.has(relative)) &&
+              relative !== exclude) {
+            if (fileCount >= maxFiles) {
+              throw new Error('tree exceeds ' + maxFiles +
+                ' files; use --files to scope the baseline');
+            }
+            files[relative] = 'dir:present:' +
+              (fs.lstatSync(absolute).mode & 0o7777).toString(8);
+            fileCount += 1;
+          }
+          walk(absolute, depth + 1);
+        }
       } else if (relative !== exclude && (!wanted || wanted.has(relative))) {
         if (fileCount >= maxFiles) {
           throw new Error('tree exceeds ' + maxFiles +
@@ -216,10 +233,14 @@ function hashTree(root, only, exclude, limits = {}) {
                 ' hashed bytes; use --files to scope the baseline');
             }
           }
-          // Secret files get a content-free presence marker: add/remove is
-          // detected, but no hash of secret content rides in the baseline.
+          // Secret files get a content-free presence marker
+          // with mode: add/remove and a chmod (600 -> 644 on
+          // a .env) are detected, but no hash of secret
+          // content rides in the baseline.
           files[relative] = isSecretFile(relative)
-            ? 'secret:present' : hashFile(absolute);
+            ? 'secret:present:' +
+              (fs.lstatSync(absolute).mode & 0o7777).toString(8)
+            : hashFile(absolute);
           fileCount += 1;
         } else if (!entry.isFile() && !entry.isDirectory()) {
           files[relative] = 'special:present';
@@ -364,10 +385,41 @@ function createBaseline(root, doc, options = {}) {
       Object.hasOwn(VERDICT_RANK, verdictOf(finding)));
   for (const finding of baselined) {
     if (!Object.hasOwn(files, finding.file) ||
-        /^(link|secret|special):/.test(files[finding.file])) {
+        /^(link|secret|special|dir):/.test(files[finding.file])) {
       throw new Error('finding file is not content-hashed (skipped, secret, symlink, ' +
         'outside --files subset, or missing): ' + finding.file +
         ' — it could never be detected as changed');
+    }
+    // A baselined PoC must exist at create time: a finding
+    // whose artifact is missing (or a symlink, or under a
+    // symlinked directory) can never reproduce on the
+    // baseline, so its closure evidence would be fiction.
+    if (finding.poc !== undefined) {
+      const artifact = finding.poc && finding.poc.artifact;
+      let ok = typeof artifact === 'string' &&
+        isRepoRelativePath(artifact) &&
+        !isSecretCitationPath(artifact);
+      if (ok) {
+        try {
+          let current = path.resolve(root);
+          for (const part of artifact.split('/')) {
+            current = path.join(current, part);
+            if (fs.lstatSync(current).isSymbolicLink()) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok && !fs.lstatSync(path.join(root, artifact))
+              .isFile()) ok = false;
+        } catch (_) {
+          ok = false;
+        }
+      }
+      if (!ok) {
+        throw new Error('poc artifact does not exist as a ' +
+          'regular file in the repository (missing, symlinked, ' +
+          'or under a symlinked directory; path redacted)');
+      }
     }
   }
   return {
@@ -498,19 +550,41 @@ function validateBaseline(baseline, options = {}) {
     errors.push('baseline files exceeds 200000 entries');
     return errors;
   } else {
-    for (const [file, hash] of Object.entries(baseline.files)) {
+    Object.entries(baseline.files).forEach(([file, hash], at) => {
       // File-map keys are real filenames: spaces/%/# are legitimate here
       // (unlike finding paths); traversal/control/bidi are not.
-      if (!file || file.startsWith('/') || file.includes('\\') ||
-          /[\0-\x1f\x7f-\u009f\u202a-\u202e\u2066-\u2069]/.test(file) ||
-          file.split('/').some((part) => !part || part === '.' || part === '..')) {
-        errors.push('baseline file path escapes repository: ' + file);
+      // Error messages never echo the raw key: it may itself
+      // be secret-shaped (a token pasted as a path). Report
+      // position only, like unknownKeyErrors.
+      const where = 'baseline files entry ' + (at + 1) +
+        ' (path redacted)';
+      const badPath = !file || file.startsWith('/') ||
+        file.includes('\\') ||
+        /[\0-\x1f\x7f-\u009f\u202a-\u202e\u2066-\u2069]/.test(file) ||
+        file.split('/').some((part) =>
+          !part || part === '.' || part === '..');
+      if (badPath) {
+        errors.push(where + ': file path escapes repository');
       }
       if (typeof hash !== 'string' ||
-          !/^([0-9a-f]{64}(:[0-7]{3,4})?|link:([0-9a-f]{64}|present)|secret:present|special:present)$/.test(hash)) {
-        errors.push('baseline hash for ' + file + ' is malformed');
+          !/^([0-9a-f]{64}(:[0-7]{3,4})?|link:([0-9a-f]{64}|present)|secret:present(:[0-7]{3,4})?|special:present|dir:present:[0-7]{3,4})$/.test(hash)) {
+        errors.push(where + ': hash is malformed');
+      } else if (!badPath && isSecretFile(file) &&
+          /^[0-9a-f]{64}/.test(hash)) {
+        // Secret path => marker, never a content hash: a
+        // crafted baseline must not smuggle a hash of secret
+        // content past validation.
+        errors.push(where + ': secret file must carry the ' +
+          'secret:present marker, never a content hash');
+      } else if (!badPath && !isSecretFile(file) &&
+          /^secret:present/.test(hash)) {
+        // Non-secret path => hash/marker of its real kind:
+        // the secret marker on a source file would hide its
+        // content changes from incremental audit forever.
+        errors.push(where + ': non-secret file must not carry ' +
+          'the secret:present marker');
       }
-    }
+    });
   }
   if (!Array.isArray(baseline.findings)) {
     errors.push('baseline findings must be an array');
@@ -643,7 +717,7 @@ function validateBaseline(baseline, options = {}) {
         errors.push(label + ': bad file path');
       } else if (baseline.files && !Object.hasOwn(baseline.files, finding.file)) {
         errors.push(label + ': file is not in baseline files map');
-      } else if (baseline.files && /^(link|secret|special):/.test(baseline.files[finding.file])) {
+      } else if (baseline.files && /^(link|secret|special|dir):/.test(baseline.files[finding.file])) {
         errors.push(label + ': file is not content-hashed in baseline');
       }
       for (const field of ['attackPath', 'impact', 'fix']) {
@@ -1779,6 +1853,10 @@ function selfTest() {
         usesLiveCredentials: false, usesRealData: false,
         marker: 'LOUPE-POC-F1', reproducesOnBaseline: true },
     }] };
+    fs.mkdirSync(path.join(root, '.loupe', 'poc'),
+      { recursive: true });
+    fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+      'console.log("LOUPE-POC-F1");\n');
     fs.writeFileSync(path.join(root, 'src', 'guard.js'),
       'export function requireOwner() { return true; }\n');
     fs.mkdirSync(path.join(root, 'tests'));

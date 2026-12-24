@@ -54,7 +54,11 @@ const UNIT_ID = /^[a-z0-9][a-z0-9._/-]{0,127}$/;
 // leading not-yet-checked phrases (pending review, not
 // checked, will check/decide, no check, not yet) are invalid.
 // "n/a" and "later" stay valid only as decided-away reasons
-// (terseReason), never as check evidence.
+// (terseReason), never as check evidence. Placeholder errors
+// never echo the raw value: a placeholder reason can carry a
+// pasted secret ("TODO sk-live-..."), and echoing it would
+// publish the secret into every report that prints the
+// validation error. Position/field only, value redacted.
 
 function checkString(errors, value, label, max = 10000) {
   if (typeof value !== 'string' || !value.trim()) {
@@ -82,8 +86,8 @@ function validateUnit(unit, index) {
   checkString(errors, unit.trust_boundary, label + ': trust_boundary', 500);
   for (const field of ['surface', 'trust_boundary']) {
     if (isPlaceholderText(unit[field])) {
-      errors.push(label + ': ' + field + ' is a placeholder ("' +
-        String(unit[field]).trim() + '"); a coverage unit names ' +
+      errors.push(label + ': ' + field +
+        ' is a placeholder (value redacted); a coverage unit names ' +
         'a real surface and trust boundary, not a TODO');
     }
   }
@@ -97,8 +101,8 @@ function validateUnit(unit, index) {
   if (REASON_REQUIRED.has(unit.status) || unit.reason !== undefined) {
     checkString(errors, unit.reason, label + ': reason');
     if (isPlaceholderText(unit.reason, { terseReason: true })) {
-      errors.push(label + ': reason is a placeholder ("' +
-        String(unit.reason).trim() + '"); a decided-away / ' +
+      errors.push(label + ': reason is a placeholder ' +
+        '(value redacted); a decided-away / ' +
         'deferred / blocked unit needs a real reason a reviewer ' +
         'can check');
     }
@@ -151,8 +155,8 @@ function validateUnit(unit, index) {
         for (const field of ['invariant', 'method']) {
           if (isPlaceholderText(check[field])) {
             errors.push(checkLabel + ': ' + field +
-              ' is a placeholder ("' + String(check[field]).trim() +
-              '"); a covered check must name the real invariant ' +
+              ' is a placeholder (value redacted); ' +
+              'a covered check must name the real invariant ' +
               'and method, not a TODO');
           }
         }
@@ -250,8 +254,8 @@ function validateCoverage(coverage) {
       // not.
       if (typeof entry.scope === 'string' && entry.scope.trim()) {
         if (isPlaceholderText(entry.scope)) {
-          errors.push(label + ': scope is a placeholder ("' +
-            entry.scope.trim() + '"); a not_inspected entry ' +
+          errors.push(label + ': scope is a placeholder ' +
+            '(value redacted); a not_inspected entry ' +
             'names the real surface that was not inspected');
         }
         const scopeTokens = entry.scope.split(/\s+/)
@@ -289,8 +293,8 @@ function validateCoverage(coverage) {
       // pending", "tbd") explains nothing about why the
       // surface was not inspected.
       if (isPlaceholderText(entry.reason)) {
-        errors.push(label + ': reason is a placeholder ("' +
-          String(entry.reason).trim() + '"); a not_inspected ' +
+        errors.push(label + ': reason is a placeholder ' +
+          '(value redacted); a not_inspected ' +
           'entry needs a real reason a reviewer can check');
       }
       if (entry.id !== undefined) checkString(errors, entry.id, label + ': id', 200);

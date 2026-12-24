@@ -116,7 +116,7 @@ describe('M1/S1 secret names, pair tails, source extensions', () => {
     }
     const files = hashTree(root);
     for (const secretPath of secretPaths) {
-      assert.equal(files[secretPath], 'secret:present',
+      assert.match(files[secretPath], /^secret:present:[0-7]{3,4}$/,
         secretPath);
     }
     const unit = {
@@ -161,7 +161,7 @@ describe('M1/S1 secret names, pair tails, source extensions', () => {
     const root = tempRepo();
     write(root, 'src/token.rs', 'one\n');
     const before = hashTree(root)['src/token.rs'];
-    assert.notEqual(before, 'secret:present');
+    assert.doesNotMatch(before, /^secret:present/);
     write(root, 'src/token.rs', 'two\n');
     assert.notEqual(hashTree(root)['src/token.rs'], before);
   });

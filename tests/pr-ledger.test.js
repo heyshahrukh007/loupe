@@ -68,7 +68,7 @@ describe('variant sweep findings schema', () => {
   it('rejects a sweep wider than 40 files', () => {
     const errors = validateFindings({ version: 1, findings: [
       finding({ variant_query: sweep({ filesScanned: 41 }) })] });
-    assert.match(errors.join('\n'), /filesScanned.*0-40/);
+    assert.match(errors.join('\n'), /filesScanned.*1-40/);
   });
 
   it('rejects option-like, duplicate, and empty patterns', () => {
@@ -139,6 +139,9 @@ describe('variant sweep findings schema', () => {
     tempDirs.push(root);
     fs.mkdirSync(path.join(root, 'src/invoices'), { recursive: true });
     fs.writeFileSync(path.join(root, 'src/invoices/export.js'), 'x\n');
+    fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+      'console.log("LOUPE-POC-F1");\n');
     const variant = finding({
       file: 'src/invoices/export.js',
       title: 'Invoice export lacks owner check',

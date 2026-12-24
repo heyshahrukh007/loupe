@@ -47,6 +47,15 @@ function tempRepo() {
     "it('owner only', () => {});\n");
   return root;
 }
+
+// r35: baseline create requires the poc artifact to exist
+// as a regular in-repo file; fixtures must write it.
+function writePoc(root) {
+  fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f1.js'),
+    'console.log("M1");\n');
+}
+
 function finding(overrides = {}) {
   return {
     id: 'F-1', severity: 'HIGH', confidence: 'LIKELY',
@@ -181,6 +190,7 @@ describe('M4 regression test existence', () => {
   });
   it('nonexistent file or absent name pends; real test closes', () => {
     const root = tempRepo();
+    writePoc(root);
     const base = finding({
       poc: { artifact: '.loupe/poc/f1.js', bounded: true,
         usesLiveCredentials: false, usesRealData: false,
@@ -457,6 +467,7 @@ describe('S5 DoS bounds', () => {
 describe('S6 known weakening un-knows', () => {
   it('evidence/entry/claim/poc/trace changes are new, not known', () => {
     const root = tempRepo();
+    writePoc(root);
     const base = finding({
       evidenceLevel: 'runtime', entryPoint: 'GET /records/:id',
       trace: { source: 'id param', sink: 'query',

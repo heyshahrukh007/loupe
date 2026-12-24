@@ -519,9 +519,12 @@ function parseAdr(fileName, text) {
     // note ("Findings: D-1 (dual-write)"). Prose acceptance
     // ("This accepts finding D-1") is collected below. A
     // bare mention without a label or acceptance verb names
-    // nothing.
+    // nothing. An indented code block (4+ spaces or a tab)
+    // is an example, not a naming: "    Findings: D-1"
+    // names nothing, while up to three spaces of list
+    // indentation still does.
     const findingsLabel =
-      /^\s*(?:[-*+]\s+)?(?:\*\*Findings(?::\*\*|\*\*:)|Findings:)\s*(.*?)\s*$/i
+      /^ {0,3}(?:[-*+]\s+)?(?:\*\*Findings(?::\*\*|\*\*:)|Findings:)\s*(.*?)\s*$/i
         .exec(line);
     if (findingsLabel) {
       if (findingsLines.length) {
@@ -633,14 +636,49 @@ function parseAdr(fileName, text) {
   }
   // Prose acceptance: "This accepts finding D-1" (also
   // "accepting findings D-1 and D-2"). A negated acceptance
-  // ("does not accept finding D-1") names nothing.
-  const prose = lines.slice(1).join('\n');
+  // names nothing, however long the negation runs: "does
+  // not, under any circumstances whatsoever in this
+  // release, accept finding D-1" and "will never, in any
+  // release however the platform evolves, accept finding
+  // D-1" are refusals, not acceptances. The negation scope
+  // is the clause (back to the last sentence/paragraph/
+  // heading boundary, reset by a contrastive "but"), so a
+  // negation in an earlier sentence ("We do not accept the
+  // premise. This accepts finding D-1") does not block a
+  // real acceptance, and "not only" is emphasis, not
+  // negation. Indented code lines are examples and are
+  // excluded from the prose entirely.
+  const prose = lines.slice(1)
+    .filter((line) => !/^(?: {4,}|\t)/.test(line)).join('\n');
   for (const match of prose.matchAll(
       /\baccept(?:s|ing|ed)?\s+(?:the\s+)?findings?\s+`?\[?([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s+and\s+`?\[?([A-Za-z0-9][A-Za-z0-9._-]*))?/gi)) {
-    const before = prose.slice(Math.max(0, match.index - 40),
-      match.index).toLowerCase();
-    if (/\b(?:not|never|no longer|n't)\s+(?:\w+\s+){0,2}$/
-        .test(before)) continue;
+    const before = prose.slice(0, match.index).toLowerCase();
+    const boundary = Math.max(
+      before.lastIndexOf('.'), before.lastIndexOf(';'),
+      before.lastIndexOf('!'), before.lastIndexOf('?'),
+      before.lastIndexOf('\n\n'), before.lastIndexOf('\n#'));
+    let clause = before.slice(boundary + 1);
+    // A contrastive reset only when the contrast actually
+    // introduces the acceptance ("does not defer but
+    // accepts", "does not defer, however this accepts"):
+    // "never, in any release however the platform evolves,
+    // accept" and "not, but for the avoidance of doubt,
+    // accept" keep their negation.
+    for (const marker of [' but ', ' however ']) {
+      const at = clause.lastIndexOf(marker);
+      if (at === -1) continue;
+      const tail = clause.slice(at + marker.length).trim()
+        .replace(/^,\s*/, '');
+      if (tail === '' ||
+          (/^(?:this|it|we|the|that)\b/.test(tail) &&
+           !tail.includes(',') &&
+           tail.split(/\s+/).filter(Boolean).length <= 3)) {
+        clause = tail;
+      }
+    }
+    clause = clause.replace(/\bnot only\b/g, '');
+    if (/\b(?:not|never|no longer|cannot|can not)\b|n't\b|\b(?:refus\w*|declin\w*)\s+to\b/
+        .test(clause)) continue;
     addFindingId(match[1]);
     if (match[2]) addFindingId(match[2]);
   }
