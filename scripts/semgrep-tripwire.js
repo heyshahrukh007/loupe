@@ -174,20 +174,33 @@ function generateTripwire(input) {
       yamlString(input.findingIds.join(',')));
   }
   const yaml = lines.join('\n') + '\n';
-  const prefix = COMMENT_PREFIX[input.languages[0]] || '#';
-  const ext = EXTENSION[input.languages[0]] || 'txt';
-  const positive = prefix + ' ruleid: ' + input.id + '\n' +
-    input.positive.trim() + '\n';
-  const negative = prefix + ' ok: ' + input.id + '\n' +
-    input.negative.trim() + '\n';
+  // Canary fixtures for EVERY language in the rule, each with
+  // its own comment syntax/extension: a python+javascript rule
+  // with only a .js fixture canaries half the rule.
+  const fixtures = input.languages.map((language) => {
+    const prefix = COMMENT_PREFIX[language] || '#';
+    const ext = EXTENSION[language] || 'txt';
+    return {
+      language,
+      positive: prefix + ' ruleid: ' + input.id + '\n' +
+        input.positive.trim() + '\n',
+      negative: prefix + ' ok: ' + input.id + '\n' +
+        input.negative.trim() + '\n',
+      files: {
+        positive: input.id + '.positive.' + ext,
+        negative: input.id + '.negative.' + ext,
+      },
+    };
+  });
   return {
     yaml,
-    positive,
-    negative,
+    positive: fixtures[0].positive,
+    negative: fixtures[0].negative,
+    fixtures,
     files: {
       rule: input.id + '.yml',
-      positive: input.id + '.positive.' + ext,
-      negative: input.id + '.negative.' + ext,
+      positive: fixtures[0].files.positive,
+      negative: fixtures[0].files.negative,
     },
   };
 }
@@ -349,8 +362,12 @@ function main(argv) {
     }
     const targets = [
       [generated.files.rule, generated.yaml],
-      [path.join('fixtures', generated.files.positive), generated.positive],
-      [path.join('fixtures', generated.files.negative), generated.negative],
+      ...generated.fixtures.flatMap((fixture) => [
+        [path.join('fixtures', fixture.files.positive),
+          fixture.positive],
+        [path.join('fixtures', fixture.files.negative),
+          fixture.negative],
+      ]),
     ];
     // Preflight every target before writing any: a fixtures path
     // that is a regular file (or a symlinked component) must fail

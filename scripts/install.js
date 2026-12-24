@@ -20,14 +20,50 @@ function fail(message, exitCode = 1) {
   process.exit(exitCode);
 }
 
-function ensureVendor() {
-  if (!fs.existsSync(PONYTAIL_HOOKS) || !fs.existsSync(PONYTAIL_TEMPLATE)) {
-    fail(
-      'vendor/ponytail is missing. From the Loupe repo root run:\n' +
-        '  git submodule update --init --recursive\n' +
-        'then re-run: node scripts/install.js',
-    );
+function ensureVendor(root = ROOT) {
+  // A symlinked vendor/ponytail (or hooks/scripts component)
+  // must not supply install code/templates from outside the
+  // checkout.
+  const components = [
+    ['vendor'], ['vendor', 'ponytail'],
+    ['vendor', 'ponytail', 'scripts'],
+    ['vendor', 'ponytail', 'scripts', 'cursor-hooks.js'],
+    ['vendor', 'ponytail', 'hooks'],
+    ['vendor', 'ponytail', 'hooks', 'cursor-hooks.json'],
+  ];
+  for (const parts of components) {
+    const absolute = path.join(root, ...parts);
+    let stat;
+    try {
+      stat = fs.lstatSync(absolute);
+    } catch (_) {
+      const error = new Error(
+        'vendor/ponytail is missing. From the Loupe repo root run:\n' +
+          '  git submodule update --init --recursive\n' +
+          'then re-run: node scripts/install.js');
+      error.exitCode = 1;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      const error = new Error(
+        'vendor/ponytail path contains a symlink (' +
+          parts.join('/') + '); refusing to install hook code ' +
+          'or templates through it. Replace the symlink with ' +
+          'the real submodule checkout and re-run.');
+      error.exitCode = 1;
+      throw error;
+    }
+    const isFile = parts[parts.length - 1].includes('.');
+    if (isFile ? !stat.isFile() : !stat.isDirectory()) {
+      const error = new Error(
+        'vendor/ponytail component is not a ' +
+          (isFile ? 'regular file' : 'directory') + ': ' +
+          parts.join('/'));
+      error.exitCode = 1;
+      throw error;
+    }
   }
+  return true;
 }
 
 // The Skills CLI is fetched by npx at install time. No pinned

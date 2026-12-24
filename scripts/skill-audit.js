@@ -54,7 +54,7 @@ const SCRIPT_EXT = new Set([
   '.java', '.kt', '.kts', '.scala', '.groovy', '.cs', '.fs',
   '.swift', '.c', '.cpp', '.cc', '.rs', '.ex', '.exs', '.erl',
   '.hs', '.ml', '.clj', '.cljs', '.r', '.jl', '.dart', '.nim',
-  '.zig',
+  '.zig', '.v', '.sv', '.coffee',
 ]);
 // Archives, native binaries, documents and media whose contents
 // this scanner cannot walk: a lead plus a named gap, never a
@@ -353,7 +353,8 @@ function hasDangerousUrl(line) {
 
 function scanSkillText(relative, text, leads) {
   const lines = text.split('\n');
-  const isSkillMd = path.posix.basename(relative) === 'SKILL.md';
+  const isSkillMd =
+    path.posix.basename(relative).toLowerCase() === 'skill.md';
   if (isSkillMd) {
     const front = frontmatterLines(lines);
     if (!front) {
@@ -413,15 +414,15 @@ function scanSkillText(relative, text, leads) {
         detail: 'dynamic-context shell injection (inline !`...` or ' +
           'fenced ```! block) runs at load time' });
     }
-    if (/\.(svg|html?)$/i.test(relative) &&
+    if (/\.(svg|html?|md|markdown|mdx)$/i.test(relative) &&
         (/<script[\s>]/i.test(line) ||
          /\bon[a-z]+\s*=/i.test(line) ||
          /href\s*=\s*["']?\s*javascript:/i.test(line) ||
          hasDangerousUrl(line) ||
          /<(foreignObject|iframe|animate|set)[\s>]/i.test(line))) {
       leads.push({ kind: 'active-content', file: relative, line: index + 1,
-        detail: 'script/event-handler/active content inside SVG/HTML ' +
-          'runs wherever the file is rendered' });
+        detail: 'script/iframe/event-handler/active content inside ' +
+          'SVG/HTML/markdown runs wherever the file is rendered' });
     }
     if (MEMORY_WRITE.test(line)) {
       leads.push({ kind: 'memory-config-write', file: relative,
@@ -793,7 +794,7 @@ function auditSkillTree(root) {
       }
       filesInspected += 1;
       const ext = path.extname(entry.name).toLowerCase();
-      if (entry.name === 'SKILL.md') skillsInspected += 1;
+      if (entry.name.toLowerCase() === 'skill.md') skillsInspected += 1;
       if (stat.mode & 0o111) {
         leads.push({ kind: 'executable-file', file: relative,
           detail: 'file carries an executable bit' });
@@ -919,6 +920,13 @@ function auditSkillTree(root) {
       try { text = fs.readFileSync(absolute, 'utf8'); } catch (_) {
         gaps.push({ scope: relative, reason: 'unreadable text file' });
         continue;
+      }
+      if (text.startsWith('#!')) {
+        // Shebang under a prose extension (a.txt) is a script.
+        leads.push({ kind: 'bundled-script', file: relative,
+          detail: 'shebang script under a non-script extension; ' +
+            'read it before install' });
+        scanScriptText(relative, text, leads);
       }
       scanSkillText(relative, text, leads);
       if (SCRIPT_EXT.has(ext) ||

@@ -8,8 +8,9 @@
 //   node scripts/stack-classify.js --self-test
 //
 // Signals come from file names, directory names, dependency names
-// in manifests, and one bounded content signal (MCP server/tool
-// registration in source, which path names alone miss) — never
+// in manifests, and bounded content signals (MCP registration,
+// GraphQL/WebSocket/Stripe/JWT/SQL/upload/queue/LLM shapes in
+// source, which path names alone miss) — never
 // from secret-bearing files (.env is noted by
 // presence only, never read) and never from executing anything.
 // Absence of a signal is not absence of a surface: packs with no
@@ -438,9 +439,48 @@ function classify(root) {
         'routed: ' + cleanText(file));
       continue;
     }
-    if (MCP_CONTENT.test(text)) {
+    if (MCP_CONTENT.test(text) ||
+        (lower.endsWith('.go') &&
+         /(?:mark3labs\/mcp-go|modelcontextprotocol|mcp-go\/|go-sdk\/mcp)/.test(text))) {
       addSignal('mcp-content', 'MCP server/tool registration ' +
         'in source', ['review-integrations', 'review-authz'], file);
+    }
+    // Content signals: surfaces named only in code (no dep, no
+    // telling filename) route to their packs, never nowhere.
+    const CONTENT_SIGNALS = [
+      ['graphql-content',
+        /\bresolvers\s*[:=]|\btype\s+(Query|Mutation)\b|\bgql\s*`|ApolloServer|makeExecutableSchema|GraphQLSchema/,
+        ['review-api-surface', 'review-dos', 'review-authz'],
+        'GraphQL resolvers/schema in source'],
+      ['websocket-content',
+        /new\s+WebSocket\b|WebSocketServer|socket\.io|\bio\.on\s*\(\s*['"]connection['"]|ws\.Server/,
+        ['review-api-surface', 'review-dos'],
+        'WebSocket surface in source'],
+      ['stripe-content',
+        /\bStripe\s*\(|stripe\.(charges|paymentIntents|checkout|customers|subscriptions)\b|checkout\.sessions\.create/,
+        ['review-business-logic', 'review-api-surface'],
+        'Stripe/payment calls in source'],
+      ['jwt-content',
+        /\bjwt\.verify\s*\(|jsonwebtoken|jwtVerify\s*\(|verifyToken\s*\(/,
+        ['review-authz'], 'JWT verification in source'],
+      ['sql-content',
+        /\b(SELECT\s+[\s\S]{0,200}?\sFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b|\b(pool|db|client|connection)\.query\s*\(/,
+        ['db-a-plus', 'review-injection'], 'SQL queries in source'],
+      ['upload-content',
+        /\bmulter\s*\(|upload\.(single|array|fields)\s*\(|busboy\s*\(|formidable\s*\(/,
+        ['review-injection', 'review-dos'],
+        'file-upload handling in source'],
+      ['queue-content',
+        /\.consume\s*\(|queue\.process\s*\(|new\s+Worker\s*\(|channel\.consume|consumer\.subscribe|createQueue\s*\(/,
+        ['review-business-logic', 'review-dos'],
+        'queue consumption in source'],
+      ['llm-content',
+        /chat\.completions\.create|anthropic\.messages|openai\.(chat|responses)|generateText\s*\(|llm\.invoke\s*\(|messages\.create\s*\(/,
+        ['review-integrations', 'review-privacy-ops'],
+        'LLM calls in source'],
+    ];
+    for (const [id, pattern, packs, label] of CONTENT_SIGNALS) {
+      if (pattern.test(text)) addSignal(id, label, packs, file);
     }
   }
 

@@ -548,12 +548,14 @@ function ablation(root, withFile, withoutFile) {
   if (withData.run && withData.run.skillMode !== undefined &&
       withData.run.skillMode !== 'with-skill') {
     throw new Invalid('--with results record skillMode ' +
-      withData.run.skillMode + ', expected with-skill');
+      sanitizeRun(withData.run).skillMode +
+      ', expected with-skill');
   }
   if (withoutData.run && withoutData.run.skillMode !== undefined &&
       withoutData.run.skillMode !== 'without-skill') {
     throw new Invalid('--without results record skillMode ' +
-      withoutData.run.skillMode + ', expected without-skill');
+      sanitizeRun(withoutData.run).skillMode +
+      ', expected without-skill');
   }
   const withSkill = scoreCases(cases, withData);
   const withoutSkill = scoreCases(cases, withoutData);

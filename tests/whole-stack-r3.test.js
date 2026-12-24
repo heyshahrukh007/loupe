@@ -311,7 +311,8 @@ describe('r3 Q3: --flag=--value consumed everywhere', () => {
       'export const a = 1;\n');
     const boundariesRun = run('boundaries.js', ['--root=--dashroot'],
       { cwd: dir });
-    assert.equal(boundariesRun.status, 0, boundariesRun.stderr);
+    // Round 25: explicit empty rules is incomplete (10), never clean.
+    assert.equal(boundariesRun.status, 10, boundariesRun.stderr);
     const report = JSON.parse(boundariesRun.stdout);
     assert.equal(report.config, '.loupe/boundaries.json');
     assert.ok(report.filesInspected >= 1, boundariesRun.stdout);

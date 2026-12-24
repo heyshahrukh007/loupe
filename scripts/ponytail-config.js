@@ -8,6 +8,14 @@ const { withFileLock, writeFileAtomic } = require('./atomic-file');
 
 function getPonytailConfigPath() {
   if (process.env.XDG_CONFIG_HOME) {
+    // A relative XDG_CONFIG_HOME would resolve against whatever
+    // cwd the installer happens to run in (XDG spec: relative
+    // values are invalid). Reject it, never write there.
+    if (!path.isAbsolute(process.env.XDG_CONFIG_HOME)) {
+      throw new Error('XDG_CONFIG_HOME must be an absolute path ' +
+        '(got a relative value); refusing to resolve the ' +
+        'Ponytail config against the current directory');
+    }
     return path.join(process.env.XDG_CONFIG_HOME, 'ponytail', 'config.json');
   }
   if (process.platform === 'win32') {
@@ -99,6 +107,15 @@ function normalizeInstallState(state, statePath) {
   // Throwing here leaves config and state untouched.
   const hasPrevious = Object.prototype.hasOwnProperty.call(
     state, 'previousDefaultMode');
+  if (!state.previousConfigExisted &&
+      (state.previousDefaultModePresent || hasPrevious)) {
+    // No config existed, yet a previous defaultMode is recorded:
+    // restoring would fabricate a config that never existed.
+    throw new Error('Loupe install state is inconsistent ' +
+      '(previousConfigExisted=false but a previous ' +
+      'defaultMode is recorded); refusing to fabricate a ' +
+      'config on restore: ' + statePath);
+  }
   if (state.previousDefaultModePresent !== hasPrevious) {
     throw new Error('Loupe install state is inconsistent ' +
       '(previousDefaultModePresent=' +

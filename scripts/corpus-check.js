@@ -35,8 +35,12 @@
 // extension set (.html/.jsonc/.mdx and friends) are named gaps, not
 // silently unscanned; shipped-code and cache trees that can carry
 // first-party defaults (out/, .next/, coverage/, .turbo/, .cache/)
-// are named gaps too — only .git/node_modules/.loupe (VCS,
-// dependencies, Loupe's own state) are excluded by design. Corpus
+// are named gaps too — only root .git/node_modules/.loupe (VCS,
+// dependencies, Loupe's own state) are excluded by design;
+// nested copies, template/config/text extensions (.ejs/.hbs/
+// .pug/.jinja/.erb/.jsp/.asp/.coffee/.inc/.php5/.pyi/.rbw/
+// .psm1/.psd1/.txt/.md, extensionless config, app.config) are
+// named gaps beside a clean file, never silently skipped. Corpus
 // and --derived reads are bounded and
 // refuse symlinks, like the other checkers' loaders.
 //
@@ -70,10 +74,12 @@ const SCAN_NAMED_FILES = /^(Dockerfile(\..+)?|Makefile|Jenkinsfile|Gemfile|Rakef
 // Code-like files outside the scan set are a named gap, never
 // silently unscanned (a secret default in config.py or a
 // Dockerfile must not read clean because of its extension).
-const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd|hcl|json5|plist|bak|map)$/i;
+const CODE_LIKE_EXT = /\.(vue|svelte|astro|html?|jsonc|mdx|css|scss|sass|less|m|mm|pas|d|f90|for|asm|s|sol|move|cairo|v|sv|svh|vhdl|tcl|awk|sed|fish|nu|elv|hx|elm|purs|idr|agda|lean|vhd|hcl|json5|plist|bak|map|ejs|hbs|handlebars|pug|jinja|jinja2|twig|erb|jsp|asp|aspx|coffee|litcoffee|inc|php5|pyi|rbw|psm1|psd1|txt|md|markdown|config)$/i;
 // Config files whose name, not extension, marks them: web.config
 // carries ASP.NET defaults and has no scan-set extension.
-const CODE_LIKE_NAME = /^web\.config$/i;
+// Extensionless config and *.config (app.config/web.config) carry
+// defaults with no scan-set extension; a.sh.txt is caught by .txt.
+const CODE_LIKE_NAME = /^(web\.config|app\.config|config|settings|configuration)$/i;
 // Skipped trees named as gaps (see header): vendor/dist/build
 // and the shipped-code/cache trees out/.next/coverage/.turbo/
 // .cache can all carry first-party defaults baked into what
@@ -1431,7 +1437,18 @@ function collectFiles(root, excludeAbsolute) {
         continue;
       }
       if (entry.isDirectory()) {
-        if (NAMED_SKIP_DIRS.has(lowerName)) {
+        if (SKIP_DIRS.has(lowerName) && !NAMED_SKIP_DIRS.has(lowerName) &&
+            depth > 0) {
+          // Nested node_modules/.git/.loupe: only the root copies
+          // are excluded by design. A nested one is a vendored or
+          // submodule tree whose defaults were not inspected.
+          gaps.push({
+            scope: relative,
+            reason: 'nested skipped directory not inspected (' +
+              lowerName + '/ tree below the root); insecure ' +
+              'defaults there were not inspected',
+          });
+        } else if (NAMED_SKIP_DIRS.has(lowerName)) {
           // vendor/dist/build can carry shipped first-party
           // defaults: a named gap, like stack-classify, never a
           // silently unscanned tree beside a clean sweep.

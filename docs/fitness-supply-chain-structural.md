@@ -429,3 +429,19 @@ not-adopted list; this table is the index, not a substitute.
 - ASVS/CVSS/OpenCRE tags are classification; conformance, score
   recomputation, and crosswalk correctness are explicitly out of
   scope for the validator.
+
+Supply-chain honesty additions: CDN `<script src>` and CSS
+`@import` loads, Astro frontmatter imports, `.npmrc` foreign
+registry/auth (values redacted), root install scripts,
+override/resolution redirects whose target or version is absent
+from the lockfile, extra/nested lockfiles, extra installed
+`node_modules` packages, and installed `prepare` scripts all
+flag or gap — none read clean. Structural snapshots reject
+future `generatedAt`, a new snapshot older than the old, and
+instability inconsistent with Ca/Ce; `owner-scoped -> internal`
+is a weakening trigger. Fitness entries at `### FF-` level,
+placeholder `Protects:`, unknown fields, and check args escaping
+the repo (`--root=/etc`, `--out=../../`) are refused. ADR
+placeholder (TBD) sections/Confirmation/Revisit triggers, future
+dates, and `.mdx`/`.MD` decision files are invalid/inventoried,
+never silent.

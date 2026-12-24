@@ -49,8 +49,10 @@ const MAX_PACKAGES = 50000;
 const MAX_META = 5000;
 const MAX_SOURCE_FILES = 20000;
 const SKIP_DIRS = skipDirs('vendor', 'fixtures', '__mocks__');
-const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|svelte|vue|mdx)$/i;
-const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall'];
+const SOURCE_EXT = /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|svelte|vue|mdx|astro)$/i;
+const WEB_EXT = /\.(html?|css|scss|sass|less)$/i;
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall',
+  'prepare'];
 
 class Invalid extends Error {}
 
@@ -646,7 +648,8 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
   let oversized = 0;
   let unreadable = 0;
   const examples = { oversized: [], unreadable: [], depth: [],
-    symlinked: [] };
+    symlinked: [], external: [] };
+  let external = 0;
   let symlinked = 0;
   const note = (kind, absolute) => {
     if (examples[kind].length < 3) {
@@ -692,7 +695,8 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
         if (!SKIP_DIRS.has(entry.name.toLowerCase())) {
           walk(absolute, depth + 1);
         }
-      } else if (entry.isFile() && SOURCE_EXT.test(entry.name) &&
+      } else if (entry.isFile() &&
+          (SOURCE_EXT.test(entry.name) || WEB_EXT.test(entry.name)) &&
           !/\.(test|spec)\.[^.]+$/i.test(entry.name)) {
         if (files >= maxFiles) { capHit = true; continue; }
         files += 1;
@@ -708,6 +712,56 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
           unreadable += 1;
           note('unreadable', absolute);
           continue;
+        }
+        // CDN script tags and CSS @imports load code/packages
+        // the lockfile never measured: an https script src or
+        // @import is a named gap, a bare @import package counts
+        // as imported (undeclared => gap in the caller), and
+        // Astro frontmatter imports ride SOURCE_EXT above.
+        if (/\.html?$/i.test(entry.name)) {
+          for (const match of text.matchAll(
+              /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) {
+            if (/^(?:https?:)?\/\//i.test(match[1].trim())) {
+              external += 1;
+              if (examples.external.length < 3) {
+                examples.external.push(cleanText(
+                  path.relative(root, absolute)) + ' -> ' +
+                  redactUrl(match[1].trim()));
+              }
+            }
+          }
+        }
+        if (/\.(css|scss|sass|less)$/i.test(entry.name)) {
+          for (const match of text.matchAll(
+              /@import\s+(?:url\(\s*)?["']([^"']+)["']/gi)) {
+            const spec = match[1].trim();
+            if (/^(?:https?:)?\/\//i.test(spec)) {
+              external += 1;
+              if (examples.external.length < 3) {
+                examples.external.push(cleanText(
+                  path.relative(root, absolute)) + ' -> ' +
+                  redactUrl(spec));
+              }
+            } else if (!spec.startsWith('.') &&
+                !spec.startsWith('/') && !spec.startsWith('#')) {
+              const bare = spec.replace(/^~/, '');
+              const parts = bare.split('/');
+              imported.add(bare.startsWith('@')
+                ? parts.slice(0, 2).join('/') : parts[0]);
+            }
+          }
+          for (const match of text.matchAll(
+              /@import\s+url\(\s*([^\s)'"]+)\s*\)/gi)) {
+            const spec = match[1].trim();
+            if (/^(?:https?:)?\/\//i.test(spec)) {
+              external += 1;
+              if (examples.external.length < 3) {
+                examples.external.push(cleanText(
+                  path.relative(root, absolute)) + ' -> ' +
+                  redactUrl(spec));
+              }
+            }
+          }
         }
         // Bare side-effect imports (import 'evil-pkg';) count
         // like from/require/dynamic imports: they load the
@@ -751,6 +805,12 @@ function importedPackages(root, maxFiles = MAX_SOURCE_FILES) {
       (symlinked === 1 ? 'y' : 'ies') +
       ' not followed and not inspected for imports (e.g. ' +
       examples.symlinked.join(', ') + '); reachability is partial' });
+  }
+  if (external) {
+    gaps.push({ scope: 'external-surface', reason:
+      external + ' external script/@import load(s) outside the ' +
+      'lockfile (e.g. ' + examples.external.join(', ') +
+      '); CDN code is not measured by the lockfile' });
   }
   if (unreadable) {
     gaps.push({ scope: 'import-reachability', reason:
@@ -874,6 +934,33 @@ function collectExtraDeclared(pkg) {
   return { entries, problems };
 }
 
+// Simple override-range check: only provable mismatches flag
+// (exact, ^, ~ against every locked version).
+function overrideRangeMismatch(rangeText, locked) {
+  const match = /^([~^]?)(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/
+    .exec(rangeText.trim());
+  if (!match || !locked || !locked.length) return false;
+  const base = match[2];
+  return locked.every((pkg) => {
+    if (!pkg.version || semverCompare(pkg.version, base) === null) {
+      return false;
+    }
+    if (!match[1]) {
+      return normalizeVersion(pkg.version) !== normalizeVersion(base);
+    }
+    if (semverCompare(pkg.version, base) < 0) return true;
+    const lockedParts = semverParts(pkg.version).core;
+    const baseParts = semverParts(base).core;
+    if (match[1] === '^') {
+      return baseParts[0] > 0
+        ? lockedParts[0] !== baseParts[0]
+        : lockedParts[0] !== 0 || lockedParts[1] !== baseParts[1];
+    }
+    return lockedParts[0] !== baseParts[0] ||
+      lockedParts[1] !== baseParts[1];
+  });
+}
+
 function scanSupplyChain(root, options = {}) {
   const gaps = [];
   const flags = [];
@@ -916,6 +1003,7 @@ function scanSupplyChain(root, options = {}) {
   // Declared direct dependencies + pinning, from package.json.
   const declared = new Map();
   let extraDeclared = [];
+  let pkgDoc = null;
   try {
     let pkg;
     try {
@@ -928,6 +1016,7 @@ function scanSupplyChain(root, options = {}) {
     if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
       throw new Invalid('package.json must be a JSON object');
     }
+    pkgDoc = pkg;
     for (const field of ['dependencies', 'devDependencies',
       'optionalDependencies']) {
       const deps = pkg && pkg[field];
@@ -969,6 +1058,120 @@ function scanSupplyChain(root, options = {}) {
   const { imported, filesInspected, gaps: importGaps } =
     importedPackages(root);
   gaps.push(...importGaps);
+
+  // Root install scripts run on every install of this package:
+  // preinstall/postinstall/prepare at the root are install-time
+  // code execution the lockfile does not measure.
+  if (pkgDoc && isPlainObject(pkgDoc.scripts)) {
+    for (const name of INSTALL_SCRIPTS) {
+      if (typeof pkgDoc.scripts[name] === 'string') {
+        flags.push({ kind: 'root-install-script', package: null,
+          version: null, reachability: 'direct-declared',
+          detail: 'root package.json declares a "' + name +
+            '" script; it runs at install time',
+          action: 'confirm the root install script is intended ' +
+            'and reviewed; it executes on every install' });
+      }
+    }
+  } else if (pkgDoc && pkgDoc.scripts !== undefined) {
+    gaps.push({ scope: 'package.json', reason: 'scripts must be ' +
+      'an object; install scripts were not examined' });
+  }
+
+  // .npmrc registry/auth: a foreign registry decides what code
+  // installs, an auth token in the tree is a shipped credential.
+  // Values are never echoed.
+  try {
+    const npmrcPath = path.join(root, '.npmrc');
+    const npmrcStat = fs.lstatSync(npmrcPath);
+    if (npmrcStat.isSymbolicLink() || !npmrcStat.isFile()) {
+      gaps.push({ scope: '.npmrc', reason: '.npmrc is not a ' +
+        'regular file; registry/auth config was not inspected' });
+    } else if (npmrcStat.size > 1024 * 1024) {
+      gaps.push({ scope: '.npmrc', reason: '.npmrc exceeds ' +
+        '1048576 bytes; registry/auth config was not inspected' });
+    } else {
+      const npmrc = fs.readFileSync(npmrcPath, 'utf8');
+      for (const rawLine of npmrc.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#') || line.startsWith(';')) {
+          continue;
+        }
+        const registry = /^(?:@[^/=\s]+:)?registry\s*=\s*(\S+)/i
+          .exec(line);
+        if (registry &&
+            !/^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\/?$/i
+              .test(registry[1])) {
+          flags.push({ kind: 'foreign-registry', package: null,
+            version: null, reachability: 'direct-declared',
+            detail: '.npmrc redirects the registry to ' +
+              redactUrl(registry[1]) +
+              '; what installs is decided outside the lockfile',
+            action: 'confirm the foreign registry is intended ' +
+              'or remove the redirect' });
+        }
+        if (/(?:_authToken|_auth|password)\s*=/i.test(line) ||
+            /^\/\/[^=]*:_authToken\s*=/i.test(line)) {
+          flags.push({ kind: 'registry-auth-token', package: null,
+            version: null, reachability: 'direct-declared',
+            detail: '.npmrc carries an auth credential ' +
+              '(value redacted); a shipped token is a credential ' +
+              'in the tree',
+            action: 'remove the token from .npmrc and rotate it; ' +
+              'inject registry auth from the environment' });
+        }
+        if (/^(script-shell|node-options)\s*=/i.test(line)) {
+          gaps.push({ scope: '.npmrc', reason: '.npmrc sets ' +
+            'script-shell/node-options, changing how install ' +
+            'scripts run; that execution surface is not measured' });
+        }
+      }
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      gaps.push({ scope: '.npmrc', reason: '.npmrc unreadable; ' +
+        'registry/auth config was not inspected' });
+    }
+  }
+
+  // Extra lockfiles: a nested sub lockfile or a second
+  // yarn/pnpm/bun lock beside the measured one installs a tree
+  // this scan never measured.
+  {
+    const LOCK_NAMES = new Set(['package-lock.json',
+      'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb',
+      'npm-shrinkwrap.json']);
+    const chosen = lockfile
+      ? path.resolve(path.isAbsolute(lockfile)
+        ? lockfile : path.join(root, lockfile)) : null;
+    const stack = [{ dir: root, depth: 0 }];
+    let seen = 0;
+    while (stack.length && seen < 20000) {
+      const { dir, depth } = stack.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (_) { continue; }
+      for (const entry of entries) {
+        seen += 1;
+        const absolute = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (!SKIP_DIRS.has(entry.name.toLowerCase()) &&
+              depth < 12) {
+            stack.push({ dir: absolute, depth: depth + 1 });
+          }
+        } else if (LOCK_NAMES.has(entry.name.toLowerCase()) &&
+            path.resolve(absolute) !== chosen) {
+          gaps.push({ scope: 'lockfile', reason: 'extra ' +
+            'lockfile not measured: ' +
+            cleanText(path.relative(root, absolute)
+              .split(path.sep).join('/')) +
+            '; only the root measured lockfile was scanned, ' +
+            'the tree this lockfile installs is unmeasured' });
+        }
+      }
+    }
+  }
   if (options.boundariesReport) {
     let report;
     try {
@@ -1084,11 +1287,43 @@ function scanSupplyChain(root, options = {}) {
             '); its contents are not measured by the lockfile' });
         continue;
       }
-      const alias = /^npm:((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@/i
+      const alias = /^npm:((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@(.+)$/i
         .exec(rangeText);
       const lockedName = alias ? alias[1] : name;
-      const locked = byName.get(lockedName) || byName.get(name);
+      // An alias redirect is measured against its target, not
+      // the overridden name: overrides {legit: npm:evil@1} with
+      // legit locked and evil absent used to read clean.
+      const locked = alias ? byName.get(lockedName)
+        : byName.get(name);
       const nonRegistry = NON_REGISTRY_RANGE.test(rangeText);
+      if (alias && locked &&
+          overrideRangeMismatch(alias[2], locked)) {
+        flags.push({ kind: 'declared-not-locked', package: name,
+          version: locked[0].version,
+          reachability: reachabilityOf(name),
+          detail: 'declared in package.json ' + field + ' as an ' +
+            'alias redirect to ' + lockedName + '@' +
+            redactUrl(alias[2]) + ' but the lockfile measures ' +
+            lockedName + '@' + locked[0].version +
+            '; the redirect target version is not in the lockfile',
+          action: 'regenerate the lockfile from package.json ' +
+            'and re-scan' });
+        continue;
+      }
+      if (!alias && locked && field !== 'peerDependencies' &&
+          !nonRegistry &&
+          overrideRangeMismatch(rangeText, locked)) {
+        flags.push({ kind: 'declared-not-locked', package: name,
+          version: locked[0].version,
+          reachability: reachabilityOf(name),
+          detail: 'declared in package.json ' + field + ' (' +
+            redactUrl(rangeText) + ') but the lockfile measures ' +
+            name + '@' + locked[0].version +
+            '; the redirected version is not in the lockfile',
+          action: 'regenerate the lockfile from package.json ' +
+            'and re-scan' });
+        continue;
+      }
       if (!locked) {
         // A root package's registry-range peers are not installed
         // for the root; absence is expected, not a flag. Every
@@ -1130,6 +1365,77 @@ function scanSupplyChain(root, options = {}) {
           'the lockfile and package.json (workspace package, ' +
           'path alias, or undeclared dependency); it is not ' +
           'measured' });
+    }
+  }
+
+  // Extra installed packages: a real directory in node_modules
+  // whose name/version the lockfile never measured (especially
+  // with an install script) is installed code outside the
+  // measured tree. Symlinked entries are the pnpm layout and
+  // are skipped, as in installedMetadata.
+  {
+    const base = path.join(root, 'node_modules');
+    let baseStat = null;
+    try { baseStat = fs.lstatSync(base); } catch (_) { /* absent */ }
+    if (baseStat && !baseStat.isSymbolicLink() &&
+        baseStat.isDirectory()) {
+      const installedDirs = [];
+      let topEntries = [];
+      try {
+        topEntries = fs.readdirSync(base, { withFileTypes: true });
+      } catch (_) { /* unreadable: publisher gap covers it */ }
+      for (const entry of topEntries) {
+        if (entry.name.startsWith('.')) continue;
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+        if (entry.name.startsWith('@')) {
+          let scoped = [];
+          try {
+            scoped = fs.readdirSync(path.join(base, entry.name),
+              { withFileTypes: true });
+          } catch (_) { continue; }
+          for (const sub of scoped) {
+            if (!sub.isSymbolicLink() && sub.isDirectory()) {
+              installedDirs.push(entry.name + '/' + sub.name);
+            }
+          }
+        } else installedDirs.push(entry.name);
+      }
+      for (const name of installedDirs.slice(0, MAX_META)) {
+        const file = path.join(base, ...name.split('/'),
+          'package.json');
+        let doc = null;
+        try {
+          const stat = fs.lstatSync(file);
+          if (stat.isSymbolicLink() || !stat.isFile() ||
+              stat.size > 1024 * 1024) continue;
+          doc = parseJsonStrict(fs.readFileSync(file, 'utf8'));
+        } catch (_) { continue; }
+        if (!doc || typeof doc !== 'object') continue;
+        const docName = typeof doc.name === 'string'
+          ? doc.name : name;
+        const lockedVersions = (byName.get(docName) || [])
+          .map((pkg) => pkg.version);
+        const scripts = isPlainObject(doc.scripts)
+          ? INSTALL_SCRIPTS.filter((key) =>
+            typeof doc.scripts[key] === 'string') : [];
+        if (!byName.has(docName) ||
+            (typeof doc.version === 'string' &&
+             lockedVersions.length &&
+             !lockedVersions.includes(doc.version))) {
+          flags.push({ kind: 'installed-not-locked',
+            package: cleanText(docName),
+            version: typeof doc.version === 'string'
+              ? cleanText(doc.version) : null,
+            reachability: reachabilityOf(docName),
+            detail: 'installed in node_modules but absent from ' +
+              'the lockfile' + (scripts.length
+                ? ', declaring install script(s) ' +
+                  scripts.join('/') : '') +
+              '; installed code the lockfile never measured',
+            action: 'remove the extra installed package or ' +
+              'regenerate the lockfile so it is measured' });
+        }
+      }
     }
   }
 

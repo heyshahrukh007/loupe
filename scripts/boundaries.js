@@ -102,10 +102,11 @@ const {
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
 const SOURCE_EXT =
-  /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|vue|svelte|astro|mdx|html)$/i;
+  /\.(js|mjs|cjs|jsx|ts|tsx|mts|cts|vue|svelte|astro|mdx|html|css|scss|sass|less|md)$/i;
 const ASSET_EXT = /\.(json|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|woff2?|ttf|otf|eot|md|txt|wasm|node)$/i;
 const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx',
-  '.mjs', '.cjs', '.vue', '.svelte', '.astro', '.mdx', '.html'];
+  '.mjs', '.cjs', '.vue', '.svelte', '.astro', '.mdx', '.html',
+  '.css', '.scss', '.sass', '.less', '.md'];
 const MAX_FILES = 20000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -950,10 +951,123 @@ function mdxText(text) {
     unclosed: script.unclosed ? ['mdx-script'] : [] };
 }
 
+// CSS @import/@use/@forward specifiers, in .css/.scss files
+// and in <style> blocks: @import "../infra/b.css" crosses the
+// same declared boundary as a JS import of it. External URLs
+// are leaves; interpolated/non-literal targets are gaps.
+function cssImportSpecifiers(text) {
+  const stripped = text.replace(/\/\*[\s\S]*?\*\//g,
+    (comment) => comment.replace(/[^\n]/g, ' '));
+  const specifiers = [];
+  const dynamic = [];
+  const lineAt = makeLineAt(stripped);
+  const pattern =
+    /@(?:import|use|forward)\s+(?:url\(\s*)?(['"])([^'"]+)\1|@import\s+url\(\s*([^\s'")]+)\s*\)|@(?:import|use|forward)\s+([^\s;]+)/g;
+  let match;
+  while ((match = pattern.exec(stripped)) !== null) {
+    const value = match[2] || match[3];
+    const line = lineAt(match.index);
+    if (value && !value.includes('#{') && !value.includes('${')) {
+      specifiers.push({ specifier: value, kind: 'css-import',
+        line, typeOnly: false });
+    } else {
+      dynamic.push({ kind: 'css-import', line });
+    }
+  }
+  return { specifiers, dynamic };
+}
+
+// .md ESM imports are line-shaped: import/export statements
+// outside fences/frontmatter, plus <script>/<style> blocks.
+// Running the full JS specifier suite over blanked prose
+// length was quadratic on large documents and treated
+// prose braces as template expressions.
+function markdownSpecifiers(text) {
+  const specifiers = [];
+  const dynamic = [];
+  const lines = text.split('\n');
+  let fence = null;
+  let inFrontmatter = lines[0] && /^---\s*$/.test(lines[0]);
+  let statement = '';
+  let statementLine = 0;
+  lines.forEach((line, index) => {
+    if (inFrontmatter) {
+      if (index > 0 && /^---\s*$/.test(line)) inFrontmatter = false;
+      return;
+    }
+    const fenceMatch = /^\s*(```+|~~~+)/.exec(line);
+    if (fenceMatch && !fence) { fence = fenceMatch[1][0]; return; }
+    if (fenceMatch && fenceMatch[1][0] === fence) {
+      fence = null;
+      return;
+    }
+    if (fence) return;
+    if (!statement &&
+        !/^\s*(?:import|export)\b/.test(line)) return;
+    if (!statement) statementLine = index + 1;
+    statement += (statement ? ' ' : '') + line.trim();
+    const from = /\bfrom\s*(['"])([^'"]+)\1/.exec(statement);
+    const sideEffect = /^import\s*(['"])([^'"]+)\1/.exec(statement);
+    if (from || sideEffect) {
+      specifiers.push({
+        specifier: (from || sideEffect)[2],
+        kind: statement.startsWith('export')
+          ? 'export-from' : 'import',
+        line: statementLine,
+        typeOnly: /^import\s+type\b/.test(statement),
+      });
+      statement = '';
+    } else if (/;\s*$/.test(line) ||
+        /^export\s+(?:const|let|var|function|class|default)\b/
+          .test(statement)) {
+      statement = '';
+    }
+  });
+  const blockPattern =
+    /<(script|style)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+  let block;
+  while ((block = blockPattern.exec(text)) !== null) {
+    const contentAt = block.index + block[0].indexOf(block[2]);
+    const lineOffset = text.slice(0, contentAt).split('\n').length - 1;
+    const parsed = block[1].toLowerCase() === 'style'
+      ? cssImportSpecifiers(block[2])
+      : parseSpecifiers(block[2], 'inline.js');
+    for (const entry of parsed.specifiers) {
+      specifiers.push({ ...entry, line: entry.line + lineOffset });
+    }
+    for (const entry of parsed.dynamic) {
+      dynamic.push({ ...entry, line: entry.line + lineOffset });
+    }
+  }
+  specifiers.sort((a, b) => a.line - b.line);
+  return { specifiers, dynamic };
+}
+
 // Returns { specifiers: [{specifier, kind, line, typeOnly}],
 //           dynamic: [{kind, line}] } — non-literal dynamic specifiers
 // are reported, never silently dropped.
 function parseSpecifiers(text, relative = '') {
+  const originalText = text;
+  if (/\.(css|scss|sass|less)$/i.test(relative)) {
+    return cssImportSpecifiers(text);
+  }
+  if (/\.md$/i.test(relative)) {
+    return markdownSpecifiers(text);
+  }
+  // Triple-slash references are edges the comment masker
+  // would otherwise erase: /// <reference path="../infra/db.ts" />
+  const tripleSlash = [];
+  {
+    const lineAt = makeLineAt(text);
+    const pattern =
+      /^[ \t]*\/\/\/\s*<reference\s+(?:path|types)\s*=\s*(['"])([^'"]+)\1/gm;
+    let ref;
+    while ((ref = pattern.exec(text)) !== null) {
+      tripleSlash.push({ specifier: ref[2],
+        kind: 'triple-slash-reference',
+        line: lineAt(ref.index), typeOnly: true });
+    }
+  }
   let extraSrc = [];
   let unclosedKinds = [];
   const sfc = /\.(vue|svelte)$/i.exec(relative);
@@ -1223,6 +1337,81 @@ function parseSpecifiers(text, relative = '') {
         lineAt(match.index));
     }
   }
+  // Dynamic-code surfaces are named gaps, never invisible:
+  // eval/Function execute code no specifier names. Literal
+  // process.dlopen / serviceWorker.register /
+  // import.meta.resolve targets are edges like Worker;
+  // non-literal targets are gaps.
+  const dynamicCode = [
+    ['eval', /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\.\s*)?eval\s*(?:\?\.)?\s*\(|\(\s*0\s*,\s*eval\s*\)\s*\(/g],
+    ['function-constructor', /\bnew\s+Function\s*\(|(?<![\w$.])Function\s*\(|[A-Za-z_$][\w$]*\s*\.\s*Function\s*\(/g],
+  ];
+  for (const [kind, pattern] of dynamicCode) {
+    while ((match = pattern.exec(masked)) !== null) {
+      if (/\bfunction\s*$/.test(masked.slice(0, match.index))) {
+        continue;
+      }
+      pushDynamic(kind, lineAt(match.index));
+    }
+  }
+  const literalLoaders = [
+    ['dlopen',
+      /\bprocess\s*(?:\?\.)?\s*\.\s*dlopen\s*\([^,)]*,\s*\u0001(\d+)\u0002/g,
+      /\bprocess\s*(?:\?\.)?\s*\.\s*dlopen\s*\(/g],
+    ['service-worker',
+      /\bserviceWorker\s*(?:\?\.)?\s*\.\s*register\s*(?:\?\.)?\s*\(\s*\u0001(\d+)\u0002/g,
+      /\bserviceWorker\s*(?:\?\.)?\s*\.\s*register\s*(?:\?\.)?\s*\(/g],
+    ['import-meta-resolve',
+      /\bimport\s*\.\s*meta\s*\.\s*resolve\s*\(\s*\u0001(\d+)\u0002/g,
+      /\bimport\s*\.\s*meta\s*\.\s*resolve\s*\(/g],
+  ];
+  for (const [kind, literalPattern, callPattern] of literalLoaders) {
+    const literalAt = new Set();
+    while ((match = literalPattern.exec(masked)) !== null) {
+      literalAt.add(match.index);
+      add(match[1], kind, match.index, false);
+    }
+    while ((match = callPattern.exec(masked)) !== null) {
+      if (!literalAt.has(match.index)) {
+        pushDynamic(kind, lineAt(match.index));
+      }
+    }
+  }
+  for (const entry of tripleSlash) {
+    if (!specifiers.some((spec) => spec.specifier === entry.specifier &&
+        spec.line === entry.line)) {
+      specifiers.push(entry);
+    }
+  }
+  if (/\.(vue|svelte|astro|html|mdx)$/i.test(relative) &&
+      /<style\b/i.test(originalText)) {
+    // <style> @import in component/document files crosses
+    // the same boundary; extract style blocks from the
+    // original text (script extraction blanks them),
+    // line-preserving.
+    const chars = [...originalText].map((char) =>
+      char === '\n' ? '\n' : ' ');
+    const stylePattern = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+    let styleMatch;
+    while ((styleMatch = stylePattern.exec(originalText)) !== null) {
+      const contentAt = styleMatch.index +
+        styleMatch[0].indexOf(styleMatch[1]);
+      for (let i = 0; i < styleMatch[1].length; i += 1) {
+        chars[contentAt + i] = styleMatch[1][i];
+      }
+    }
+    const styleImports = cssImportSpecifiers(chars.join(''));
+    for (const entry of styleImports.specifiers) {
+      if (!specifiers.some((spec) =>
+          spec.specifier === entry.specifier &&
+          spec.line === entry.line)) {
+        specifiers.push(entry);
+      }
+    }
+    for (const entry of styleImports.dynamic) {
+      pushDynamic(entry.kind, entry.line);
+    }
+  }
   for (const entry of extraSrc) {
     if (!specifiers.some((spec) => spec.specifier === entry.specifier &&
         spec.line === entry.line)) {
@@ -1434,6 +1623,13 @@ function probeCandidates(base) {
     }
   }
   for (const ext of RESOLVE_EXTS) candidates.push(base + '/index' + ext);
+  // Sass partial convention: @use 'variables' names
+  // _variables.scss on disk.
+  const slash = base.lastIndexOf('/');
+  const partial = (slash === -1 ? '_' : base.slice(0, slash + 1) + '_') +
+    base.slice(slash + 1);
+  candidates.push(partial);
+  for (const ext of RESOLVE_EXTS) candidates.push(partial + ext);
   return candidates;
 }
 
@@ -1646,7 +1842,9 @@ function makeResolver(root, fileSet, tsConfig) {
       return { kind: 'unresolved',
         reason: 'absolute specifier not resolved' };
     }
-    if (ASSET_EXT.test(specifier)) {
+    const aliasShaped = specifier.startsWith('@/') ||
+      specifier.startsWith('~/');
+    if (ASSET_EXT.test(specifier) && !aliasShaped) {
       // Asset leaves are boundary edges too: importing
       // ../infrastructure/config.json or a native .node addon
       // crosses the same declared boundary as importing code.
@@ -1693,6 +1891,14 @@ function makeResolver(root, fileSet, tsConfig) {
           const base = tsConfig.baseUrl && tsConfig.baseUrl !== '.'
             ? path.posix.join(tsConfig.baseUrl, substituted)
             : substituted;
+          if (ASSET_EXT.test(base)) {
+            const normalized = path.posix.normalize(base);
+            if (!normalized.startsWith('../') &&
+                existsOnDisk(normalized)) {
+              return { kind: 'asset', target: normalized };
+            }
+            continue;
+          }
           const resolved = probe(base);
           if (resolved.kind !== 'unresolved') return resolved;
         }
@@ -1703,6 +1909,16 @@ function makeResolver(root, fileSet, tsConfig) {
         if (resolved.kind !== 'unresolved') return resolved;
       }
     }
+    // @/... and ~/... are bundler aliases, not packages:
+    // unresolved by tsconfig/jsconfig paths they are gaps,
+    // never external leaves that hide a crossing. Scoped
+    // packages (@scope/pkg) stay external.
+    if (aliasShaped) {
+      return { kind: 'unresolved',
+        reason: 'alias specifier not resolved by ' +
+          'tsconfig/jsconfig paths' };
+    }
+    if (ASSET_EXT.test(specifier)) return { kind: 'leaf' };
     const name = specifier.startsWith('@')
       ? specifier.split('/').slice(0, 2).join('/')
       : specifier.split('/')[0];
@@ -1844,6 +2060,13 @@ function checkBoundaries(root, options = {}) {
     (isPlainObject(config.cycles) && config.cycles.enabled !== false);
   const cycleSeverity = config && isPlainObject(config.cycles) &&
     config.cycles.severity ? config.cycles.severity : 'major';
+  if (config && Array.isArray(config.rules) &&
+      config.rules.length === 0) {
+    gaps.push({ scope: configPath || '.loupe/boundaries.json',
+      reason: 'boundaries config declares an empty rules ' +
+        'list (rules: []); no declared boundary was checked, ' +
+        'so the run is incomplete, not clean' });
+  }
   if (config && !cyclesEnabled) {
     gaps.push({ scope: configPath || '.loupe/boundaries.json',
       reason: 'cycle detection is disabled in config (cycles: false); ' +
@@ -2036,13 +2259,19 @@ function checkBoundaries(root, options = {}) {
       gaps.push({ scope: file, reason: 'unreadable: ' + error.message });
       continue;
     }
-    filesInspected += 1;
+    // Markdown is scanned for import edges but does not
+    // count as inspected source: a README-only tree is
+    // zero inspected, incomplete, never clean.
+    if (!/\.md$/i.test(file)) filesInspected += 1;
     const { specifiers, dynamic } = parseSpecifiers(text, file);
     for (const entry of dynamic) {
       gaps.push({
         scope: cleanText(file) + ':' + entry.line,
-        reason: 'non-literal ' + entry.kind + ' specifier; target not ' +
-          'resolved, so this edge is not checked',
+        reason: ['eval', 'function-constructor'].includes(entry.kind)
+          ? 'dynamic code (' + entry.kind + '); code it runs ' +
+            'is not checked against boundaries'
+          : 'non-literal ' + entry.kind + ' specifier; target not ' +
+            'resolved, so this edge is not checked',
       });
     }
     for (const spec of specifiers) {
@@ -2055,9 +2284,13 @@ function checkBoundaries(root, options = {}) {
         edges.push({
           from: file, to: resolved.target, specifier: spec.specifier,
           kind: spec.kind, line: spec.line, typeOnly: spec.typeOnly,
-          asset: resolved.kind === 'asset',
+          // A collected target (css/md) is a graph node, not
+          // a leaf: css @import cycles are real cycles.
+          asset: resolved.kind === 'asset' &&
+            !fileSet.has(resolved.target),
         });
-        if (resolved.kind === 'asset') leafEdges += 1;
+        if (resolved.kind === 'asset' &&
+            !fileSet.has(resolved.target)) leafEdges += 1;
       } else if (resolved.kind === 'external') {
         external.add(resolved.name);
       } else if (resolved.kind === 'excluded') {
@@ -2189,7 +2422,7 @@ function checkBoundaries(root, options = {}) {
     }
   }
   const cycles = [];
-  if (cyclesEnabled && filesInspected > 0) {
+  if (cyclesEnabled && files.length > 0) {
     for (const component of stronglyConnectedComponents(files, adjacency)) {
       const selfLoop = component.length === 1 &&
         (adjacency.get(component[0]) || []).includes(component[0]);
@@ -2335,7 +2568,17 @@ function checkBoundaries(root, options = {}) {
         '(monorepo aliases may read as external; a # specifier with no ' +
         'matching imports entry is an unresolved gap, never external).',
       'Non-literal dynamic specifiers and unresolved specifiers are ' +
-        'named gaps; their edges are not checked.',
+        'named gaps; their edges are not checked. Unresolved ' +
+        '@/ and ~/ alias specifiers are gaps, never external ' +
+        '(tsconfig/jsconfig paths resolution still applies; ' +
+        'scoped packages stay external). eval/Function are ' +
+        'dynamic-code gaps; literal process.dlopen, ' +
+        'serviceWorker.register and import.meta.resolve ' +
+        'targets are edges, non-literal ones gaps. ' +
+        'Triple-slash reference path/types are edges. CSS ' +
+        '@import/@use/@forward (in .css/.scss files and ' +
+        '<style> blocks) and .md ESM imports are edges; an ' +
+        'explicit empty rules list (rules: []) is incomplete.',
       'Type-only imports (including typeof import(...)) count as ' +
         'boundary edges but are excluded from cycle detection ' +
         '(erased at runtime).',

@@ -58,6 +58,56 @@ below can change exit codes or invalidate previously accepted input:
 - Invalid-input exit codes in the system-design report validator
   moved 1→64 (validation failure stays 1).
 
+### Whole-stack hardening round 25 (review round 25)
+
+- Secret definitions unified: baseline hashing/control hashes
+  and the security-model corpus use the shared citation
+  predicate; more credential stores (.pgpass, .authinfo, ovpn,
+  recovery/backup codes, keyring/keystore, password-store, gh
+  hosts) are secret, any secret path segment trips, camelCase
+  secret file names covered. Placeholder phrases derive from
+  qualifier phrases; trace/waiver/condition/CVSS placeholders
+  invalid. Revocation synonyms (rescinded/declined/vetoed/
+  annulled/terminated/undecided…) negate; Unicode confusable
+  folding in confirmation/scope/owner tokenizers; clause and
+  next-sentence revocation use the full shared set. Redaction
+  adds PGP blocks, mnemonics, recovery/OTP codes, secret-answer,
+  provider tokens, cookie/totp/seedPhrase/sshKey names.
+  Forward-negations unified; whole-tree exclusions broad;
+  unresolved model entries exit 10; redaction regexes hoisted;
+  unchecked gate findings incomplete; closure evidence bounded.
+- Entry-points: fallthrough sendStatus, destructured/member/
+  object assigned-ignored, then/finally/catch mutation,
+  Promise combinator swallows, never-invoked gates, reassigned
+  and inverted predicate results never authenticate; sensitive
+  debug/env/keys/audit/metrics reads, fetch/read MCP tools,
+  body-mutation tools, Django views inventoried; mdx/html/coffee
+  route files gap. Boundaries alias/dynamic-code/CSS/Markdown
+  edges and gaps; empty rules incomplete. Pre-check gitignored
+  secrets named, generic names/Basic/URL credentials/assembly
+  leads, more danger patterns. pr-status requires --findings,
+  credential URLs rejected, message injection neutralized;
+  pr-review count/comments cross-checked; pr-ledger slashed
+  branch is not a recorded remote.
+- Corpus template/text extensions and nested trees gap.
+  Supply-chain CDN/CSS/Astro imports, .npmrc registry/token,
+  root install scripts, override redirects, extra lockfiles,
+  extra installed packages flag/gap. Check-deps System/AMD/
+  serviceWorker/internalBinding, executable non-code, manifest
+  redirect/workspace shapes. Stack-classify content signals
+  (GraphQL/WebSocket/Stripe/JWT/SQL/upload/queue/LLM/Go MCP).
+  Skill-audit lowercase skill.md/shebang text/active SKILL.md.
+  Cursor hook ownership judged on executed script. Ponytail
+  config inconsistent states rejected, relative XDG refused.
+  Eval secret echo redacted. Contract title/examples named
+  compatible. Structural snapshot date/instability/weakening
+  judged. Design ADR TBD/future invalid, mdx/MD inventoried.
+  Design-notes FF level/placeholder/unknown/arg shapes.
+  Semgrep canaries all languages. Hooks truncation/config
+  hardening. Install vendor/template symlink refusal.
+  Regression tests: `tests/whole-stack-r25a.test.js`, `r25b`,
+  `r25c`.
+
 ### Whole-stack hardening round 24 (review round 24)
 
 - Negation/qualifier vocabulary unified into one shared set in

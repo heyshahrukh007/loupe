@@ -172,7 +172,9 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   one check naming `invariant`, `method`, and `result`
   (`no_issue_found` | `finding_raised` | `inconclusive`). An
   inconclusive check cannot support `covered`, and a
-  placeholder invariant/method (`TODO`, `tbd`, `pending review`,
+  placeholder invariant/method (`TODO`, `tbd`, `tbd123`, `later`,
+  `wip - later`, `unknown - check`, `pending review`,
+  `under review`, `awaiting review`/`awaiting signoff`,
   `unknown`, `not checked`, `will check`, `unreviewed`,
   `unchecked`, `not reviewed`, `no check`, `skip`/`skipped`,
   `deferred`, `wip`, `assumed`, `none`, `xxx`, `n/a`) is invalid

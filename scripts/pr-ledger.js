@@ -751,10 +751,12 @@ function normalizeRefName(ref, recordedRemote) {
 function recordedRemoteOf(baseRef) {
   const parsed = parseRefName(baseRef);
   if (parsed.remote) return parsed.remote;
-  // Recorded in short form ("upstream/main"): the first segment
-  // is the recorded remote for refs/remotes/upstream/main.
-  const slash = parsed.branch.indexOf('/');
-  return slash > 0 ? parsed.branch.slice(0, slash) : null;
+  // A slashed recorded branch (feature/main) is a branch
+  // name, not a remote: its first segment is never inferred
+  // as the recorded remote, so refs/remotes/feature/main
+  // does not match it. Only an explicit recorded remote
+  // (refs/remotes/<remote>/... or origin/...) counts.
+  return null;
 }
 function refNameMatches(base, baseRef) {
   const a = parseRefName(base);
@@ -766,11 +768,13 @@ function refNameMatches(base, baseRef) {
         (b.remote === null && a.remote === 'origin')) return true;
     return false;
   }
-  // Short recorded form: baseRef "upstream/main" names
-  // refs/remotes/upstream/main (and vice versa).
-  if (a.remote && b.remote === null &&
-      b.branch === a.remote + '/' + a.branch) return true;
-  if (b.remote && a.remote === null &&
+  // Explicit recorded remote only: baseRef
+  // refs/remotes/upstream/main may be checked as the short
+  // upstream/main. The reverse — a slashed recorded branch
+  // (feature/main) matched by refs/remotes/feature/main —
+  // never matches: the first segment of a branch name is
+  // not a recorded remote unless recorded explicitly.
+  if (b.remote && b.explicit && a.remote === null &&
       a.branch === b.remote + '/' + b.branch) return true;
   return false;
 }

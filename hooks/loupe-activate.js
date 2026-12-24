@@ -42,9 +42,16 @@ let input = '';
 let truncated = false;
 let done = false;
 
-function finish() {
+function finish(timedOut) {
   if (done) return;
   done = true;
+  if (timedOut && input.length) {
+    // Timeout with a partial payload: the incomplete JSON was
+    // not processed; say so instead of silently defaulting.
+    process.stderr.write('loupe hook: stdin timed out with a ' +
+      'partial payload (' + input.length + ' chars); the ' +
+      'incomplete payload was truncated and not processed\n');
+  }
   if (truncated) {
     // Surface, never silently drop: an oversized payload's
     // source field was not honoured; say so on stderr.
@@ -72,4 +79,4 @@ process.stdin.on('data', (chunk) => {
 });
 process.stdin.on('end', () => { finish(); process.exit(0); });
 process.stdin.on('error', () => { finish(); process.exit(0); });
-setTimeout(() => { finish(); process.exit(0); }, 1000);
+setTimeout(() => { finish(true); process.exit(0); }, 1000);

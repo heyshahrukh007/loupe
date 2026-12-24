@@ -54,9 +54,10 @@ const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
 const { checkSecurityModel } = require('./security-model');
 const {
   CONTROL_OR_BIDI, isRepoRelativePath, validCalendarDate,
-  SECRET_NAME, SEVERITY_RANK, skipDirs, isPlainObject, inside,
+  SEVERITY_RANK, skipDirs, isPlainObject, inside,
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
-  REVOKED_QUALIFIERS, isPlaceholderText,
+  QUALIFIER_NEGATIONS, FORWARD_NEGATIONS, foldConfusables,
+  isPlaceholderText,
   cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
 } = require('./lib');
 
@@ -73,12 +74,8 @@ const ATTACHED_NEGATION_RE = new RegExp(
   '^(?:' + [...SCOPE_NEGATIONS]
     .sort((a, b) => b.length - a.length).join('|') +
   ')[:=](.+)$', 'i');
-const FORWARD_NEGATIONS = new Set([
-  'except', 'excluding', 'excepting', 'without', 'not', 'no',
-  'never', 'minus', 'omitting', 'skipping', 'ignoring',
-  'waiving', 'dropping', 'removing', 'exempting', 'apart',
-  'other', 'outside', 'beyond', 'non',
-]);
+// FORWARD_NEGATIONS is the shared lib.js set (but + outside
+// included), the same one security-model exclusionScope uses.
 const COMMAND_FLAGS = {
   create: new Set(['root', 'findings', 'out', 'files', 'force', 'allow-unignored', 'allow-gaps', 'allow-incomplete']),
   check: new Set(['root', 'findings', 'baseline', 'fail-on-new', 'fail-on-unclear', 'allow-tracked-baseline']),
@@ -101,15 +98,15 @@ function hashFile(absolute) {
   return hash.digest('hex') + ':' + (fs.statSync(absolute).mode & 0o7777).toString(8);
 }
 
-function isSecretFile(relative, name) {
-  const lowerName = name.toLowerCase();
-  const lowerRel = relative.toLowerCase();
-  return SECRET_NAME.test(name) ||
-    lowerName.includes('credentials') ||
-    /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/.test(lowerName) ||
-    lowerName.startsWith('terraform.tfstate') ||
-    /(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|\.azure|secrets|credentials)\//.test(lowerRel) ||
-    /access[-_]?tokens?/.test(lowerName);
+// ONE secret definition: the shared isSecretCitationPath
+// (lib.js) that findings/coverage/SARIF citations use. A file
+// too secret to cite is too secret to content-hash here or to
+// hash as a cited control — citation-secret implies the
+// secret:present marker in hashTree, with no drift between
+// the definitions (round 25: .pgpass / client.ovpn /
+// logins.json were citation-secret but content-hashed).
+function isSecretFile(relative) {
+  return isSecretCitationPath(relative);
 }
 
 function skipFile(relative, name) {
@@ -210,7 +207,7 @@ function hashTree(root, only, exclude, limits = {}) {
             ' files; use --files to scope the baseline');
         }
         if (entry.isFile() && !skipFile(relative, entry.name)) {
-          if (!isSecretFile(relative, entry.name)) {
+          if (!isSecretFile(relative)) {
             hashedBytes += fs.lstatSync(absolute).size;
             if (hashedBytes > MAX_HASH_BYTES) {
               throw new Error('tree exceeds ' + MAX_HASH_BYTES +
@@ -219,7 +216,7 @@ function hashTree(root, only, exclude, limits = {}) {
           }
           // Secret files get a content-free presence marker: add/remove is
           // detected, but no hash of secret content rides in the baseline.
-          files[relative] = isSecretFile(relative, entry.name)
+          files[relative] = isSecretFile(relative)
             ? 'secret:present' : hashFile(absolute);
           fileCount += 1;
         } else if (!entry.isFile() && !entry.isDirectory()) {
@@ -257,7 +254,7 @@ function controlLines(absolute, stat) {
 }
 
 function controlHash(root, control) {
-  if (isSecretFile(control.file, path.posix.basename(control.file))) {
+  if (isSecretFile(control.file)) {
     throw new Error('control citation points at a secret file: ' +
       control.file + ' (its hash must not ride in the baseline)');
   }
@@ -1395,7 +1392,7 @@ function scopeCovers(scope, file) {
   const stripToken = (token) => token
     .replace(/^[`'"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013-]+/, '')
     .replace(/[`'"\u201c\u201d\u2018\u2019)\]}>*_~!?\u2026.:;]+$/, '');
-  const tokens = scope.replace(/[‘’]/g, "'")
+  const tokens = foldConfusables(scope).replace(/[‘’]/g, "'")
     .replace(/[\u2014\u2013]/g, ' ')
     .split(/[\s,;]+/)
     .map(stripToken)
@@ -1520,14 +1517,29 @@ function scopeCovers(scope, file) {
     // forward-binding form (except/excluding/not/without/...)
     // immediately governing a following path, with no copula
     // window before it ("src/ excluding src/a.js"), binds forward.
-    const bindsForward = isNegation(tokens[after]) &&
-      windowTokens.length === 0 &&
+    // The forward form may sit after scope adverbs ("src/b.js
+    // only, explicitly not src/a.js", "src/b.js only, outside
+    // src/a.js"): only/explicitly/also/just/-ly adverbs before
+    // it do not make it a predicate negation of this path.
+    const forwardWindow = windowTokens.every((token) =>
+      ['only', 'explicitly', 'also', 'just', 'currently']
+        .includes(token) || /^[a-z]+ly$/.test(token));
+    const windowForward = windowTokens.length > 0 &&
+      FORWARD_NEGATIONS.has(windowTokens[windowTokens.length - 1]) &&
+      (tokens[after] || '').includes('/') &&
+      windowTokens.slice(0, -1).every((token) =>
+        ['only', 'explicitly', 'also', 'just', 'currently']
+          .includes(token) || /^[a-z]+ly$/.test(token));
+    const bindsForward = windowForward ||
+      (isNegation(tokens[after]) && forwardWindow &&
       FORWARD_NEGATIONS.has((tokens[after] || '').toLowerCase()) &&
       !/^from$/i.test(tokens[after + 1] || '') &&
       ((tokens[after + 1] || '').includes('/') ||
        (/^(than|from)$/i.test(tokens[after + 1] || '') &&
-        (tokens[after + 2] || '').includes('/')));
-    const windowNegated = windowTokens.some((token) =>
+        (tokens[after + 2] || '').includes('/'))));
+    const windowJudged = windowForward
+      ? windowTokens.slice(0, -1) : windowTokens;
+    const windowNegated = windowJudged.some((token) =>
       isNegation(token)) ||
       (windowTokens.some((token) =>
         ['needs', 'need', 'needing', 'requires', 'lacks',
@@ -1573,15 +1585,30 @@ function scopeCovers(scope, file) {
     }
     const coveredAt = clauseParts.findIndex((part) =>
       ['covered', 'included', 'coverage'].includes(part));
+    // Clause revocation uses the FULL shared qualifier set,
+    // not the REVOKED subset: "covered, invalidated/forbidden/
+    // removed/deferred/barred/disallowed/deleted/dropped/
+    // ignored/bypassed/blocked/postponed/incomplete" revokes
+    // exactly like "covered, excluded" (round 25). The
+    // forward-binding guard above preserves "src/ excluding
+    // src/a.js" (the negation governs the next path).
+    // Conjunctions and prose determiners in the full set do
+    // not revoke by themselves ("covered and other paths",
+    // "covered but reviewed"); a predicate qualifier after
+    // them still does ("covered but invalidated").
+    const clauseQualifier = (part) =>
+      QUALIFIER_NEGATIONS.has(part) &&
+      !['but', 'however', 'other', 'next', 'following']
+        .includes(part);
     const clauseNegated = !bindsForward && (
       (coveredAt !== -1 && clauseParts.slice(coveredAt + 1)
-        .some((part) => REVOKED_QUALIFIERS.has(part))) ||
+        .some(clauseQualifier)) ||
       (() => {
         const meaningful = clauseParts.filter((part) =>
           !['/', '-', '—', '–', 'then', 'and', 'but', 'also', 'now',
             'currently'].includes(part));
         return meaningful.length > 0 &&
-          REVOKED_QUALIFIERS.has(meaningful[0]) &&
+          clauseQualifier(meaningful[0]) &&
           clauseParts.some((part) =>
             ['/', 'then', 'and', 'but'].includes(part));
       })());

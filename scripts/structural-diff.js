@@ -139,6 +139,10 @@ function validateSnapshot(doc, label) {
   if (!generatedValid) {
     errors.push(label + ': generatedAt must be a valid ISO ' +
       'timestamp');
+  } else if (Date.parse(doc.generatedAt) >
+      Date.now() + 5 * 60 * 1000) {
+    errors.push(label + ': generatedAt is in the future; a ' +
+      'snapshot cannot be generated after it is read');
   }
   // filesInspected must name positive inspection counts: {} (or a
   // missing/non-integer count) used to defeat the zero-inspected
@@ -216,6 +220,18 @@ function validateSnapshot(doc, label) {
       'non-negative integer ca/ce, and instability in [0,1], ' +
       'no unknown fields');
   }
+  if (Array.isArray(doc.modules) && doc.modules.some((mod) =>
+    isPlainObject(mod) && Number.isInteger(mod.ca) && mod.ca >= 0 &&
+    Number.isInteger(mod.ce) && mod.ce >= 0 &&
+    typeof mod.instability === 'number' &&
+    // Provably impossible extremes only: ce=0 forces I=0,
+    // ca=0<ce forces I=1, ca=ce=0 forces I=0. Interior values
+    // may come from a weighted producer and stay trend data.
+    ((mod.ce === 0 && mod.instability > 0.001) ||
+     (mod.ca === 0 && mod.ce > 0 && mod.instability < 0.999)))) {
+    errors.push(label + ': module instability is inconsistent ' +
+      'with ca/ce (instability must equal ce/(ca+ce))');
+  }
   if (Array.isArray(doc.boundaryFindings) &&
       doc.boundaryFindings.some((f) => isPlainObject(f) &&
         unknownKeyErrors(f, ['ruleId', 'component', 'invariant'],
@@ -281,11 +297,17 @@ function diffStructural(oldDoc, newDoc) {
     if (!before) continue;
     const delta = CLASS_RANK[entry.classification] -
       CLASS_RANK[before.classification];
-    if (delta < 0) {
+    // owner-scoped -> internal drops the per-owner gate even
+    // though both rank alike: a weakening, not a lateral move.
+    const ownerToInternal = before.classification ===
+      'owner-scoped' && entry.classification === 'internal';
+    const internalToOwner = before.classification ===
+      'internal' && entry.classification === 'owner-scoped';
+    if (delta < 0 || ownerToInternal) {
       weakened.push({ label: cleanText(entry.label), kind: cleanText(entry.kind),
         from: before.classification, to: entry.classification,
         file: cleanText(entry.file) });
-    } else if (delta > 0) {
+    } else if (delta > 0 || internalToOwner) {
       strengthened.push({ label: cleanText(entry.label), kind: cleanText(entry.kind),
         from: before.classification, to: entry.classification,
         file: cleanText(entry.file) });
@@ -394,6 +416,15 @@ function diffStructural(oldDoc, newDoc) {
           'snapshot',
         snapshot: which });
     }
+  }
+  if (Date.parse(newDoc.generatedAt) <
+      Date.parse(oldDoc.generatedAt)) {
+    consistencyGaps.push({ scope: 'structural-snapshot',
+      reason: 'new snapshot generatedAt (' + newDoc.generatedAt +
+        ') is older than old snapshot generatedAt (' +
+        oldDoc.generatedAt + '); diff direction is not ' +
+        'trustworthy',
+      snapshot: 'new' });
   }
   const gaps = [
     ...duplicateGaps,

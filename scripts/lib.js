@@ -21,7 +21,7 @@ const { writeFileAtomic } = require('./atomic-file');
 // seed.txt, session.txt, shadow) match at a separator or the start,
 // never as a substring of a longer word (monkey.json is not a key).
 // Secret-named files are never read for content by any checker.
-const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|terraform\.tfstate.*|(.*[._-])?keytab([._-].*)?|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))$/i;
+const SECRET_NAME = /^(\.env([._-].*)?|.*\.env([._-].*)?|\.envrc.*|\.npmrc.*|\.netrc.*|\.git-credentials.*|\.pypirc.*|auth\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow)\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|kubeconfig.*|\.vault-token.*|firebase-adminsdk.*|terraform\.tfstate.*|(.*[._-])?keytab([._-].*)?|\.htpasswd.*|\.dockercfg.*|service-account.*|.*\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|\.pgpass.*|\.authinfo.*|.*\.ovpn([._-].*)?|.*(recovery|backup)[_-]?codes?\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|.*\.keyring([._-].*)?|(.*[._-])?keystore\d*(?!.*\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$)([._-].*)?|logins\.json.*|.*\.key($|\.(?!js$|ts$|tsx$|jsx$|mjs$|cjs$).*))$/i;
 
 // Control, bidi-override, zero-width and Unicode tag characters
 // (U+E0000-E007F): invisible text that can hide instructions or
@@ -45,14 +45,15 @@ const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2
 const QUALIFIER_NEGATIONS = new Set([
   'absent', 'afaik', 'after', 'ain', 'allegedly', 'almost',
   'ambiguous', 'anticipated', 'apart', 'apparently', 'appears',
-  'approval', 'aside', 'assumed', 'assuming', 'awaited',
+  'annulled', 'approval', 'aside', 'assumed', 'assuming', 'await',
+  'awaited', 'awaits',
   'awaiting', 'backlog', 'barely', 'barred', 'barring',
   'basically', 'being', 'believed', 'beyond', 'blocked', 'but',
   'bypass', 'bypassed', 'cancel', 'cancels', 'canceled',
   'cancelled', 'cannot', 'cant', 'carved', 'caveats',
   'challenge', 'challenged', 'challenges', 'coming',
   'conditional', 'conditionally', 'contested', 'contesting',
-  'contingent', 'could', 'couldn', 'deferred', 'delayed',
+  'contingent', 'could', 'couldn', 'declined', 'deferred', 'delayed',
   'delete', 'deleted', 'depending', 'denied', 'denies', 'deny',
   'disallowed', 'dispute', 'disputed', 'disputes', 'disregard',
   'disregarded', 'doesnt', 'don', 'dont', 'doubt', 'doubtful',
@@ -67,7 +68,7 @@ const QUALIFIER_NEGATIONS = new Set([
   'hadnt', 'half', 'hardly', 'hasn', 'hasnt', 'haven', 'havent',
   'historical', 'historically', 'hold', 'hopefully', 'however',
   'hypothetically', 'if', 'ignore', 'ignored', 'ignores',
-  'ignoring', 'incomplete', 'ineligible', 'intend', 'intends',
+  'ignoring', 'incomplete', 'inconclusive', 'ineligible', 'intend', 'intends',
   'interim', 'intermittently', 'invalid', 'invalidated', 'ish',
   'isn', 'isnt', 'kept', 'kind', 'lacking', 'lapse', 'lapsed',
   'lapsing', 'largely', 'later', 'left', 'likely', 'looks',
@@ -77,7 +78,7 @@ const QUALIFIER_NEGATIONS = new Set([
   'nominally', 'non', 'none', 'nor', 'not', 'occasionally',
   'off', 'omit', 'omits', 'omitted', 'omitting', 'once', 'open',
   'ostensibly', 'other', 'out', 'outside', 'outstanding',
-  'overdue', 'paper', 'partial', 'partially', 'partly',
+  'overdue', 'overturned', 'paper', 'partial', 'partially', 'partly',
   'past', 'pause', 'paused', 'pauses', 'pending', 'perhaps',
   'pipeline', 'placeholder', 'planned', 'possibly', 'postponed',
   'pre', 'preliminary', 'presumably', 'presumptively',
@@ -86,7 +87,8 @@ const QUALIFIER_NEGATIONS = new Set([
   'provisional', 'provisionally', 'purportedly', 'question',
   'questioned', 'questions', 'rejected', 'reject', 'rejects',
   'removal', 'remove', 'removed', 'removes', 'removing',
-  'reportedly', 'reputedly', 'required', 'requires', 'retract',
+  'refused', 'reportedly', 'reputedly', 'required', 'requires',
+  'rescinded', 'retract',
   'retracted', 'retracts', 'review', 'revocable', 'revoke',
   'revoked', 'revokes', 'revoking', 'roadmap', 'ruled',
   'scheduled', 'seemingly', 'seems', 'semi', 'shall', 'shortly',
@@ -94,16 +96,17 @@ const QUALIFIER_NEGATIONS = new Set([
   'someday', 'sometimes', 'soon', 'sorta', 'subject',
   'supersede', 'superseded', 'supersedes', 'supposedly',
   'suspend', 'suspended', 'suspends', 'taken', 'tba', 'tbc',
-  'tbd', 'technically', 'temp', 'temporarily', 'temporary',
+  'tbd', 'technically', 'temp', 'terminated', 'temporarily', 'temporary',
   'tentative', 'tentatively', 'theoretically', 'theory', 'todo',
-  'tomorrow', 'un', 'unaudited', 'uncertain', 'uncertainty',
+  'tomorrow', 'un', 'unaudited', 'uncertain', 'uncertainty', 'undecided',
+  'undetermined',
   'unchecked', 'unclear', 'unconfirmed', 'uncovered', 'underway',
   'unexamined', 'uninspected', 'unless', 'unresolved',
   'unreviewed', 'unstarted', 'untested', 'until', 'untracked',
   'unverified', 'upcoming', 'upon', 'void', 'voided', 'waiting',
   'waive', 'waived', 'waiver', 'waives', 'waiving', 'wanted',
   'was', 'wasn', 'wasnt', 'weren', 'werent', 'when', 'will',
-  'wip', 'withdrawn', 'withdrawing', 'without', 'won', 'would',
+  'vetoed', 'wip', 'withdrawn', 'withdrawing', 'without', 'won', 'would',
   'wouldn', 'yet', 'zero',
 ]);
 // Strong revocation subset of the shared set: a claim followed
@@ -118,7 +121,12 @@ const REVOKED_QUALIFIERS = new Set([
   'cancelled', 'canceled', 'superseded', 'lapsed', 'suspended',
   'denied', 'rejected', 'paused', 'proposed', 'formerly',
   'previously', 'was', 'sometimes', 'however', 'unless', 'until',
-  'ended',
+  'ended', 'rescinded', 'declined', 'refused', 'vetoed',
+  'annulled', 'overturned', 'terminated', 'undecided',
+  'undetermined', 'inconclusive', 'invalidated', 'forbidden',
+  'removed', 'deferred', 'barred', 'disallowed', 'deleted',
+  'dropped', 'ignored', 'bypassed', 'blocked', 'postponed',
+  'incomplete',
 ]);
 // Qualifier phrases (token sequences) shared the same way.
 const QUALIFIER_PHRASES = [
@@ -146,38 +154,127 @@ const QUALIFIER_PHRASES = [
   ['in', 'a', 'day'], ['by', 'tomorrow'],
 ];
 
+// Forward-binding negations, ONE set for baseline scopeCovers
+// and security-model exclusionScope: a trailing one of these
+// governs the NEXT path mention ("src/b.js only, explicitly
+// not src/a.js", "`src/b.js` only, outside `src/a.js`",
+// "src/b.js but src/a.js excluded"), not the mention before
+// it. Both consumers import this set so "but"/"outside"
+// cannot drift between them again.
+const FORWARD_NEGATIONS = new Set([
+  'except', 'excluding', 'excepting', 'without', 'not', 'no',
+  'never', 'minus', 'omitting', 'skipping', 'ignoring',
+  'waiving', 'dropping', 'removing', 'exempting', 'apart',
+  'other', 'outside', 'beyond', 'non', 'but',
+]);
+
+// Unicode confusable folding for the confirmation / scope /
+// owner / placeholder tokenizers: NFKC (fullwidth, ligatures,
+// mathematical letters), accent stripping (pend\u00edng ->
+// pending), and Cyrillic/Greek lookalikes mapped to the Latin
+// letter they imitate (Cyrillic \u0435 in "p\u0435nding",
+// \u043e in "c\u043enfirmed", Greek \u03bf, ...). Without
+// this, a qualifier spelled with a lookalike tokenizes as an
+// unknown word and the negation silently evaporates while the
+// text still reads as negated to a human reviewer. Folding is
+// for judgement only; stored text is never rewritten. A real
+// Unicode name still folds to a name (Jose Garcia, CJK names
+// pass through untouched), so validOwner keeps accepting them.
+const CONFUSABLES = {
+  '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p',
+  '\u0441': 'c', '\u0443': 'y', '\u0445': 'x', '\u0456': 'i',
+  '\u0458': 'j', '\u0455': 's', '\u04bb': 'h', '\u043a': 'k',
+  '\u043c': 'm', '\u0442': 't', '\u0432': 'b', '\u043d': 'h',
+  '\u0454': 'e', '\u0451': 'e',
+  '\u0410': 'A', '\u0412': 'B', '\u0415': 'E', '\u041a': 'K',
+  '\u041c': 'M', '\u041d': 'H', '\u041e': 'O', '\u0420': 'P',
+  '\u0421': 'C', '\u0422': 'T', '\u0425': 'X', '\u0406': 'I',
+  '\u0408': 'J', '\u0405': 'S',
+  '\u03b1': 'a', '\u03b2': 'b', '\u03b5': 'e', '\u03b7': 'n',
+  '\u03b9': 'i', '\u03ba': 'k', '\u03bc': 'u', '\u03bd': 'v',
+  '\u03bf': 'o', '\u03c1': 'p', '\u03c4': 't', '\u03c5': 'u',
+  '\u03c7': 'x', '\u03c9': 'w', '\u03b6': 'z',
+  '\u0391': 'A', '\u0392': 'B', '\u0395': 'E', '\u0397': 'H',
+  '\u0399': 'I', '\u039a': 'K', '\u039c': 'M', '\u039d': 'N',
+  '\u039f': 'O', '\u03a1': 'P', '\u03a4': 'T', '\u03a7': 'X',
+  '\u0396': 'Z',
+};
+function foldConfusables(value) {
+  return String(value).normalize('NFKC')
+    .replace(/[\u0430-\u044f\u0451\u0454-\u0458\u04bb\u0410-\u042f\u0401\u0404-\u0408\u03b1-\u03c9\u0391-\u03a9]/g,
+      (char) => CONFUSABLES[char] || char)
+    .normalize('NFD').replace(/\p{M}/gu, '')
+    .normalize('NFC');
+}
+
 // Placeholder evidence/reason text, one definition for coverage
-// checks, decided-away reasons, and disposition reasons
-// (outcomeReason/verdictReason): "TODO"/"tbd" anywhere, an
+// checks, decided-away reasons, disposition reasons
+// (outcomeReason/verdictReason), trace fields, pocWaiver
+// reasons, conditions, and CVSS justifications: "TODO"/"tbd"/
+// "wip" anywhere (numeric-suffixed stems too: tbd123), an
 // undecided marker alone ("unknown", "none", "xxx", "wip",
-// "unreviewed", "n/a" as check evidence), or a leading
-// not-yet-checked phrase ("pending review", "not checked",
-// "will check/decide", "no check", "not yet") is not evidence
+// "later", "unreviewed", "n/a" as check evidence), a leading
+// deferral ("unknown - check", "wip - later", "later"), or a
+// not-yet-checked / pending-decision phrase ("pending review",
+// "not checked", "will check/decide", "no check", "not yet",
+// "under review", "awaiting review/signoff") is not evidence
 // and not a decision. Terse real reasons stay valid only where
 // documented: "n/a" and "later" as a decided-away reason
 // (options.terseReason), never as check evidence or a
-// disposition reason.
-const PLACEHOLDER_ANYWHERE = new Set(['todo', 'tbd', 'tba', 'tbc', 'xxx']);
+// disposition reason (an accepted-risk reason of "later" or
+// "awaiting review" suppresses nothing).
+const PLACEHOLDER_ANYWHERE = new Set(
+  ['todo', 'tbd', 'tba', 'tbc', 'xxx', 'wip']);
+// Placeholder stems that also reject with a numeric suffix
+// (tbd123, pending2, wip3): the owner rule already knew these;
+// evidence/reason text now shares the shape.
+const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|xxx)\d+$/;
 const PLACEHOLDER_EXACT = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'example',
   'dummy', 'undecided', 'unknown', 'none', 'xxx', 'wip',
   'unreviewed', 'unchecked', 'skipped', 'skip', 'deferred',
-  'assumed', 'na',
+  'assumed', 'na', 'later', 'awaiting',
 ]);
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
+  'unknown', 'wip', 'later', 'pending', 'awaiting',
+]);
+// Placeholder phrases DERIVE from the shared qualifier phrases
+// (QUALIFIER_PHRASES above): the pending-decision subset —
+// under review, awaiting review/signoff, signoff awaited,
+// review needed/required, to be reviewed, once reviewed, in
+// progress, to follow/come, in due course, at some point, down
+// the line, in the pipeline, on the roadmap, one day, post
+// release, in a week/month/day, by tomorrow — is placeholder
+// evidence/reason text by the same definition that voids a
+// confirmation, so the two vocabularies cannot drift (round
+// 25: "awaiting review" voided a confirmation but passed as
+// coverage evidence and as an accepted-risk reason). The
+// explicit not-yet-checked phrases stay alongside.
+const PLACEHOLDER_QUALIFIER_PHRASES = new Set([
+  'under review', 'awaiting review', 'awaiting signoff',
+  'signoff awaited', 'sign off awaited', 'review needed',
+  'review required', 'to be reviewed', 'once reviewed',
+  'in progress', 'to follow', 'to come', 'in due course',
+  'at some point', 'down the line', 'in the pipeline',
+  'on the roadmap', 'one day', 'post release', 'in a week',
+  'in a month', 'in a day', 'by tomorrow', 'for now',
 ]);
 const PLACEHOLDER_PHRASES = [
   ['pending', 'review'], ['not', 'checked'], ['not', 'reviewed'],
   ['will', 'check'], ['will', 'decide'], ['no', 'check'],
   ['not', 'yet'], ['to', 'be', 'determined'], ['to', 'be', 'decided'],
-  ['to', 'be', 'confirmed'], ['to', 'be', 'reviewed'],
-  ['to', 'be', 'checked'], ['in', 'progress'],
+  ['to', 'be', 'confirmed'], ['to', 'be', 'checked'],
+  ['check', 'later'], ['review', 'later'], ['decide', 'later'],
+  ['verify', 'later'], ['evidence', 'later'],
+  ...QUALIFIER_PHRASES.filter((phrase) =>
+    PLACEHOLDER_QUALIFIER_PHRASES.has(phrase.join(' '))),
 ];
 function isPlaceholderText(value, options = {}) {
   if (typeof value !== 'string') return false;
-  const tokens = value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const tokens = foldConfusables(value).toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean);
   if (!tokens.length) return true;
   const compact = tokens.join('');
   if (options.terseReason &&
@@ -189,30 +286,55 @@ function isPlaceholderText(value, options = {}) {
       'notapplicable'].includes(compact)) {
     return true;
   }
-  if (tokens.some((token) => PLACEHOLDER_ANYWHERE.has(token))) return true;
+  if (tokens.some((token) => PLACEHOLDER_ANYWHERE.has(token) ||
+      PLACEHOLDER_NUMERIC.test(token))) return true;
   if (tokens.length === 1) return PLACEHOLDER_EXACT.has(tokens[0]);
   if (PLACEHOLDER_LEADING.has(tokens[0])) return true;
+  // Short deferrals are placeholders wherever the deferral sits
+  // ("evidence later", "check unknown", "wip - later" via wip
+  // above, "unknown - check" via the leading rule): a handful
+  // of tokens naming no evidence, only a future check. Longer
+  // text mentioning "later" in passing stays a real reason.
+  if (tokens.length <= 4 &&
+      tokens.some((token) => ['later', 'unknown'].includes(token))) {
+    return true;
+  }
   if (options.terseReason &&
       ['unknown', 'none', 'xxx'].includes(tokens[0])) return true;
+  // Leading phrase always; a pending-decision phrase inside a
+  // short text ("evidence awaiting review", "status: under
+  // review") is placeholder too. Long prose that merely
+  // mentions a phrase ("input not checked before the query")
+  // is a real reason and stays valid.
   return PLACEHOLDER_PHRASES.some((phrase) =>
-    phrase.every((word, at) => tokens[at] === word));
+    phrase.every((word, at) => tokens[at] === word) ||
+    (tokens.length <= phrase.length + 2 &&
+     tokens.some((token, at) =>
+       phrase.every((word, offset) => tokens[at + offset] === word))));
 }
 
 // Secret/private citation paths: a poc artifact, control,
 // regression test, scanner-evidence file, or reviewed path must
 // never point at credential material (its path would ride into
-// SARIF/baseline exports). One definition for every consumer.
-function isSecretCitationPath(file) {
-  if (typeof file !== 'string') return true;
-  const segments = file.split('/');
-  const base = segments[segments.length - 1] || '';
-  if (segments.some((segment) =>
-    ['.aws', '.ssh', '.gnupg', '.kube', '.docker', '.azure',
-      'secrets', 'credentials'].includes(segment.toLowerCase()))) {
-    return true;
-  }
-  if (SECRET_NAME.test(base) || /access[-_]?tokens?/i.test(base) ||
-      /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/i.test(base)) {
+// SARIF/baseline exports). One definition for every consumer:
+// findings/coverage/SARIF citations, baseline hashTree (a
+// citation-secret file hashes as secret:present, never content)
+// and controlHash, and the security-model symbol corpus (never
+// read). ANY path segment matching SECRET_NAME trips, not just
+// the basename: config/.env/prod, a/id_rsa/b, and a/secret/b
+// are secret paths however innocent the final component looks.
+const SECRET_DIRS = new Set([
+  '.aws', '.ssh', '.gnupg', '.kube', '.docker', '.azure',
+  'secrets', 'credentials', '.password-store',
+]);
+const SOURCE_EXT = /\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$/i;
+function isSecretSegment(segment) {
+  const lower = segment.toLowerCase();
+  if (SECRET_DIRS.has(lower)) return true;
+  if (SECRET_NAME.test(segment) ||
+      /access[-_]?tokens?/i.test(segment) ||
+      /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars|ovpn|keyring)$/i
+        .test(segment)) {
     return true;
   }
   // Credential stores whose names SECRET_NAME does not carry:
@@ -220,12 +342,23 @@ function isSecretCitationPath(file) {
   // otp/totp/2fa and vault files, bare dockercfg, and the
   // Firebase google-services.json. Source files merely named
   // for the concept (otp.js, vault.ts) stay citable.
-  if (/(^|[._-])google[-_]services\.json$/i.test(base)) return true;
-  if (/\.(js|ts|tsx|jsx|mjs|cjs|py|rb|go|java|php)$/i.test(base)) {
-    return false;
-  }
+  if (/(^|[._-])google[-_]services\.json$/i.test(segment)) return true;
+  if (SOURCE_EXT.test(segment)) return false;
   return /(^|[._-])(truststore|keychain|recovery[-_]?phrase|otp|totp|2fa|vault|dockercfg)([._-]|$)/i
-    .test(base);
+    .test(segment);
+}
+function isSecretCitationPath(file) {
+  if (typeof file !== 'string') return true;
+  const segments = file.split('/');
+  // The GitHub CLI credential store: .config/gh/hosts.yml (any
+  // gh/hosts.yml tail is the same store).
+  const lower = segments.map((segment) => segment.toLowerCase());
+  for (let at = 0; at + 1 < lower.length; at += 1) {
+    if (lower[at] === 'gh' && lower[at + 1] === 'hosts.yml') {
+      return true;
+    }
+  }
+  return segments.some(isSecretSegment);
 }
 
 const SEVERITY_RANK = { INFO: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
@@ -826,6 +959,9 @@ module.exports = {
   QUALIFIER_NEGATIONS,
   REVOKED_QUALIFIERS,
   QUALIFIER_PHRASES,
+  FORWARD_NEGATIONS,
+  foldConfusables,
+  PLACEHOLDER_PHRASES,
   isPlaceholderText,
   isSecretCitationPath,
   CONTROL_OR_BIDI,

@@ -420,8 +420,12 @@ test('M6 foreign remote never matches the recorded base', () => {
     root, 'refs/remotes/origin/main', doc('main'));
   prLedger.validateBaseAgainstLedger(root, 'refs/heads/main',
     doc('main'));
-  prLedger.validateBaseAgainstLedger(
-    root, 'refs/remotes/upstream/main', doc('upstream/main'));
+  // Round 25: a slashed recorded baseRef is a branch name, not a
+  // recorded remote; only the explicit refs/remotes form records
+  // the remote.
+  assert.throws(() => prLedger.validateBaseAgainstLedger(
+    root, 'refs/remotes/upstream/main', doc('upstream/main')),
+    /does not match/);
   prLedger.validateBaseAgainstLedger(root, 'upstream/main',
     doc('refs/remotes/upstream/main'));
 });

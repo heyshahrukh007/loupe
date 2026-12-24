@@ -18,8 +18,14 @@ Uninstall Loupe hooks: `node scripts/cursor-hooks.js uninstall` (also done autom
 Hook ownership is scoped: install/uninstall only strip entries
 pointing at this checkout's `hooks/loupe-activate.js` /
 `loupe-mode-tracker.js`, or the stable
-`loupe*/hooks/loupe-<known>.js` suffix a moved checkout keeps.
-A foreign `/x/hooks/loupe-activate.js` is left alone. The
+`loupe[-rNN]/hooks/loupe-<known>.js` suffix a moved checkout
+keeps, judged on the script `node` actually executes (a path
+passed as a later argument is not ours). A foreign
+`/x/hooks/loupe-activate.js`, a `loupe-evil/` tree, and a
+foreign `vendor/ponytail/` tree are left alone; a trailing
+`;` shell suffix after our own hook still recognises it.
+Symlinked hook templates (or `vendor/ponytail` components)
+are refused at install. The
 hooks file read is bounded (1 MiB). Oversized hook payloads
 are truncated at 1 MiB and the truncation is surfaced on
 stderr — a buried command is explicitly not processed, never

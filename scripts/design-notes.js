@@ -631,6 +631,16 @@ function parseFitness(root, text, options = {}) {
   const adrProtections = new Map(); // ADR id -> [entry]
   const gaps = [];
   const ids = new Set();
+  // A ### FF- entry is an entry at the wrong level: inventoried
+  // as an error, never silently dropped from the registry.
+  for (const section of list.filter((s) => s.level >= 3)) {
+    if (/^FF-\d+\b/.test(section.heading)) {
+      errors.push(label + ': fitness entry "' +
+        section.heading.slice(0, 80) + '" is at heading level ' +
+        section.level + '; entries must be "## FF-1 <name>" so ' +
+        'they are inventoried');
+    }
+  }
   for (const section of list.filter((s) => s.level === 2)) {
     const idMatch = /^(FF-\d+)\s+(.+)$/.exec(section.heading);
     if (!idMatch) {
@@ -651,6 +661,12 @@ function parseFitness(root, text, options = {}) {
         // downgrade blocking -> tracked (last-wins).
         errors.push(label + ': ' + id + ' duplicate field "' +
           field[1] + '"; one value per field');
+        continue;
+      }
+      if (!['protects', 'check', 'mode', 'owner'].includes(key)) {
+        errors.push(label + ': ' + id + ' unknown field "' +
+          field[1] + '"; allowed fields are Protects, Check, ' +
+          'Mode, Owner');
         continue;
       }
       fields[key] = field[2].trim();
@@ -707,7 +723,9 @@ function parseFitness(root, text, options = {}) {
             ', absent from SECURITY_MODEL.md',
           'Restore the invariant, repoint the entry, or retire it.');
       }
-    } else if (!/^invariant:\s*.{8,}$/i.test(protects)) {
+    } else if (/^invariant:\s*(tbd|todo|pending|unknown|n\/a)\b/i
+        .test(protects) ||
+        !/^invariant:\s*.{8,}$/i.test(protects)) {
       errors.push(label + ': ' + id + ' needs "- Protects: ADR-0007", ' +
         '"- Protects: INV-3", or "- Protects: invariant: <text>"');
     }
@@ -776,6 +794,21 @@ function parseFitness(root, text, options = {}) {
           'Fitness ' + id + ' check script is missing: ' + nodeMatch[1],
           'Restore the check, repoint the entry, or retire it with ' +
           'the decision it protected.');
+      } else if (nodeMatch[2].trim().split(/\s+/).filter(Boolean)
+          .some((arg) => {
+            // Args escaping the repo (--root=/etc, --out=../../,
+            // bare /etc or ../x) are refused at validation time,
+            // not only when --run-fitness would execute them.
+            const value = arg.includes('=')
+              ? arg.slice(arg.indexOf('=') + 1) : arg;
+            return value.startsWith('/') ||
+              value.split('/').includes('..') ||
+              /^[A-Za-z]:[\\/]/.test(value);
+          })) {
+        entry.status = 'not-executed';
+        errors.push(label + ': ' + id + ' command args escape ' +
+          'the repository (--root=/etc, --out=../../ class); ' +
+          'refusing the check');
       } else if (options.runFitness) {
         const args = nodeMatch[2].trim()
           ? nodeMatch[2].trim().split(/\s+/) : [];

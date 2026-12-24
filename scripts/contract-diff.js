@@ -746,6 +746,24 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     push(changes, 'compatible', 'deprecated', path,
       'marked deprecated; existing clients still work, removal later will break');
   }
+  // Title/examples annotations are wording, but a change is
+  // classified compatible and named, never silent (values
+  // redacted: an example can carry a secret-shaped sample).
+  if (oldObj.title !== newObj.title) {
+    push(changes, 'compatible', 'title-changed', path,
+      'schema title ' + (oldObj.title === undefined ? 'added'
+        : newObj.title === undefined ? 'removed' : 'changed') +
+      ' (wording only; values redacted)');
+  }
+  for (const key of ['examples', 'example', '$comment']) {
+    if (canonical(oldObj[key]) !== canonical(newObj[key])) {
+      push(changes, 'compatible', key.replace('$', '') + '-changed',
+        path, 'schema ' + key + ' ' +
+        (oldObj[key] === undefined ? 'added'
+          : newObj[key] === undefined ? 'removed' : 'changed') +
+        ' (annotation only; values redacted)');
+    }
+  }
   if (oldObj.description !== newObj.description) {
     push(changes, 'compatible', 'description-changed', path,
       'description ' + (oldObj.description === undefined ? 'added'

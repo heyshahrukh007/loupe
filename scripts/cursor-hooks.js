@@ -12,32 +12,49 @@ const ROOT = path.join(__dirname, '..');
 const LOUPE_TEMPLATE = path.join(ROOT, 'hooks', 'cursor-hooks.json');
 const PONYTAIL_ROOT = path.join(ROOT, 'vendor', 'ponytail');
 const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json');
-const LOUPE_HOOK = /[\\/]hooks[\\/]loupe-(?:activate|mode-tracker)\.js(?=["'\s]|$)/;
-const PONYTAIL_HOOK = /[\\/]hooks[\\/]ponytail-[\w-]+\.js(?=["'\s]|$)/;
+// Only the script actually executed counts: node "<script>" as
+// the first argument. A loupe/ponytail path appearing as a later
+// argument (node evil.js "/old/loupe/hooks/loupe-activate.js")
+// or in an echo is someone else's hook and must survive. A
+// trailing shell suffix (; echo, && true) after our own hook
+// still recognises it.
+function hookScriptPath(entry) {
+  if (!entry || typeof entry.command !== 'string') return null;
+  const match = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:"([^"]+)"|'([^']+)'|([^\s;|&]+))/
+    .exec(entry.command);
+  if (!match) return null;
+  const exe = (match[1] || match[2] || match[3] || '')
+    .replace(/\\/g, '/').toLowerCase();
+  if (!/(^|\/)node(\.exe)?$/.test(exe)) return null;
+  const script = match[4] || match[5] || match[6] || '';
+  return script.replace(/\\/g, '/').toLowerCase();
+}
 
 function isLoupeHook(entry) {
-  if (!entry || typeof entry.command !== 'string' ||
-      !LOUPE_HOOK.test(entry.command)) return false;
-  const command = entry.command.replace(/\\/g, '/').toLowerCase();
+  const script = hookScriptPath(entry);
+  if (!script) return false;
   const root = ROOT.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-  // Scoped like isPonytailHook: own checkout root, or the stable
-  // loupe*/hooks/loupe-<known>.js suffix a moved checkout keeps.
-  // A foreign /x/hooks/loupe-activate.js is someone else's hook
-  // and must survive install/uninstall.
-  return command.includes(root + '/hooks/loupe-') ||
-    /(^|[\s"'])(?:\S*\/)?loupe[^/\s"']*\/hooks\/loupe-(?:activate|mode-tracker)\.js(?=["'\s]|$)/
-      .test(command);
+  // Own checkout root, or the stable loupe[-rNN]/hooks/
+  // loupe-<known>.js suffix a moved checkout keeps. loupe-evil/
+  // and other loupe-* trees are foreign and must survive.
+  return script === root + '/hooks/loupe-activate.js' ||
+    script === root + '/hooks/loupe-mode-tracker.js' ||
+    /(^|\/)loupe(?:-r\d+)?\/hooks\/loupe-(?:activate|mode-tracker)\.js$/
+      .test(script);
 }
 
 function isPonytailHook(entry) {
-  if (!entry || typeof entry.command !== 'string' || !PONYTAIL_HOOK.test(entry.command)) return false;
-  const command = entry.command.replace(/\\/g, '/').toLowerCase();
-  const root = PONYTAIL_ROOT.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
-  // The stable suffix also lets uninstall remove hooks left behind if the
-  // Loupe checkout was moved after installation. A standalone Ponytail path
-  // (without the vendor/ponytail segment) is left alone.
-  return command.includes(root + '/hooks/ponytail-') ||
-    command.includes('/vendor/ponytail/hooks/ponytail-');
+  const script = hookScriptPath(entry);
+  if (!script) return false;
+  const root = PONYTAIL_ROOT.replace(/\\/g, '/')
+    .replace(/\/$/, '').toLowerCase();
+  // Own vendored root, or loupe[-rNN]/vendor/ponytail/... from a
+  // moved checkout. A foreign vendor/ponytail tree (evil/vendor/
+  // ponytail) is someone else's and must survive.
+  return new RegExp('^' + root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
+      '/hooks/ponytail-[\\w-]+\\.js$').test(script) ||
+    /(^|\/)loupe(?:-r\d+)?\/vendor\/ponytail\/hooks\/ponytail-[\w-]+\.js$/
+      .test(script);
 }
 
 function hooksPath(scope = 'user') {
@@ -138,8 +155,32 @@ function writeConfig(file, config) {
 }
 
 function entriesFromTemplate(templatePath, token, installRoot, owner) {
-  if (!fs.existsSync(templatePath)) {
-    throw new Error(owner + ' hook template is missing: ' + templatePath);
+  // A symlinked template (or symlinked vendor/ponytail/hooks
+  // component above it) must not supply hook commands from
+  // outside the checkout.
+  {
+    const parts = path.resolve(templatePath).split(path.sep);
+    for (let i = Math.max(1, parts.length - 4); i <= parts.length;
+        i += 1) {
+      const component = parts.slice(0, i).join(path.sep) || path.sep;
+      let stat;
+      try {
+        stat = fs.lstatSync(component);
+      } catch (_) {
+        throw new Error(owner + ' hook template is missing: ' +
+          templatePath);
+      }
+      if (stat.isSymbolicLink()) {
+        throw new Error(owner + ' hook template path contains a ' +
+          'symlink (' + component + '); refusing to read hook ' +
+          'commands through it');
+      }
+      if (i === parts.length &&
+          (!stat.isFile() || stat.size > 1024 * 1024)) {
+        throw new Error(owner + ' hook template must be a ' +
+          'regular file <=1048576 bytes: ' + templatePath);
+      }
+    }
   }
   const root = installRoot.replace(/\\/g, '/');
   if (!isShellSafe(root)) {
@@ -277,6 +318,7 @@ module.exports = {
   loupeEntries,
   ponytailEntries,
   stripHooks,
+  entriesFromTemplate,
   readConfig,
   writeConfig,
   assertHooksPathSafe,

@@ -18,6 +18,7 @@ const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   QUALIFIER_NEGATIONS, isPlaceholderText, isSecretCitationPath,
+  foldConfusables,
 } = require('./lib');
 
 const SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']);
@@ -218,8 +219,13 @@ const PLACEHOLDER_NUMERIC_STEMS = [
 ];
 
 function ownerTokens(owner) {
-  return String(owner).toLowerCase().split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
+  // Confusable folding: a placeholder owner spelled with a
+  // Cyrillic/Greek lookalike, fullwidth letters, or accents
+  // ("t\u0432d", fullwidth tbd, "Alice p\u0435nding") is the
+  // placeholder it reads as; a real Unicode name still folds
+  // to a name and stays valid.
+  return foldConfusables(owner).toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
 function validOwner(owner) {
@@ -517,10 +523,27 @@ function fixVerificationGaps(fv) {
   if (!Number.isInteger(fv.variantsTried) || fv.variantsTried < 2) {
     gaps.push('fewer than 2 variants tried');
   }
+  // The same bound validateFixVerification enforces (0-50),
+  // enforced here too: closure judged on an unvalidated record
+  // must not close on variantsTried 999 (round 25).
+  if (Number.isInteger(fv.variantsTried) && fv.variantsTried > 50) {
+    gaps.push('variantsTried exceeds the 50 bound');
+  }
   if (fv.siblingPathsChecked !== true) gaps.push('sibling paths not checked');
   if (!isPlainObject(fv.regressionTest) ||
       fv.regressionTest.failsOnPreFix !== true) {
     gaps.push('no regression test that fails on pre-fix code');
+  } else if (!isRepoRelativePath(fv.regressionTest.file) ||
+      /^(?:\.loupe|\.git)\//.test(fv.regressionTest.file) ||
+      isSecretCitationPath(fv.regressionTest.file) ||
+      !TEST_PATH.test(fv.regressionTest.file)) {
+    // A regression test cited at a production/secret/private
+    // path is not a test, however complete the record looks:
+    // the same test-path rule validateFixVerification applies,
+    // enforced at closure so an unvalidated record cannot
+    // close a baselined finding on src/a.js (round 25).
+    gaps.push('regressionTest.file is not a canonical ' +
+      'repository-relative test path');
   }
   return gaps;
 }
@@ -581,6 +604,10 @@ function validatePocFields(finding, label, verdict) {
         CONTROL_OR_BIDI.test(waiver.reason)) {
       errors.push(label + ': pocWaiver must be {reason} with a non-empty ' +
         'reason <=1000 chars (why no bounded PoC is possible)');
+    } else if (isPlaceholderText(waiver.reason)) {
+      errors.push(label + ': pocWaiver.reason is a placeholder ("' +
+        waiver.reason.trim() + '"); a waiver needs a real reason ' +
+        'no bounded PoC is possible, not a deferral');
     }
     if (poc !== undefined) {
       errors.push(label + ': poc and pocWaiver are alternatives; ' +
@@ -612,6 +639,11 @@ function validatePocFields(finding, label, verdict) {
             trace[field].length > 1000 || CONTROL_OR_BIDI.test(trace[field])) {
           errors.push(label + ': trace.' + field +
             ' must be a non-empty string <=1000 chars');
+        } else if (isPlaceholderText(trace[field])) {
+          errors.push(label + ': trace.' + field +
+            ' is a placeholder ("' + trace[field].trim() +
+            '"); a confirmed trace names the exact source, sink, ' +
+            'and precondition, not a deferral');
         }
       }
     }
@@ -730,6 +762,13 @@ function validateFinding(finding, index, options = {}) {
   }
   if (verdict === 'conditional' || finding.condition !== undefined) {
     requireString(errors, finding, 'condition', label);
+    if (typeof finding.condition === 'string' &&
+        finding.condition.trim() &&
+        isPlaceholderText(finding.condition)) {
+      errors.push(label + ': condition is a placeholder ("' +
+        finding.condition.trim() + '"); a conditional verdict ' +
+        'states the real condition it depends on');
+    }
   }
   if (verdict === 'refuted' || finding.verdictReason !== undefined) {
     requireString(errors, finding, 'verdictReason', label);
@@ -1131,6 +1170,19 @@ function isIncomplete(doc, now = new Date()) {
   if (Boolean(doc) && Array.isArray(doc.findings) &&
       doc.findings.some((finding) => isPlainObject(finding) &&
         finding.kind !== 'design' && verdictOf(finding) === 'unclear')) {
+    return true;
+  }
+  // An unchecked HIGH/MEDIUM (explicit or verdict absent) is
+  // unfinished second-check verification, exactly like unclear:
+  // incomplete everywhere (gate exit 10, never clean), even
+  // when a caller skipped validateFindings, which already
+  // requires a verdict at MEDIUM and above. LOW/INFO may stay
+  // explicitly unchecked.
+  if (Boolean(doc) && Array.isArray(doc.findings) &&
+      doc.findings.some((finding) => isPlainObject(finding) &&
+        finding.kind !== 'design' &&
+        verdictOf(finding) === 'unchecked' &&
+        ['CRITICAL', 'HIGH', 'MEDIUM'].includes(finding.severity))) {
     return true;
   }
   // A design hypothesis still waiting on evidence, or an acceptance

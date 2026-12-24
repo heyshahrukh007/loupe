@@ -92,6 +92,10 @@ const KEY_PATTERNS = [
   ['gitlab-token', /\bglpat-[A-Za-z0-9_-]{20,}\b/g],
   ['npm-token', /\bnpm_[A-Za-z0-9]{36,}\b/g],
   ['age-secret-key', /\bAGE-SECRET-KEY-1[0-9A-Z]{58}\b/g],
+  ['shopify-access-token', /\bshppa_[A-Za-z0-9]{16,}\b/g],
+  ['digitalocean-token', /\bdop_v1_[A-Za-z0-9]{16,}\b/g],
+  ['huggingface-token', /\bhf_[A-Za-z0-9]{16,}\b/g],
+  ['sendgrid-api-key', /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/g],
 ];
 // Generic secret assignment shapes are parsed in
 // genericSecretFindings below (quoted/unquoted/concatenated).
@@ -153,8 +157,12 @@ function isSecretName(name) {
     .split(/[^A-Za-z0-9]+/).filter(Boolean)
     .map((segment) => segment.toLowerCase());
   const joined = segments.join('');
+  // Mirror list: lib exposes SECRET_NAME (file names) but no
+  // shared secret-assignment-name set, so the generic names
+  // dbPass/passcode/passwd/pwd live here until lib does.
   if (segments.some((segment) =>
-      ['secret', 'token', 'password', 'passwd', 'credential',
+      ['secret', 'token', 'password', 'passwd', 'passcode',
+        'passphrase', 'pwd', 'pass', 'credential',
         'credentials'].includes(segment))) return true;
   return ['apikey', 'privatekey', 'accesskey', 'secretkey',
     'authkey', 'signingkey', 'encryptionkey', 'masterkey',
@@ -256,6 +264,56 @@ function genericSecretFindings(file, lineNo, text) {
         kind: 'authorization-bearer', check: 'live-key' });
     }
   }
+  // Authorization: Basic <base64 user:password> — the bearer
+  // check's sibling. A documented placeholder pair
+  // (user:password) is not a live credential.
+  const basic = /Authorization["']?\s*:\s*["']?Basic\s+([A-Za-z0-9+/=_-]{12,})/gi;
+  while ((match = basic.exec(text)) !== null) {
+    let decoded = '';
+    try {
+      decoded = Buffer.from(match[1], 'base64').toString('utf8');
+    } catch (_) { /* undecodable: judge on shape alone */ }
+    const passwordPart = decoded.includes(':')
+      ? decoded.slice(decoded.indexOf(':') + 1) : '';
+    if (isPlaceholder(match[1]) ||
+        (passwordPart && isPlaceholder(passwordPart)) ||
+        /^(?:password|pass|example|changeme)$/i.test(passwordPart)) {
+      continue;
+    }
+    findings.push({ file, line: lineNo,
+      kind: 'authorization-basic', check: 'live-key' });
+  }
+  // URL credentials: postgres://user:pass@host,
+  // https://user:pass@host — a password in a URL literal.
+  const urlCredentials =
+    /\b[a-z][a-z0-9+.-]*:\/\/([^\s:\/@'"]+):([^\s@'"]{8,})@/gi;
+  while ((match = urlCredentials.exec(text)) !== null) {
+    if (match[2].includes('${') || isPlaceholder(match[2]) ||
+        /^(?:password|pass|example|changeme)$/i.test(match[2])) {
+      continue;
+    }
+    findings.push({ file, line: lineNo,
+      kind: 'url-credentials', check: 'live-key' });
+  }
+  // Assembly leads: a secret-named value built from pieces
+  // (array-join, base64/hex decode, char codes, reversed
+  // string) evades literal shapes; name it as a lead.
+  const assembly = [
+    ['secret-array-join-assembly',
+      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:\[[^\]]*\]|Array\.of\([^)]*\))\s*\.\s*join\s*\(/g],
+    ['secret-base64-assembly',
+      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:Buffer\.from\s*\(\s*['"`][^'"`]{8,}['"`]\s*,\s*['"`](?:base64|hex)['"`]\s*\)|atob\s*\(\s*['"`][^'"`]{8,}['"`]\s*\))/g],
+    ['secret-charcode-assembly',
+      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*(?:String\.fromCharCode\s*\(|Buffer\.from\s*\(\s*\[[\d,\s]+\]\s*\))/g],
+    ['secret-reverse-assembly',
+      /["']?([A-Za-z_$][A-Za-z0-9_$-]*)["']?\s*[:=]\s*['"`][^'"`]{8,}['"`]\s*\.\s*split\s*\([^)]*\)\s*\.\s*reverse\s*\(\s*\)\s*\.\s*join\s*\(/g],
+  ];
+  for (const [kind, pattern] of assembly) {
+    while ((match = pattern.exec(text)) !== null) {
+      if (!isSecretName(match[1])) continue;
+      findings.push({ file, line: lineNo, kind, check: 'pattern' });
+    }
+  }
   return findings;
 }
 
@@ -277,7 +335,7 @@ function keyFindingsInLine(file, lineNo, text) {
 // Dangerous-pattern pre-check: shapes a reviewer would flag on sight.
 // Code files only; a pattern hit is a lead for the model/human, and
 // the report names file/line/kind, not the line.
-const CODE_EXT = /\.(?:js|mjs|cjs|ts|tsx|jsx|py|rb|go|java|php|sh|bash|zsh)$/i;
+const CODE_EXT = /\.(?:js|mjs|cjs|mts|cts|ts|tsx|jsx|vue|svelte|astro|html|htm|py|rb|go|java|php|sh|bash|zsh)$/i;
 const DANGER_PATTERNS = [
   ['eval-call', /\beval\s*\(/],
   ['function-constructor', /\bnew\s+Function\s*\(/],
@@ -285,6 +343,15 @@ const DANGER_PATTERNS = [
     /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*(?:`[^`]*\$\{|[^)]*\+)/],
   ['inner-html-assignment', /\.innerHTML\s*\+?=/],
   ['tls-verify-off', /rejectUnauthorized\s*:\s*false|verify\s*=\s*False|InsecureSkipVerify\s*:\s*true/],
+  ['pickle-loads', /\b(?:pickle|dill|marshal)\s*\.\s*loads?\s*\(/],
+  ['yaml-unsafe-load',
+    /\byaml\s*\.\s*(?:unsafe_load\s*\(|load\s*\((?![^)]*SafeLoader))/],
+  ['os-system', /\bos\s*\.\s*(?:system|popen)\s*\(/],
+  ['shell-true', /\bshell\s*=\s*True\b/],
+  ['dangerously-set-inner-html', /\bdangerouslySetInnerHTML\b/],
+  ['vue-v-html', /\bv-html\s*=/],
+  ['svelte-html', /\{@html\b/],
+  ['document-write', /\bdocument\s*\.\s*write(?:ln)?\s*\(/],
   ['weak-random-for-secret',
     /Math\.random\s*\(\)[^\n]*(?:token|secret|password|session|otp)|(?:token|secret|password|session|otp)[^\n]*Math\.random\s*\(\)/i],
 ];
@@ -1102,19 +1169,41 @@ function selfTest() {
 
 // Untracked files are invisible to git diff: name them in
 // skipped so the run is incomplete until they are added (and
-// scanned as added lines) or removed. Gitignored files are not
-// named (--exclude-standard): they are not part of the change.
-// Bounded: at most MAX_FILES named, the excess is truncated.
+// scanned as added lines) or removed. Gitignored files are
+// generally not part of the change, but a gitignored
+// SECRET-named file (.env, credentials.json) is named in
+// skipped too: it was not scanned, and "ignored" must not
+// read as "inspected and clean" for the one file class that
+// holds live keys. Bounded like the untracked list.
 function untrackedFiles(root) {
-  const out = execFileSync('git',
-    ['-c', 'core.fsmonitor=', '-c', 'core.hooksPath=', '-c',
-      'core.pager=cat', '-c', 'protocol.ext.allow=never',
-      '-C', root, 'ls-files', '--others', '--exclude-standard', '-z'],
+  const gitArgs = ['-c', 'core.fsmonitor=', '-c',
+    'core.hooksPath=', '-c', 'core.pager=cat', '-c',
+    'protocol.ext.allow=never', '-C', root, 'ls-files',
+    '--others', '--exclude-standard', '-z'];
+  const out = execFileSync('git', gitArgs,
     { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
   const names = out.split('\0').filter(Boolean);
+  let ignoredSecretNames = [];
+  let ignoredTruncated = false;
+  try {
+    const ignoredOut = execFileSync('git',
+      [...gitArgs.slice(0, -1), '--ignored', '-z'],
+      { encoding: 'utf8', maxBuffer: MAX_DIFF_BYTES });
+    const ignored = ignoredOut.split('\0').filter(Boolean)
+      .filter((name) => classifyPath(name) === 'secret' &&
+        !/(^|\/)(node_modules|vendor|\.git)\//.test(name));
+    ignoredSecretNames = ignored.slice(0, MAX_FILES);
+    ignoredTruncated = ignored.length > MAX_FILES;
+  } catch (_) {
+    // A failed ignored listing must not read as "no ignored
+    // secret files": mark truncated so the run is incomplete.
+    ignoredTruncated = true;
+  }
   return {
     names: names.slice(0, MAX_FILES),
     truncated: names.length > MAX_FILES,
+    ignoredSecretNames,
+    ignoredTruncated,
   };
 }
 
@@ -1233,6 +1322,13 @@ function main(argv) {
               '(add it so its lines are scanned, or remove it)' });
         }
         if (untracked.truncated) result.truncated = true;
+        for (const file of untracked.ignoredSecretNames || []) {
+          result.skipped.push({ file,
+            reason: 'gitignored secret-named file not in the ' +
+              'diff; not scanned (its contents were not ' +
+              'inspected)' });
+        }
+        if (untracked.ignoredTruncated) result.truncated = true;
         const opposite = oppositeHalfFiles(root, Boolean(args.staged));
         for (const file of opposite.names) {
           result.skipped.push({ file,

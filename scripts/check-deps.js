@@ -604,6 +604,26 @@ function scanSpecifiers(text) {
         scanLoaderChain(captured.end, captured.value);
         return captured.end;
       }
+      if (text[j] === '[') {
+        // AMD dependency array: require(['evil'], cb) loads
+        // every literal in the array; a non-literal element is
+        // a specifier this scan cannot read.
+        let argAt = skipWsComments(j + 1);
+        while (argAt < text.length && text[argAt] !== ']') {
+          if (text[argAt] === "'" || text[argAt] === '"' ||
+              text[argAt] === '`') {
+            argAt = captureAt(argAt);
+          } else {
+            specs.push(NON_LITERAL_SPECIFIER);
+            break;
+          }
+          argAt = skipWsComments(argAt);
+          if (text[argAt] === ',') {
+            argAt = skipWsComments(argAt + 1);
+          } else break;
+        }
+        return argAt;
+      }
       if (text[j] !== ')') specs.push(NON_LITERAL_SPECIFIER);
       return j; // keep scanning the argument code
     };
@@ -1043,7 +1063,7 @@ function scanSpecifiers(text) {
           })()) {
             specs.push(NON_LITERAL_SPECIFIER);
           } else if (baseName === 'process' &&
-              ['dlopen', 'binding', '_linkedBinding']
+              ['dlopen', 'binding', '_linkedBinding', 'internalBinding']
                 .includes(chain[0])) {
             specs.push(NON_LITERAL_SPECIFIER);
           } else if (chain.includes('require') ||
@@ -1374,6 +1394,72 @@ function scanSpecifiers(text) {
                   aliasPosition(i, callEnd)) {
                 specs.push(NON_LITERAL_SPECIFIER);
               }
+            }
+          }
+        }
+        // System.import('evil') (SystemJS) and AMD
+        // define(['evil'], factory) / define('name', ['evil'], f)
+        // load packages outside require/import: capture their
+        // specifiers like a require. A define with no dependency
+        // array (define(factory), define({})) loads nothing.
+        if (!memberAccess &&
+            (name === 'System' || name === 'SystemJS')) {
+          const member = readMember(after);
+          if (member && (member.nonLiteral ||
+              member.name === 'import')) {
+            if (member.nonLiteral) {
+              specs.push(NON_LITERAL_SPECIFIER);
+            } else {
+              const end = scanCall(member.end, false);
+              if (end === null) specs.push(NON_LITERAL_SPECIFIER);
+            }
+          }
+        }
+        if (!memberAccess && name === 'define') {
+          let j = skipWsComments(after);
+          if (text[j] === '?' && text[j + 1] === '.') {
+            j = skipWsComments(j + 2);
+          }
+          if (text[j] === '(') {
+            let argAt = skipWsComments(j + 1);
+            if (text[argAt] === "'" || text[argAt] === '"' ||
+                text[argAt] === '`') {
+              // define('name', [...], factory): the name is not
+              // a dependency; the following array is.
+              argAt = skipWsComments(readString(argAt).end);
+              if (text[argAt] === ',') {
+                argAt = skipWsComments(argAt + 1);
+              }
+            }
+            if (text[argAt] === '[') {
+              let elemAt = skipWsComments(argAt + 1);
+              while (elemAt < text.length && text[elemAt] !== ']') {
+                if (text[elemAt] === "'" || text[elemAt] === '"' ||
+                    text[elemAt] === '`') {
+                  elemAt = captureAt(elemAt);
+                } else {
+                  specs.push(NON_LITERAL_SPECIFIER);
+                  break;
+                }
+                elemAt = skipWsComments(elemAt);
+                if (text[elemAt] === ',') {
+                  elemAt = skipWsComments(elemAt + 1);
+                } else break;
+              }
+            }
+          }
+        }
+        // navigator.serviceWorker.register('evil.js') loads a
+        // worker script outside require/import.
+        if (name === 'serviceWorker') {
+          const member = readMember(after);
+          if (member && (member.nonLiteral ||
+              member.name === 'register')) {
+            if (member.nonLiteral) {
+              specs.push(NON_LITERAL_SPECIFIER);
+            } else {
+              const end = scanCall(member.end, false);
+              if (end === null) specs.push(NON_LITERAL_SPECIFIER);
             }
           }
         }
@@ -1799,6 +1885,141 @@ function checkDeps(root) {
         pkg[field].join(', '));
     }
   }
+  // Dependency redirects and entry surfaces outside the main
+  // dependency fields: resolutions / pnpm.overrides redirect
+  // installs, workspaces pull in uninspected packages, root
+  // install scripts execute at install time, and bin/main/
+  // exports/files pointing at unscanned lib/ code ships code
+  // this check never inspected.
+  for (const field of ['resolutions']) {
+    if (pkg[field] === undefined) continue;
+    if (!pkg[field] || typeof pkg[field] !== 'object' ||
+        Array.isArray(pkg[field])) {
+      errors.push('package.json ' + field + ' must be an object');
+    } else if (Object.keys(pkg[field]).length) {
+      problems.push('package.json declares ' + field + ': ' +
+        Object.keys(pkg[field]).join(', '));
+    }
+  }
+  if (pkg.pnpm !== undefined) {
+    if (!pkg.pnpm || typeof pkg.pnpm !== 'object' ||
+        Array.isArray(pkg.pnpm)) {
+      errors.push('package.json pnpm must be an object');
+    } else if (pkg.pnpm.overrides !== undefined) {
+      if (!pkg.pnpm.overrides ||
+          typeof pkg.pnpm.overrides !== 'object' ||
+          Array.isArray(pkg.pnpm.overrides)) {
+        errors.push('package.json pnpm.overrides must be an object');
+      } else if (Object.keys(pkg.pnpm.overrides).length) {
+        problems.push('package.json declares pnpm.overrides: ' +
+          Object.keys(pkg.pnpm.overrides).join(', '));
+      }
+    }
+  }
+  if (pkg.workspaces !== undefined) {
+    const workspaceList = Array.isArray(pkg.workspaces)
+      ? pkg.workspaces
+      : pkg.workspaces && typeof pkg.workspaces === 'object' &&
+          Array.isArray(pkg.workspaces.packages)
+        ? pkg.workspaces.packages : null;
+    if (!workspaceList ||
+        workspaceList.some((entry) => typeof entry !== 'string')) {
+      errors.push('package.json workspaces must be an array of ' +
+        'paths or {packages: [...]}');
+    } else if (workspaceList.length) {
+      problems.push('package.json declares workspaces: ' +
+        workspaceList.join(', ') +
+        '; workspace packages are dependencies this scan does ' +
+        'not inspect');
+    }
+  }
+  if (pkg.scripts !== undefined) {
+    if (!pkg.scripts || typeof pkg.scripts !== 'object' ||
+        Array.isArray(pkg.scripts)) {
+      errors.push('package.json scripts must be an object');
+    } else {
+      for (const name of ['preinstall', 'install', 'postinstall',
+        'prepare']) {
+        if (typeof pkg.scripts[name] === 'string') {
+          problems.push('package.json declares scripts.' + name +
+            '; install scripts execute at install time outside ' +
+            'this scan');
+        }
+      }
+    }
+  }
+  const unscannedTarget = (field, value) => {
+    if (typeof value !== 'string' || !value.trim()) {
+      errors.push('package.json ' + field +
+        ' must be a path string');
+      return;
+    }
+    const clean = value.trim().replace(/^\.\//, '');
+    if (clean === 'package.json' || /\.json$/i.test(clean)) return;
+    const first = clean.split('/')[0];
+    const codeExt = /\.(js|mjs|cjs|ts|mts|cts|jsx|tsx)$/i
+      .test(clean);
+    if ((first === 'scripts' || first === 'hooks') && codeExt) {
+      return;
+    }
+    if (codeExt || ['lib', 'src', 'dist', 'build', 'bin', 'out']
+        .includes(first) || !/\.[A-Za-z0-9]+$/.test(clean)) {
+      gaps.push('package.json ' + field + ' points at unscanned ' +
+        'code (' + clean + '); only scripts/ and hooks/ code ' +
+        'is inspected by this check');
+    }
+  };
+  if (pkg.main !== undefined) unscannedTarget('main', pkg.main);
+  if (pkg.bin !== undefined) {
+    if (typeof pkg.bin === 'string') {
+      unscannedTarget('bin', pkg.bin);
+    } else if (pkg.bin && typeof pkg.bin === 'object' &&
+        !Array.isArray(pkg.bin)) {
+      for (const [name, value] of Object.entries(pkg.bin)) {
+        unscannedTarget('bin.' + name, value);
+      }
+    } else {
+      errors.push('package.json bin must be a string or object');
+    }
+  }
+  if (pkg.exports !== undefined) {
+    const walkExports = (value, field) => {
+      if (typeof value === 'string') {
+        unscannedTarget(field, value);
+      } else if (Array.isArray(value)) {
+        value.forEach((entry, index) =>
+          walkExports(entry, field + '[' + index + ']'));
+      } else if (value && typeof value === 'object') {
+        for (const [key, entry] of Object.entries(value)) {
+          walkExports(entry, field + '.' + key);
+        }
+      } else if (value !== null) {
+        errors.push('package.json ' + field +
+          ' must be a path, array, or conditions object');
+      }
+    };
+    walkExports(pkg.exports, 'exports');
+  }
+  if (pkg.files !== undefined) {
+    if (!Array.isArray(pkg.files) ||
+        pkg.files.some((entry) => typeof entry !== 'string')) {
+      errors.push('package.json files must be an array of paths');
+    } else {
+      for (const entry of pkg.files) {
+        const clean = entry.replace(/^\.\//, '')
+          .replace(/\/\*\*.*$/, '').replace(/\/$/, '');
+        const first = clean.split('/')[0];
+        if (['lib', 'src', 'dist', 'build', 'bin', 'out']
+            .includes(first) ||
+            (/\.(js|mjs|cjs|ts|mts|cts|jsx|tsx)$/i.test(clean) &&
+             first !== 'scripts' && first !== 'hooks')) {
+          gaps.push('package.json files ships unscanned code (' +
+            entry + '); only scripts/ and hooks/ code is ' +
+            'inspected by this check');
+        }
+      }
+    }
+  }
   // Recursive scan of scripts/** and hooks/** code files
   // (.js/.mjs/.cjs/.ts/.mts/.cts/.jsx/.tsx): a top-level-only or
   // scripts-only scan missed scripts/evil.mjs, scripts/evil.ts and
@@ -1865,6 +2086,24 @@ function checkDeps(root) {
         } else if (/\.(node|wasm)$/i.test(entry.name)) {
           gaps.push(rel + ' is a native/wasm addon this scan cannot ' +
             'inspect; a load of it is not proven dependency-free');
+        } else if (/\.(sh|bash|zsh|fish|html?|py|coffee|litcoffee|rb|php|pl|pm|ps1|psm1|bat|cmd|exe|dll|so|dylib|ejs|hbs|pug|erb|jsp|asp|aspx)$/i
+            .test(entry.name)) {
+          // Executable non-code in a scanned tree (a.sh, a.html,
+          // a.py, a.coffee in hooks/) runs outside this scan.
+          gaps.push(rel + ' is executable non-code in a scanned ' +
+            'tree; this scan cannot inspect it, so zero ' +
+            'dependencies is not proven for it');
+        } else {
+          // Extensionless executable file in a scanned tree.
+          try {
+            const stat = fs.lstatSync(abs);
+            if (!/\.[A-Za-z0-9]+$/.test(entry.name) &&
+                (stat.mode & 0o111)) {
+              gaps.push(rel + ' is an executable extensionless ' +
+                'file in a scanned tree; this scan cannot ' +
+                'inspect it');
+            }
+          } catch (_) { /* unreadable handled as gap below */ }
         }
       }
     }

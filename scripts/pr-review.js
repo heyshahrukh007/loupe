@@ -169,6 +169,26 @@ function loadComments(commentsFile) {
   });
 }
 
+// Findings count vs inline comments cross-check: 0 findings
+// with comments (or fewer findings than comments) is a
+// contradiction that would post "no findings" over real
+// inline issues. Findings above the comment count are fine
+// (summary-only findings have no inline comment).
+function crossCheckFindingsComments(findings, comments) {
+  if (!Number.isInteger(findings) || findings < 0 ||
+      !Array.isArray(comments)) {
+    throw invalidComments('findings count and comments must ' +
+      'be a non-negative integer and an array');
+  }
+  if (comments.length > findings) {
+    throw invalidComments('--findings ' + findings +
+      ' contradicts ' + comments.length +
+      ' inline comment(s); the findings count must cover ' +
+      'every inline comment');
+  }
+  return true;
+}
+
 function main() {
   const opts = parseArgs(process.argv);
   if (opts.help) {
@@ -188,6 +208,7 @@ function main() {
   // comments file must fail 64 without touching the PR.
   const comments = opts.commentsFile
     ? loadComments(opts.commentsFile) : [];
+  crossCheckFindingsComments(opts.findings, comments);
 
   const view = ghJson([
     'pr',
@@ -252,4 +273,5 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseArgs, loadComments, MAX_COMMENTS_BYTES, usage };
+module.exports = { parseArgs, loadComments,
+  crossCheckFindingsComments, MAX_COMMENTS_BYTES, usage };

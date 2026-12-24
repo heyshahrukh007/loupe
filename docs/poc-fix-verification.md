@@ -100,11 +100,14 @@ document. Closure is a conjunction — all of:
    nothing by failing after the fix.
 2. `pocAfter: "blocked"` — the same PoC, judged on the same marker,
    no longer exploits the fixed build.
-3. `variantsTried >= 2` — payload/route/auth-state variants of the
+3. `2 <= variantsTried <= 50` — payload/route/auth-state variants of the
    same root cause were tried against the fix (2–3 is the norm).
 4. `siblingPathsChecked: true` — the variant sweep over sibling paths
    ran (see `docs/variant-sweep-pr-drive.md`).
-5. `regressionTest` present with `failsOnPreFix: true` — the durable
+5. `regressionTest` present with `failsOnPreFix: true`, cited at a
+   canonical test path (never production/secret/private paths;
+   closure enforces the same bound and test-path rule even on an
+   unvalidated record) — the durable
    asset is a test in the repo's suite that fails on the pre-fix code
    and passes after. Loupe **proposes the regression test** (writes it
    as a proposal/patch for the owner to land); it does not silently
@@ -144,15 +147,23 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   adds (a key already in the repo is the audit's problem; a key this
   diff adds is stopped here). Curated provider key shapes (AWS,
   GitHub, Anthropic, OpenAI, Slack, Google, Stripe live, private-key
-  blocks, JWTs) plus generic secret-named assignments of long mixed
-  literals. Placeholder-shaped values and env lookups are not live
+  blocks, JWTs, Shopify `shppa_`, DigitalOcean `dop_v1_`,
+  HuggingFace `hf_`, SendGrid `SG.`) plus generic secret-named
+  assignments of long mixed literals (including `dbPass`,
+  `passcode`, `passwd`, `pwd`), `Authorization: Basic`
+  credentials, URL credentials (`postgres://user:pass@host`,
+  `https://user:pass@host`), and secret-assembly leads
+  (array-join and base64/hex-decode construction under a
+  secret name). Placeholder-shaped values and env lookups are not live
   keys. Reports carry **file/line/kind only — never the value, never
   the line text** — so the report is safe to paste anywhere. Loupe
   never live-verifies a flagged key.
 - **Pattern pre-check:** dangerous shapes a reviewer flags on sight
   (`eval`, `new Function`, shell-exec interpolation, `innerHTML`
-  assignment, TLS verification off, `Math.random` for secrets) in
-  code files only. A hit is a lead with file/line/kind, not a finding.
+  assignment, TLS verification off, `Math.random` for secrets,
+  `pickle.loads`, unsafe `yaml.load`, `os.system`, `shell=True`,
+  `dangerouslySetInnerHTML`, Vue `v-html`, Svelte `{@html}`,
+  `document.write`) in code files only. A hit is a lead with file/line/kind, not a finding.
 - **Inclusion/exclusion taxonomy** (`classifyPath`): `included` may be
   read by the model; `secret` (`.env*`, credential files, key
   material, `.aws/`/`.ssh/`/…) is **never sent to a model** but is
@@ -171,7 +182,10 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   deduplicated (a gitlink names 160000 once, not once per
   mode/Subproject line). A working-tree or `--staged` diff also
   names **untracked files** in `skipped` (git diff cannot see
-  them; gitignored files are not named) and the **opposite half**
+  them; gitignored files are not named, except a gitignored
+  secret-named file such as `.env`, which is named in
+  `skipped` and makes the run incomplete, exit 10 — it was
+  not scanned) and the **opposite half**
   of the change: `--staged` names unstaged modifications and a
   plain diff names staged modifications (a file changed in both
   halves is named too — its unscanned half was not judged), so

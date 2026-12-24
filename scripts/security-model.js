@@ -23,9 +23,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  CONTROL_OR_BIDI, validCalendarDate, SECRET_NAME, skipDirs, relPosix,
+  CONTROL_OR_BIDI, validCalendarDate, skipDirs, relPosix,
   inside, expiryWithinHorizon, cliGate, assertNotBackdated,
-  QUALIFIER_NEGATIONS, REVOKED_QUALIFIERS, QUALIFIER_PHRASES,
+  QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
+  foldConfusables, isSecretCitationPath, isWholeTreePattern,
 } = require('./lib');
 const {
   PLACEHOLDER_OWNER_TOKENS,
@@ -35,6 +36,37 @@ const {
 // scope and confirmation consume the same set baseline
 // scopeCovers and disposition suppression use.
 const SCOPE_NEGATIONS = QUALIFIER_NEGATIONS;
+// Separator-revocation patterns for exclusionScope, compiled
+// once from the FULL shared qualifier set (not per mention,
+// and not the REVOKED subset).
+// but/however are the conjunctions the separator pattern
+// itself consumes ("`src/b.js` but `src/a.js` excluded" must
+// not self-trip on "but"); the revocation word after them
+// still trips. Prose determiners/modals in the full set
+// (other/next/following/after/when/if/may/will/...) likewise
+// do not revoke by themselves after a conjunction —
+// "category: authz and other words here" is prose, while
+// "category: authz and invalidated" still revokes.
+const SEPARATOR_PROSE = new Set([
+  'but', 'however', 'other', 'next', 'following', 'after',
+  'when', 'if', 'may', 'will', 'shall', 'should', 'could',
+  'would', 'must', 'kind', 'apart', 'aside', 'beyond', 'out',
+]);
+const QUALIFIER_ALT = [...QUALIFIER_NEGATIONS]
+  .filter((token) => !SEPARATOR_PROSE.has(token))
+  .sort((a, b) => b.length - a.length).join('|');
+const SEPARATOR_REVOCATION_RES = [
+  new RegExp('^\\s*(?:(?:is|are|was|were)\\s+)?' +
+    '(?:covered|included)\\s+(?:and|but|then)\\s+' +
+    '(?:also\\s+|now\\s+)?(?:' + QUALIFIER_ALT +
+    '|not\\s+(?:covered|included))\\b', 'i'),
+  new RegExp('^\\s*(?:[\u2014\u2013-]{1,2}|;|,|/)?\\s*' +
+    '(?:(?:and|but|then|however)\\s+)?' +
+    '(?:also\\s+|now\\s+|currently\\s+)?(?:' + QUALIFIER_ALT +
+    '|not\\s+(?:covered|included)|' +
+    'outside(?:\\s+(?:coverage|scope))?|' +
+    '(?:covered|included|coverage)\\?)\\b', 'i'),
+];
 
 const MODEL_NAME = 'SECURITY_MODEL.md';
 const SKIP_DIRS = skipDirs('vendor');
@@ -353,8 +385,13 @@ function buildCorpus(root, files, modelSet) {
   let bytes = 0;
   let count = 0;
   for (const relative of files) {
+    // ONE secret definition: the shared isSecretCitationPath
+    // (lib.js). A citation-secret file (.pgpass, client.ovpn,
+    // a/id_rsa/b, .config/gh/hosts.yml, ...) is never read
+    // into the symbol corpus, exactly as it is never cited or
+    // content-hashed by the baseline.
     if (modelSet.has(relative) || BINARY_EXT.test(relative) ||
-        SECRET_NAME.test(path.posix.basename(relative))) continue;
+        isSecretCitationPath(relative)) continue;
     if (count >= MAX_CORPUS_FILES || bytes >= MAX_CORPUS_BYTES) {
       gaps.push({ scope: 'symbol-corpus', reason: 'corpus cap reached; symbol check is partial' });
       break;
@@ -502,7 +539,11 @@ function exclusionScope(entry) {
   // Zero-width/control characters must not defeat negation
   // ("ex\u200bcluded"): strip them before tokenizing. The
   // model checker separately flags hidden characters.
-  const text = String(entry.text || '')
+  // Confusable folding first: a negation spelled with a
+  // Cyrillic/Greek lookalike, fullwidth letters, or accents
+  // ("\u0435xcluded", "p\u0435nding") tokenizes as the word
+  // it reads as, so it cannot slip past the qualifier set.
+  const text = foldConfusables(String(entry.text || ''))
     .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '');
   const isNegToken = (token) => token.replace(/'/g, '').split('-')
     .some((part) => SCOPE_NEGATIONS.has(part));
@@ -539,12 +580,8 @@ function exclusionScope(entry) {
     });
   }
   mentions.sort((a, b) => a.start - b.start);
-  const FORWARD_NEGATIONS = new Set([
-    'not', 'no', 'never', 'except', 'excluding', 'excepting',
-    'without', 'minus', 'omitting', 'skipping', 'ignoring',
-    'waiving', 'dropping', 'removing', 'exempting', 'apart',
-    'other', 'beyond', 'non', 'but',
-  ]);
+  // FORWARD_NEGATIONS is the shared lib.js set (but + outside
+  // included), the same one baseline scopeCovers uses.
   const mentionNegated = (mention, index) => {
     const prevEnd = index > 0 ? mentions[index - 1].end : 0;
     let before = text.slice(prevEnd, mention.start);
@@ -568,24 +605,20 @@ function exclusionScope(entry) {
     // the separator must not strip it. Rationale prose after
     // the separator ("— reports hold no member data") does not
     // start with a bare negation and stays positive.
-    // The bare-negation vocabulary is the shared revocation
-    // set (revoked/lapsed/suspended/denied/rejected/paused/
-    // proposed/formerly/previously/was covered/covered? all
-    // negate after a separator, like excluded always did).
-    const revokedAlt = [...REVOKED_QUALIFIERS]
-      .sort((a, b) => b.length - a.length).join('|');
-    if (new RegExp('^\\s*(?:(?:is|are|was|were)\\s+)?' +
-          '(?:covered|included)\\s+(?:and|but|then)\\s+' +
-          '(?:also\\s+|now\\s+)?(?:' + revokedAlt +
-          '|not\\s+(?:covered|included))\\b', 'i')
-        .test(afterRaw) ||
-        new RegExp('^\\s*(?:[—–-]{1,2}|;|,|/)?\\s*' +
-          '(?:(?:and|but|then|however)\\s+)?' +
-          '(?:also\\s+|now\\s+|currently\\s+)?(?:' + revokedAlt +
-          '|not\\s+(?:covered|included)|' +
-          'outside(?:\\s+(?:coverage|scope))?|' +
-          '(?:covered|included|coverage)\\?)\\b', 'i')
-          .test(afterRaw) ||
+    // The bare-negation vocabulary is the FULL shared
+    // qualifier set, not the REVOKED subset (round 25):
+    // revoked/lapsed/suspended/denied/rejected/paused/
+    // proposed/formerly/previously/was covered/covered? and
+    // invalidated/forbidden/removed/deferred/barred/
+    // disallowed/deleted/dropped/ignored/bypassed/blocked/
+    // postponed/incomplete/rescinded/declined/refused/vetoed/
+    // annulled/overturned/terminated/undecided/undetermined/
+    // inconclusive all negate after a separator, like
+    // excluded always did. The regexes are hoisted module
+    // scope (SEPARATOR_REVOCATION_RES), not recompiled per
+    // mention.
+    if (SEPARATOR_REVOCATION_RES.some((pattern) =>
+          pattern.test(afterRaw)) ||
         /^\s*(?:[—–-]{1,2}|;|,)?\s*(?:covered|included|coverage)\?/i
           .test(afterRaw)) return true;
     let after = afterRaw.split(/[.;\n]/)[0];
@@ -647,8 +680,14 @@ function exclusionScope(entry) {
     !negatedPaths.has(scopePath));
   const categories = [...positiveCategories].filter((name) =>
     !negatedCategories.has(name));
+  // Broad includes a whole source tree (`src/`, `src/**`,
+  // `lib/**` — the shared TREE_NAMES via isWholeTreePattern):
+  // an exclusion covering src/ wholesale, even with a
+  // category, suppresses a tree, not a named surface, so it
+  // is reported broad/unresolved and suppresses nothing.
   const broad = paths.some((scopePath) =>
-    ['.', '', '*', '**', '/', '**/*'].includes(scopePath)) ||
+    ['.', '', '*', '**', '/', '**/*'].includes(scopePath) ||
+    isWholeTreePattern(scopePath)) ||
     categories.some((name) => ['*', '**', '.'].includes(name));
   return {
     paths, categories, broad,
@@ -706,6 +745,15 @@ function exclusionScope(entry) {
 // export names alias them for the doc-token tests.
 const CONFIRMATION_QUALIFIERS = QUALIFIER_NEGATIONS;
 const CONFIRMATION_QUALIFIER_PHRASES = QUALIFIER_PHRASES;
+// Phrase lookup precomputed once: joined-phrase set + max
+// phrase length, so isConfirmedText checks window n-grams by
+// set lookup (short-circuiting on the first hit) instead of
+// scanning every phrase against every window position for
+// every "confirmed" in a large model file.
+const CONFIRMATION_PHRASE_SET = new Set(
+  QUALIFIER_PHRASES.map((phrase) => phrase.join(' ')));
+const CONFIRMATION_PHRASE_MAX = Math.max(
+  ...QUALIFIER_PHRASES.map((phrase) => phrase.length));
 // A period after one of these (or a single-letter initial, or
 // between digits in a date/decimal) is not a sentence boundary.
 const SENTENCE_ABBREVIATIONS = new Set([
@@ -717,10 +765,16 @@ const SENTENCE_ABBREVIATIONS = new Set([
 ]);
 
 function isConfirmedText(text, today) {
+  // Confusable folding first (Cyrillic/Greek lookalikes,
+  // fullwidth, accents): "c\u043enfirmed p\u0435nding" and
+  // fullwidth spellings judge as the words they read as, so a
+  // lookalike qualifier cannot evaporate and a lookalike
+  // "confirmed" cannot sneak past the qualifier window.
+  const folded = foldConfusables(String(text));
   // "confirmed*" is a footnoted/qualified confirmation, not a
   // plain one (markdown bold **confirmed** still confirms).
-  if (/(?<!\*)\bconfirmed\*(?!\*)/i.test(String(text))) return false;
-  const cleaned = String(text)
+  if (/(?<!\*)\bconfirmed\*(?!\*)/i.test(folded)) return false;
+  const cleaned = folded
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,
       'noissues')
     // A Review-by date field is policy metadata, not a
@@ -778,16 +832,43 @@ function isConfirmedText(text, today) {
         /^q[1-4]$/.test(token))) return false;
     // A revocation opening the next sentence revokes this
     // confirmation ("confirmed. disputed", "confirmed.
-    // Revoked by the owner"): the sentence boundary resets
-    // ordinary qualifiers ("confirmed. Owner: May Chen",
-    // "confirmed. Next review: June" confirm), never a
-    // revocation of the confirmation itself.
-    const nextSentence = tokens.slice(index + 1, index + 6)
+    // invalidated.", "confirmed. Revoked by the owner",
+    // "confirmed. It was forbidden"): the sentence boundary
+    // resets ordinary qualifiers in field sentences
+    // ("confirmed. Owner: May Chen", "confirmed. Next review:
+    // June" confirm), never a revocation of the confirmation
+    // itself. The vocabulary is the FULL shared qualifier set
+    // (round 25), checked in predicate position — sentence
+    // opener, after a subject (it/this/status/coverage/...),
+    // after a copula, or anywhere in a short revocation
+    // sentence — so a name/date field sentence ("Owner: May
+    // Chen", where May is a name) still confirms.
+    const nextSentence = tokens.slice(index + 1, index + 13)
       .filter((entry) =>
         entry.sentence === tokens[index].sentence + 1)
       .map((entry) => entry.token);
-    if (nextSentence.slice(0, 3).some((token) =>
-      REVOKED_QUALIFIERS.has(token))) return false;
+    const fieldSentence =
+      nextSentence[0] === 'owner' ||
+      (nextSentence[0] === 'next' && nextSentence[1] === 'review');
+    if (!fieldSentence && nextSentence.length) {
+      const predicateAt = [0];
+      if (['it', 'this', 'that', 'status', 'coverage',
+          'confirmation', 'exclusion', 'scope', 'also', 'now',
+          'currently', 'then'].includes(nextSentence[0])) {
+        predicateAt.push(1);
+        if (['is', 'was', 'has', 'have', 'been', 'are', 'were']
+            .includes(nextSentence[1])) predicateAt.push(2);
+      }
+      if (['is', 'was', 'has', 'have', 'been', 'are', 'were']
+          .includes(nextSentence[0])) predicateAt.push(1);
+      const nextQualifier = (token) =>
+        QUALIFIER_NEGATIONS.has(token) &&
+        !['but', 'however', 'other', 'following'].includes(token);
+      if (predicateAt.some((at) =>
+            nextQualifier(nextSentence[at])) ||
+          (nextSentence.length <= 4 &&
+           nextSentence.some(nextQualifier))) return false;
+    }
     // Future-dated confirmation is not confirmed: "confirmed
     // effective/for/during/starting 2027", "confirmed on
     // 2027-01-01" (after today) take effect later, not now.
@@ -815,10 +896,17 @@ function isConfirmedText(text, today) {
         /^(by|in)$/.test(token) &&
         /^20\d{2}$/.test(window[at + 1] || '') &&
         !/^\d{1,2}$/.test(window[at + 2] || ''))) return false;
-    for (const phrase of CONFIRMATION_QUALIFIER_PHRASES) {
-      if (window.some((token, at) =>
-        phrase.every((word, offset) => window[at + offset] === word))) {
-        return false;
+    // Precomputed phrase set: window n-grams by lookup,
+    // short-circuit on the first qualifier phrase found.
+    for (let at = 0; at < window.length; at += 1) {
+      let gram = '';
+      for (let len = 1; len <= CONFIRMATION_PHRASE_MAX &&
+          at + len <= window.length; len += 1) {
+        gram = len === 1 ? window[at]
+          : gram + ' ' + window[at + len - 1];
+        if (len > 1 && CONFIRMATION_PHRASE_SET.has(gram)) {
+          return false;
+        }
       }
     }
     const before = tokens[index - 1];
@@ -832,7 +920,7 @@ function isConfirmedText(text, today) {
 
 function exclusionState(entry, today) {
   const reasons = [];
-  if (/\bunresolved\b|\btbd\b|pending confirmation|needs confirmation|review needed|signoff awaited|awaiting signoff|not yet confirmed/i.test(entry.text)) {
+  if (/\bunresolved\b|\btbd\b|pending confirmation|needs confirmation|review needed|signoff awaited|awaiting signoff|not yet confirmed/i.test(foldConfusables(entry.text))) {
     reasons.push('marked unresolved');
   }
   if (entry.ambiguousReviewBy) {
@@ -1149,8 +1237,17 @@ function checkSecurityModel(root, options = {}) {
 
   const symlinkWarnings = warnings.some((warning) =>
     /symlinked-model|escaping-symlink-model/.test(warning.kind));
+  // Unresolved exclusions and id-less invariants are
+  // incomplete policy, never a clean check (round 25): the
+  // exclusion suppresses nothing and the invariant cannot be
+  // cited, so the model has open questions — exit 10, the
+  // same incomplete the baseline check already reported for
+  // these warnings.
+  const incompletePolicy = unresolvedExclusions.length > 0 ||
+    warnings.some((warning) =>
+      warning.kind === 'invariant-without-id');
   const exitCode = problems.length ? 1
-    : gaps.length || symlinkWarnings ? 10 : 0;
+    : gaps.length || symlinkWarnings || incompletePolicy ? 10 : 0;
   return {
     root,
     forPath: options.forPath || null,

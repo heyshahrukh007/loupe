@@ -211,3 +211,11 @@ characters are probed only up to the cut (recorded as a gap).
 Patterns are executed as regular expressions, so a corpus or derived
 file is trusted input: only run patterns you or the auditor wrote,
 never patterns supplied by the repository under review.
+
+Scan coverage honesty: template/config/text files outside the scan
+extension set (.ejs/.hbs/.handlebars/.pug/.jinja/.jinja2/.twig/
+.erb/.jsp/.asp/.aspx/.coffee/.litcoffee/.inc/.php5/.pyi/.rbw/
+.psm1/.psd1/.txt/.md, extensionless `config`, `app.config`,
+`a.sh.txt`) and nested `node_modules/`/`.git/`/`.loupe/` trees
+are named gaps beside a clean file — only the root copies of
+those trees are excluded by design.

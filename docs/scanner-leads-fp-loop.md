@@ -339,7 +339,12 @@ the scanner `gateFindings` re-check disposition validity
 so `false-positive` on a confirmed finding, a missing
 control, expiry `9999-99-99`/`2999-01-01`, or `mitigated` +
 confirmed suppresses and gates nothing. Scanner-message
-redaction covers any `Authorization:` scheme (`ApiKey`,
+redaction covers PGP private-key blocks, mnemonic/seed/recovery
+phrase values, recovery/backup/auth/verification/otp/totp/2fa
+codes, secret answers, `GOCSPX-`/`xai-`/`sbp_`/`cfat_` tokens,
+and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/
+`deployKey=`/`licenseKey=`/`wallet=` names, plus any
+`Authorization:` scheme (`ApiKey`,
 `Custom`, `X-Api-Key`, …), bare keyword values (`secret <v>`,
 `token <v>`, `x-api-key <v>`, `session <v>`, `credentials
 <v>`, `private key <v>`, `aws secret access key <v>`, `key
@@ -419,8 +424,11 @@ finding's file suppresses the gate (an accepted risk the owner
 signed), while a negated/other-file scope suppresses nothing and
 is reported in `scopeMismatch`. Exit 10 when the document is
 partial (gaps, `not_inspected`, unfinished ledger, expired
-outcome, a scope mismatch, or an unclear finding at/above the
-floor — unfinished verification); exit 64 on invalid input; exit 0
+outcome, a scope mismatch, an unclear finding at/above the
+floor, or an unchecked HIGH/MEDIUM finding (explicit or verdict
+absent — unfinished second-check verification, never clean even
+in an unvalidated document; LOW/INFO may stay unchecked)); exit
+64 on invalid input; exit 0
 clean. Refuted findings with a covering disposition never gate, and
 design findings gate through the design baseline, not this command. This is the
 CI-shaped version of the same verdict discipline the baseline gate
@@ -455,7 +463,9 @@ the generated YAML structurally, with every free-text value quoted so
 a hostile pattern/message cannot inject YAML structure). One instance
 is a fix, not a pattern: below the recurrence bar the generator exits
 10 and writes nothing. Complex multi-pattern rules are written by
-hand, not generated.
+hand, not generated. Multi-language rules generate canary
+fixtures for every language in the rule, each with its own
+comment syntax and extension.
 
 ## Exit codes
 

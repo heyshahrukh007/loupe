@@ -3,7 +3,7 @@
 //
 //   node scripts/pr-status.js start <pr> [--round N]
 //   node scripts/pr-status.js stage <pr> source|evidence|finding [--round N]
-//   node scripts/pr-status.js complete <pr> [--findings N] [--review-url URL] [--round N]
+//   node scripts/pr-status.js complete <pr> --findings N [--review-url URL] [--round N]
 //   node scripts/pr-status.js fail <pr> [--message "..."] [--round N]
 
 const { spawnSync } = require('child_process');
@@ -44,7 +44,25 @@ function sanitizeInline(value, maxChars) {
 // would be published. Credential-bearing URLs are invalid usage
 // on the CLI path and redacted on the direct-build path.
 const CREDENTIAL_PARAM =
-  /^(access[-_]?token|api[-_]?key|auth|authorization|credential|key|passwd|password|pwd|secret|session|sig|signature|token)$/i;
+  /^(access[-_]?token|api[-_]?key|api[-_]?secret|auth|auth[-_]?token|authorization|bearer|client[-_]?secret|credential|id[-_]?token|jwt|key|passwd|password|private[-_]?token|pwd|refresh[-_]?token|secret|session|session[-_]?token|sig|signature|token)$/i;
+// Fragment credentials ride in several shapes:
+// #access_token=x, #/callback?access_token=x,
+// #access_token:x, and a bare JWT fragment.
+function fragmentParams(hash) {
+  const raw = String(hash || '').replace(/^#/, '');
+  const queryAt = raw.indexOf('?');
+  const text = queryAt === -1 ? raw : raw.slice(queryAt + 1);
+  const params = new URLSearchParams(
+    text.replace(/;/g, '&').replace(/:/g, '='));
+  return params;
+}
+function fragmentHasCredential(hash) {
+  const raw = String(hash || '').replace(/^#/, '');
+  if (/^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./.test(raw)) {
+    return true;
+  }
+  return credentialParams(fragmentParams(hash)).length > 0;
+}
 function credentialParams(params) {
   return [...params.keys()].filter((key) =>
     CREDENTIAL_PARAM.test(key));
@@ -57,9 +75,7 @@ function isValidReviewUrl(value) {
     const url = new URL(value);
     if (url.username || url.password) return false;
     if (credentialParams(url.searchParams).length) return false;
-    const fragment = new URLSearchParams(
-      url.hash.replace(/^#/, ''));
-    if (credentialParams(fragment).length) return false;
+    if (fragmentHasCredential(url.hash)) return false;
     return url.protocol === 'https:' && Boolean(url.hostname);
   } catch (_) {
     return false;
@@ -77,15 +93,13 @@ function redactReviewUrl(value) {
     for (const key of credentialParams(url.searchParams)) {
       url.searchParams.set(key, 'REDACTED');
     }
-    if (url.hash.includes('=')) {
-      const fragment = new URLSearchParams(
-        url.hash.replace(/^#/, ''));
-      let changed = false;
+    if (fragmentHasCredential(url.hash)) {
+      const fragment = fragmentParams(url.hash);
       for (const key of credentialParams(fragment)) {
         fragment.set(key, 'REDACTED');
-        changed = true;
       }
-      if (changed) url.hash = fragment.toString();
+      url.hash = credentialParams(fragment).length
+        ? fragment.toString() : 'REDACTED';
     }
     return url.href;
   } catch (_) {
@@ -122,12 +136,26 @@ function usage() {
     'Usage:',
     '  node scripts/pr-status.js start <pr> [--round N]',
     '  node scripts/pr-status.js stage <pr> source|evidence|finding [--round N]',
-    '  node scripts/pr-status.js complete <pr> [--findings N] [--review-url URL] [--round N]',
+    '  node scripts/pr-status.js complete <pr> --findings N [--review-url URL] [--round N]',
     '  node scripts/pr-status.js fail <pr> [--message "..."] [--round N]',
     '',
     'Findings review (final):',
     '  node scripts/pr-review.js post <pr> --findings N [--round N] [--comments-file path.json]',
   ].join('\n');
+}
+
+// A fail --message lands in a public GitHub comment:
+// @mentions would ping people, markdown links/images and
+// raw HTML would render operator-supplied markup. Neutralize
+// all three while keeping the text readable.
+function sanitizeMessage(value, maxChars) {
+  return sanitizeInline(value, maxChars)
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/<\s*(https?:\/\/[^>\s]+)\s*>/gi, '$1')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/@(?=[A-Za-z0-9])/g, '@\u200b');
 }
 
 function stageLine(active) {
@@ -169,14 +197,22 @@ function buildChrome(opts) {
 
   let headline;
   if (opts.state === 'complete') {
-    const parsed = opts.findings != null ? Number(opts.findings) : 0;
-    const n = Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
-    headline =
-      n === 0
+    // A non-numeric/absent findings count is unknown, never
+    // "no findings": only an explicit integer 0 is clean.
+    const parsed = opts.findings != null &&
+        String(opts.findings).trim() !== ''
+      ? Number(opts.findings) : NaN;
+    const valid = Number.isInteger(parsed) && parsed >= 0 &&
+      parsed <= MAX_COUNT;
+    headline = !valid
+      ? '**Loupe** · Complete — findings count unavailable · round ' +
+        round
+      : parsed === 0
         ? '**Loupe** · Complete — no findings · round ' + round
-        : '**Loupe** · Complete — ' + n + ' issue(s) · round ' + round;
+        : '**Loupe** · Complete — ' + parsed +
+          ' issue(s) · round ' + round;
   } else if (opts.state === 'failed') {
-    const message = sanitizeInline(opts.message, MAX_MESSAGE_CHARS);
+    const message = sanitizeMessage(opts.message, MAX_MESSAGE_CHARS);
     headline =
       '**Loupe** · Failed' +
       (message ? ' — ' + message : '') +
@@ -419,6 +455,11 @@ function parseArgs(argv) {
   if (cmd === 'stage' && !seen.has('stage')) {
     return { error: true, exitCode: 64 };
   }
+  // complete without --findings used to post "no findings"
+  // by default; the count is required, like pr-review.
+  if (cmd === 'complete' && !seen.has('--findings')) {
+    return { error: true, exitCode: 64 };
+  }
   return out;
 }
 
@@ -498,6 +539,7 @@ module.exports = {
   MAX_MESSAGE_CHARS,
   MAX_REVIEW_URL_CHARS,
   sanitizeInline,
+  sanitizeMessage,
   isValidReviewUrl,
   redactReviewUrl,
   usage,

@@ -368,6 +368,16 @@ function parseAdr(fileName, text) {
       }
     }
   }
+  // Placeholder-only content is not a decision: TBD sections,
+  // a TBD Confirmation/Revisit trigger, or a future Date make
+  // the ADR invalid, never an accepted record.
+  const isPlaceholder = (value) => {
+    const lines = String(value || '').split('\n')
+      .map((line) => line.trim()).filter(Boolean);
+    return lines.length > 0 && lines.every((line) =>
+      /^(tbd|todo|to be decided|to be determined|pending|n\/a|none|unknown)[.!]?$/i
+        .test(line));
+  };
   const status = (fields.status || '').toLowerCase();
   if (!ADR_STATUSES.has(status)) {
     errors.push(label + ': Status must be one of ' +
@@ -375,11 +385,20 @@ function parseAdr(fileName, text) {
   }
   if (!isIsoDate(fields.date)) {
     errors.push(label + ': Date must be an ISO date');
+  } else if (Date.parse(fields.date + 'T00:00:00Z') >
+      Date.now() + 24 * 60 * 60 * 1000) {
+    errors.push(label + ': Date is in the future; an ADR cannot ' +
+      'be dated after it is read');
   }
   for (const required of ['context', 'decision', 'consequences']) {
     if (!sections[required] || !sections[required].join('\n').trim()) {
       errors.push(label + ': missing or empty ## ' +
         required[0].toUpperCase() + required.slice(1) + ' section');
+    } else if (isPlaceholder(sections[required].join('\n'))) {
+      errors.push(label + ': ## ' +
+        required[0].toUpperCase() + required.slice(1) +
+        ' section is placeholder-only (TBD); a decision record ' +
+        'must state the actual ' + required);
     }
   }
   // An accepted ADR states how we will know the decision still holds
@@ -390,9 +409,16 @@ function parseAdr(fileName, text) {
         !sections.confirmation.join('\n').trim()) {
       errors.push(label + ': accepted ADR needs a non-empty ' +
         '## Confirmation section (how the decision is checked)');
+    } else if (isPlaceholder(sections.confirmation.join('\n'))) {
+      errors.push(label + ': ## Confirmation section is ' +
+        'placeholder-only (TBD); an accepted ADR must state ' +
+        'how the decision is checked');
     }
     if (!fields['revisit-when']) {
       errors.push(label + ': accepted ADR needs a Revisit-when trigger');
+    } else if (isPlaceholder(fields['revisit-when'])) {
+      errors.push(label + ': Revisit-when is placeholder-only ' +
+        '(TBD); an accepted ADR needs a real revisit trigger');
     }
   }
   const refs = {};
@@ -525,7 +551,18 @@ function loadDecisions(dir, options = {}) {
     return { errors: [dir + ': too many entries'], adrs };
   }
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.name.endsWith('.md')) continue;
+    if (!entry.name.endsWith('.md')) {
+      // Decision-shaped files under other extensions (.mdx,
+      // .MD, .markdown) are inventoried as errors, never
+      // silently skipped beside the loaded ADRs.
+      if (/\.(mdx|markdown)$/i.test(entry.name) ||
+          /\.MD$/.test(entry.name)) {
+        errors.push(entry.name + ': decision file with a ' +
+          'non-.md extension is not loaded; rename it to ' +
+          'NNNN-short-title.md so it is inventoried');
+      }
+      continue;
+    }
     const absolute = path.join(dir, entry.name);
     if (entry.isSymbolicLink() || !entry.isFile()) {
       errors.push(entry.name + ': not a regular file (symlinks refused)');

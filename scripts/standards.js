@@ -16,7 +16,8 @@
 // words. No OWASP/CWE descriptive text is reproduced (OWASP material is
 // CC-BY-SA; see NOTICE for the attribution and license fencing).
 
-const { isPlainObject, CONTROL_OR_BIDI } = require('./lib');
+const { isPlainObject, CONTROL_OR_BIDI,
+  isPlaceholderText } = require('./lib');
 
 const NOT_APPLICABLE = 'not_applicable';
 
@@ -267,6 +268,10 @@ function validateStandards(standards, label, severity) {
         bad('needs a justification naming the evidence behind the ' +
           'vector (12-1000 chars, no control/bidi characters; a score ' +
           'without evidence is decoration)');
+      } else if (isPlaceholderText(cvss.justification)) {
+        bad('justification is a placeholder ("' +
+          cvss.justification.trim() + '"); the vector needs ' +
+          'evidence a reviewer can check, not a deferral');
       }
       if (typeof cvss.baseScore !== 'number' ||
           !Number.isFinite(cvss.baseScore) ||

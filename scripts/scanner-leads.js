@@ -73,6 +73,51 @@ const CONTROL_KINDS = new Set([
 // Snippet text is never read at all.
 const CONTROL_OR_BIDI_GLOBAL = new RegExp(CONTROL_OR_BIDI.source, 'gu');
 
+// Compound credential names count, not just the bare keyword:
+// (module scope: sanitizeText runs per SARIF result, up to
+// 20k in one ingest; recompiling these RegExps per call was
+// a self-inflicted DoS on hostile scanner output)
+// dbPassword / myPassword / passwordValue / tokenValue /
+// secretAnswer / passwdHash, DB_PASS / MYSQL_PWD / SMTP_PASS,
+// pass: / creds:, JSESSIONID / PHPSESSID / connect.sid.
+// Over-redacting a value whose name merely contains a
+// credential word is the safe side in a lead message.
+const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
+  'passphrase|secret|token|credentials?|creds|mnemonic|' +
+  'cookies?|wallet|totp)' +
+  '[A-Za-z0-9_-]*|' +
+  '[A-Za-z0-9_-]*?(?:private|secret|access|encryption|' +
+  'signing|account|master|api|auth|session|jwt|ssh|deploy|' +
+  'license)[_-]?key' +
+  '[A-Za-z0-9_-]*|' +
+  '[A-Za-z0-9]+[_-](?:pass|pwd|password|passwd|secret|token|key)' +
+  '[A-Za-z0-9_-]*|' +
+  'client[_-]?secret|(?:aws[_-]?)?secret[_-]?access[_-]?key|' +
+  'secret[_-]?key|private[_-]?key|access[_-]?token|' +
+  'refresh[_-]?token|auth[_-]?token|session[_-]?id|session|' +
+  'jsessionid|phpsessid|connect\\.sid|' +
+  'secret|api[_-]?key|apikey|account[_-]?key|encryption[_-]?key|' +
+  'signing[_-]?key|master[_-]?key|jwt[_-]?secret|' +
+  // dbPass=, passcode=, sid=, otp=, pin=, cvv=,
+  // clientId=/client_id=, private= are credential names too.
+  '[A-Za-z0-9_-]*?passcode[A-Za-z0-9_-]*|' +
+  '[A-Za-z][A-Za-z0-9_-]*?pass(?:word|code)?[A-Za-z0-9_-]*|' +
+  'client[_-]?id|sid|otp|totp|pin|cvv|private|' +
+  // cookie=/totp=/mnemonic=/seedPhrase=/sshKey=/deployKey=/
+  // licenseKey=/wallet= and the code names (recoveryCode=,
+  // backup_code=, authCode=, verificationCode=, otpCode=,
+  // totpCode=, 2faCode=) are credential names too.
+  'seed[_-]?phrase|recovery[_-]?phrase|secret[_-]?answer|' +
+  'security[_-]?answer|' +
+  '(?:recovery|backup|auth|verification|otp|totp|2fa)' +
+  '[_-]?codes?|' +
+  'credentials?|creds|pass|pwd|token|cookie|wallet|mnemonic)';
+const VALUE = '(?:(?!\\[redacted\\])(?:"[^"]*"|\'[^\']*\'|[^\\s,;}\\]]+))';
+const KEYWORD_VALUE_RE = new RegExp(
+  '["\']?\\b(' + KEYWORD + ')["\']?\\s*[:=]\\s*' + VALUE, 'gi');
+const KEY_AUTH_VALUE_RE = new RegExp(
+  '\\b(key|auth)\\s*[:=]\\s*' + VALUE, 'gi');
+
 function sanitizeText(value, max = MAX_MESSAGE) {
   if (typeof value !== 'string') return '';
   // Bound the work before any regex runs: a 100k-char hostile
@@ -81,36 +126,16 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   const bounded = value.slice(0, Math.max(max, 0) + 2048);
   let text = bounded.replace(CONTROL_OR_BIDI_GLOBAL, ' ')
     .replace(/\s+/g, ' ').trim();
-  // Compound credential names count, not just the bare keyword:
-  // dbPassword / myPassword / passwordValue / tokenValue /
-  // secretAnswer / passwdHash, DB_PASS / MYSQL_PWD / SMTP_PASS,
-  // pass: / creds:, JSESSIONID / PHPSESSID / connect.sid.
-  // Over-redacting a value whose name merely contains a
-  // credential word is the safe side in a lead message.
-  const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
-    'passphrase|secret|token|credentials?|creds)' +
-    '[A-Za-z0-9_-]*|' +
-    '[A-Za-z0-9_-]*?(?:private|secret|access|encryption|' +
-    'signing|account|master|api|auth|session|jwt)[_-]?key' +
-    '[A-Za-z0-9_-]*|' +
-    '[A-Za-z0-9]+[_-](?:pass|pwd|password|passwd|secret|token|key)' +
-    '[A-Za-z0-9_-]*|' +
-    'client[_-]?secret|(?:aws[_-]?)?secret[_-]?access[_-]?key|' +
-    'secret[_-]?key|private[_-]?key|access[_-]?token|' +
-    'refresh[_-]?token|auth[_-]?token|session[_-]?id|session|' +
-    'jsessionid|phpsessid|connect\\.sid|' +
-    'secret|api[_-]?key|apikey|account[_-]?key|encryption[_-]?key|' +
-    'signing[_-]?key|master[_-]?key|jwt[_-]?secret|' +
-    // dbPass=, passcode=, sid=, otp=, pin=, cvv=,
-    // clientId=/client_id=, private= are credential names too.
-    '[A-Za-z0-9_-]*?passcode[A-Za-z0-9_-]*|' +
-    '[A-Za-z][A-Za-z0-9_-]*?pass(?:word|code)?[A-Za-z0-9_-]*|' +
-    'client[_-]?id|sid|otp|pin|cvv|private|' +
-    'credentials?|creds|pass|pwd|token)';
-  const VALUE = '(?:(?!\\[redacted\\])(?:"[^"]*"|\'[^\']*\'|[^\\s,;}\\]]+))';
   text = text
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+    // Private-key blocks, including the PGP spelling
+    // (-----BEGIN PGP PRIVATE KEY BLOCK----- ... -----END
+    // PGP PRIVATE KEY BLOCK-----), whole block gone.
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
       '[redacted-private-key]')
+    .replace(/\bGOCSPX-[A-Za-z0-9_-]{6,}\b/g, '[redacted-token]')
+    .replace(/\bxai-[A-Za-z0-9_-]{8,}\b/g, '[redacted-token]')
+    .replace(/\bsbp_[A-Za-z0-9_-]{6,}\b/g, '[redacted-token]')
+    .replace(/\bcfat_[A-Za-z0-9_-]{6,}\b/g, '[redacted-token]')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16,}\b/g, '[redacted-aws-key]')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[redacted-token]')
@@ -165,6 +190,22 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1[redacted]')
     .replace(/\b((?:set-)?cookie\s+)(?:[A-Za-z0-9_-]+=[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
       '$1[redacted]')
+    // Mnemonic / seed phrase / recovery phrase values are
+    // multi-word: redact the whole phrase, not one word
+    // ("mnemonic is alpha bravo ...", "seed phrase: alpha
+    // bravo ...", "recovery phrase alpha bravo ...").
+    .replace(/\b((?:mnemonic(?:\s+phrase)?|seed\s+phrase|recovery\s+phrase)\s*(?:[:=]\s*|\s+is\s+|\s+))(?:"[^"]*"|'[^']*'|[^.;,]+)/gi,
+      '$1[redacted]')
+    // Recovery/backup/auth/verification/otp/totp/2fa codes,
+    // named or bare ("recovery code is 123456", "otp code
+    // 123456", "backup codes: 1111 2222", "totp 123456").
+    .replace(/\b((?:recovery|backup|auth|verification|otp|totp|2fa|one[-\s]?time)\s+codes?\s*(?:[:=]\s*|\s+is\s+|\s+))(?:"[^"]*"|'[^']*'|[^\s,;}\]]+(?:\s+\d[\d-]{2,})*)/gi,
+      '$1[redacted]')
+    .replace(/\b((?:otp|totp|2fa)\s*(?:[:=]\s*|\s+is\s+))\S+/gi,
+      '$1[redacted]')
+    // Secret/security answer values ("secret answer is X").
+    .replace(/\b((?:secret|security)\s+answer\s*(?:[:=]\s*|\s+is\s+|\s+))(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
     // A passphrase value is multi-word: redact to the end of
     // the sentence, not just the first word ("passphrase
     // correct horse battery staple" leaves nothing behind).
@@ -173,10 +214,8 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // Key/value secrets, quoted or not: password=hunter2,
     // {"password":"hunter2"}, 'password':'hunter2',
     // AccountKey=..., aws_secret_access_key=..., key=..., auth=...
-    .replace(new RegExp('["\']?\\b(' + KEYWORD +
-      ')["\']?\\s*[:=]\\s*' + VALUE, 'gi'), '$1=[redacted]')
-    .replace(new RegExp('\\b(key|auth)\\s*[:=]\\s*' + VALUE, 'gi'),
-      '$1=[redacted]')
+    .replace(KEYWORD_VALUE_RE, '$1=[redacted]')
+    .replace(KEY_AUTH_VALUE_RE, '$1=[redacted]')
     .replace(/\b(password|passwd|pwd|passphrase|secret|token|api[_-]?key|x-api-key|session|credentials?|private\s+key|key)\s+is\s+\S+/gi,
       '$1 is [redacted]')
     // Bare space-separated password: "password hunter2secret".
@@ -192,7 +231,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // "passwordValue <v>", "masterKey <v>", "jwtSecret <v>".
     .replace(/\b([A-Za-z][A-Za-z0-9_-]*(?:Password|Passwd|Secret|Token|Key)|(?:password|passwd|secret|token)[A-Z][A-Za-z0-9]*)\s+(?:is\s+)?(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
       '$1 [redacted]')
-    .replace(/\b(aws\s+secret\s+access\s+key|secret\s+access\s+key|secret[_-]?access[_-]?key|private\s+key|private[_-]?key|privateKey|client\s+secret|client[_-]?secret|clientSecret|encryption[_-]?key|encryptionKey|signing[_-]?key|signingKey|account[_-]?key|accountKey|master[_-]?key|masterKey|jwt[_-]?secret|jwtSecret|jsessionid|phpsessid|connect\.sid|db[_-]?pass|mysql[_-]?pwd|smtp[_-]?pass|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|session(?:[_-]?id)?|credentials?|secret|token)\s+(?:is\s+)?(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+    .replace(/\b(aws\s+secret\s+access\s+key|secret\s+access\s+key|secret[_-]?access[_-]?key|private\s+key|private[_-]?key|privateKey|client\s+secret|client[_-]?secret|clientSecret|encryption[_-]?key|encryptionKey|signing[_-]?key|signingKey|account[_-]?key|accountKey|master[_-]?key|masterKey|jwt[_-]?secret|jwtSecret|jsessionid|phpsessid|connect\.sid|db[_-]?pass|mysql[_-]?pwd|smtp[_-]?pass|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|session(?:[_-]?id)?|credentials?|secret(?!\s+answer\b)|token)\s+(?:is\s+)?(?!\[redacted\])(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
       '$1 [redacted]')
     .replace(/\b(key|auth)\s+is\s+\S+/gi, '$1 is [redacted]')
     // Command-line credential shapes: curl -u user:pass,
@@ -1776,7 +1815,9 @@ function canaryVerdict(leads, expect) {
 // tripped, 64 invalid. Refuted findings never gate; unclear gates only
 // with --fail-on-unclear (otherwise it is incompleteness, exit 10 via
 // the caller's coverage record — an unclear MEDIUM+ with no gap record
-// still exits 10 here, it is unfinished verification).
+// still exits 10 here, it is unfinished verification). An unchecked
+// HIGH/MEDIUM is the same unfinished verification: incomplete (10),
+// never clean, even when the document skipped validation.
 const GATE_SUPPRESSING_OUTCOMES = new Set([
   'false-positive', 'used-in-tests', 'mitigated', 'accepted-risk',
 ]);
@@ -1797,6 +1838,7 @@ function gateFindings(doc, options = {}) {
   const floor = SEVERITY_RANK[options.minSeverity || 'MEDIUM'];
   const tripped = [];
   const unclear = [];
+  const unchecked = [];
   const scopeMismatch = [];
   const dispositionMismatch = [];
   for (const finding of doc.findings) {
@@ -1849,13 +1891,27 @@ function gateFindings(doc, options = {}) {
         SEVERITY_RANK[finding.severity] >= floor) {
       unclear.push(finding.id);
     }
+    // An unchecked HIGH/MEDIUM (explicit verdict or none) is
+    // unfinished second-check verification: incomplete
+    // (exit 10), never clean, even in an unvalidated document
+    // and whatever the severity floor — validateFindings
+    // already requires a verdict at MEDIUM and above, and
+    // skipping it must not mint a clean gate. LOW/INFO may
+    // stay explicitly unchecked.
+    if (verdict === 'unchecked' &&
+        ['CRITICAL', 'HIGH', 'MEDIUM'].includes(finding.severity)) {
+      unchecked.push(finding.id);
+    }
   }
   const incomplete = isIncomplete(doc) || unclear.length > 0 ||
+    unchecked.length > 0 ||
     scopeMismatch.length > 0 || dispositionMismatch.length > 0;
   let exitCode = 0;
-  if (tripped.length || (options.failOnUnclear && unclear.length)) exitCode = 1;
-  else if (incomplete && !options.allowIncomplete) exitCode = 10;
-  return { exitCode, tripped, unclear, scopeMismatch,
+  if (tripped.length ||
+      (options.failOnUnclear && (unclear.length || unchecked.length))) {
+    exitCode = 1;
+  } else if (incomplete && !options.allowIncomplete) exitCode = 10;
+  return { exitCode, tripped, unclear, unchecked, scopeMismatch,
     dispositionMismatch, incomplete };
 }
 
@@ -2249,6 +2305,7 @@ function main(argv) {
         gate: gate.exitCode === 1 ? 'tripped'
           : gate.exitCode === 10 ? 'incomplete' : 'clean',
         minSeverity, tripped: gate.tripped, unclear: gate.unclear,
+        unchecked: gate.unchecked,
         incomplete: gate.incomplete,
       }, null, 2));
       return gate.exitCode;

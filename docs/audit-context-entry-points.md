@@ -38,7 +38,15 @@ Plain non-sensitive reads are out of scope. **Sensitive reads** are in
 scope: `GET` routes and MCP read tools whose path/name/handler matches
 balance, export, admin, invoice, ledger, account, download, statement,
 transaction, profile, settings, token, secret, billing, payment,
-wallet, credential, report, users, customers, orders, employees, or session keywords — including singular/other name-token forms (`/user/:id`, `/customer`, `/order`, `/employee`, `/patients`, `/salary`, `/payroll`, `/medical`, `/bank`, `/tax`, `/ssn`, `/passport`, `/messages`, `/emails`, `/contacts`, `/password`, `/children`, `/location`, `/kyc`). MCP write verbs also include `impersonate`/`reset`/`invoke`/`dispatch`/`trigger`/`upload`/`escalate`/`exec`/`sql`/`claim`/`redeem` (`impersonate_user`, `shell_exec`, `sql_query`, `claim_reward`, …). A gate name assigned a
+wallet, credential, report, users, customers, orders, employees, or session keywords — including singular/other name-token forms (`/user/:id`, `/customer`, `/order`, `/employee`, `/patients`, `/salary`, `/payroll`, `/medical`, `/bank`, `/tax`, `/ssn`, `/passport`, `/messages`, `/emails`, `/contacts`, `/password`, `/children`, `/location`, `/kyc`, `/debug`, `/.env`, `/keys`,
+`/audit-log`, `/internal/metrics`). MCP `fetch_url`/`read_file`
+tools inventory as sensitive (SSRF/file-read surfaces), and a
+recognisable body mutation (`db.delete()`) makes a
+neutral-named tool — or a `GET` route — state-changing.
+Django `views.py` view functions taking `request` inventory
+even without a decorator (routing lives in `urls.py`);
+route registrations in `.mdx`/`.html`/`.coffee` files are
+named gaps beside clean routes. MCP write verbs also include `impersonate`/`reset`/`invoke`/`dispatch`/`trigger`/`upload`/`escalate`/`exec`/`sql`/`claim`/`redeem` (`impersonate_user`, `shell_exec`, `sql_query`, `claim_reward`, …). A gate name assigned a
 falsy value (`{requireLogin: false}`, `{withAuth: false}`,
 `{requireAdmin: null}`, `{requireAdmin: 'false'}`) is not a gate
 for any auth-ish name; neither is a dead (`if (false) {
@@ -70,8 +78,11 @@ too late and does not authenticate; a gate before the handler
 A predicate whose branch does not block
 (`if (!isAdmin(req)) { console.log('no'); } doPay()`, empty or
 log-only owner/auth checks) is ignored — the negated branch
-must return, throw, send a response, or `next(err)`, and a
-positive branch counts only when its `else` blocks. A discarded
+must hard-block with `return`/`throw` — a no-return
+`res.sendStatus(403)`/`res.json(...)`/`next(err)` falls
+through into the mutation after the check, including the
+`if`/`else` sendStatus-without-return form — and a positive
+branch counts only when its `else` hard-blocks. A discarded
 verification result (`verifySignature(req); doCredit()`,
 including `await`ed and `timingSafeEqual` forms) likewise does
 not authenticate a webhook; checked forms
@@ -93,7 +104,22 @@ gate still counts), inline next-calling functions that mutate
 first (`async (req, res, next) => { doPay(); next(); }`), spread
 handler arrays (`...[payHandler, requireAdmin]`), and a gate that
 runs only after a recognisable mutation (`await doPay();
-requireAdmin(req)`). Checked/blocking forms of each still
+requireAdmin(req)`). The same holds for destructured/member/
+object/array-assigned predicate results left unchecked
+(`const {ok} = isAdmin(req)`, `req.ok = isAdmin(req)`),
+predicate `.then`/`.finally`, a mutation in `try`/`finally`
+or in `catch` (even followed by `throw`),
+`.then(onOk, onErr)` with a mutating error handler,
+`.then().catch(mutate)`, `Promise.allSettled`/`any`/`race`
+and `Promise.all(...).catch(swallow)`, a gate defined and
+never invoked, reassignment of the checked result
+(`ok = true`, `ok = checkOther(req)`), inverted assignments
+(`const ok = !isAdmin(req)` / `=== false` checked as `!ok`),
+`console.assert`, and discarded `console.log(isAdmin(req))` /
+`!isAdmin(req);` / `isAdmin(req) === true;` / comma
+expressions. Predicate-scoped: throwing gates
+(`requireAdmin(req)`) still count bare and through
+`.then(success)`. Checked/blocking forms of each still
 classify.
 
 Each entry point is classified by the auth signal visible at the

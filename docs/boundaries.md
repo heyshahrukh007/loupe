@@ -137,7 +137,10 @@ not be redirectable.
   list scanner-leads uses for broad scanner allowlists.
 - `cycles: false` disables cycle detection (say why in the commit;
   a disabled check is a coverage decision). With no config file at
-  all, only cycles and metrics run, and the report says so.
+  all, only cycles and metrics run, and the report says so. An
+  explicit empty rules list (`"rules": []`) is incomplete
+  (exit 10): a declared policy that checks no boundary is not
+  a clean pass.
 
 ## Coupling metrics and the zone of pain
 
@@ -196,7 +199,10 @@ carried in every report:
   matters.
 - Bundler aliases beyond tsconfig paths/baseUrl and package.json
   `imports` (`#subpath`) maps, and package `exports` maps, are not
-  resolved; monorepo aliases may read as external dependencies.
+  resolved. Unresolved `@/...` and `~/...` alias specifiers are
+  named gaps, never external dependencies (scoped packages
+  such as `@scope/pkg` stay external); other monorepo aliases
+  may read as external dependencies.
   Per-package tsconfigs in a monorepo are not read (root config
   only); `#imports` uses the nearest `package.json`, as Node does,
   and one condition target (node/import/require/default order).
@@ -222,7 +228,15 @@ carried in every report:
   statements and `<script>` blocks (fenced examples are not
   edges), and HTML module/classic `<script>` block imports and
   `<script src="…">` are edges; non-literal forms and unclosed
-  script/frontmatter blocks are named gaps.
+  script/frontmatter blocks are named gaps. CSS
+  `@import`/`@use`/`@forward` (in `.css`/`.scss` files and
+  `<style>` blocks) and `.md` ESM imports are edges like code
+  imports (fenced examples are not); triple-slash
+  `/// <reference path="…">` is an edge, not a comment;
+  `eval`/`Function` are dynamic-code gaps, and literal
+  `process.dlopen` / `serviceWorker.register` /
+  `import.meta.resolve` targets are edges with non-literal
+  targets as gaps.
 - An edge to a target that exists but was not inspected (a skip
   directory such as `fixtures/`, include/exclude narrowing, a
   secret/decl name) is a named gap (exit 10), never a silent
