@@ -472,7 +472,12 @@ dependencies (clean only when the pnpm-workspace catalog range
 is what the lockfile measures), npm workspace members locked
 as `link: true` to an in-tree path (unmeasured-contents gap
 like pnpm workspace/link, never a non-registry flag; a link
-resolved outside the tree still flags), root `prepack`, nested
+resolved outside the tree — including a percent-encoded
+traversal spelling — still flags, a link with no resolved
+target is a named gap, and canonical link spellings such
+as `packages/foo/` or `packages//foo` dedupe against the
+member entry instead of reading as a second version),
+root `prepack`, nested
 `.pnpm/` store install scripts, `resolutions` `npm:` alias
 redirects (with or without a version), `bunfig.toml` registry
 redirects, and HTML video/source/audio/embed/object/form/

@@ -405,6 +405,9 @@ const XML_CREDENTIAL_TOKENS = new Set([
   // credential, judged by the same token rule.
   'mnemonic', 'wallet', 'seed', 'keystore', 'hmac',
   'digest', 'salt', 'checksum', 'fingerprint',
+  // Round 41: <csrf> and <dsn> element text is the
+  // credential, like their assignment spellings.
+  'csrf', 'dsn',
 ]);
 function xmlNameTokens(name) {
   return name.split(':').pop()
@@ -418,15 +421,28 @@ function isCredentialXmlName(name) {
   if (tokens[0] === 'public' && tokens[1] === 'key') {
     return false;
   }
+  // A policy/type/consent/count element describes the
+  // credential, it does not carry it: <passwordPolicy>
+  // strong</passwordPolicy>, <tokenType>bearer</tokenType>,
+  // <cookieConsent>yes</cookieConsent> stay readable
+  // (round 41 over-redaction guard).
+  if (['policy', 'type', 'consent', 'count', 'counts']
+      .includes(tokens[tokens.length - 1])) return false;
   if (tokens.some((token) =>
       XML_CREDENTIAL_TOKENS.has(token))) return true;
   return tokens.some((token, at) =>
     (['verification', 'security', 'secret', 'recovery',
       'backup', 'confirmation', 'activation', 'reset',
       'invite', 'device', 'pairing', 'unlock', 'sms',
-      'email', 'access', 'login', 'magic', 'seed']
+      'email', 'access', 'login', 'magic', 'seed',
+      // Round 41: <databaseUrl>, <connectionString> and
+      // kin carry the credential in the element text,
+      // like databaseUrl=/connectionString= assignments.
+      'database', 'connection', 'conn', 'redis', 'mongodb',
+      'mysql', 'amqp', 'jdbc', 'db']
       .includes(token) &&
-     ['code', 'answer', 'link', 'phrase', 'words']
+     ['code', 'answer', 'link', 'phrase', 'words',
+      'url', 'uri', 'string', 'str']
       .includes(tokens[at + 1])));
 }
 function redactXmlCredentials(text) {
@@ -453,17 +469,22 @@ function redactHomePaths(text) {
     // (/home/alice/..., /Users/alice/..., C:\\Users\\alice,
     // file:///home/alice/...) name a person/machine and
     // redact whole, like the ~/ spelling always did.
-    .replace(/(^|[\s"'(\[{=:;])(?:file:\/+)?(?:\/home\/|\/Users\/)[^\s"'<>\])}]+/gi,
+    .replace(/(^|[\s"'(\[{=:;])(?:file:\/+)?(?:\/home\/|\/Users\/|\/root\/|\/var\/home\/)[^\s"'<>\])}]+/gi,
       '$1[redacted-path]')
     .replace(/(^|[\s"'(\[{=:;])(?:file:\/+)?[A-Za-z]:[\\/]Users[\\/][^\s"'<>\])}]+/gi,
       '$1[redacted-path]')
     // Env-var home prefixes ($USER, ${USER}, $HOME,
-    // ${HOME}, %USERPROFILE%, %HOME%) with a path tail.
-    .replace(/(^|[\s"'(\[{=:;])(\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%)(?:[\\/][^\s"'<>\])}]+)/g,
-      (match, before, prefix, dollarName, percentName) =>
+    // ${HOME}, %USERPROFILE%, %HOME%, %APPDATA%) with a
+    // path tail, including the PowerShell spellings
+    // $env:USERPROFILE / ${env:HOME} (round 41).
+    .replace(/(^|[\s"'(\\[{=:;])(\$(?:\{env:([A-Za-z_][A-Za-z0-9_]*)\}|env:([A-Za-z_][A-Za-z0-9_]*)|\{?([A-Za-z_][A-Za-z0-9_]*)\}?)|%([A-Za-z_][A-Za-z0-9_]*)%)(?:[\\/][^\s"'<>\])}]+)/gi,
+      (match, before, prefix, envBraced, envBare,
+        dollarName, percentName) =>
         ['HOME', 'USER', 'USERPROFILE', 'LOGNAME',
-          'HOMEPATH'].includes(
-          (dollarName || percentName || '').toUpperCase())
+          'HOMEPATH', 'APPDATA', 'LOCALAPPDATA',
+          'HOMEDRIVE'].includes(
+          (envBraced || envBare || dollarName ||
+            percentName || '').toUpperCase())
           ? before + '[redacted-path]' : match)
     .replace(
       /(^|[\s"'(\[{=:;])((?:[~\uFF5E][A-Za-z0-9._-]*|\$\{HOME\}|\$HOME|%7[eE][A-Za-z0-9._-]*)(?:[\\/][^\s"'<>\])}]+)?(?=[\s"'<>\])},;]|$))/gi,
@@ -572,11 +593,16 @@ function sanitizeText(value, max = MAX_MESSAGE) {
           '[redacted]'
         : match);
   // A numeric count is a metric, not a credential:
-  // TokenCount=5 / KeyCount=5 stay exact. Stash the pair
-  // past the keyword patterns and restore it after.
+  // TokenCount=5 / KeyCount=5 stay exact. Round 41: a
+  // policy/type/consent descriptor is not a credential
+  // either -- passwordPolicy=strong, tokenType=bearer,
+  // cookieConsent=yes describe the mechanism, they do
+  // not carry a secret (a digit-bearing value is not a
+  // descriptor and still redacts). Stash the pair past
+  // the keyword patterns and restore it after.
   const protectedCounts = [];
   text = text.replace(
-    /\b[A-Za-z][A-Za-z0-9_-]*?(?:[Cc]ounts?|_counts?)\s*[:=]\s*\d+(?:\.\d+)?\b/g,
+    /\b[A-Za-z][A-Za-z0-9_-]*?(?:[Cc]ounts?|_counts?)\s*[:=]\s*\d+(?:\.\d+)?\b|\b[A-Za-z][A-Za-z0-9_-]*?(?:[Pp]olicy|[Tt]ype|[Cc]onsent|_policy|_type|_consent)[\"']?\s*[:=]\s*["']?[A-Za-z][A-Za-z-]{0,30}["']?(?![A-Za-z0-9_-])/g,
     (match) => {
       protectedCounts.push(match);
       return '\uE004' + (protectedCounts.length - 1) + '\uE005';
@@ -702,7 +728,12 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // <awsSecretAccessKey> -- any element whose name carries
     // a credential keyword or a listed *Key compound.
     .replace(/<((?:[A-Za-z0-9_-]+:)?(?:[A-Za-z0-9_-]*?(?:password|passwd|passphrase|secret|token|cookie|jwt|bearer|session|credentials?)[A-Za-z0-9_-]*|pwd|pass|key|(?:api|access|private|encryption|signing|ssh|master|auth|account|license|deploy|hmac)[_-]?key))(?:\s[^>]*)?>(?:[\s\S]*?<\/\1\s*>|[^<]+)/gi,
-      '<$1>[redacted]</$1>')
+      // Round 41: <passwordPolicy>/<tokenType>/
+      // <cookieConsent> describe, they do not carry.
+      (match, name) =>
+        /(?:policy|type|consent|counts?)$/i
+          .test(name.replace(/[-_]/g, ''))
+          ? match : '<' + name + '>[redacted]</' + name + '>')
     // Round 38 chpasswd pipe/heredoc (echo alice:<v> |
     // chpasswd): redact before the passwd keyword patterns
     // below can mangle the command around the value.
@@ -897,6 +928,12 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1[redacted]')
     .replace(/(\bcurl\b[^\n]*?\s-u)[^\s:]+:\S+/gi, '$1[redacted]')
     .replace(/(\bsshpass\s+(?:-p\s+|-p|--password(?:\s+|=)))\S+/gi,
+      '$1[redacted]')
+    // Round 41: PuTTY plink/pscp/psftp -pw <v> carries
+    // the login password as a bare argument (attached
+    // -pw<v> and -pw=<v> spellings alike); -pwfile names
+    // a file, not a value, and stays.
+    .replace(/(\b(?:plink|pscp|psftp|putty)(?:\.exe)?\b[^\n]*?\s-pw)(?:=|(?![Ff]ile(?:[\s=.]|$))(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1[redacted]')
     // mysql/mariadb/mysqldump/mongo/mongosh -p<pass> /
     // -p <pass>, docker/podman login -p, helm repo add /
@@ -1463,7 +1500,8 @@ const CONFIG_FILES = [
 const EXCLUSION_KEY_STEM =
   'excludes?|excluded|exclusions?|ignores?|ignored|skip|' +
   'suppress(?:ions?|ed)?|allowlist|allowlisted|' +
-  'allow[_-]?list|allowed|whitelist|whitelisted|' +
+  'allow[_-]?list|allowed|white[_-]?list(?:ed)?|' +
+  'black[_-]?list(?:ed)?|' +
   'blocklist|block[_-]?list|blocked|denylist|' +
   'deny[_-]?list|denied|bypass|bypassed|exceptions|' +
   'overrides|exemptions?|exempt|waivers?|waived|muted|' +
@@ -1883,6 +1921,15 @@ function isBroadPattern(token, depth = 0) {
   let value = String(token).trim()
     .replace(/^['"]|['"],?;?$/g, '').replace(/[,;]$/, '');
   if (!value) return false;
+  // Round 41: a home/env tree wholesale (~/**, ~alice/**,
+  // $HOME/**, ${HOME}/**, $env:USERPROFILE/**,
+  // %USERPROFILE%/**, %APPDATA%\**) suppresses everything
+  // under that home, exactly like src/** suppresses the
+  // source tree. A named file under home stays narrow.
+  if (/^(?:~[^\/\\]*|\$(?:\{env:[A-Za-z_][A-Za-z0-9_]*\}|env:[A-Za-z_][A-Za-z0-9_]*|\{?[A-Za-z_][A-Za-z0-9_]*\}?)|%[A-Za-z_][A-Za-z0-9_]*%)(?:(?:[\/\\][^\/\\*]+)*[\/\\]+(?:\*\*|\*|\.\*|\.\+)(?:[\/\\].*)?)?$/i
+      .test(value) &&
+      (value.includes('*') || value.includes('.*') ||
+       value.includes('.+'))) return true;
   // src/{a,b}/** suppresses whole subtrees of a tree in one
   // brace entry; ../** and ../.* escape the root. Both broad.
   const braceTree = /^([A-Za-z0-9_-]+)\/\{[^}]+\}\/(?:\*\*|\*|\.\*)$/
@@ -2453,7 +2500,9 @@ function auditScannerConfigs(root) {
       'exclude-dirs', 'ignore-dirs', 'ignored-dirs',
       'skip-files', 'excluded-files',
       'allowlist', 'allow_list', 'paths',
-      'whitelist', 'allow', 'bypass', 'exceptions', 'overrides',
+      'whitelist', 'white_list', 'white-list',
+      'blacklist', 'black_list', 'black-list',
+      'allow', 'bypass', 'exceptions', 'overrides',
       'disabled_rules', 'disabled-rules',
       'suppress', 'suppression', 'suppressions',
     ]);

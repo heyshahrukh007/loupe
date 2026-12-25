@@ -1560,6 +1560,16 @@ function parseSpecifiers(text, relative = '') {
       ['clear-module', 'clearModule'],
       ['require-uncached', 'requireUncached'],
       ['fresh-require', 'freshRequire'],
+      // Runtime TS/ESM loaders: jiti's default export
+      // loads a specifier (or, called with a base
+      // filename/URL, returns the loader that does),
+      // its named createJiti(base) factory returns that
+      // loader, and importx(specifier, parent) loads
+      // the specifier. Cross-domain targets are edges,
+      // same-domain targets stay clean, and a
+      // non-literal specifier is a named gap.
+      ['jiti', 'jiti'],
+      ['importx', 'importx'],
     ]);
     const bareLoaders = new Map([
       ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
@@ -1571,6 +1581,9 @@ function parseSpecifiers(text, relative = '') {
       ['clearModule', 'clearModule'],
       ['requireUncached', 'requireUncached'],
       ['freshRequire', 'freshRequire'],
+      ['createJiti', 'jitiFactory'],
+      ['jiti', 'jiti'],
+      ['importx', 'importx'],
     ]);
     const replaceObjects = new Set(['td', 'testdouble']);
     const mockeryObjects = new Set(['mockery']);
@@ -1947,6 +1960,9 @@ function parseSpecifiers(text, relative = '') {
       if (member) return member;
       return present[0];
     };
+    const isJitiBaseArg = (arg) =>
+      /^(?:__filename|__dirname|import\s*\.\s*meta\s*\.\s*(?:url|filename|dirname)|(?:fileURLToPath|pathToFileURL)\s*\([\s\S]*\)|process\s*\.\s*cwd\s*\(\s*\))$/
+        .test(stripBoundaryParens(String(arg || '').trim()));
     function exprKind(expr) {
       const text = stripBoundaryParens(
         String(expr || '').trim().replace(/^await\s+/, ''));
@@ -2000,6 +2016,19 @@ function parseSpecifiers(text, relative = '') {
             mockeryMembers.has(name)) {
           return { type: 'member', member: name };
         }
+        if (bareLoaders.get(member[1]) === 'jiti' &&
+            name === 'createJiti') {
+          return { type: 'loader', kind: 'jitiFactory' };
+        }
+        if (bareLoaders.get(member[1]) === 'importx' &&
+            name === 'importx') {
+          return { type: 'loader', kind: 'importx' };
+        }
+        if (['jiti', 'jitiInstance'].includes(
+              bareLoaders.get(member[1])) &&
+            name === 'import') {
+          return { type: 'loader', kind: 'jitiInstance' };
+        }
       }
       // Directly-required loader/object, optionally
       // curried/bound/defaulted in a chain:
@@ -2017,6 +2046,21 @@ function parseSpecifiers(text, relative = '') {
             : { type: 'loader', kind };
         let rest = directRequire[2].trim();
         while (rest) {
+          const invokeStep = /^(?:\?\.)?\s*\(/.exec(rest);
+          if (invokeStep) {
+            // require('jiti')(__filename) is the loader
+            // the factory returns; a called proxyquire/
+            // importx is the loaded module, not a loader.
+            if (!(current.type === 'loader' &&
+                ['jiti', 'jitiFactory'].includes(
+                  current.kind))) return null;
+            const call = boundaryCallArgs(
+              rest, invokeStep[0].length - 1);
+            if (!call) return null;
+            current = { type: 'loader', kind: 'jitiInstance' };
+            rest = rest.slice(call.close + 1).trim();
+            continue;
+          }
           const step =
             /^(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)/.exec(rest) ||
             /^(?:\?\.)?\s*\[\s*(\u0001\d+\u0002)\s*\]/
@@ -2027,15 +2071,45 @@ function parseSpecifiers(text, relative = '') {
             ? step[1] : boundaryStringValue(step[1]);
           rest = rest.slice(step[0].length).trim();
           let called = false;
+          let callArgsList = [];
           const invoke = /^(?:\?\.)?\s*\(/.exec(rest);
           if (invoke) {
             const call = boundaryCallArgs(
               rest, invoke[0].length - 1);
             if (!call) return null;
             called = true;
+            callArgsList = call.args;
             rest = rest.slice(call.close + 1).trim();
           }
           if (name === 'default' && !called) continue;
+          if (name === 'default' && called &&
+              current.type === 'loader' &&
+              current.kind === 'jiti' &&
+              isJitiBaseArg(callArgsList[0])) {
+            current = { type: 'loader',
+              kind: 'jitiInstance' };
+            continue;
+          }
+          if (name === 'createJiti' &&
+              current.type === 'loader' &&
+              current.kind === 'jiti') {
+            current = { type: 'loader',
+              kind: called ? 'jitiInstance' : 'jitiFactory' };
+            continue;
+          }
+          if (name === 'importx' &&
+              current.type === 'loader' &&
+              current.kind === 'importx' && !called) {
+            continue;
+          }
+          if (name === 'import' &&
+              current.type === 'loader' &&
+              ['jiti', 'jitiInstance'].includes(current.kind) &&
+              !called) {
+            current = { type: 'loader',
+              kind: 'jitiInstance' };
+            continue;
+          }
           if (['noCallThru', 'callThru', 'preserveCache',
               'noPreserveCache', 'bind'].includes(name) &&
               called && current.type === 'loader') continue;
@@ -2059,6 +2133,43 @@ function parseSpecifiers(text, relative = '') {
           return null;
         }
         return current;
+      }
+      // A jiti factory call returns the loader:
+      // createJiti(__filename), make(import.meta.url)
+      // through a factory alias, and the default-export
+      // spelling jiti(__filename) / load(import.meta.url)
+      // through a jiti alias. jiti(specifier) itself is
+      // a load, not a factory call, so only a base
+      // filename/URL argument counts for the default.
+      if (text.endsWith(')')) {
+        let depth = 0;
+        let open = -1;
+        for (let i = text.length - 1; i >= 0; i -= 1) {
+          if (text[i] === ')') depth += 1;
+          else if (text[i] === '(') {
+            depth -= 1;
+            if (depth === 0) { open = i; break; }
+          }
+        }
+        if (open > 0) {
+          const callee = text.slice(0, open).trim()
+            .replace(/\?\.\s*$/, '');
+          const calleeKind = callee.length <= 1000
+            ? exprKind(callee) : null;
+          if (calleeKind && calleeKind.type === 'loader' &&
+              calleeKind.kind === 'jitiFactory') {
+            return { type: 'loader', kind: 'jitiInstance' };
+          }
+          if (calleeKind && calleeKind.type === 'loader' &&
+              calleeKind.kind === 'jiti') {
+            const args = splitBoundaryTop(
+              text.slice(open + 1, -1), ',')
+              .map((arg) => arg.trim()).filter(Boolean);
+            if (isJitiBaseArg(args[0])) {
+              return { type: 'loader', kind: 'jitiInstance' };
+            }
+          }
+        }
       }
       // Object.assign copy of a whole jest/td/mockery
       // object: const j = Object.assign({}, jest).
@@ -2102,14 +2213,28 @@ function parseSpecifiers(text, relative = '') {
       // proxyquire.noCallThru().load, proxyquire.default
       // (then curried: proxyquire.default.noCallThru()).
       const terminal =
-        /^([\s\S]+?)(?:\s*(?:\?\.|\.)\s*(load|reRequire|stop|proxy|default)|\s*(?:\?\.)?\s*\[\s*(\u0001\d+\u0002)\s*\])$/
+        /^([\s\S]+?)(?:\s*(?:\?\.|\.)\s*(load|reRequire|stop|proxy|default|createJiti|importx|import)|\s*(?:\?\.)?\s*\[\s*(\u0001\d+\u0002)\s*\])$/
           .exec(text);
       if (terminal) {
         const method = terminal[2] ||
           boundaryStringValue(terminal[3]);
         if (['load', 'reRequire', 'stop', 'proxy',
-            'default'].includes(method)) {
+            'default', 'createJiti', 'importx', 'import']
+            .includes(method)) {
           const base = exprKind(terminal[1]);
+          if (base && base.type === 'loader' &&
+              method === 'createJiti' &&
+              base.kind === 'jiti') {
+            return { type: 'loader', kind: 'jitiFactory' };
+          }
+          if (base && base.type === 'loader' &&
+              method === 'importx' &&
+              base.kind === 'importx') return base;
+          if (base && base.type === 'loader' &&
+              method === 'import' &&
+              ['jiti', 'jitiInstance'].includes(base.kind)) {
+            return { type: 'loader', kind: 'jitiInstance' };
+          }
           if (base && (base.type === 'loader' ||
               (method === 'default' &&
                 ['jest', 'td', 'mockery']
@@ -2322,6 +2447,14 @@ function parseSpecifiers(text, relative = '') {
         } else {
           objectMemberLoaders.set(alias + '.default', kind);
           bareLoaders.set(alias, kind);
+          if (kind === 'jiti') {
+            objectMemberLoaders.set(
+              alias + '.createJiti', 'jitiFactory');
+          }
+          if (kind === 'importx') {
+            objectMemberLoaders.set(
+              alias + '.importx', 'importx');
+          }
         }
       } else if (kind === 'td') replaceObjects.add(alias);
       else if (kind === 'mockery') mockeryObjects.add(alias);
@@ -2374,6 +2507,12 @@ function parseSpecifiers(text, relative = '') {
               'registerAllowable', 'registerAllowables']
               .includes(property)) {
           bareMemberLoaders.set(alias, 'registerMock');
+        } else if (kind === 'jiti' &&
+            property === 'createJiti') {
+          bareLoaders.set(alias, 'jitiFactory');
+        } else if (kind === 'importx' &&
+            property === 'importx') {
+          bareLoaders.set(alias, 'importx');
         }
       }
     }
@@ -2688,7 +2827,7 @@ function parseSpecifiers(text, relative = '') {
       while ((match = directRequire.exec(masked)) !== null) {
         const pkg = (strings[Number(match[1])] || {}).value;
         const kind = loaderPackages.get(pkg);
-        if (!kind) continue;
+        if (!kind || kind === 'jiti') continue;
         const restAt = match.index + match[0].length;
         const rest = masked.slice(restAt);
         const direct = /^\s*(?:\?\.)?\s*\(/.exec(rest);
@@ -2747,6 +2886,9 @@ function parseSpecifiers(text, relative = '') {
     const accessMemberName = (access) =>
       access.slice(access.lastIndexOf('.') + 1);
     for (const [access, kind] of objectMemberLoaders) {
+      if (kind === 'jiti' || kind === 'jitiFactory') {
+        continue;
+      }
       const callPattern = new RegExp(
         accessPattern(access) +
         '\\s*(?:\\?\\.)?\\s*\\(', 'g');
@@ -2883,6 +3025,28 @@ function parseSpecifiers(text, relative = '') {
             ? exprKind(callee) : null;
           if (kind && (kind.type === 'loader' ||
               kind.type === 'member')) {
+            const close = balancedCloseAt(open);
+            if (close === -1) return;
+            if (kind.kind === 'jitiFactory') {
+              // createJiti(base)(specifier): the factory
+              // argument is a base, not a specifier;
+              // judge the chained call.
+              calleeEnd = close + 1;
+              continue;
+            }
+            if (kind.kind === 'jiti') {
+              // jiti(base)(specifier) / jiti(base).import
+              // (specifier) is the factory spelling;
+              // jiti(specifier) loads directly.
+              const following = masked.slice(close + 1);
+              const args = splitArgs(callArgs(open));
+              if (isJitiBaseArg(args[0]) ||
+                  /^\s*(?:\?\.)?\s*(?:\(|(?:\?\.|\.)\s*import\b)/
+                    .test(following)) {
+                calleeEnd = close + 1;
+                continue;
+              }
+            }
             loaderCall(start, open, kindOptions(kind));
             return;
           }
@@ -2918,6 +3082,12 @@ function parseSpecifiers(text, relative = '') {
             masked.slice(start, calleeEnd));
           if (!kind || (kind.type !== 'loader' &&
               kind.type !== 'member')) return;
+          if (kind.kind === 'jitiFactory') {
+            const close = balancedCloseAt(open);
+            if (close === -1) return;
+            calleeEnd = close + 1;
+            continue;
+          }
           const args = splitArgs(callArgs(open));
           if (member === 'call') {
             loaderCallArgs(start, args.slice(1),
@@ -2951,6 +3121,12 @@ function parseSpecifiers(text, relative = '') {
           continue;
         }
         const kind = exprKind(masked.slice(start, afterRead));
+        if (kind && kind.kind === 'jitiFactory') {
+          const close = balancedCloseAt(open);
+          if (close === -1) return;
+          calleeEnd = close + 1;
+          continue;
+        }
         if (kind && (kind.type === 'loader' ||
             kind.type === 'member')) {
           loaderCall(start, open, kindOptions(kind));
@@ -3069,6 +3245,9 @@ function parseSpecifiers(text, relative = '') {
       }
     }
     for (const [name, kind] of bareLoaders) {
+      if (kind === 'jiti' || kind === 'jitiFactory') {
+        continue;
+      }
       const bare = new RegExp(
         '(?<![\\w$.])' + escapeName(name) +
         '\\s*(?:\\?\\.)?\\s*\\(', 'g');

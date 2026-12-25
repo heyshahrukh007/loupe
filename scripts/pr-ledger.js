@@ -192,6 +192,38 @@ function compiledGlob(glob) {
 function matchGlob(glob, file) {
   return compiledGlob(glob).test(file);
 }
+// A changed file must be one canonical repository-relative
+// spelling: "src/../etc/passwd" textually matches "src/**"
+// while naming a file outside the scope, and "src/./a.js",
+// "src//a.js", "./src/a.js", an absolute path, a backslash
+// traversal, or a percent-encoded separator/dot
+// ("src/%2e%2e/etc") is likewise not the in-scope file it
+// spells. Such entries are scope violations, never clean.
+// Ordinary filename characters (space, #, %, :, ?) stay
+// literal and recordable.
+function isCanonicalChangedFile(file) {
+  if (typeof file !== 'string' || !file || file.length > 1024) {
+    return false;
+  }
+  if (CONTROL_OR_BIDI.test(file) || file.includes('\\')) return false;
+  if (/%(?:2e|2f|5c|00)/i.test(file)) return false;
+  if (file.startsWith('/') || file.endsWith('/')) return false;
+  return file.split('/').every((part) =>
+    part && part !== '.' && part !== '..');
+}
+// Declared scope is judged again here, not only in
+// validateLedger: analyzeLedger called directly with an
+// invalid scope ("!!src/**", "! src/secret.js", a lone "!",
+// duplicates, no positive glob) must never converge — a
+// spaced/double negation silently excludes nothing, so the
+// secret file it meant to exclude would read in scope.
+function isValidScopeGlobs(globs) {
+  return Array.isArray(globs) && globs.length >= 1 &&
+    globs.length <= 200 &&
+    globs.every((glob) => isScopeGlob(glob)) &&
+    globs.some((glob) => !glob.startsWith('!')) &&
+    new Set(globs).size === globs.length;
+}
 // In scope means some positive glob matches and no
 // negation glob excludes the file.
 function scopeMatches(globs, file) {
@@ -547,10 +579,16 @@ function analyzeLedger(doc, options = {}) {
     }
   }
   const scopeGlobs = doc.scope ? doc.scope.globs : null;
-  const scopeViolations = changedFiles && scopeGlobs
-    ? changedFiles.filter((file) => !scopeMatches(scopeGlobs, file))
+  const validScope = isValidScopeGlobs(scopeGlobs);
+  const scopeViolations = Array.isArray(changedFiles) && validScope
+    ? changedFiles.filter((file) =>
+        !isCanonicalChangedFile(file) ||
+        !scopeMatches(scopeGlobs, file))
       .map(cleanName).sort()
-    : [];
+    : Array.isArray(changedFiles)
+      ? changedFiles.filter((file) => !isCanonicalChangedFile(file))
+        .map(cleanName).sort()
+      : [];
   const hiddenFiles = (options.hiddenFiles || []).map(cleanName).sort();
   const ignoredAll = (options.ignoredFiles || []).map(cleanName).sort();
   const ignoredFiles = ignoredAll.slice(0, 100);
@@ -572,10 +610,16 @@ function analyzeLedger(doc, options = {}) {
   // Broad = matches everything, lib semantics: every segment
   // wild (*, **, ?*, *?, **/?*, **/*? ...), any brace
   // alternative. A scope guard that cannot fail is not a guard.
-  const broadScope = scopeGlobs
+  const broadScope = validScope
     ? scopeGlobs.filter((glob) => !glob.startsWith('!') &&
         isMatchAllPattern(glob))
     : [];
+  if (scopeGlobs && !validScope) {
+    gaps.push('declared scope globs are invalid (1-200 unique ' +
+      'repository-relative globs, at least one positive, ' +
+      '!pattern excludes with no space or doubled "!"); an ' +
+      'invalid scope guard cannot pass');
+  }
   if (broadScope.length) {
     gaps.push('scope glob "' + broadScope.join('", "') + '" matches ' +
       'everything; a scope guard that cannot fail is not a guard — ' +
@@ -605,6 +649,9 @@ function analyzeLedger(doc, options = {}) {
     gaps.push('scope guard not run (pass --root and --base)');
   } else if (!scopeGlobs) {
     gaps.push('no declared scope globs — scope guard cannot pass');
+  }
+  if (changedFiles !== null && !Array.isArray(changedFiles)) {
+    gaps.push('changedFiles is not a list — scope guard cannot pass');
   }
   if (hiddenFiles.length) {
     gaps.push('skip-worktree/assume-unchanged file(s) hide ' +
@@ -648,7 +695,7 @@ function analyzeLedger(doc, options = {}) {
     !escalations.length && !scopeViolations.length &&
     !hiddenFiles.length && !ignoredAll.length &&
     !dirtySubmodules.length && hasBaseRef && hasHeadSha &&
-    changedFiles !== null && Boolean(scopeGlobs) && !broadScope.length;
+    Array.isArray(changedFiles) && validScope && !broadScope.length;
   const capped = !converged && currentRound >= maxRounds;
   const partial = Boolean(deferred.length || waivers.length || gaps.length ||
     openNonBlocking.length || ignoredAll.length ||

@@ -837,6 +837,36 @@ function ablation(root, withFile, withoutFile) {
     'llm', 'ai', 'gpt', 'chatbot', 'assistant', 'engine',
     'various', 'mixed', 'whatever', 'something', 'nobody',
     'of', 'the', 'an',
+    // Sibling generic class/platform/vendor-only names and
+    // withheld/undisclosed kin record no model either:
+    // agent/bot/system/endpoint/deployment/harness/
+    // evaluator, a vendor or platform alone (anthropic,
+    // google, meta, azure, bedrock, ollama, openrouter —
+    // a family name beside it, meta-llama/google-gemini,
+    // still earns), to-be-determined/not-available/
+    // fill-in-model/model-goes-here/replace-me filler, and
+    // generic descriptors (large-language-model, frontier-/
+    // reasoning-/foundation-/base-/chat-/hosted-model).
+    'agent', 'bot', 'system', 'service', 'platform',
+    'endpoint', 'deployment', 'harness', 'runner',
+    'evaluator', 'judge', 'grader', 'inference',
+    'anthropic', 'google', 'meta', 'microsoft', 'amazon',
+    'azure', 'bedrock', 'vertex', 'ollama', 'openrouter',
+    'huggingface', 'withheld', 'undisclosed', 'unrecorded',
+    'unidentified', 'unreported', 'unstated', 'unavailable',
+    'nameless', 'untitled', 'unlabeled', 'unlabelled',
+    'to', 'be', 'determined', 'announced', 'decided',
+    'available', 'applicable', 'yet', 'known', 'goes',
+    'replace', 'with', 'in', 'version', 'release', 'build',
+    'snapshot', 'large', 'small', 'fast', 'smart', 'best',
+    'top', 'leading', 'frontier', 'reasoning', 'language',
+    'foundation', 'multimodal', 'vision', 'chat', 'base',
+    'instruct', 'embedding', 'hosted', 'cloud', 'remote',
+    'internal', 'external', 'private', 'public', 'open',
+    'closed', 'proprietary', 'commercial', 'enterprise',
+    'general', 'primary', 'secondary', 'fallback', 'backup',
+    'temporary', 'temp', 'newest', 'stable', 'live',
+    'deployed', 'serving', 'state', 'art',
   ]);
   // Adjectives that only describe a model generically:
   // ai/my/a/this/our/each/one/local/custom/other/main/
@@ -890,9 +920,23 @@ function ablation(root, withFile, withoutFile) {
       PLACEHOLDER_MODEL_TOKENS.has(token) ||
       GENERIC_MODEL_ADJECTIVES.has(token) ||
       /^v\d+$/.test(token) ||
-      /^(?:unknown|tbd|default|latest|placeholder|stub|demo|anonymous|mock|fake|sample|model|test|dummy|example|generic|llm|chatbot|assistant|engine)\d+$/
-        .test(token);
-    return tokens.every(placeholderToken);
+      // Attached-number placeholders (ai2, auto2, openai2,
+      // unnamed2 beside demo2/stub2): a placeholder stem
+      // plus digits is still no model. gpt is the exception
+      // — gpt2/gpt-5 are versioned real names.
+      (/^([a-z]+)\d+$/.test(token) &&
+        token.replace(/\d+$/, '') !== 'gpt' &&
+        (PLACEHOLDER_MODEL_TOKENS.has(token.replace(/\d+$/, '')) ||
+         GENERIC_MODEL_ADJECTIVES.has(token.replace(/\d+$/, ''))));
+    if (tokens.every(placeholderToken)) return true;
+    // A trailing number over an all-placeholder name
+    // (ai-1, ai-model-1, model-version-1, version-1) is a
+    // numbered placeholder, not a version — unless the
+    // name is gpt-<n>, a versioned real model.
+    return !tokens.includes('gpt') &&
+      tokens.some((token) => /^\d+$/.test(token)) &&
+      tokens.every((token) =>
+        /^\d+$/.test(token) || placeholderToken(token));
   };
   const modelOf = (data) => {
     if (!data.run || typeof data.run.model !== 'string' ||

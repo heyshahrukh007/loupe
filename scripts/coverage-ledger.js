@@ -68,29 +68,82 @@ function isPlaceholder(value, options) {
     (typeof value === 'string' && /\bfixme\b/i.test(value));
 }
 
-// Check prose may use "todo" as the domain noun it is in a
-// todo app ("todo items are owner-scoped", "a todo can only
-// be read by its owner"): that names a real invariant, not
-// a placeholder marker. Marker spellings stay placeholders:
-// "TODO: check isolation", "TODO check isolation", a bare
-// TODO, or todo beside another undecided marker.
-function isPlaceholderCheck(value) {
-  if (!isPlaceholder(value)) return false;
+// Ledger prose may use "todo" / "placeholder" as the domain
+// nouns they are in a todo app or an image service ("todo
+// items are owner-scoped", "a todo can only be read by its
+// owner", "POST /api/todo-items", "todo owner boundary",
+// "todo deletion requires owner", "placeholder images are
+// public", "todo app surface reviewed"): a singular noun
+// modifier before a concrete head noun (todo deletion,
+// placeholder image), an article + todo/placeholder, or
+// todo as subject names a real surface/invariant/reason,
+// not a placeholder marker. Marker spellings stay
+// placeholders: "TODO: check isolation", "TODO check
+// isolation", "TODO - items", a bare TODO/FIXME/placeholder,
+// "todo reason" / "placeholder text" (meta head nouns are
+// not domain heads), or a noun use beside another undecided
+// marker ("todo items pending review", "placeholder images
+// tbd"). Rescue replaces the modifier with a neutral noun
+// and re-judges the rest with the shared definition, so
+// other placeholder phrases in the same field still void
+// it; at least two tokens must remain besides the modifier,
+// so a bare noun phrase ("todo items") is no claim. In
+// check prose only, "requires owner / authorization /
+// permission / consent" states the invariant's actor or
+// control, not the deferral template lib.js reads it as
+// ("requires owner approval" still defers); in a reason
+// the same words defer and stay placeholders.
+const NOUN_MODIFIER_HEADS =
+  'items?|lists?|tasks?|subtasks?|entr(?:y|ies)|records?|' +
+  'apps?|applications?|features?|endpoints?|routes?|' +
+  'handlers?|models?|tables?|collections?|services?|apis?|' +
+  'pages?|screens?|components?|modules?|flows?|surfaces?|' +
+  'owners?|ownership|tenants?|users?|accounts?|' +
+  'boundar(?:y|ies)|deletion|creation|completion|' +
+  'assignments?|visibility|permissions?|reminders?|' +
+  'notifications?|projects?|boards?|dashboards?|widgets?|' +
+  'categor(?:y|ies)|tags?|labels?|groups?|status|' +
+  'priorit(?:y|ies)|archives?|history|images?|avatars?|' +
+  'photos?|pictures?|thumbnails?|icons?|assets?|media|' +
+  'graphics?|illustrations?|banners?|logos?|sprites?|' +
+  'backgrounds?|wallpapers?|covers?|galler(?:y|ies)|' +
+  'videos?|audio';
+function isPlaceholderField(value, options = {}) {
+  if (!isPlaceholder(value, options)) return false;
   if (typeof value !== 'string') return true;
   const text = value.trim().toLowerCase();
-  if (/\b(?:tbd|tba|tbc|fixme|wip|xxx+)\b/.test(text) ||
-      /\btodos?\s*[:\-\u2013\u2014]/.test(text) ||
-      /^(?:todo|fixme)\b(?!\s+(?:items?|lists?|tasks?|entries|records?|app|feature|endpoints?|routes?|handlers?|model|table|collection)\b)/.test(text)) {
+  // Marker punctuation: a colon or a spaced dash after the
+  // word is the TODO: / TODO - spelling, never a compound
+  // (todo-items, with no space around the hyphen, is one).
+  if (/\b(?:todos?|placeholder)(?:\s*:|\s+[-–—]|\s*[-–—]\s)/.test(text)) {
     return true;
   }
-  const nounUse =
-    /\btodos?\s+(?:items?|lists?|tasks?|entries|records?|app|feature|endpoints?|routes?|handlers?|model|table|collection)\b/.test(text) ||
-    /\b(?:a|an|the|each|every|another|owner'?s|user'?s)\s+todos?\b/.test(text) ||
-    /\btodos?\s+(?:are|is|can|must|only|belong|belongs)\b/.test(text);
-  if (!nounUse) return true;
-  const rest = text.replace(/\btodos?\b/g, ' ')
-    .split(/[^a-z0-9]+/).filter(Boolean);
-  return rest.length < 3;
+  let rescued = 0;
+  let transformed = text.replace(
+    new RegExp('\\b(?:todos?|placeholder)' +
+      '(?=[\\s\\-_/]+(?:' + NOUN_MODIFIER_HEADS + ')\\b)', 'g'),
+    () => { rescued += 1; return 'record'; });
+  transformed = transformed.replace(
+    /\b(a|an|the|each|every|another|owner'?s|user'?s)\s+(?:todos?|placeholder)\b/g,
+    (match, article) => { rescued += 1; return article + ' record'; });
+  transformed = transformed.replace(
+    /\btodos?\s+(?=(?:are|is|can|must|only|belong|belongs)\b)/g,
+    () => { rescued += 1; return 'record '; });
+  if (!rescued) return true;
+  // Any unrescued todo/placeholder token (bare, trailing, or
+  // numeric-suffixed) is still the marker it reads as.
+  if (/\b(?:todos?|placeholder)\d*\b/.test(transformed)) return true;
+  const tokens = text.split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens.length - rescued < 2) return true;
+  if (options.check) {
+    transformed = transformed.replace(
+      /\b(needs?|requires?)\s+(?:a\s+|an\s+|the\s+)?(owner|authorization|authorisation|permission|consent)\b(?!\s*(?:'s\b|approval|signoff|sign-off|decision|review|confirmation|input|feedback|reply|to\s+(?:approve|sign|confirm|decide|review)\b))/g,
+      '$1 actor');
+  }
+  return isPlaceholder(transformed, options);
+}
+function isPlaceholderCheck(value) {
+  return isPlaceholderField(value, { check: true });
 }
 
 // A reviewed path with a directory and an extension is a
@@ -253,7 +306,7 @@ function validateUnit(unit, index) {
   checkString(errors, unit.surface, label + ': surface', 500);
   checkString(errors, unit.trust_boundary, label + ': trust_boundary', 500);
   for (const field of ['surface', 'trust_boundary']) {
-    if (isPlaceholder(unit[field])) {
+    if (isPlaceholderField(unit[field])) {
       errors.push(label + ': ' + field +
         ' is a placeholder (value redacted); a coverage unit names ' +
         'a real surface and trust boundary, not a TODO');
@@ -273,7 +326,7 @@ function validateUnit(unit, index) {
   }
   if (REASON_REQUIRED.has(unit.status) || unit.reason !== undefined) {
     checkString(errors, unit.reason, label + ': reason');
-    if (isPlaceholder(unit.reason, { terseReason: true })) {
+    if (isPlaceholderField(unit.reason, { terseReason: true })) {
       errors.push(label + ': reason is a placeholder ' +
         '(value redacted); a decided-away / ' +
         'deferred / blocked unit needs a real reason a reviewer ' +
@@ -432,7 +485,7 @@ function validateCoverage(coverage) {
       // surface words ("token refresh flow", "GET /y") do
       // not.
       if (typeof entry.scope === 'string' && entry.scope.trim()) {
-        if (isPlaceholder(entry.scope)) {
+        if (isPlaceholderField(entry.scope)) {
           errors.push(label + ': scope is a placeholder ' +
             '(value redacted); a not_inspected entry ' +
             'names the real surface that was not inspected');
@@ -471,7 +524,7 @@ function validateCoverage(coverage) {
       // other: a placeholder ("awaiting review", "review
       // pending", "tbd") explains nothing about why the
       // surface was not inspected.
-      if (isPlaceholder(entry.reason)) {
+      if (isPlaceholderField(entry.reason)) {
         errors.push(label + ': reason is a placeholder ' +
           '(value redacted); a not_inspected ' +
           'entry needs a real reason a reviewer can check');
@@ -597,7 +650,7 @@ function partialReasons(doc, options = {}) {
   if (units.some((unit) => unit &&
       ['not_applicable', 'out_of_scope', 'blocked', 'deferred']
         .includes(unit.status) &&
-      isPlaceholder(unit.reason, { terseReason: true }))) {
+      isPlaceholderField(unit.reason, { terseReason: true }))) {
     reasons.push('placeholder_decided_away_reason');
   }
   // Mirror validation: an empty or otherwise invalid ledger is

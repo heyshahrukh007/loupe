@@ -153,7 +153,8 @@ rule-disabling entries (`disable: true`, `disabled: "true"`,
 `status: disabled`, `state: disabled` are broad:
 they silence a rule wholesale), including broad lists under
 `exclude_paths` / `excludes` / `excluded_paths` /
-`ignored_paths` / `ignores` / `whitelist` / `allow` /
+`ignored_paths` / `ignores` / `whitelist` /
+`white_list` / `white-list` / `allow` /
 `allow_list` / `skip_paths` / `bypass` / `exceptions` /
 `overrides` / `disabled_rules` / `suppress` keys. The key
 vocabulary is generic: an exclusion stem
@@ -468,12 +469,18 @@ and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/`deployKey=`/`licenseK
 (`<Password>`, `<Secret>`, `<Token>`, `<apiKey>`,
 `<seedPhrase>`, `<mnemonic>`, `<walletSeed>`,
 `<keystore>`, `<magicLink>`, `<hmac>`, `<digest>`,
-`<salt>`, namespaced or with attributes), the same
+`<salt>`, `<csrf>`, `<databaseUrl>`,
+`<connectionString>`, `<dsn>`, namespaced or with
+attributes), the same
 names assigned (`keystore=<v>`, `hmac=<v>`, `salt=<v>`),
 the property pair (`name=password value=<v>`,
 `<property name="password" value="<v>"/>`), numeric
 counts staying exact (`TokenCount=5`, `KeyCount=5`),
-`signtool /p <v>` and `certutil -p <v> -importpfx`,
+descriptor assignments staying readable
+(`passwordPolicy=strong`, `tokenType=bearer`,
+`cookieConsent=yes`),
+`signtool /p <v>`, `certutil -p <v> -importpfx`, and
+`plink -pw <v>` (`-pwfile` names a file and stays),
 archive/user command credentials
 (`zip -P <v>` / `-P<v>` / `-rP <v>`, `7z`/`rar`/`unrar`
 `-p<v>` / `-p <v>`, `net user <name> <v> [/add]` — the
@@ -484,7 +491,12 @@ bare-space npm credential names (`_authToken <v>`, `_auth
 `Custom`, `X-Api-Key`, …), bare keyword values (`secret <v>`,
 `token <v>`, `x-api-key <v>`, `session <v>`, `credentials <v>`, `private key <v>`, `aws secret access key <v>`, `key is <v>`), and `curl -u user:pass` / `sshpass -p pass` shapes.
 Glob `?` is single-char in broad-allowlist judging: `sr?/**`
-and `s?c/**` match the `src` tree and are broad.
+and `s?c/**` match the `src` tree and are broad, as are
+home/env whole-tree patterns (`~/**`, `$HOME/**`,
+`%USERPROFILE%/**`, `$env:USERPROFILE/**`). Home paths
+redact in text and SARIF alike, including `/root/...`,
+`%APPDATA%\...`, `$env:USERPROFILE\...`, and
+`${env:HOME}/...`.
 
 SARIF export carries the decision: outcome findings export with
 `suppressions: [{ kind: "external", status: "accepted",

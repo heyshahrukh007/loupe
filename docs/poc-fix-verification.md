@@ -78,6 +78,9 @@ segment naming `node_modules`/`dist`/`build`, `tmp`/`temp`/
 `elm-stuff`, `bower_components`, `Pods`, `.gradle`,
 `.terraform`, `.svelte-kit`/`.astro`/`.nx`, `.coverage`/
 `test-results`/`playwright-report`/`allure-results`,
+`artifacts`/`reports`/`logs`, `.idea`/`.vscode`,
+`external`/`deps`/`.deps`, `site`/`_site`,
+`release`/`debug`,
 `jspm_packages`/`web_modules`/`.pnp`/`.yarn`/
 `.pnpm-store`/`.eggs`/`dist-packages`/`.bundle`/
 `.cargo`/`.m2`/`.ivy2`, `.stack-work`/`dist-newstyle`/

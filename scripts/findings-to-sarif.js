@@ -124,8 +124,11 @@ const isTraversalPath = (file) => {
   // spelling is checked too (%HOME% does not decode).
   const raw = String(file).split('\\').join('/')
     .replace(/\uFF5E/g, '~');
+  // Round 41: the PowerShell spellings $env:USERPROFILE
+  // and ${env:HOME} are env-prefixed home paths too.
   const envPrefixed = (value) =>
-    /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?(?:\/|$)/.test(value) ||
+    /^\$(?:\{env:[A-Za-z_][A-Za-z0-9_]*\}|env:[A-Za-z_][A-Za-z0-9_]*|\{?[A-Za-z_][A-Za-z0-9_]*\}?)(?:\/|$)/i
+      .test(value) ||
     /^%[A-Za-z_][A-Za-z0-9_]*%(?:\/|$)/.test(value);
   return normalized.startsWith('/') ||
     /^~[^/]*(?:\/|$)/.test(normalized) ||

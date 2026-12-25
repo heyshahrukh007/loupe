@@ -67,6 +67,8 @@ git submodule update --init --recursive
 - `loupe`, `loupe-review`, `loupe-audit`, `loupe-help`, `loupe-pr`, `loupe-system-design`, `loupe-design`, `loupe-architecture`, `loupe-flow`
 - Domain: `review-*`, `db-a-plus`
 
+24 skills in total (`db-a-plus`, nine `loupe*`, fourteen `review-*`). Uninstall does not auto-remove skills; [INSTALL.md](./INSTALL.md) lists all 24 for `npx skills remove`.
+
 Skills-only (no hooks): `npx skills add heyshahrukh007/loupe -g`
 
 Full audits write a **private baseline** (`.loupe/baseline.json`, gitignored — it lists unfixed defects, never commit it) so later reviews report only new findings; CRITICAL/HIGH/MEDIUM findings get an **independent second check** (finder ≠ verifier); findings export as **findings.json / SARIF** for code scanning. See [docs/findings-baseline-sarif.md](./docs/findings-baseline-sarif.md).

@@ -256,7 +256,12 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'lorem', 'ipsum', // blah/asdf/lorem ipsum: no owner
   // Round 39: a mock/fictitious/specimen owner is no owner.
   'mock', 'fictitious', 'specimen', 'illustrative',
-  'exemplar']);
+  'exemplar',
+  // Round 41: unspecified/whatever/idk/dunno and the
+  // keyboard/common-password filler zxcv/letmein/
+  // changeme name nobody accountable, wherever they sit.
+  'unspecified', 'whatever', 'idk', 'dunno', 'zxcv',
+  'letmein', 'changeme']);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
 // DevOps, IT, Ops, Operations, Support, Helpdesk, Admins,
@@ -429,6 +434,12 @@ const PLACEHOLDER_NUMERIC_STEMS = [
   // fake123/test123 and filler-name stems name nobody.
   'demo', 'mock', 'sample', 'fake', 'test', 'foo',
   'bar', 'abc', 'xyz',
+  // Round 41 numeric stems: admin123/root123/user123/
+  // team123/default123/temp123 and kin name a fixture,
+  // not a person.
+  'unspecified', 'whatever', 'idk', 'dunno', 'someone',
+  'anyone', 'team', 'admin', 'root', 'user', 'zxcv',
+  'letmein', 'changeme', 'default', 'temp', 'temporary',
 ];
 
 function ownerTokens(owner) {
@@ -479,6 +490,21 @@ function validOwner(owner) {
   if (tokens.every((token) =>
       ['foo', 'bar', 'baz', 'foobar', 'abc', 'xyz', 'qux']
         .includes(token))) {
+    return false;
+  }
+  // Round 41: an owner made ONLY of filler/assent words
+  // (soon, because, stuff, ok, yes, approved, accepted,
+  // known, legacy, business, test user) names nobody; a
+  // named person beside such a word (Alice Legacy) is a
+  // name and stays valid.
+  if (tokens.every((token) =>
+      ['unspecified', 'null', 'undefined', 'whatever',
+        'idk', 'dunno', 'someone', 'anyone', 'team',
+        'admin', 'root', 'user', 'users', 'test', 'zxcv',
+        'letmein', 'changeme', 'default', 'temp',
+        'temporary', 'soon', 'because', 'stuff', 'ok',
+        'okay', 'yes', 'approved', 'accepted', 'known',
+        'legacy', 'business'].includes(token))) {
     return false;
   }
   if (tokens.some((token, at) =>

@@ -1585,7 +1585,7 @@ function scopeCovers(scope, file) {
   // cover nothing (token punctuation stripping must not erase it).
   if (/\b(?:covered|included|coverage)\?/i.test(scope)) return false;
   const stripToken = (token) => token
-    .replace(/^[`'"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013+!\u2717\u00d7\u2212\u2260\u2209-]+/, '')
+    .replace(/^[`'\"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013+!~^\u00ac\u2717\u00d7\u2212\u2260\u2209\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289-]+/, '')
     .replace(/[`'"\u201c\u201d\u2018\u2019)\]}>*_~!?\u2026.:;]+$/, '');
   // Space paths ("src/my file.js covered") tokenize into
   // fragments that never equal the file, so an accepted-risk
@@ -1600,11 +1600,30 @@ function scopeCovers(scope, file) {
   // negated mention overriding the broader prefix, not an
   // assignment. An attached em/en dash ("\u2014src/a.js")
   // encodes as the U+E001 negation marker before the dash
-  // becomes a token separator below.
-  let foldedScope = foldConfusables(scope
-      .replace(/\u2260/g, '\uE002').replace(/\u2209/g, '\uE003'))
-    .replace(/\uE002/g, '\u2260').replace(/\uE003/g, '\u2209')
-    .replace(/(^|[\s,;])[\u2014\u2013](?=\S)/g, '$1\uE001');
+  // becomes a token separator below. Round 41: the
+  // overlay-negated glyphs (\u220c \u2262 \u21ae and kin)
+  // preserve the same way (the fold strips their
+  // combining slash, leaving the positive base), and a
+  // spaced em/en dash ("src/ \u2013 src/a.js") encodes as
+  // the marker too, like the spaced "--" below.
+  const NEGATED_GLYPHS = ['\u220c', '\u2262', '\u21ae',
+    '\u2249', '\u2204', '\u2284', '\u2285', '\u226d',
+    '\u2224', '\u2226', '\u2288', '\u2289'];
+  let rawScope = scope
+    .replace(/\u2260/g, '\uE002').replace(/\u2209/g, '\uE003');
+  NEGATED_GLYPHS.forEach((glyph, at) => {
+    rawScope = rawScope.split(glyph)
+      .join(String.fromCharCode(0xE006 + at));
+  });
+  let foldedScope = foldConfusables(rawScope)
+    .replace(/\uE002/g, '\u2260').replace(/\uE003/g, '\u2209');
+  NEGATED_GLYPHS.forEach((glyph, at) => {
+    foldedScope = foldedScope
+      .split(String.fromCharCode(0xE006 + at)).join(glyph);
+  });
+  foldedScope = foldedScope
+    .replace(/(^|[\s,;])[\u2014\u2013](?=\S)/g, '$1\uE001')
+    .replace(/(^|[\s,;])[\u2014\u2013](?=\s+\S)/g, '$1\uE001');
   if (typeof file === 'string' && file.includes(' ')) {
     const candidates = [file];
     let prefix = file;
@@ -1623,33 +1642,64 @@ function scopeCovers(scope, file) {
     .map((token) => {
       // Attached symbol negation (-src/a.js, ^src/a.js,
       // !=src/a.js, <>src/a.js, and round 40's full
-      // \u2260\u2209\u2212\u2014+*\u2717\u00d7 family) is a
+      // \u2260\u2209\u2212\u2014+*\u2717\u00d7 family, round
+      // 41's \u220c\u2262\u21ae\u2298\u2205\u2718\u2715
+      // \u2573\u2a2f\u2013\u2010\u2216 kin) is a
       // negated mention, not punctuation to strip into
       // coverage: encode it as a U+E001 prefix the mention
-      // judge below reads. Bold (**src/a.js**) is benign.
+      // judge below reads. Bold (**src/a.js**,
+      // **`src/a.js`**) is a benign wrapper, not a symbol
+      // cluster: unwrap it before judging the cluster.
       if (token.startsWith('\uE001')) return token;
-      const unwrapped = token.replace(/^[`'"([{<>#]+/, '');
+      const unwrapped = token
+        .replace(/^(?:\*\*|__)+/, '')
+        .replace(/^[`'"([{<>#]+/, '');
       const cluster = /^[^\w\s]+/.exec(unwrapped);
       const symbolNegated = Boolean(cluster) &&
         !/^(\*\*|__)$/.test(cluster[0]) &&
-        (/[!~^\u2260\u00ac\u2209\u2212\u2014+*\u2717\u00d7\-]/
+        (/[!~^\u2260\u00ac\u2209\u2212\u2014+*\u2717\u00d7\-\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289]/
           .test(cluster[0]) ||
          (cluster[0].includes('<') &&
           cluster[0].includes('>')));
       const stripped = stripToken(token);
+      // A pure spaced negation sign ("src/ ! src/a.js",
+      // "src/ -- src/a.js", round 41) is the marker alone;
+      // stripping it to "" erased the negation and the
+      // broader prefix covered. The reduce below merges
+      // the marker into the next mention.
+      if (symbolNegated && cluster &&
+          cluster[0] === unwrapped) return '\uE001';
       return symbolNegated && stripped
         ? '\uE001' + stripped : stripped;
     })
     .filter(Boolean)
     // A spaced unambiguous negation sign ("src/ \u2260
-    // src/a.js", "! src/a.js") negates the next mention
-    // exactly like the attached spelling.
+    // src/a.js", "! src/a.js", "src/ -- src/a.js")
+    // negates the next mention exactly like the attached
+    // spelling; the pure-sign tokens arrive here as the
+    // U+E001 marker alone.
     .reduce((merged, token) => {
-      if (/^(?:[\u2260\u2209\u2717\u00d7!~^\u00ac]+|!=|<>)$/
-          .test(token)) {
-        merged.push('\uE001');
+      if (token === '\uE001') {
+        if (merged[merged.length - 1] !== '\uE001') {
+          merged.push('\uE001');
+        }
       } else if (merged[merged.length - 1] === '\uE001') {
-        merged[merged.length - 1] = '\uE001' + token;
+        // A spaced dash before a copula/adverb/negation
+        // word is a separator, not a sign governing that
+        // word ("src/a.js \u2014 now excluded" negates via
+        // the copula window): drop the marker and keep
+        // the word for the window judge. Before a path
+        // mention the marker merges and negates it.
+        const lower = token.toLowerCase();
+        if (SCOPE_NEGATIONS.has(lower) ||
+            ['is', 'are', 'was', 'were', 'be', 'been',
+              'being', 'now', 'currently', 'also', 'still',
+              'already', 'covered', 'included', 'coverage']
+              .includes(lower) || /ly$/.test(lower)) {
+          merged[merged.length - 1] = token;
+        } else {
+          merged[merged.length - 1] = '\uE001' + token;
+        }
       } else {
         merged.push(token);
       }

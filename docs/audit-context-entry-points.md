@@ -157,9 +157,34 @@ read, `for (const f of new Set([next])) f()`,
 decided function-value guards (`typeof next ===
 'function' && next()`, `'call' in next && next()`,
 `next.length >= 0 && next()`, `~0 && next()`), and
-`new Promise(r => r(next()))`. The checked mirrors
+`new Promise(r => r(next()))`. Evaluated and respelled
+forms likewise never gate: `[next()].length`,
+`({x: next()})`, `Array.from([next], f => f())`,
+`next['call'](null)` and `next?.["call"]?.(null)`,
+`new Proxy(next, {})()`, `Object.freeze(next)()` /
+`Object.seal(next)()`, `[next].slice()[0]()` /
+`[next].concat()[0]()`,
+`new Set([next]).values().next().value()`,
+`({["f"]: next}).f()`, a class static block
+(`class A { static { next(); } }`),
+`Reflect.construct(next, [])` (including through a
+bound alias), `new Function("next", "next()")(next)`,
+`eval("next")()`, `Function.prototype.call.call(next)`,
+and `await Promise.resolve(next())`. Decided
+conditions (`JSON.parse("{}") && next()`,
+`if (1 === 1) next()`, `if ("a" === "a") next()`) and
+denied-path aliases (`const ok = req.user;
+if (!ok) next()`,
+`if (typeof req.user === "undefined") next()`) proceed
+for the rejected request too. The checked mirrors
 (`if (req.user) next()`, `req.user && next()`,
-`false ? next() : verify()`) still classify.
+`!req.user || next()`, `false ? next() : verify()`)
+still classify. Gate-body analysis is budgeted
+(step, recursion-depth, and logical/ternary-chain
+caps): deeply nested if/try statements and long
+`&&`/ternary chains that exceed the budget fail
+closed to `review-required` with a named analysis
+gap, never `authenticated` and never a crash.
 Framework session auth in the handler — NextAuth
 `auth()`/`getServerSession()`, Clerk `auth()`, Supabase
 `auth.getUser()` — classifies `authenticated` only

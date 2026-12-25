@@ -163,9 +163,13 @@ stem (`src/todo.js`, `src/Placeholder.tsx`,
 `example/demo/pending.js`), as are bare `Placeholder.tsx` /
 `unknown.js` and compounds like `todo-list` / `coming-soon`;
 only a bare exact marker stem or a bare undecided word with
-no extension is a placeholder path. Check prose may use
-"todo" as a domain noun ("todo items are owner-scoped");
-marker spellings (`TODO: check ...`) stay placeholders.
+no extension is a placeholder path. Prose fields (surface, trust_boundary, invariant,
+method, scope, reason, check prose) may use "todo"/
+"placeholder" as a domain noun, singular included
+("todo items are owner-scoped", `POST /api/todo-items`,
+"todo deletion requires owner"); marker spellings
+(`TODO: check ...`) and marker-beside-noun forms stay
+placeholders.
 Secret-shaped values in any ledger text — including
 `PHPSESSID=`/`passphrase=` assignments and a `Basic <value>`
 credential (prose like "Basic authentication flow" stays

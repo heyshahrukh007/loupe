@@ -123,7 +123,30 @@ function inTreeLinkTarget(resolved) {
   if (!resolved || typeof resolved !== 'string') return false;
   const target = resolved.trim();
   if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return false;
+  // A percent-encoded separator/dot ("%2e%2e/outside",
+  // "packages%2f..%2foutside") is not the in-tree path it
+  // spells once a downstream decoder runs; it flags like
+  // any other outside-tree link, never a workspace gap.
+  if (/%(?:2e|2f|5c|00)/i.test(target)) return false;
   return !escapingLocalRange('file:' + target);
+}
+// Canonical spelling of an in-tree link target, so the
+// member dedupe sees one package however the link is
+// written: "packages/foo/", "packages//foo",
+// "packages/./foo", "packages\\foo" and "./packages/foo"
+// are the member at "packages/foo", not a second version
+// of it. Returns null when the target escapes the tree.
+function canonicalLinkTarget(resolved) {
+  const parts = [];
+  for (const segment of String(resolved).trim()
+      .replace(/\\/g, '/').split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(segment);
+  }
+  return parts.join('/');
 }
 
 function readBounded(file, maxBytes, label) {
@@ -248,10 +271,10 @@ function parsePackageLock(text) {
     .map((pkg) => [pkg.lockPath, pkg]));
   return packages.filter((pkg) => {
     if (!pkg.link || !inTreeLinkTarget(pkg.resolved)) return true;
-    const member = byLockPath.get(
-      pkg.resolved.trim().replace(/^\.\//, ''));
+    const canonical = canonicalLinkTarget(pkg.resolved);
+    const member = canonical ? byLockPath.get(canonical) : null;
     if (!member || member === pkg) return true;
-    member.workspaceLink = pkg.resolved.trim();
+    member.workspaceLink = canonical;
     return false;
   });
 }
@@ -2391,7 +2414,15 @@ function scanSupplyChain(root, options = {}) {
         action: 'confirm this outside-root source is intended, ' +
           'or vendor it inside the repository' });
     }
-    if (pkg.workspaceLink ||
+    if (pkg.link && !pkg.resolved) {
+      // A link entry naming no target at all is unmeasured
+      // installed code with an unknown destination: a gap,
+      // never silently clean beside the advisories gap.
+      gaps.push({ scope: 'declared-dependency',
+        reason: pkg.name + ' is a link entry with no ' +
+          'resolved target; where it points and what it ' +
+          'contains are not measured by the lockfile' });
+    } else if (pkg.workspaceLink ||
         (pkg.link && inTreeLinkTarget(pkg.resolved))) {
       gaps.push({ scope: 'declared-dependency',
         reason: pkg.name + ' is an npm workspace link to the ' +

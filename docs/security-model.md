@@ -103,9 +103,11 @@ Rules the checker enforces or the review follows:
   `height`/`max-height` with `overflow:hidden`,
   `clip-path: inset(50% 50%)` / `inset(100% ...)` /
   `inset(50% 0)` / `inset(0 50%)` / `circle(0)` / a
-  zero-area `polygon(0 0,0 0,0 0)`, HTML entities in
+  zero-area `polygon(0 0,0 0,0 0)` (including
+  `polygon(calc(0px) calc(0px), ...)`), HTML entities in
   style/class decoded before judging
-  (`display:&#110;one`, `display:&Tab;none`,
+  (`display:&#110;one`, the no-semicolon
+  `display:&#110one`, `display:&Tab;none`,
   `class="hid&#100;en"`), a CSS
   comment or escape inside the declaration
   (`display/*x*/:none`, `displ\61y:none`,
@@ -163,7 +165,8 @@ Rules the checker enforces or the review follows:
   exclusions", "Exclusions (historical)", "Exclusions
   (defunct)", "Exclusions — discontinued", "Exclusions:
   prior", "Exclusions {example}" / "| example" /
-  "/ example" / "<demo>" / "(for demo)" / "(not real)" /
+  "/ example" / "<demo>" / '"demo"' / "'demo'" /
+  "(e.g.)" / "(non-live)" / "(for demo)" / "(not real)" /
   "(not active)" / "— for example", bare
   "### Historical" / "### Template" / "### Example:" /
   "### Example only" / "### Prior version" /
@@ -183,12 +186,18 @@ Rules the checker enforces or the review follows:
   prototype/simulated/fictional/test/fake qualifier
   voids a confirmation the same way: "Status: confirmed
   (example)" / "confirmed (demo)" /
-  "confirmed (prototype)" confirms nothing. A
+  "confirmed (prototype)" confirms nothing, and neither
+  does a separator spelling ("confirmed: prototype",
+  "confirmed/prototype", 'confirmed "prototype"'). A
   symbol-cluster scope (`≠`/`∉`/`−`/`—`/`+`/`*`/`✗`/`×`
   before a backticked path, `category ≠ authz`,
   `category: *authz`) negates that mention and
-  suppresses nothing; bold (`**`src/a.js`**`) stays a
-  benign wrapper. A bare scope name (`Scope: admin`,
+  suppresses nothing, as do the not-a-member /
+  not-identical / no-entry / empty-set / cross /
+  set-minus glyphs and a spaced negation sign
+  (`src/ ! src/a.js`, `src/ -- src/a.js` overriding a
+  broader prefix); bold (`**src/a.js**`,
+  **`src/a.js`**) stays a benign wrapper and covers. A bare scope name (`Scope: admin`,
   `Scope: Makefile`, `Scope: Dockerfile`) is a path
   restriction, never dropped to category-only, and category
   forms `category=authz`, ``category=`authz` ``,
@@ -401,9 +410,9 @@ Rules the checker enforces or the review follows:
   starting 2027", "confirmed on 2027-01-01" when that date is
   still ahead) never read as confirmed. An owner containing any placeholder token
   anywhere is no owner; the full placeholder token set is
-  absent/account/acting/admin/administrator/anon/anonymous/any/asdf/anybody/anyone/appointed/assumed/automated/automation/awaited/awaiting/away/banned/blank/blah/bot/candidate/changed/chosen/confidential/confirm/confirmed/deactivated/deceased/decided/default/defer/deferred/demo/departed/details/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/exemplar/fake/fictitious/fired/fixme/former/formerly/future/generic/gone/guest/handoff/handover/hiring/inactive/incoming/insert/interim/invalid/ipsum/illustrative/later/leave/left/localhost/locked/lorem/maybe/missing/mock/moved/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/notice/null/offline/ooo/open/orphaned/ownerless/pending/placeholder/postmaster/postponed/previous/probably/proposed/provisional/pto/quit/reassign/reassigned/redacted/replace/resigned/retired/revoked/root/rotating/sabbatical/sample/script/selected/service/shared/skip/skipped/somebody/specimen/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/todo/transfer/transferred/unallocated/unapproved/unassessed/unassigned/unattested/unaudited/unauthorised/unauthorized/unavailable/unblessed/unchecked/unclaimed/uncleared/unconfirmed/unconsented/undecided/undefined/undisclosed/unendorsed/unevaluated/unexamined/unfilled/unidentified/uninspected/unknown/unnamed/unowned/unpermitted/unproven/unratified/unreachable/unresolved/unreviewed/unsanctioned/untested/unvalidated/unverified/unvetted/unwaived/unwarranted/user/users/vacant/vacation/webmaster/whoever/whomever/withheld/wip/xx/xxx/xxxx/yet, plus an assign*
+  absent/account/acting/admin/administrator/anon/anonymous/any/asdf/anybody/anyone/appointed/assumed/automated/automation/awaited/awaiting/away/banned/blank/blah/bot/candidate/changed/chosen/confidential/confirm/confirmed/deactivated/deceased/decided/default/defer/deferred/demo/departed/details/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/exemplar/fake/fictitious/fired/fixme/former/formerly/future/generic/gone/guest/handoff/handover/hiring/inactive/incoming/insert/interim/invalid/ipsum/illustrative/later/leave/left/localhost/locked/lorem/maybe/missing/mock/moved/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/notice/null/offline/ooo/open/orphaned/ownerless/pending/placeholder/postmaster/postponed/previous/probably/proposed/provisional/pto/quit/reassign/reassigned/redacted/replace/resigned/retired/revoked/root/rotating/sabbatical/sample/script/selected/service/shared/skip/skipped/somebody/specimen/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/todo/transfer/transferred/unallocated/unapproved/unassessed/unassigned/unattested/unaudited/unauthorised/unauthorized/unavailable/unblessed/unchecked/unclaimed/uncleared/unconfirmed/unconsented/undecided/undefined/undisclosed/unendorsed/unevaluated/unexamined/unfilled/unidentified/uninspected/unknown/unnamed/unowned/unpermitted/unproven/unratified/unreachable/unresolved/unreviewed/unsanctioned/untested/unvalidated/unverified/unvetted/unwaived/unwarranted/user/users/vacant/vacation/webmaster/whoever/whomever/withheld/wip/xx/xxx/xxxx/yet/unspecified/whatever/idk/dunno/zxcv/letmein/changeme, plus an assign*
   form, a numeric-suffix stem
-  (abc/assumed/awaited/bar/confidential/deferred/demo/dummy/example/fake/fixme/foo/former/mock/nobody/none/pending/placeholder/postponed/provisional/redacted/sample/skipped/tba/tbc/tbd/test/todo/unapproved/unassessed/unattested/unaudited/unauthorised/unauthorized/unblessed/unchecked/uncleared/unconfirmed/unconsented/undisclosed/unendorsed/unevaluated/unexamined/unidentified/uninspected/unknown/unnamed/unpermitted/unproven/unratified/unreviewed/unsanctioned/untested/unvalidated/unvetted/unwaived/unwarranted/withheld/wip/xx/xxx/xxxx/xyz followed by digits,
+  (abc/assumed/awaited/bar/confidential/deferred/demo/dummy/example/fake/fixme/foo/former/mock/nobody/none/pending/placeholder/postponed/provisional/redacted/sample/skipped/tba/tbc/tbd/test/todo/unapproved/unassessed/unattested/unaudited/unauthorised/unauthorized/unblessed/unchecked/uncleared/unconfirmed/unconsented/undisclosed/unendorsed/unevaluated/unexamined/unidentified/uninspected/unknown/unnamed/unpermitted/unproven/unratified/unreviewed/unsanctioned/untested/unvalidated/unvetted/unwaived/unwarranted/withheld/wip/xx/xxx/xxxx/xyz/unspecified/whatever/idk/dunno/someone/anyone/team/admin/root/user/zxcv/letmein/changeme/default/temp/temporary followed by digits,
   e.g. `tbd123`), `t.b.d.`/`n/a`
   spellings, and "...". A bare role/team/org owner — an owner
   made only of role words (ab/abuse/acme/admins/agencies/agency/agile/ai/all/alliance/and/apac/app/approver/approvers/appsec/architect/architects/architecture/assembly/associates/association/at/audit/authority/backend/bhd/blue/blueteam/board/boards/bureau/capital/ceo/cert/chairman/chairperson/chairwoman/change/chapter/chief/circle/ciso/clan/cloud/co/coach/coalition/cohort/collective/com/commander/commanders/commission/committee/committees/community/company/compliance/consortium/consultant/consultants/consulting/contact/contractor/contractors/corp/corporation/council/councils/counsel/crew/csirt/cto/customer/data/delivery/department/departments/design/desk/desks/dev/devops/devsecops/director/directorate/directorates/directors/disclosure/division/divisions/dmcc/duty/emea/employee/employees/enablement/eng/engineer/engineering/engineers/enterprise/enterprises/escalation/eu/executive/executives/external/federation/finance/financial/force/forum/foundation/founder/founders/frontend/function/general/gk/global/gmbh/governance/group/groups/growth/guild/head/hello/help/helpdesk/holdings/hotline/hotlines/hostmaster/hr/inc/incident/industries/info/information/infosec/infrastructure/innovation/institute/intel/internal/international/it/junior/kft/kk/labs/lead/leads/league/legal/limited/list/llc/llp/ltd/maintainer/maintainers/management/manager/managers/managing/marketing/master/member/members/mobile/network/noc/nv/of/office/officer/officers/oncall/operating/operations/operator/operators/ops/org/owner/owners/oy/panel/partner/partners/payment/payments/people/personnel/platform/plc/pod/pods/president/presidents/principal/privacy/problem/product/program/project/protection/psirt/purple/qa/quality/red/redteam/release/research/responder/responders/revenue/reviewer/reviewers/risk/rotation/safety/sales/sas/scrum/sdn/sec/secops/security/securityteam/senior/shift/soc/society/software/solutions/squad/squads/sre/staff/stakeholder/stakeholders/strategy/success/support/syndicate/sysadmin/sysadmins/systems/task/taskforce/taskforces/team/teams/tech/technical/technologies/technology/the/threat/triage/tribe/trust/uk/union/unit/us/usa/vendor/vendors/ventures/vice/vp/vuln/web/working;

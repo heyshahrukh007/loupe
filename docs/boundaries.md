@@ -261,7 +261,13 @@ carried in every report:
   and cache-busting loaders (`import-fresh`, `decache`,
   `clear-module`, `require-uncached`, `fresh-require`)
   through alias, ESM default/namespace, or in place
-  (`require('import-fresh')(...)`); cross-domain
+  (`require('import-fresh')(...)`), and runtime
+  TS/ESM loaders (`createJiti(base)(...)` and the
+  loader it returns, including `.import(...)`; the
+  jiti default export called directly or as a factory
+  with a base filename/URL; `importx(specifier,
+  parent)` through named/default/namespace/alias or
+  in place); cross-domain
   targets exit 1, same-domain stay clean, non-literal
   targets are named gaps,
   `Reflect.apply(jest.mock, null, [...])`);

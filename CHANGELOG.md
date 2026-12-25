@@ -303,6 +303,41 @@ below can change exit codes or invalidate previously accepted input:
   nine `loupe*`, fourteen `review-*`); skills remain
   not auto-removed.
 
+- **Round-41 verdict tightenings**: security-model
+  exclusions hidden, under dead/negated headings, or
+  with negated/mixed category or scope restrictions
+  are not policy in more sibling forms; scanner
+  broad-exclusion keys and config files in more
+  spellings are audited and trip the gate; PoC
+  artifacts under ephemeral trees are refused in
+  more forms; entry-points `next()` forms after a
+  fallthrough rejection are review-required;
+  boundaries DI aliasing is cross-domain; sync
+  download-exec forms refuse; pr-status credential
+  pairs are invalid/redacted in more nestings;
+  coverage secret shapes are invalid; hedged ADR
+  acceptance does not name or accept a finding;
+  skill-audit env/MCP strings lead; supply-chain
+  invalid version ranges flag; eval placeholder
+  models earn nothing; contract-diff, cursor
+  own-hook recognition, and stack routing tighten
+  in sibling forms. Models/configs/ledgers relying
+  on the old reading lose that pass on upgrade.
+  Legit shapes stay valid and are not tightened by
+  this round: real placeholder-shaped coverage
+  paths (`src/todo.js`, `src/todo-list.js`,
+  `Placeholder.tsx`) and todo-noun invariants
+  (`todo items are owner-scoped`), npm workspace
+  links to in-tree members (a named gap, never a
+  non-registry flag; outside-tree links still
+  flag), and framework session auth
+  (NextAuth/Clerk `auth()`, `getServerSession()`,
+  Supabase `auth.getUser()`) with an explicit
+  401 return/throw guard on the bound result
+  before the mutation. Node.js 22 remains the
+  declared floor and the 24-skill install/
+  uninstall contract is unchanged.
+
 ### Whole-stack hardening round 33 (review round 33)
 
 - Group A: fake-subject rescues reject with determiners/
@@ -533,6 +568,33 @@ below can change exit codes or invalidate previously accepted input:
 - Node >=22 engines, 24-skill uninstall, JSONC
   error, cursor env/node-- own hooks, template
   flag refusal. Tests: whole-stack-r40a/b/b2/c.
+
+### Whole-stack hardening round 41 (review round 41)
+
+- Spaced/glyph scope negation overrides broader
+  prefixes (baseline + security-model); separator-
+  confirmed prototype confirms nothing; sanitize
+  XML csrf/databaseUrl/connectionString/dsn and
+  plink -pw; SARIF PowerShell-env URIs and /root/,
+  %APPDATA% text; placeholder filler reasons/owners
+  suppress nothing; no-semicolon entity and calc()
+  zero-area clip-path hide policy. Shoulds:
+  white_list keys, PoC output trees, quoted demo
+  headings, benign policy assignments preserved,
+  home broad patterns.
+- Entry container/Proxy/freeze/Set/computed/static-
+  block/Function/eval/decided-condition/auth-alias
+  next forms review-required; analysis budget fails
+  closed (nested/chain hostile inputs <1s, named
+  gap, never authenticated, no stack overflow);
+  boundaries createJiti/jiti/importx loaders.
+- Design temporary/reservations hedges name
+  nothing; pr-ledger invalid scope and non-canonical
+  changedFiles never converge; supply link gaps and
+  encoded-traversal flags; eval generic model names
+  earn nothing; coverage singular todo/placeholder
+  noun phrases valid, bare markers invalid.
+  Tests: whole-stack-r41a/b/b2/c/cov.
 
 ### Whole-stack hardening round 32 (review round 32)
 
@@ -1816,7 +1878,7 @@ verification, fitness entries pointing at real repo checks.
 - `cleanText` helper is duplicated across five scripts
   with divergent bounds/replacement characters
   (consolidation deferred, not behavior-neutral).
-- entry-points.js heuristic is 11,480 lines; split/ceiling
+- entry-points.js heuristic is 12,404 lines; split/ceiling
   deferred, false positives fail closed to review.
 - Install's exact child-process allowlist will refuse a
   legitimate future Ponytail hook shape until a maintainer
@@ -1916,6 +1978,31 @@ verification, fitness entries pointing at real repo checks.
   stays unsupported strict-JSON-only, now with a named
   error. Cursor own-hook recognition still misses the
   layouts documented above.
+
+- Round-41 Should backlog (shape boundaries, not
+  blockers): coverage placeholder-noun prose was
+  fixed in round 41 — singular todo/placeholder
+  noun phrases (`POST /api/todo-items`, `todo
+  deletion requires owner`) are valid in every
+  prose field; bare `TODO:`/`FIXME:` markers and
+  marker-beside-noun forms stay invalid.
+  Framework-auth guard spellings beyond the
+  explicit 401 return/throw form — Next.js
+  `redirect('/login')` after `auth()`, Clerk
+  `auth.protect()`, NextAuth `getSession({req})`,
+  and else-branch guards — classify
+  review-required (fail-closed), not
+  authenticated; use the explicit guard form or
+  expect a review note. npm workspace links are
+  a named gap, not measured contents: the
+  in-tree member's own dependencies still need
+  their own lockfile scan. `entry-points.js`
+  was recounted at 12,404 lines after round-41
+  code landed, matching the figure above;
+  recount again before release rather than
+  trusting either number. Node support remains CI-tested on
+  Node 22 only, and the 24-skill uninstall list
+  is manual (`npx skills remove`, see INSTALL).
 
 ## 1.1.0
 

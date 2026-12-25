@@ -198,7 +198,15 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   one segment, a pattern without `/` matches root level only, so
   write `**/*.md` for Markdown anywhere; `!src/secret.js`
   excludes that path from an otherwise in-scope tree, and at
-  least one positive glob is required). Declare scope at drive
+  least one positive glob is required). An invalid scope
+  (a doubled `!!` or spaced `! ` negation, a lone `!`,
+  duplicate globs, no positive glob) is a named gap in the
+  analysis itself and never converges, and a changed file
+  must be one canonical repository-relative spelling —
+  `src/../etc/passwd`, `src/./a.js`, `src//a.js`,
+  `./src/a.js`, or a percent-encoded separator/dot is a
+  scope violation, not the in-scope file it spells.
+  Declare scope at drive
   start from the PR's intent; widening it mid-drive is a decision to
   name in chat, not a silent edit. Out-of-scope files include
   residue (below). A scope glob matching everything (`**`, `**/**`,

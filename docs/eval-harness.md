@@ -102,7 +102,14 @@ spelling (`unknown`, `stub`, `changeme`, `demo`, `anonymous`,
 kin like `demo2`, generic class names like `llm`/`gpt`/
 `chatbot`/`assistant`/`engine`, generic descriptions like
 `ai-model`/`my-model`/`local-model`/`prod-model`/`the-llm`/
-`name-of-model`, or a bare version like `v1`/`model-v1`), is
+`name-of-model`, generic class/platform/vendor-only names
+like `agent`/`endpoint`/`anthropic`/`azure`/`ollama`,
+descriptor names like `large-language-model`/
+`frontier-model`/`base-model`, numbered or attached-number
+kin like `ai-1`/`ai2`/`model-version-1`, withheld/
+undisclosed kin, `to-be-determined`/`not-available`/
+`fill-in-model` filler, or a bare version like
+`v1`/`model-v1`), is
 a named gap — a specific name (`gpt-5`, `claude`, `llama`,
 `qwen`, `model-a`) records a model, a generic one does not
 (exit 10) and earns no context however positive the delta —

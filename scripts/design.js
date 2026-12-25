@@ -783,8 +783,11 @@ function parseAdr(fileName, text) {
     // later-rejected/reversed, superseded-by-ADR,
     // formerly/historically/used-to acceptance, accepting
     // as an option, sort-of/kind-of/almost/nearly, and
-    // inline-code or fenced acceptance, and trial/pending/
-    // short-term/future-effective hedges (see below). Only
+    // inline-code or fenced acceptance, trial/pending/
+    // short-term/future-effective hedges, and qualified
+    // acceptance (temporary basis, with reservations/
+    // caveats/conditions, stopgap, for the moment,
+    // reluctantly/under protest; see below). Only
     // this record
     // ("This/We accept...") names. Fail-closed only: assuming/for-
     // example acceptance stays unnamed (backlog), never
@@ -794,7 +797,24 @@ function parseAdr(fileName, text) {
     const clauseLine = clause.split('\n').pop().trim();
     if (/\b(?:perhaps|maybe|possibly|probably|likely|presumably|reportedly|technically|effectively|virtually|essentially|basically|temporarily|provisionally|tentatively|formerly|historically|almost|nearly|sort of|kind of|supposedly|allegedly|apparently|seemingly|purportedly|arguably|nominally|conditionally|in principle|on paper)\b/
           .test(sentence) ||
-        /\bsubject to (?:[a-z]+ )?(?:approval|review|confirmation|consent|sign-?off|change)\b/
+        /\bsubject to (?:[a-z]+ )?(?:approval|review|confirmation|consent|sign-?off|change|reservations?|caveats?|conditions?)\b/
+          .test(sentence) ||
+        // Qualified/temporary acceptance names nothing:
+        // on a temporary/provisional/interim basis, with
+        // (some/serious) reservations/caveats/conditions,
+        // as a stopgap/interim measure, for the moment, at
+        // present, reluctantly/under protest. Unqualified
+        // controls still name: "without reservations",
+        // "on a permanent basis".
+        /\bon (?:an? )?(?:temporary|provisional|tentative|interim|stopgap|short[- ]term) basis\b/
+          .test(sentence) ||
+        /\bwith (?:[a-z]+ )?(?:reservations?|caveats?|conditions?)\b/
+          .test(sentence) ||
+        /\bas an? (?:stopgap|interim measure|temporary measure|provisional measure)\b/
+          .test(sentence) ||
+        /\bfor the moment\b/.test(sentence) ||
+        /\bat present\b/.test(sentence) ||
+        /\b(?:reluctantly|grudgingly|begrudgingly|hesitantly|unwillingly|under protest)\b/
           .test(sentence) ||
         // Trial/pending/short-term/future-effective hedges:
         // on trial basis, until further notice, pending

@@ -844,7 +844,7 @@ const PLACEHOLDER_ANYWHERE = new Set( // r37: fixme too
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2, wip3): the owner rule already knew these;
 // evidence/reason text now shares the shape.
-const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|test|sample|demo|mock|example|dummy|fictitious|specimen|blah|asdf|qwerty|fake|stub|foo|bar|baz|foobar|abc|xyz|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
+const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|test|sample|demo|mock|example|dummy|fictitious|specimen|blah|asdf|qwerty|fake|stub|foo|bar|baz|foobar|abc|xyz|unspecified|whatever|idk|dunno|someone|anyone|team|admin|root|user|zxcv|letmein|changeme|default|temp|temporary|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
 const PLACEHOLDER_EXACT = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'example',
   'dummy', 'undecided', 'unknown', 'none', 'xxx', 'wip',
@@ -874,7 +874,24 @@ const PLACEHOLDER_EXACT = new Set([
   // the phrase/claim rules below, not this exact set.
   'test', 'fake', 'stub', 'foo', 'bar', 'baz', 'foobar',
   'abc', 'xyz', 'nothing', 'something', 'missing',
-  'omitted', 'withheld', 'confidential', 'ipsum']);
+  'omitted', 'withheld', 'confidential', 'ipsum',
+  // Round 41 bare placeholder reasons: absence/default
+  // markers (unspecified/null/undefined/whatever/idk/
+  // dunno), nobody-in-particular owners (someone/anyone/
+  // team/admin/root/user), keyboard/common-password
+  // filler (zxcv/letmein/changeme), deferral (temp/
+  // temporary/soon), and circular assent (because/stuff/
+  // ok/yes/approved/accepted/known/legacy/business)
+  // name no evidence standing alone. A sentence that
+  // merely contains one ("admin guard rejects ...",
+  // "legacy endpoint still enforces ...") is judged by
+  // the claim rules below, not this exact set.
+  'unspecified', 'null', 'undefined', 'whatever', 'idk',
+  'dunno', 'someone', 'anyone', 'team', 'admin', 'root',
+  'user', 'zxcv', 'letmein', 'changeme', 'default',
+  'temp', 'temporary', 'soon', 'because', 'stuff', 'ok',
+  'yes', 'approved', 'accepted', 'known', 'legacy',
+  'business']);
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
@@ -1708,7 +1725,7 @@ function isPlaceholderText(value, options = {}) {
   // Keyboard mash and repeated filler (asdfasdf, qwerty,
   // blah blah) are placeholder shape, not evidence.
   if (tokens.some((token) =>
-      /^(?:asdf|qwerty|qwertz|azerty|zxcvbn|hjkl|asdfgh)/.test(token) &&
+      /^(?:asdf|qwerty|qwertz|azerty|zxcv|hjkl|asdfgh)/.test(token) &&
       token.length >= 4)) return true;
   if (tokens.length >= 2 && tokens.every((token) =>
       token === tokens[0] &&
@@ -1722,6 +1739,25 @@ function isPlaceholderText(value, options = {}) {
   if (tokens.every((token) =>
       ['foo', 'bar', 'baz', 'foobar', 'abc', 'xyz', 'qux',
         'lorem', 'ipsum', 'dolor', 'sit', 'amet']
+        .includes(token))) return true;
+  // Round 41: a reason made ONLY of filler/assent words
+  // ("test user", "approved by business", "known legacy",
+  // "ok yes", "because stuff", "temp user") is the bare
+  // placeholder wearing a second filler word. Any
+  // substantive token ("admin guard rejects cross-tenant
+  // requests", "business owner approved compensating
+  // control after review") breaks the all-filler shape
+  // and the claim rules below judge it.
+  if (tokens.length >= 2 && tokens.every((token) =>
+      ['unspecified', 'null', 'undefined', 'whatever',
+        'idk', 'dunno', 'someone', 'anyone', 'team',
+        'admin', 'root', 'user', 'users', 'test', 'zxcv',
+        'letmein', 'changeme', 'default', 'temp',
+        'temporary', 'soon', 'because', 'stuff', 'ok',
+        'okay', 'yes', 'approved', 'accepted', 'known',
+        'legacy', 'business', 'by', 'the', 'a', 'an', 'is',
+        'it', 'this', 'that', 'for', 'reason', 'reasons',
+        'risk', 'issue', 'thing', 'things']
         .includes(token))) return true;
   if (tokens.length === 1) return PLACEHOLDER_EXACT.has(tokens[0]);
   // Fake subject: unknown/nobody/fake/imaginary/
@@ -3416,6 +3452,15 @@ const POC_EPHEMERAL_DIRS = new Set([
   '.cargo', '.stack-work', 'dist-newstyle', 'buck-out',
   'bazel-out', 'bazel-bin', 'bazel-testlogs', '.m2',
   '.ivy2', 'classes', 'autogen', '.autogen', 'proto-gen',
+  // Round 41 ephemeral trees: CI/tool output
+  // (artifacts/reports/logs), IDE state (.idea/.vscode),
+  // vendored/dependency trees (external/deps/.deps),
+  // generated sites (site/_site), and build-configuration
+  // output (release/debug) vanish or regenerate like the
+  // trees above.
+  'artifacts', 'reports', 'logs', '.idea', '.vscode',
+  'external', 'deps', '.deps', 'site', '_site',
+  'release', 'debug',
 ]);
 // Shape rule beside the set, so the next spelling of the
 // same tree (.<tool>_cache, <x>-generated, .<x>-output,
@@ -3435,7 +3480,12 @@ function isPocEphemeralDir(segment) {
     // vanish/regenerate like the bare spellings.
     /(^|[._-])build([._-]|$)/.test(name) ||
     /(^|[._-])outputs?([._-]|$)/.test(name) ||
-    /(^|[._-])(?:tmp|temp)([._-]|$)/.test(name);
+    /(^|[._-])(?:tmp|temp)([._-]|$)/.test(name) ||
+    // Round 41 shape siblings: <x>-artifacts/reports/logs,
+    // <x>-external/deps/site/release/debug (and the
+    // prefixed spellings) are the same vanishing trees.
+    /(^|[._-])(?:artifacts?|reports?|logs?|external|deps|site|release|debug)([._-]|$)/
+      .test(name);
 }
 // TypeScript declaration files are not runtime source; one
 // definition so checkers cannot drift (.d.ts/.d.mts/.d.cts).
