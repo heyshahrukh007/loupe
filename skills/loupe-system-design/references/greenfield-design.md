@@ -96,9 +96,9 @@ Run a design consistency pass:
 - Risks, assumptions and missing measurements are visible.
 
 Assign one design-readiness status:
-- **ready** — requirements needed to begin implementation planning are sufficiently clear; the brief was inspected (or supplied in conversation), and no blocking requirement/question, open critical/high finding, blocking unknown or unvalidated assumption remains. Proposed decisions alone do not block `ready`; deferred decisions do.
+- **ready** — requirements needed to begin implementation planning are sufficiently clear; the brief (and constraints, unless a substantive conversation brief substitutes for inspected constraints) was inspected or supplied in conversation with no omitted explicit brief/constraints document, every requirement is addressed, and no blocking must requirement, blocking or other open question, unknown, deferred decision, open/deferred or accepted critical/high finding, or unvalidated assumption remains. Proposed decisions alone do not block `ready`.
 - **ready-with-open-decisions** — a coherent design can proceed, but named non-blocking decisions or assumptions still need owners and due points.
-- **not-ready** — a critical product decision, must-have requirement or blocking unknown prevents a responsible design recommendation.
+- **not-ready** — a partial/open must requirement, blocking question or unknown, or open/deferred critical/high finding prevents a responsible design recommendation.
 
 Readiness means design completeness for the stated next step. It is not production approval, proof of correctness, a security certification or a substitute for implementation and testing. State what evidence is still required before production.
 

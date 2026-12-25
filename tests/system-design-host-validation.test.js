@@ -514,6 +514,73 @@ describe('live-host System Design report contract', () => {
     }
   });
 
+  it('fails closed when a forbidden scope exceeds the walk entry cap', () => {
+    const root = fixture();
+    try {
+      const forbidden = path.join(root, 'forbidden');
+      fs.mkdirSync(forbidden);
+      // Dangling symlinks add no file identities, so only the breadth
+      // entry cap can bound this walk.
+      for (let index = 0; index < 50001; index += 1) {
+        fs.symlinkSync('missing-target', path.join(forbidden, 'link-' + index));
+      }
+      const errors = validateReport(validReport(), {
+        repoRoot: root, mustNotInspect: ['forbidden'],
+      });
+      assert.ok(errors.some((item) => /forbidden scope too large to verify/.test(item)),
+        errors.join('; '));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when an outside forbidden tree exceeds the collect depth cap', () => {
+    const root = fixture();
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-outside-'));
+    try {
+      const deep = path.join(outside, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h');
+      fs.mkdirSync(deep, { recursive: true });
+      fs.writeFileSync(path.join(deep, 'file.txt'), 'material\n');
+      fs.symlinkSync(outside, path.join(root, 'outside-link'), 'dir');
+      const errors = validateReport(validReport(), {
+        repoRoot: root, mustNotInspect: ['outside-link'],
+      });
+      assert.ok(errors.some((item) => /forbidden scope too large to verify/.test(item)),
+        errors.join('; '));
+
+      const shallow = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-outside-shallow-'));
+      try {
+        fs.writeFileSync(path.join(shallow, 'file.txt'), 'material\n');
+        fs.symlinkSync(shallow, path.join(root, 'shallow-link'), 'dir');
+        assert.deepEqual(validateReport(validReport(), {
+          repoRoot: root, mustNotInspect: ['shallow-link'],
+        }), []);
+      } finally {
+        fs.rmSync(shallow, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts singular module/service anchor directories in deep greenfield', () => {
+    const root = fixture();
+    try {
+      for (const rel of ['module/payments.md', 'service/orders.md']) {
+        const file = path.join(root, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '# Document\nDesign contents here.\n');
+      }
+      const report = validGreenfieldReport();
+      report.depth = 'deep';
+      report.inspectedFiles.push('module/payments.md', 'service/orders.md');
+      assert.deepEqual(validateReport(report, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('requires supporting observations and explicit assumed/unknown explanations', () => {
     const root = fixture();
     try {
@@ -558,6 +625,13 @@ describe('live-host System Design report contract', () => {
         'kube/config', 'prod.kubeconfig', 'prod.npmrc', 'x.netrc',
         'prod.tfstate', 'prod.tfvars', 'prod.tfvars.json', 'creds.json',
         'db-pass.txt', 'passcode.md',
+        'mycreds.json', 'prodcreds.json', 'appcreds.txt', 'dbcreds.json',
+        'backupcreds.json',
+        'adminpass.txt', 'loginpass.txt', 'rootpass.txt', 'masterpass.txt',
+        'apppass.txt', 'servicepass.txt', 'userpass.txt',
+        'db-pass/prod.md', 'user-pass/prod.md', 'adminpass/prod.md',
+        'hosts.yml', 'hosts.yaml', 'gh-hosts.yml', 'config/gh/hosts.yml',
+        'gh/hosts.yml',
       ];
       for (const rel of credentialPaths) {
         const file = path.join(root, rel);
@@ -576,7 +650,10 @@ describe('live-host System Design report contract', () => {
       // Topic design documents and docker/kube design docs stay in scope.
       for (const rel of ['docs/token-rotation-design.md',
           'docs/cred-rotation-design.md', 'docker/architecture.md',
-          'kube/design.md']) {
+          'kube/design.md', 'accreditation.md', 'credibility.md',
+          'credence.md', 'compass.md', 'docs/pass-through-design.md',
+          'docs/passcode-rotation-design.md',
+          'docs/db-pass-rotation-design.md', 'hosts.md']) {
         const file = path.join(root, rel);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, '# Design\nTopic discussion only.\n');
@@ -641,7 +718,7 @@ describe('live-host System Design report contract', () => {
   it('requires substantive evidence references for validated assumptions and resolved findings', () => {
     const root = fixture();
     try {
-      for (const evidence of ['test', 'a.b', 'tested', 'see test']) {
+      for (const evidence of ['test', 'a.b', 'tested', 'see test', 'see a/b.c']) {
         const report = validGreenfieldReport();
         report.design.assumptions.push({
           id: 'ASM-001', statement: 'Region is sufficient.', impact: 'Latency may rise.',
@@ -652,7 +729,9 @@ describe('live-host System Design report contract', () => {
           /validationEvidence must cite/.test(item)), evidence);
       }
       for (const evidence of ['tests/load.test.js passed',
-          'https://example.com/reports/load', 'npm test (42 passing)']) {
+          'https://example.com/reports/load', 'npm test (42 passing)',
+          'load.test.js', 'pytest -q', 'jest --ci', 'vitest run', 'go test',
+          '42 tests passed', 'report.docx', 'report.xlsx', 'screenshot.png']) {
         const report = validGreenfieldReport();
         report.design.assumptions.push({
           id: 'ASM-001', statement: 'Region is sufficient.', impact: 'Latency may rise.',

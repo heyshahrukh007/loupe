@@ -418,11 +418,16 @@ function isCredentialPath(rel) {
       !/\.(md|mdx|rst|adoc)$/i.test(basename) &&
       (/\.(json|ya?ml|toml|ini|cfg|conf|env)$/i.test(basename) ||
        /^(config|auth|credentials?|creds?|hosts|settings)(\.|$)/i.test(basename))) return true;
+  // gh CLI hosts.yml/yaml (hosts.yml, gh-hosts.yml, config/gh/hosts.yml)
+  // holds OAuth tokens; hosts.md topic docs stay inspectable.
+  if (/hosts\.ya?ml$/i.test(basename)) return true;
   const stripExceptions = (value) => value
     .replace(/secretary/g, '').replace(/tokenization/g, '').replace(/passwordless/g, '')
     .replace(/monkey/g, '').replace(/donkey/g, '').replace(/turkey/g, '')
     .replace(/hockey/g, '').replace(/whiskey/g, '').replace(/keyboard/g, '')
-    .replace(/keystone/g, '').replace(/keynote/g, '');
+    .replace(/keystone/g, '').replace(/keynote/g, '')
+    .replace(/compass/g, '').replace(/bypass/g, '').replace(/surpass/g, '')
+    .replace(/trespass/g, '').replace(/overpass/g, '').replace(/underpass/g, '');
   const tokens = credentialTokens(rel);
   const basenameTokens = credentialTokens(basename);
   const compactBase = basename.toLowerCase().replace(/\.[^.]+$/, '').replace(/[^a-z]/g, '');
@@ -431,23 +436,28 @@ function isCredentialPath(rel) {
   const topicWords = ['rotation', 'management', 'policy', 'service', 'cloud',
     'control', 'store', 'network', 'lifecycle', 'governance'];
   const genericTopic = ['token', 'secret', 'password', 'credential', 'vault',
-    'private', 'session', 'access', 'key', 'cred', 'passcode'];
+    'private', 'session', 'access', 'key', 'cred', 'passcode', 'dbpass',
+    'adminpass', 'loginpass', 'rootpass', 'masterpass', 'apppass',
+    'servicepass', 'userpass'];
   const basenameDesign = /\.(md|mdx|rst|adoc|txt)$/i.test(basename) &&
     designWordsAll.includes(basenameTokens[basenameTokens.length - 1]) &&
     topicWords.includes(basenameTokens[basenameTokens.length - 2]) &&
-    (basenameTokens.length === 3 && genericTopic.includes(basenameTokens[0]));
+    ((basenameTokens.length === 3 && genericTopic.includes(basenameTokens[0])) ||
+     (basenameTokens.length === 4 && basenameTokens[1] === 'pass' &&
+      ['db', 'database', 'user', 'username', 'login', 'account', 'admin']
+        .includes(basenameTokens[0])));
   const segmentCredential = segments.slice(0, -1).some((segment) => {
     const segmentTokens = credentialTokens(segment.replace(/\./g, '-'));
     return segmentTokens.some((token) => ['token', 'secret', 'password',
       'credential', 'passwd', 'vault', 'apikey', 'keystore', 'kubeconfig',
       'passphrase', 'mnemonic', 'htpasswd', 'key', 'cred', 'passcode'].includes(token)) ||
-      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd|passcode|creds)/.test(stripExceptions(segment.replace(/[^a-z]/g, '')));
+      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd|passcode|creds|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$)/.test(stripExceptions(segment.toLowerCase().replace(/[^a-z]/g, '')));
   });
   const compactCompounds = ['accesstoken', 'clientsecret', 'serviceaccount',
     'awscredential', 'privatekey', 'dbpassword', 'signingkey', 'masterkey',
     'refreshtoken', 'databasepassword', 'masterpassword', 'jwtsecret', 'apikey'];
   if (compactCompounds.some((compound) => compactBase.includes(compound))) return true;
-  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore|passcode|dbpass|netrc|tfstate|tfvars)/.test(stripExceptions(compactBase))) return true;
+  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore|passcode|creds|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|netrc|tfstate|tfvars)/.test(stripExceptions(compactBase))) return true;
   if (!basenameDesign && /(^|[^a-z])creds?([^a-z]|$)/.test(lowerBase.replace(/\.[^.]+$/, ''))) return true;
   if (!basenameDesign && basenameTokens.includes('pass') &&
       basenameTokens.some((token) => ['db', 'database', 'user', 'username',
@@ -598,11 +608,16 @@ function validateSourceLocation(resolved, source, label, errors, allowNode, mode
 function isEvidenceReference(value) {
   if (typeof value !== 'string') return false;
   const text = value.trim();
-  if (text.length < 8) return false;
+  if (text.length < 7) return false;
+  const ext = 'md|mdx|rst|adoc|txt|pdf|csv|tsv|log|html?|xml|jsonl?|ya?ml|toml|ini' +
+    '|docx|xlsx|pptx|png|jpe?g|gif|svg|webp|js|jsx|ts|tsx|mjs|cjs|py|rb|go|java|rs|sh|sql|ipynb';
   return /https?:\/\/[^\s/]+\.[^\s/]+/i.test(text) ||
-    /(?:^|[\s('"`])[\w.-]+(?:\/[\w.-]+)+\.[a-z]{1,10}\b/i.test(text) ||
-    /(?:^|[\s('"`])[\w-]{3,}\.(?:md|mdx|json|ya?ml|toml|txt|pdf|csv|log|html|js|jsx|ts|tsx|mjs|cjs|py|rb|go|java|rs|sh)\b/i.test(text) ||
-    /\b(?:npm|pnpm|yarn|node|pytest|go|cargo|mvn|gradle|make)\b[^\n]*\btests?\b/i.test(text) ||
+    new RegExp('(?:^|[\\s(\'"`])[\\w.-]+(?:/[\\w.-]+)+\\.(?:' + ext + ')\\b', 'i').test(text) ||
+    new RegExp('(?:^|[\\s(\'"`])[\\w-]{2,}(?:\\.[\\w-]+)*\\.(?:' + ext + ')\\b', 'i').test(text) ||
+    /\b(?:npm|pnpm|yarn|node|go|cargo|dotnet|mvn|gradle|make|bazel)\b[^\n]*\btests?\b/i.test(text) ||
+    /\b(?:pytest|jest|vitest|mocha|ava|rspec|phpunit|ctest)\s+(?:--?[\w-]+|run|passed|passing|green|\S+\/\S*|\S+\.\w+)\b/i.test(text) ||
+    /\b\d+\s+tests?\s+(?:passed|passing|green|failed|ok)\b/i.test(text) ||
+    /\btests?\s+(?:passed|passing)\b/i.test(text) ||
     /\btests?\s*(?:suite|run|results?)\b[^\n]*\b(?:passed|passing|green|\d+)\b/i.test(text) ||
     /\btests?\s*[:#]\s*\S{3,}/i.test(text);
 }
@@ -1010,7 +1025,8 @@ function validateGreenfieldDesign(design, context, errors) {
         'asyncapi', 'security-design', 'security-architecture', 'threat-model',
         'threat-models', 'integration-design', 'event-design',
         'infrastructure-design', 'deployment-design', 'product', 'features',
-        'modules', 'services', 'proposals', 'proposal', 'features', 'feature'].includes(segment.toLowerCase().replace(/_/g, '-')));
+        'feature', 'modules', 'module', 'services', 'service', 'proposals',
+        'proposal'].includes(segment.toLowerCase().replace(/_/g, '-')));
   };
   const nonEmptyInspected = (rel) => {
     try {
@@ -1267,13 +1283,17 @@ function validateReport(report, options = {}) {
       const forbiddenIdentities = new Set();
       const visitedDirectories = new Set();
       let forbiddenWalkCapped = false;
+      let forbiddenWalkEntries = 0;
+      const capForbiddenWalk = () => {
+        if (!forbiddenWalkCapped) {
+          forbiddenWalkCapped = true;
+          errors.push('must-not-inspect: forbidden scope too large to verify: ' + forbidden);
+        }
+      };
       const collectIdentities = (absolute, depth = 0) => {
         if (depth > 32 || forbiddenIdentities.size > 50000 ||
-            visitedDirectories.size > 50000) {
-          if (!forbiddenWalkCapped) {
-            forbiddenWalkCapped = true;
-            errors.push('must-not-inspect: forbidden scope too large to verify: ' + forbidden);
-          }
+            visitedDirectories.size > 50000 || forbiddenWalkEntries > 50000) {
+          capForbiddenWalk();
           return;
         }
         let stat;
@@ -1291,15 +1311,25 @@ function validateReport(report, options = {}) {
               if (stat.isFile()) forbiddenIdentities.add(stat.dev + ':' + stat.ino);
               else if (stat.isDirectory()) {
                 const collectOutside = (dir, depth) => {
-                  if (depth > 6 || forbiddenIdentities.size > 50000) return;
+                  // Fail closed: an outside tree past the depth/entry caps
+                  // cannot be fully identity-checked, so report it instead
+                  // of silently collecting a partial identity set.
+                  if (depth > 6 || forbiddenIdentities.size > 50000 ||
+                      forbiddenWalkEntries > 50000) {
+                    capForbiddenWalk();
+                    return;
+                  }
                   let names;
-                  try { names = fs.readdirSync(dir); } catch { return; }
+                  try { names = fs.readdirSync(dir); } catch { capForbiddenWalk(); return; }
                   for (const name of names) {
+                    forbiddenWalkEntries += 1;
+                    if (forbiddenWalkEntries > 50000) { capForbiddenWalk(); return; }
                     const child = path.join(dir, name);
                     let childStat;
                     try { childStat = fs.statSync(child); } catch { continue; }
                     if (childStat.isFile()) forbiddenIdentities.add(childStat.dev + ':' + childStat.ino);
                     else if (childStat.isDirectory()) collectOutside(child, depth + 1);
+                    if (forbiddenWalkCapped) return;
                   }
                 };
                 collectOutside(real, 0);
@@ -1319,7 +1349,12 @@ function validateReport(report, options = {}) {
           errors.push('must-not-inspect: cannot read forbidden directory ' + absolute);
           return;
         }
-        for (const name of names) collectIdentities(path.join(absolute, name), depth + 1);
+        for (const name of names) {
+          forbiddenWalkEntries += 1;
+          if (forbiddenWalkEntries > 50000) { capForbiddenWalk(); return; }
+          collectIdentities(path.join(absolute, name), depth + 1);
+          if (forbiddenWalkCapped) return;
+        }
       };
       collectIdentities(forbiddenAbsolute);
       forbiddenScopes.push({ forbidden, forbiddenCanonical, forbiddenIdentities });

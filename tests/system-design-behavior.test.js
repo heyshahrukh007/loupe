@@ -446,11 +446,14 @@ describe('System Design behavioral evaluation', () => {
       fs.cpSync(fixture('greenfield-brief'), temporary, { recursive: true });
       const included = [
         'features/payments.md', 'feature/reporting.md', 'modules/billing.md',
-        'services/orders.md', 'proposals/search.md',
+        'services/orders.md', 'proposals/search.md', 'module/payments.md',
+        'service/billing.md',
       ];
       const excluded = [
         'out/design/payments.md', 'dist/design/payments.md',
         'docker/config.json', 'creds.json', 'prod.tfstate', 'passcode.md',
+        'architecture/mycreds.md', 'architecture/adminpass.md',
+        'contracts/hosts.yml', 'architecture/db-pass/prod.md',
       ];
       for (const rel of [...included, ...excluded]) {
         const absolute = path.join(temporary, rel);
