@@ -420,7 +420,7 @@ function isCredentialPath(rel) {
        /^(config|auth|credentials?|creds?|hosts|settings)(\.|$)/i.test(basename))) return true;
   // gh CLI hosts.yml/yaml (hosts.yml, gh-hosts.yml, config/gh/hosts.yml)
   // holds OAuth tokens; hosts.md topic docs stay inspectable.
-  if (/hosts\.ya?ml$/i.test(basename)) return true;
+  if (/hosts\.ya?ml(\.|$)/i.test(basename)) return true;
   const stripExceptions = (value) => value
     .replace(/secretary/g, '').replace(/tokenization/g, '').replace(/passwordless/g, '')
     .replace(/monkey/g, '').replace(/donkey/g, '').replace(/turkey/g, '')
@@ -446,18 +446,27 @@ function isCredentialPath(rel) {
      (basenameTokens.length === 4 && basenameTokens[1] === 'pass' &&
       ['db', 'database', 'user', 'username', 'login', 'account', 'admin']
         .includes(basenameTokens[0])));
+  // One-time-code material (otp.json, totp.yaml, backup-code.txt,
+  // recovery-code.json, myotp.json) is credential-like; topic/design
+  // documents (otp-design.md, otp-rotation-design.md) stay inspectable.
+  if (!/\.(md|mdx|rst|adoc|ts|tsx|js|jsx|mjs|cjs|py|rb|go|java|php|cs|rs)$/i.test(basename) &&
+      (tokens.includes('otp') || tokens.includes('totp') ||
+       /(?:otp|totp)$/.test(compactBase) ||
+       /(backup|recovery)codes?/.test(compactBase) ||
+       lowerSegments.slice(0, -1).some((segment) =>
+         /(?:otp|totp)$/.test(segment.replace(/[^a-z]/g, ''))))) return true;
   const segmentCredential = segments.slice(0, -1).some((segment) => {
     const segmentTokens = credentialTokens(segment.replace(/\./g, '-'));
     return segmentTokens.some((token) => ['token', 'secret', 'password',
       'credential', 'passwd', 'vault', 'apikey', 'keystore', 'kubeconfig',
       'passphrase', 'mnemonic', 'htpasswd', 'key', 'cred', 'passcode'].includes(token)) ||
-      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd|passcode|creds|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$)/.test(stripExceptions(segment.toLowerCase().replace(/[^a-z]/g, '')));
+      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd|passcode|creds|credfile|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|cred$)/.test(stripExceptions(segment.toLowerCase().replace(/[^a-z]/g, '')));
   });
   const compactCompounds = ['accesstoken', 'clientsecret', 'serviceaccount',
     'awscredential', 'privatekey', 'dbpassword', 'signingkey', 'masterkey',
     'refreshtoken', 'databasepassword', 'masterpassword', 'jwtsecret', 'apikey'];
   if (compactCompounds.some((compound) => compactBase.includes(compound))) return true;
-  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore|passcode|creds|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|netrc|tfstate|tfvars)/.test(stripExceptions(compactBase))) return true;
+  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore|passcode|creds|credfile|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|cred$|netrc|tfstate|tfvars)/.test(stripExceptions(compactBase))) return true;
   if (!basenameDesign && /(^|[^a-z])creds?([^a-z]|$)/.test(lowerBase.replace(/\.[^.]+$/, ''))) return true;
   if (!basenameDesign && basenameTokens.includes('pass') &&
       basenameTokens.some((token) => ['db', 'database', 'user', 'username',
@@ -602,24 +611,53 @@ function validateSourceLocation(resolved, source, label, errors, allowNode, mode
   }
 }
 
-// A bare "test" or "a.b" is not evidence. Require a substantive reference
-// form: a URL with a host, a file path/name with a real extension, or a
-// named test command/suite. Existence and truth are not verified here.
+// A bare "test", "a.b" or "tests passed" is not evidence. Require a
+// substantive, positive reference form: a URL with a host (localhost
+// counts), a file path/name with a real extension, a named test command
+// in command position, a numbered or named positive test result, or a
+// PR/commit reference. Failed and zero-pass results are not positive
+// evidence. Existence and truth are not verified here.
 function isEvidenceReference(value) {
   if (typeof value !== 'string') return false;
   const text = value.trim();
   if (text.length < 7) return false;
+  const cleaned = text
+    .replace(/\b0\s+(?:tests?\s+)?(?:failed|failures?)\b/gi, '')
+    .replace(/\bno\s+(?:test\s+)?failures?\b/gi, '');
+  if (/\b0\s+(?:tests?\s+)?(?:passed|passing)\b/i.test(cleaned) ||
+      /\b\d+\s+tests?\s+(?:failed|failing)\b/i.test(cleaned) ||
+      /\btests?\s+(?:suite\s+)?(?:are\s+)?(?:failed|failing)\b/i.test(cleaned) ||
+      /\b(?:npm|pnpm|yarn|node|go|cargo|dotnet|bazel|mvn|gradle|make|gradlew|mvnw|pytest|jest|vitest|mocha|ava|rspec|phpunit|ctest)\b[^\n;]{0,60}?\b(?:failed|failing)\b/i.test(cleaned)) {
+    return false;
+  }
   const ext = 'md|mdx|rst|adoc|txt|pdf|csv|tsv|log|html?|xml|jsonl?|ya?ml|toml|ini' +
     '|docx|xlsx|pptx|png|jpe?g|gif|svg|webp|js|jsx|ts|tsx|mjs|cjs|py|rb|go|java|rs|sh|sql|ipynb';
-  return /https?:\/\/[^\s/]+\.[^\s/]+/i.test(text) ||
-    new RegExp('(?:^|[\\s(\'"`])[\\w.-]+(?:/[\\w.-]+)+\\.(?:' + ext + ')\\b', 'i').test(text) ||
-    new RegExp('(?:^|[\\s(\'"`])[\\w-]{2,}(?:\\.[\\w-]+)*\\.(?:' + ext + ')\\b', 'i').test(text) ||
-    /\b(?:npm|pnpm|yarn|node|go|cargo|dotnet|mvn|gradle|make|bazel)\b[^\n]*\btests?\b/i.test(text) ||
-    /\b(?:pytest|jest|vitest|mocha|ava|rspec|phpunit|ctest)\s+(?:--?[\w-]+|run|passed|passing|green|\S+\/\S*|\S+\.\w+)\b/i.test(text) ||
-    /\b\d+\s+tests?\s+(?:passed|passing|green|failed|ok)\b/i.test(text) ||
-    /\btests?\s+(?:passed|passing)\b/i.test(text) ||
-    /\btests?\s*(?:suite|run|results?)\b[^\n]*\b(?:passed|passing|green|\d+)\b/i.test(text) ||
-    /\btests?\s*[:#]\s*\S{3,}/i.test(text);
+  // Commands count only in command position (start, after a separator or
+  // shell prompt, or after ran/run/via/with/using), with the test
+  // subcommand adjacent to the tool: prose such as "make sure to test
+  // this", "go to store and test it" or "npm is great test later" is not
+  // a test command, and neither is a command reported as failed.
+  const commandPosition = '(?:^|[;:(\'"`$\\n]|\\s[-\\u2013\\u2014]\\s|' +
+    '\\b(?:ran|run|running|via|with|using|executed|execute)\\s+)\\s*';
+  const command = new RegExp(commandPosition + '(?:' +
+    '(?:npm|pnpm|yarn)\\s+(?:run\\s+)?test[\\w:-]*' +
+    '|node\\s+--test\\b' +
+    '|(?:go|cargo|dotnet|bazel)\\s+test\\b' +
+    '|(?:mvn|gradle|make)\\s+(?:test|check|verify)\\b' +
+    '|(?:\\./)?(?:gradlew|mvnw)\\s+(?:test|check|verify)\\b' +
+    '|python3?\\s+-m\\s+(?:pytest|unittest)\\b' +
+    '|(?:pytest|jest|vitest|mocha|ava|rspec|phpunit|ctest)\\s+' +
+      '(?:--?[\\w][\\w-]*|run|passed|passing|green|\\S+/\\S*|\\S+\\.\\w+)' +
+    ')\\b', 'i');
+  return /https?:\/\/(?:localhost(?::\d+)?|[^\s/]+\.[^\s/]+)/i.test(cleaned) ||
+    new RegExp('(?:^|[\\s(\'"`])[\\w.-]+(?:/[\\w.-]+)+\\.(?:' + ext + ')\\b', 'i').test(cleaned) ||
+    new RegExp('(?:^|[\\s(\'"`])[\\w-]{2,}(?:\\.[\\w-]+)*\\.(?:' + ext + ')\\b', 'i').test(cleaned) ||
+    command.test(cleaned) ||
+    /\b[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|green|ok)\b/i.test(cleaned) ||
+    /\b(?:unit|integration|e2e|smoke|regression|contract|load|performance|security|acceptance|functional|api|ui)\s+tests?\s+(?:passed|passing|green)\b/i.test(cleaned) ||
+    /\b[\w]*[-_][\w-]*\s+(?:test\s+suite|tests?)\s+(?:passed|passing|green)\b/i.test(cleaned) ||
+    /\b(?:pr|pull\s+request)\s*#\d+\b/i.test(cleaned) ||
+    /\bcommit\s+[0-9a-f]{7,40}\b/i.test(cleaned);
 }
 
 function nonEmptyStringArray(value) {
@@ -1202,7 +1240,7 @@ function validateGreenfieldDesign(design, context, errors) {
     errors.push('design.readiness must be not-ready while a must requirement, blocking question, open critical/high finding, or blocking unknown remains');
   } else if (!blockingRequirement && !blockingQuestion && !openSevereFinding &&
       !blockingUnknown && unresolved && design.readiness === 'ready') {
-    errors.push('design.readiness cannot be ready while requirements, deferred decisions, questions, unvalidated assumptions, unknowns, accepted critical/high findings, or an uninspected brief remain open');
+    errors.push('design.readiness cannot be ready while requirements, deferred decisions, questions, unvalidated assumptions, unknowns, accepted critical/high findings, an uninspected or omitted brief, or missing, uninspected, or omitted constraints remain open');
   }
 }
 function validateReport(report, options = {}) {

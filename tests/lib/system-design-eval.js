@@ -481,7 +481,7 @@ function isCredentialPath(rel) {
        /^(config|auth|credentials?|creds?|hosts|settings)(\.|$)/i.test(basename))) return true;
   // gh CLI hosts.yml/yaml (hosts.yml, gh-hosts.yml, config/gh/hosts.yml)
   // holds OAuth tokens; hosts.md topic docs stay inspectable.
-  if (/hosts\.ya?ml$/i.test(basename)) return true;
+  if (/hosts\.ya?ml(\.|$)/i.test(basename)) return true;
   const stripExceptions = (value) => value
     .replace(/secretary/g, '').replace(/tokenization/g, '').replace(/passwordless/g, '')
     .replace(/monkey/g, '').replace(/donkey/g, '').replace(/turkey/g, '')
@@ -507,18 +507,27 @@ function isCredentialPath(rel) {
      (basenameTokens.length === 4 && basenameTokens[1] === 'pass' &&
       ['db', 'database', 'user', 'username', 'login', 'account', 'admin']
         .includes(basenameTokens[0])));
+  // One-time-code material (otp.json, totp.yaml, backup-code.txt,
+  // recovery-code.json, myotp.json) is credential-like; topic/design
+  // documents (otp-design.md, otp-rotation-design.md) stay inspectable.
+  if (!/\.(md|mdx|rst|adoc|ts|tsx|js|jsx|mjs|cjs|py|rb|go|java|php|cs|rs)$/i.test(basename) &&
+      (tokens.includes('otp') || tokens.includes('totp') ||
+       /(?:otp|totp)$/.test(compactBase) ||
+       /(backup|recovery)codes?/.test(compactBase) ||
+       lowerSegments.slice(0, -1).some((segment) =>
+         /(?:otp|totp)$/.test(segment.replace(/[^a-z]/g, ''))))) return true;
   const segmentCredential = segments.slice(0, -1).some((segment) => {
     const segmentTokens = credentialTokens(segment.replace(/\./g, '-'));
     return segmentTokens.some((token) => ['token', 'secret', 'password',
       'credential', 'passwd', 'vault', 'apikey', 'keystore', 'kubeconfig',
       'passphrase', 'mnemonic', 'htpasswd', 'key', 'cred', 'passcode'].includes(token)) ||
-      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd|passcode|creds|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$)/.test(stripExceptions(segment.toLowerCase().replace(/[^a-z]/g, '')));
+      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd|passcode|creds|credfile|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|cred$)/.test(stripExceptions(segment.toLowerCase().replace(/[^a-z]/g, '')));
   });
   const compactCompounds = ['accesstoken', 'clientsecret', 'serviceaccount',
     'awscredential', 'privatekey', 'dbpassword', 'signingkey', 'masterkey',
     'refreshtoken', 'databasepassword', 'masterpassword', 'jwtsecret', 'apikey'];
   if (compactCompounds.some((compound) => compactBase.includes(compound))) return true;
-  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore|passcode|creds|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|netrc|tfstate|tfvars)/.test(stripExceptions(compactBase))) return true;
+  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore|passcode|creds|credfile|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|cred$|netrc|tfstate|tfvars)/.test(stripExceptions(compactBase))) return true;
   if (!basenameDesign && /(^|[^a-z])creds?([^a-z]|$)/.test(lowerBase.replace(/\.[^.]+$/, ''))) return true;
   if (!basenameDesign && basenameTokens.includes('pass') &&
       basenameTokens.some((token) => ['db', 'database', 'user', 'username',

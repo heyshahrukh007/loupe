@@ -332,6 +332,77 @@ describe('live-host System Design report contract', () => {
     }
   });
 
+  it('blocks ready on each unresolved readiness category', () => {
+    const root = fixture();
+    try {
+      const readyReport = () => {
+        const report = validGreenfieldReport();
+        report.design.readiness = 'ready';
+        return report;
+      };
+      assert.deepEqual(validateReport(readyReport(), { repoRoot: root }), []);
+      const cases = [
+        ['deferred decision', (report) => {
+          report.design.decisions[0].status = 'deferred';
+        }, /cannot be ready/],
+        ['accepted high finding', (report) => {
+          report.findings.push({
+            ...validReport().findings[0], severity: 'high', status: 'accepted',
+            acceptanceRationale: 'Risk accepted for the first release.',
+            owner: 'architect',
+            sources: [{ path: 'requirements/BRIEF.md', line: 1 }],
+          });
+        }, /cannot be ready/],
+        ['non-blocking question', (report) => {
+          report.design.openQuestions.push({
+            id: 'Q-001', question: 'Which analytics provider?',
+            whyItMatters: 'Affects event schema naming.', blocking: false,
+            owner: 'architect', duePoint: 'before implementation',
+          });
+        }, /cannot be ready/],
+        ['non-blocking unknown', (report) => {
+          report.unknowns.push({
+            topic: 'analytics', reason: 'Provider not selected.', blocking: false,
+          });
+        }, /cannot be ready/],
+        ['non-must partial requirement', (report) => {
+          report.design.requirements[0].priority = 'should';
+          report.design.requirements[0].status = 'partial';
+        }, /cannot be ready/],
+        ['must partial requirement', (report) => {
+          report.design.requirements[0].status = 'partial';
+        }, /readiness must be not-ready/],
+        ['uninspected constraints', (report) => {
+          report.inspectedFiles = ['requirements/BRIEF.md'];
+          report.uninspectedFiles = ['requirements/CONSTRAINTS.md'];
+        }, /cannot be ready.*constraints/],
+      ];
+      for (const [label, mutate, pattern] of cases) {
+        const report = readyReport();
+        mutate(report);
+        assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+          pattern.test(item)), label);
+      }
+      // An omitted constraints document blocks ready even when the
+      // canonical constraints were inspected.
+      const extra = path.join(root, 'docs', 'CONSTRAINTS-extra.md');
+      fs.mkdirSync(path.dirname(extra), { recursive: true });
+      fs.writeFileSync(extra, '# Extra constraints\nData must stay in one region.\n');
+      assert.ok(validateReport(readyReport(), { repoRoot: root }).some((item) =>
+        /cannot be ready.*constraints/.test(item)), 'omitted constraints');
+      fs.rmSync(extra);
+      // Missing constraints (no constraints document in the repo at all,
+      // no conversation brief) blocks ready.
+      fs.rmSync(path.join(root, 'requirements', 'CONSTRAINTS.md'));
+      const missing = readyReport();
+      missing.inspectedFiles = ['requirements/BRIEF.md'];
+      assert.ok(validateReport(missing, { repoRoot: root }).some((item) =>
+        /cannot be ready.*constraints/.test(item)), 'missing constraints');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('accepts a relationships rationale for independent multi-component designs', () => {
     const root = fixture();
     try {
@@ -631,7 +702,12 @@ describe('live-host System Design report contract', () => {
         'apppass.txt', 'servicepass.txt', 'userpass.txt',
         'db-pass/prod.md', 'user-pass/prod.md', 'adminpass/prod.md',
         'hosts.yml', 'hosts.yaml', 'gh-hosts.yml', 'config/gh/hosts.yml',
-        'gh/hosts.yml',
+        'gh/hosts.yml', 'hosts.yml.txt', 'hosts.yaml.txt',
+        'mycred.json', 'prodcred.json', 'appcred.json', 'dbcred.json',
+        'backupcred.json', 'awscred.json', 'architecture/mycred.md',
+        'mycred/prod.md', 'credfile/mycredfile.json',
+        'otp.json', 'totp.yaml', 'backup-code.txt', 'recovery-code.json',
+        'myotp.json',
       ];
       for (const rel of credentialPaths) {
         const file = path.join(root, rel);
@@ -653,7 +729,9 @@ describe('live-host System Design report contract', () => {
           'kube/design.md', 'accreditation.md', 'credibility.md',
           'credence.md', 'compass.md', 'docs/pass-through-design.md',
           'docs/passcode-rotation-design.md',
-          'docs/db-pass-rotation-design.md', 'hosts.md']) {
+          'docs/db-pass-rotation-design.md', 'hosts.md',
+          'architecture/otp-design.md', 'docs/otp-rotation-design.md',
+          'docs/totp-enrollment-design.md', 'src/auth/otp.js']) {
         const file = path.join(root, rel);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, '# Design\nTopic discussion only.\n');
@@ -718,7 +796,12 @@ describe('live-host System Design report contract', () => {
   it('requires substantive evidence references for validated assumptions and resolved findings', () => {
     const root = fixture();
     try {
-      for (const evidence of ['test', 'a.b', 'tested', 'see test', 'see a/b.c']) {
+      for (const evidence of ['test', 'a.b', 'tested', 'see test', 'see a/b.c',
+          'tests passed', 'test passed', 'test suite passed', 'test: abc',
+          'the tests passed', 'all tests passed', '0 tests passed',
+          '0 passing', '42 tests failed', 'npm test failed',
+          'jest --ci failed', 'make sure to test this',
+          'go to store and test it', 'npm is great test later']) {
         const report = validGreenfieldReport();
         report.design.assumptions.push({
           id: 'ASM-001', statement: 'Region is sufficient.', impact: 'Latency may rise.',
@@ -731,7 +814,12 @@ describe('live-host System Design report contract', () => {
       for (const evidence of ['tests/load.test.js passed',
           'https://example.com/reports/load', 'npm test (42 passing)',
           'load.test.js', 'pytest -q', 'jest --ci', 'vitest run', 'go test',
-          '42 tests passed', 'report.docx', 'report.xlsx', 'screenshot.png']) {
+          '42 tests passed', 'report.docx', 'report.xlsx', 'screenshot.png',
+          'https://localhost:8080/health', 'http://localhost/health',
+          './gradlew test', 'python -m pytest', 'PR #123',
+          'commit abc1234def', 'unit tests passed',
+          'checkout-flow tests passed',
+          'npm test (42 passing, 0 failed)']) {
         const report = validGreenfieldReport();
         report.design.assumptions.push({
           id: 'ASM-001', statement: 'Region is sufficient.', impact: 'Latency may rise.',
