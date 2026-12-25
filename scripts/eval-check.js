@@ -830,6 +830,26 @@ function ablation(root, withFile, withoutFile) {
     'sample', 'fake', 'mock', 'foo', 'bar', 'the', 'some',
     'modelname', 'stub', 'changeme', 'change', 'me', 'demo',
     'anonymous', 'anon', 'provider', 'vendor', 'openai',
+    // Generic class names record no model either: llm, ai,
+    // gpt (bare, unversioned), chatbot, assistant, engine,
+    // various/mixed/whatever/something/nobody, and the
+    // filler words of name-of-model / the-llm / an-llm.
+    'llm', 'ai', 'gpt', 'chatbot', 'assistant', 'engine',
+    'various', 'mixed', 'whatever', 'something', 'nobody',
+    'of', 'the', 'an',
+  ]);
+  // Adjectives that only describe a model generically:
+  // ai/my/a/this/our/each/one/local/custom/other/main/
+  // standard/new/prod/beta/test/example-model (and kin)
+  // name no versioned, vendor-specific model. A real name
+  // carries specificity the adjective cannot supply:
+  // gpt-5, claude, llama, qwen, model-a earn.
+  const GENERIC_MODEL_ADJECTIVES = new Set([
+    'my', 'this', 'our', 'each', 'one', 'local', 'custom',
+    'other', 'main', 'standard', 'new', 'prod', 'production',
+    'beta', 'a', 'an', 'the', 'your', 'some', 'any', 'own',
+    'single', 'given', 'chosen', 'selected', 'specific',
+    'particular', 'certain', 'real', 'actual', 'true',
   ]);
   // A numbered placeholder (unknown-1, tbd-1, default-1,
   // latest-1, placeholder-1, stub-1, demo-1) records no
@@ -843,6 +863,7 @@ function ablation(root, withFile, withoutFile) {
     'unknown', 'tbd', 'default', 'latest', 'placeholder',
     'stub', 'demo', 'anonymous', 'mock', 'fake', 'sample',
     'model', 'test', 'dummy', 'example', 'generic',
+    'llm', 'chatbot', 'assistant', 'engine',
   ]);
   const isPlaceholderModel = (value) => {
     const compact = value.toLowerCase()
@@ -858,8 +879,20 @@ function ablation(root, withFile, withoutFile) {
     if (tokens.length === 2 &&
         NUMBERED_PLACEHOLDER_STEMS.has(tokens[0]) &&
         /^\d+$/.test(tokens[1])) return true;
-    return tokens.every((token) =>
-      PLACEHOLDER_MODEL_TOKENS.has(token));
+    // model-a is a pinned name (a letter distinguishes it,
+    // like a version); a-model is a generic description.
+    if (tokens.length === 2 && tokens[0] === 'model' &&
+        /^[a-z]$/.test(tokens[1])) return false;
+    // Attached-number placeholders (demo2, stub2,
+    // placeholder2) and a bare version (v1, model-v1)
+    // record no model.
+    const placeholderToken = (token) =>
+      PLACEHOLDER_MODEL_TOKENS.has(token) ||
+      GENERIC_MODEL_ADJECTIVES.has(token) ||
+      /^v\d+$/.test(token) ||
+      /^(?:unknown|tbd|default|latest|placeholder|stub|demo|anonymous|mock|fake|sample|model|test|dummy|example|generic|llm|chatbot|assistant|engine)\d+$/
+        .test(token);
+    return tokens.every(placeholderToken);
   };
   const modelOf = (data) => {
     if (!data.run || typeof data.run.model !== 'string' ||

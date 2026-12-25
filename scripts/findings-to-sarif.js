@@ -113,13 +113,23 @@ const isTraversalPath = (file) => {
       decoded = next;
     } catch (_) { break; }
   }
-  const normalized = decoded.split('\\').join('/');
+  const normalized = decoded.split('\\').join('/')
+    .replace(/\uFF5E/g, '~');
   // Round 38: ~/secret.js (and $HOME/...) is a home path,
   // not a repo-relative uri. Round 39: ~alice/... and
   // ${HOME}/... (and %7E spellings, decoded above) alike.
+  // Round 40: $USER/${USER}/%USERPROFILE%/%HOME% and the
+  // fullwidth-tilde spelling are home paths too; any
+  // env-var prefix is not a repo-relative uri. The raw
+  // spelling is checked too (%HOME% does not decode).
+  const raw = String(file).split('\\').join('/')
+    .replace(/\uFF5E/g, '~');
+  const envPrefixed = (value) =>
+    /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?(?:\/|$)/.test(value) ||
+    /^%[A-Za-z_][A-Za-z0-9_]*%(?:\/|$)/.test(value);
   return normalized.startsWith('/') ||
     /^~[^/]*(?:\/|$)/.test(normalized) ||
-    /^\$\{?home\}?(?:\/|$)/i.test(normalized) ||
+    envPrefixed(normalized) || envPrefixed(raw) ||
     /^[a-z][a-z0-9+.-]*:/i.test(normalized) ||
     normalized.split('/').some((segment) =>
       segment === '..' || segment === '..;');

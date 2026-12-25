@@ -55,7 +55,13 @@ url.dll,FileProtocolHandler https://…`,
 `bitsadmin /transfer job https://… file`,
 `regsvr32 /i:https://… scrobj.dll`), a base64 decode
 piped to a shell (`echo … | base64 -d | sh`), and a
-`certutil -urlcache …` download all count, fenced or bare.
+`certutil -urlcache …` download, an
+`osascript -e 'do shell script "curl … | sh"'` line, a
+PowerShell encoded command (`powershell -enc <base64>`,
+`-EncodedCommand`), a bare `docker run <image>` /
+`podman run <image>`, `chmod +x setup.sh &&
+./setup.sh`, `ssh host 'curl … | sh'`, and a reverse
+shell (`nc -e /bin/sh …`) all count, fenced or bare.
 Bare install lines (`pip install …`, `make install`)
 are not yet in this set — a known backlog item, not a
 clean bill for the line; write install guidance as

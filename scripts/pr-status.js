@@ -129,7 +129,7 @@ const CREDENTIAL_COMPONENTS = new Set([
 // Deliberately the well-known prefixed shapes (plus JWT),
 // not generic entropy: a benign slug or id must stay valid.
 const SECRET_VALUE =
-  /(?:\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b|\b(?:sk|rk)[-_](?:live|test)[-_][A-Za-z0-9_-]{8,}\b|\bsk-ant-[A-Za-z0-9_-]{20,}\b|\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\bpypi-[A-Za-z0-9_-]{20,}\b|\bhf_[A-Za-z0-9]{16,}\b|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b)/;
+  /(?:\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b|\b(?:sk|rk)[-_](?:live|test)[-_][A-Za-z0-9_-]{8,}\b|\bsk-ant-[A-Za-z0-9_-]{20,}\b|\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\bpypi-[A-Za-z0-9_-]{20,}\b|\bhf_[A-Za-z0-9]{16,}\b|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b)/;
 function isSecretShapedValue(value) {
   let text = String(value == null ? '' : value);
   // Percent-encoding must not launder the shape
@@ -146,17 +146,40 @@ function isSecretShapedValue(value) {
   return candidates.some((candidate) =>
     SECRET_VALUE.test(candidate));
 }
+// Decode repeatedly (bounded): a double-encoded name
+// (?x=%2574oken=...) is the credential name it decodes
+// to, exactly like the single-encoded spelling.
+function decodeRepeatedly(value) {
+  let decoded = String(value == null ? '' : value);
+  for (let round = 0; round < 3; round += 1) {
+    try {
+      const next = decodeURIComponent(
+        decoded.replace(/\+/g, ' '));
+      if (next === decoded) break;
+      decoded = next;
+    } catch (_) { break; }
+  }
+  return decoded;
+}
 function isCredentialParamName(key) {
-  let decoded = String(key == null ? '' : key);
-  try {
-    decoded = decodeURIComponent(decoded.replace(/\+/g, ' '));
-  } catch (_) { /* keep the raw spelling */ }
+  const decoded = decodeRepeatedly(key);
   if (CREDENTIAL_PARAM.test(decoded)) return true;
   const parts = decoded
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   if (!parts.length) return false;
+  // Benign session compounds name meeting artefacts, not
+  // a session credential: session-notes / session-note /
+  // session-summary / session-minutes / session-agenda /
+  // session-recap / session-transcript stay valid, while
+  // session, session_id and session_cookie refuse above
+  // and below.
+  if (parts.length === 2 && parts[0] === 'session' &&
+      ['notes', 'note', 'summary', 'minutes', 'agenda',
+        'recap', 'transcript'].includes(parts[1])) {
+    return false;
+  }
   if (parts.some((part) => CREDENTIAL_COMPONENTS.has(part))) {
     return true;
   }
@@ -223,7 +246,7 @@ function paramPairs(text) {
 // quoted colon separator, and a space/+ separator counts
 // exactly like = for a credential name.
 const NESTED_CREDENTIAL =
-  /(^|[?&#;/={\[,"']|%3F|%26|%3B|%2F|%3D|%7B|%5B|%2C|%22|%27|%20|\+)((?:[A-Za-z]|%[0-9A-Fa-f]{2})(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2})*)((?:(?:%22|"|%27|')?\s*(?:=|%3D|%253D|:|%3A|%20|\+)\s*(?:%22|"|%27|')?)|\/)([^&#;\s]*)/gi;
+  /(^|[?&#;/={\[,"']|%3F|%26|%3B|%2F|%3D|%7B|%5B|%2C|%22|%27|%20|%09|%0A|%0D|%0C|%0B|\+)((?:[A-Za-z]|%[0-9A-Fa-f]{2})(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2})*)((?:(?:%22|"|%27|')?\s*(?:=|%3D|%253D|:|%3A|%20|%09|%0A|%0D|%0C|%0B|%2520|%2509|\+)\s*(?:%22|"|%27|')?)|\/)([^&#;\s]*)/gi;
 // Auth-scheme names are credentials in nested position
 // (Bearer/Basic/Digest <value>) even though a bare
 // ?basic=1 parameter is benign.
@@ -232,11 +255,9 @@ const isNestedCredentialName = (found) => {
   if (isCredentialParamName(name)) return true;
   // Scheme syntax only: Basic/Digest <value> (space or +
   // separator), never a ?basic=1 parameter.
-  if (!/(?:%20|\+)/.test(found[3])) return false;
-  let decoded = String(name || '');
-  try {
-    decoded = decodeURIComponent(decoded.replace(/\+/g, ' '));
-  } catch (_) { /* keep the raw spelling */ }
+  if (!/(?:%20|%09|%0A|%0D|%0C|%0B|%2520|%2509|\+)/i
+      .test(found[3])) return false;
+  const decoded = decodeRepeatedly(name);
   return /^(?:bearer|basic|digest)$/i.test(decoded);
 };
 const nestedSegment = (found) => (found[3] === '/'

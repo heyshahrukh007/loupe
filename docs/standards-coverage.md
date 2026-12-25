@@ -157,7 +157,19 @@ cannot collide with another triple; Unicode/CJK surfaces keep a
 slug-shaped id with a stable hash suffix instead of colliding).
 Placeholder identity is invalid: `surface`/`trust_boundary` of
 `TODO`/`tbd` and `reviewed_paths` like `TODO`/`tbd.js` name no
-real unit or reviewed file.
+real unit or reviewed file. A path with a directory and an
+extension is a real filename however placeholder-shaped its
+stem (`src/todo.js`, `src/Placeholder.tsx`,
+`example/demo/pending.js`), as are bare `Placeholder.tsx` /
+`unknown.js` and compounds like `todo-list` / `coming-soon`;
+only a bare exact marker stem or a bare undecided word with
+no extension is a placeholder path. Check prose may use
+"todo" as a domain noun ("todo items are owner-scoped");
+marker spellings (`TODO: check ...`) stay placeholders.
+Secret-shaped values in any ledger text — including
+`PHPSESSID=`/`passphrase=` assignments and a `Basic <value>`
+credential (prose like "Basic authentication flow" stays
+valid) — are invalid with the value redacted.
 
 Statuses: `planned`, `in_progress`, `blocked`, `covered`,
 `candidate`, `deferred`, `out_of_scope`, `not_applicable`.

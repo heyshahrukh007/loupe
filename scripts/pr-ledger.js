@@ -120,8 +120,17 @@ function checkString(errors, value, label, max = 10000) {
   }
 }
 
+// A scope glob may negate: "!src/secret.js" excludes that
+// path from an otherwise in-scope tree (a changed secret
+// file is then a scope violation, never silently in
+// scope). The negated pattern is judged like a positive
+// one; a lone "!" or "!!" negates nothing and is invalid.
 function isScopeGlob(value) {
   if (typeof value !== 'string' || !value || value.length > 500) return false;
+  if (value.startsWith('!')) {
+    return value.length > 1 && !value.startsWith('!!') &&
+      isScopeGlob(value.slice(1));
+  }
   // Bound glob->regex complexity like boundaries: few ** segments,
   // and few single stars overall/per segment — *a repeated 30 times
   // in one segment compiles to nested [^/]* backtracking (ReDoS)
@@ -182,6 +191,30 @@ function compiledGlob(glob) {
 }
 function matchGlob(glob, file) {
   return compiledGlob(glob).test(file);
+}
+// In scope means some positive glob matches and no
+// negation glob excludes the file.
+function scopeMatches(globs, file) {
+  let positive = false;
+  for (const glob of globs) {
+    if (glob.startsWith('!')) {
+      if (compiledGlob(glob.slice(1)).test(file)) return false;
+    } else if (compiledGlob(glob).test(file)) {
+      positive = true;
+    }
+  }
+  return positive;
+}
+// pr.baseRef must name the base branch, never the head
+// itself: "HEAD" (or @, refs/heads/HEAD, origin/HEAD,
+// HEAD~1) diffs the head against itself and converges
+// over an empty scope, so it is invalid recorded state,
+// not a base.
+function isHeadRef(value) {
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  return /^(?:@|HEAD(?:[~^]\d*)?|refs\/heads\/HEAD|origin\/HEAD|refs\/remotes\/[^/]+\/HEAD)$/
+    .test(text);
 }
 
 function validateEntry(entry, index, maxRound) {
@@ -386,15 +419,23 @@ function validateLedger(doc) {
           checkString(errors, doc.pr[field], 'pr.' + field, 1000);
         }
       }
+      if (isHeadRef(doc.pr.baseRef)) {
+        errors.push('pr.baseRef must name the base branch, not ' +
+          'HEAD; checking against HEAD diffs the head against ' +
+          'itself and empties the scope guard');
+      }
     }
   }
   if (doc.scope !== undefined) {
     if (!isPlainObject(doc.scope) || !Array.isArray(doc.scope.globs) ||
         !doc.scope.globs.length || doc.scope.globs.length > 200 ||
         doc.scope.globs.some((glob) => !isScopeGlob(glob)) ||
+        !doc.scope.globs.some((glob) =>
+          typeof glob === 'string' && !glob.startsWith('!')) ||
         new Set(doc.scope.globs).size !== doc.scope.globs.length) {
       errors.push('scope.globs must be 1-200 unique repository-relative ' +
-        'globs (** crosses directories, * stays in one segment)');
+        'globs (** crosses directories, * stays in one segment, ' +
+        '!pattern excludes; at least one positive glob)');
     }
     errors.push(...unknownKeyErrors(doc.scope, new Set(['globs', 'note']),
       'scope'));
@@ -506,10 +547,8 @@ function analyzeLedger(doc, options = {}) {
     }
   }
   const scopeGlobs = doc.scope ? doc.scope.globs : null;
-  const scopeRegexes = scopeGlobs ? scopeGlobs.map(compiledGlob) : [];
   const scopeViolations = changedFiles && scopeGlobs
-    ? changedFiles.filter((file) =>
-        !scopeRegexes.some((regex) => regex.test(file)))
+    ? changedFiles.filter((file) => !scopeMatches(scopeGlobs, file))
       .map(cleanName).sort()
     : [];
   const hiddenFiles = (options.hiddenFiles || []).map(cleanName).sort();
@@ -534,7 +573,8 @@ function analyzeLedger(doc, options = {}) {
   // wild (*, **, ?*, *?, **/?*, **/*? ...), any brace
   // alternative. A scope guard that cannot fail is not a guard.
   const broadScope = scopeGlobs
-    ? scopeGlobs.filter((glob) => isMatchAllPattern(glob))
+    ? scopeGlobs.filter((glob) => !glob.startsWith('!') &&
+        isMatchAllPattern(glob))
     : [];
   if (broadScope.length) {
     gaps.push('scope glob "' + broadScope.join('", "') + '" matches ' +
@@ -543,12 +583,14 @@ function analyzeLedger(doc, options = {}) {
   }
   if (!currentRound) gaps.push('no rounds recorded — nothing inspected');
   const hasBaseRef = Boolean(doc.pr &&
-    typeof doc.pr.baseRef === 'string' && doc.pr.baseRef.trim());
+    typeof doc.pr.baseRef === 'string' && doc.pr.baseRef.trim() &&
+    !isHeadRef(doc.pr.baseRef));
   const hasHeadSha = currentRound > 0 &&
     typeof rounds[currentRound - 1].headSha === 'string' &&
     /^[0-9a-f]{7,64}$/.test(rounds[currentRound - 1].headSha);
   if (!hasBaseRef) {
-    gaps.push('pr.baseRef not recorded — the --base cross-check ' +
+    gaps.push('pr.baseRef not recorded (or recorded as HEAD) — ' +
+      'the --base cross-check ' +
       'has nothing to check against, so an empty-scope --base ' +
       'HEAD cannot be told from a real base; record pr.baseRef ' +
       'before claiming convergence');
@@ -1295,6 +1337,11 @@ function resolveCommit(root, ref) {
 }
 function validateBaseAgainstLedger(root, base, doc) {
   const baseRef = doc.pr && doc.pr.baseRef;
+  if (isHeadRef(baseRef)) {
+    throw new Error('ledger pr.baseRef is HEAD; record the base ' +
+      'branch instead — checking against HEAD diffs the head ' +
+      'against itself and empties the scope guard');
+  }
   if (baseRef) {
     const recordedRemote = recordedRemoteOf(baseRef);
     const nameMatches = refNameMatches(base, baseRef);
@@ -1521,6 +1568,8 @@ module.exports = {
   analyzeLedger,
   matchGlob,
   isScopeGlob,
+  scopeMatches,
+  isHeadRef,
   loadLedger,
   changedFilesSince,
   validateBaseAgainstLedger,

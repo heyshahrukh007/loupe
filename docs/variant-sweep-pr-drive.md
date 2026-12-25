@@ -196,7 +196,9 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   staged, and unstaged — plus untracked files) must match the
   declared `scope.globs` (`**` crosses directories, `*`/`?` stay in
   one segment, a pattern without `/` matches root level only, so
-  write `**/*.md` for Markdown anywhere). Declare scope at drive
+  write `**/*.md` for Markdown anywhere; `!src/secret.js`
+  excludes that path from an otherwise in-scope tree, and at
+  least one positive glob is required). Declare scope at drive
   start from the PR's intent; widening it mid-drive is a decision to
   name in chat, not a silent edit. Out-of-scope files include
   residue (below). A scope glob matching everything (`**`, `**/**`,
@@ -214,7 +216,9 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   stand in for the recorded base: `refs/remotes/evil/main`
   never matches a recorded `main`, even at the same commit —
   stripping any remote would let a foreign remote's branch pose
-  as the base. `--base HEAD` against
+  as the base. Recording `pr.baseRef: "HEAD"` is itself
+  invalid (64) — it names the head, not a base. `--base HEAD`
+  against
   a `main` base diffs the head against itself, empties the
   scope, and is invalid (exit 64) — and the latest recorded
   round `headSha` must match `HEAD`, or the ledger describes a

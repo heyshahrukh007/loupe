@@ -425,6 +425,10 @@ const PLACEHOLDER_NUMERIC_STEMS = [
   // Round 34 numeric stems: the unvetted kin.
   'unvetted', 'uncleared', 'withheld', 'undisclosed',
   'confidential', 'fixme',
+  // Round 40 numeric stems: demo123/mock123/sample123/
+  // fake123/test123 and filler-name stems name nobody.
+  'demo', 'mock', 'sample', 'fake', 'test', 'foo',
+  'bar', 'abc', 'xyz',
 ];
 
 function ownerTokens(owner) {
@@ -459,9 +463,32 @@ function validOwner(owner) {
   if (tokens.some((token, at) =>
       (['your', 'add', 'enter', 'fill', 'write', 'insert',
         'replace', 'change', 'edit', 'update', 'provide',
-        'type'].includes(token) &&
+        'type', 'put'].includes(token) &&
        ['name', 'owner'].includes(tokens[at + 1])) ||
-      (token === 'name' && tokens[at + 1] === 'here'))) {
+      (['name', 'owner'].includes(token) &&
+       tokens[at + 1] === 'here'))) {
+    return false;
+  }
+  // Round 40 template owners: a filler name alone or
+  // listed (foo, bar, abc, xyz, foo bar), a name-field
+  // label (first/last/full/given/family name, firstname
+  // lastname, bare firstname/lastname/fullname), and the
+  // canonical placeholder person (John/Jane Doe, either
+  // order) name nobody accountable. A real surname beside
+  // a real first name (John Smith, Alice Bar) stays a name.
+  if (tokens.every((token) =>
+      ['foo', 'bar', 'baz', 'foobar', 'abc', 'xyz', 'qux']
+        .includes(token))) {
+    return false;
+  }
+  if (tokens.some((token, at) =>
+      (['first', 'last', 'full', 'given', 'family', 'sur']
+        .includes(token) && tokens[at + 1] === 'name') ||
+      ['firstname', 'lastname', 'fullname'].includes(token))) {
+    return false;
+  }
+  if ((tokens.includes('john') || tokens.includes('jane')) &&
+      tokens.includes('doe')) {
     return false;
   }
   // A bare one-character owner (x, a, j, ß) names nobody

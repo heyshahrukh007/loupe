@@ -844,7 +844,7 @@ const PLACEHOLDER_ANYWHERE = new Set( // r37: fixme too
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2, wip3): the owner rule already knew these;
 // evidence/reason text now shares the shape.
-const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|test|sample|demo|mock|example|dummy|fictitious|specimen|blah|asdf|qwerty|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
+const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|test|sample|demo|mock|example|dummy|fictitious|specimen|blah|asdf|qwerty|fake|stub|foo|bar|baz|foobar|abc|xyz|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
 const PLACEHOLDER_EXACT = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'example',
   'dummy', 'undecided', 'unknown', 'none', 'xxx', 'wip',
@@ -864,7 +864,17 @@ const PLACEHOLDER_EXACT = new Set([
   // Round 39 bare placeholder reasons.
   'demo', 'mock', 'illustrative', 'specimen', 'qwerty',
   'fictitious', 'exemplar', 'asdfasdf', 'test123',
-  'sample123']);
+  'sample123',
+  // Round 40 bare placeholder reasons: test/fake/stub,
+  // filler names (foo/bar/baz/foobar/abc/xyz), and the
+  // absence words (nothing/missing/omitted/withheld/
+  // confidential) plus something/ipsum name no evidence
+  // standing alone. Longer real text naming them in a
+  // claim ("missing evidence in audit log") is judged by
+  // the phrase/claim rules below, not this exact set.
+  'test', 'fake', 'stub', 'foo', 'bar', 'baz', 'foobar',
+  'abc', 'xyz', 'nothing', 'something', 'missing',
+  'omitted', 'withheld', 'confidential', 'ipsum']);
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
@@ -1025,7 +1035,13 @@ const PLACEHOLDER_PHRASES = (() => {
   }
   for (const word of ['fake', 'mock', 'stub', 'example',
     'sample', 'dummy', 'placeholder', 'demo',
-    'illustrative', 'specimen', 'fictitious', 'exemplar']) {
+    'illustrative', 'specimen', 'fictitious', 'exemplar',
+    // Round 40: test/foo/bar/baz/foobar/abc/xyz and the
+    // absence words in the same template positions
+    // (test reason, foo evidence, withheld justification).
+    'test', 'foo', 'bar', 'baz', 'foobar', 'abc', 'xyz',
+    'nothing', 'missing', 'omitted', 'withheld',
+    'confidential']) {
     add(word, 'reason'); add(word, 'evidence');
     add(word, 'justification'); add(word, 'text');
   }
@@ -1179,7 +1195,11 @@ const PLACEHOLDER_PHRASES = (() => {
   for (const participle of ['written', 'completed',
       'filled', 'provided', 'entered', 'inserted',
       'supplied', 'drafted', 'authored', 'documented',
-      'described', 'added', 'done', 'finished']) {
+      'described', 'added', 'done', 'finished',
+      // Round 40: to be announced (the TBA expansion) and
+      // its kin defer exactly like to be written.
+      'announced', 'published', 'revealed', 'disclosed',
+      'named', 'appointed', 'decided', 'determined']) {
     add('to', 'be', participle);
     add('yet', 'to', 'be', participle);
     add('will', 'be', participle);
@@ -1212,6 +1232,16 @@ const PLACEHOLDER_PHRASES = (() => {
   }
   add('none', 'yet'); add('n', 'a', 'yet'); add('na', 'yet');
   add('nothing', 'yet'); add('blah', 'blah');
+  // Round 40: "<verb> something" (do/write/add/verb
+  // something) and the lorem tail (dolor sit amet) are
+  // template filler, not a reason.
+  for (const verb of ['do', 'write', 'add', 'insert',
+      'put', 'say', 'fill', 'enter', 'provide', 'type',
+      'verb']) {
+    add(verb, 'something');
+  }
+  add('dolor', 'sit', 'amet'); add('ipsum', 'dolor');
+  add('lorem', 'ipsum', 'dolor');
   add('asdf', 'asdf'); add('not', 'yet', 'provided');
   add('not', 'yet', 'written');
   // Round 34 article forms, derived from every template
@@ -1430,6 +1460,8 @@ function isHardDeferral(phrase) {
       'enter', 'provide', 'being', 'still', 'lorem', 'none', 'replace', 'details', 'stay', 'more',
       'write', 'change', 'edit', 'update', 'type', 'put',
       'supply', 'demo', 'mock', 'illustrative', 'specimen',
+      'test', 'foo', 'bar', 'baz', 'foobar', 'abc', 'xyz',
+      'do', 'say', 'verb', 'dolor', 'ipsum', 'lorem',
       'fictitious', 'exemplar', 'blah', 'asdf', 'qwerty',
       'your', 'nothing', 'n', 'na',
       'unattested', 'unratified', 'unendorsed',
@@ -1682,6 +1714,15 @@ function isPlaceholderText(value, options = {}) {
       token === tokens[0] &&
       ['blah', 'asdf', 'test', 'sample', 'demo', 'mock',
         'xxx', 'lorem'].includes(token))) return true;
+  // A bare number (12345, 0000) or filler-name list
+  // (foo bar, abc xyz) is placeholder shape, not evidence.
+  if (tokens.every((token) => /^\d+$/.test(token))) {
+    return true;
+  }
+  if (tokens.every((token) =>
+      ['foo', 'bar', 'baz', 'foobar', 'abc', 'xyz', 'qux',
+        'lorem', 'ipsum', 'dolor', 'sit', 'amet']
+        .includes(token))) return true;
   if (tokens.length === 1) return PLACEHOLDER_EXACT.has(tokens[0]);
   // Fake subject: unknown/nobody/fake/imaginary/
   // nonexistent + a control noun ("unknown guard
@@ -3359,6 +3400,22 @@ const POC_EPHEMERAL_DIRS = new Set([
   'storybook-static', '.vercel', '.netlify', '.serverless',
   '.aws-sam', 'cdk.out', 'site-packages', '.swiftpm',
   'elm-stuff',
+  // Round 40 ephemeral trees: framework build dirs
+  // (.svelte-kit/.astro/.nx), test-report output
+  // (.coverage/test-results/playwright-report/
+  // allure-results), installed-package trees
+  // (jspm_packages/web_modules/.pnp/.yarn/.pnpm-store/
+  // .eggs/dist-packages/.bundle/.cargo/.m2/.ivy2),
+  // language build output (.stack-work/dist-newstyle/
+  // buck-out/bazel-out/bazel-bin/classes), and codegen
+  // (autogen/.autogen/proto-gen).
+  '.svelte-kit', '.astro', '.nx', '.coverage',
+  'test-results', 'playwright-report', 'allure-results',
+  'jspm_packages', 'web_modules', '.pnp', '.yarn',
+  '.pnpm-store', '.eggs', 'dist-packages', '.bundle',
+  '.cargo', '.stack-work', 'dist-newstyle', 'buck-out',
+  'bazel-out', 'bazel-bin', 'bazel-testlogs', '.m2',
+  '.ivy2', 'classes', 'autogen', '.autogen', 'proto-gen',
 ]);
 // Shape rule beside the set, so the next spelling of the
 // same tree (.<tool>_cache, <x>-generated, .<x>-output,
@@ -3371,9 +3428,14 @@ function isPocEphemeralDir(segment) {
   return /(^|[._-])cache([._-]|$)/.test(name) ||
     /(^|[._-])generated([._-]|$)/.test(name) ||
     /(^|[._-])codegen([._-]|$)/.test(name) ||
-    /^(?:[._-])?build(?:[._-].*)?$/.test(name) ||
-    /^[._-].*-output$/.test(name) ||
-    /^(?:\.|_)?(?:tmp|temp)(?:[._-].*)?$/.test(name);
+    /(^|[._-])autogen([._-]|$)/.test(name) ||
+    // Round 40 shape siblings: <x>-build / build-<x>
+    // (my-build, foo-build), <x>-output / output-<x>
+    // (app-output, output-app), and <x>-tmp (foo-tmp)
+    // vanish/regenerate like the bare spellings.
+    /(^|[._-])build([._-]|$)/.test(name) ||
+    /(^|[._-])outputs?([._-]|$)/.test(name) ||
+    /(^|[._-])(?:tmp|temp)([._-]|$)/.test(name);
 }
 // TypeScript declaration files are not runtime source; one
 // definition so checkers cannot drift (.d.ts/.d.mts/.d.cts).

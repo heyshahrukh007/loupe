@@ -66,7 +66,7 @@ function gitRepo() {
 const convergedLedger = (root, globs) => ({
   version: 1,
   scope: { globs: globs || ['src/**'] },
-  pr: { baseRef: 'HEAD' },
+  pr: { baseRef: 'base-ref' },
   rounds: [{ round: 1, blocking: 0,
     headSha: git(root, ['rev-parse', 'HEAD']).trim().slice(0, 12) }],
   entries: [],
@@ -391,6 +391,7 @@ test('M9 unknown object fields redacted across validators', () => {
 
 test('S3 analyze: ignored/dirty named, convergence blocked', () => {
   const root = gitRepo();
+  git(root, ['branch', 'base-ref']);
   const doc = convergedLedger(root);
   const clean = ledger.analyzeLedger(doc, { changedFiles: [] });
   assert.equal(clean.converged, true);
@@ -413,10 +414,11 @@ test('S3 CLI: ignored file gaps, node_modules does not', () => {
   write(root, 'src/a.js', 'export const a = 1;\n');
   git(root, ['add', '.']);
   git(root, ['commit', '-qm', 'init']);
+  git(root, ['branch', 'base-ref']);
   const ledgerFile = write(tmp(), 'ledger.json',
     JSON.stringify(convergedLedger(root)));
   const check = () => run('pr-ledger.js',
-    ['check', ledgerFile, '--root', root, '--base', 'HEAD']);
+    ['check', ledgerFile, '--root', root, '--base', 'base-ref']);
   // Control: only dependency artifacts ignored -> converged.
   write(root, 'node_modules/pkg/index.js', 'module.exports = 1;\n');
   const clean = check();
@@ -451,10 +453,11 @@ test('S3 CLI: dirty submodule internals are a named gap', () => {
     '-c', 'user.email=t@t', '-c', 'user.name=t', '-C', root,
     'submodule', 'add', '-q', sub, 'sub'], { encoding: 'utf8' });
   git(root, ['commit', '-qm', 'add submodule']);
+  git(root, ['branch', 'base-ref']);
   const ledgerFile = write(tmp(), 'ledger.json',
     JSON.stringify(convergedLedger(root, ['src/**', 'sub'])));
   const check = () => run('pr-ledger.js',
-    ['check', ledgerFile, '--root', root, '--base', 'HEAD']);
+    ['check', ledgerFile, '--root', root, '--base', 'base-ref']);
   const clean = check();
   assert.equal(clean.code, 0, clean.stdout + clean.stderr);
   write(root, 'sub/s.js', 'export const s = 2;\n');

@@ -385,6 +385,20 @@ function isPlaceholderOrDeferral(value) {
     ['when', 'appropriate'],
   ];
   return lines.length > 0 && lines.every((line) => {
+    // A pending-confirmation acceptance sentence is a
+    // hedged decision statement (judged by the naming
+    // check, which rejects it), not a placeholder-only
+    // section: "Pending confirmation, this accepts
+    // finding D-1" states a position, however hedged.
+    if (/\bpending (?:confirmation|approval|review|sign-?off)\b[^.!?]*\baccept(?:s|ing|ed)?\s+(?:the\s+)?findings?\b/i
+        .test(line)) return false;
+    // A bare ISO date is a real (if thin) revisit trigger,
+    // not placeholder text: the shared placeholder rule
+    // rejects all-digit tokens as evidence reasons
+    // ("12345"), but a debt/ADR trigger naming a date
+    // records when to revisit. It stays too thin to
+    // unlock the 5-year backstop (isLongHorizonTrigger).
+    if (isIsoDate(line)) return false;
     if (isPlaceholderText(line)) return true;
     const tokens = foldConfusables(line).toLowerCase()
       .split(/[^a-z0-9]+/).filter(Boolean);
@@ -769,7 +783,9 @@ function parseAdr(fileName, text) {
     // later-rejected/reversed, superseded-by-ADR,
     // formerly/historically/used-to acceptance, accepting
     // as an option, sort-of/kind-of/almost/nearly, and
-    // inline-code or fenced acceptance. Only this record
+    // inline-code or fenced acceptance, and trial/pending/
+    // short-term/future-effective hedges (see below). Only
+    // this record
     // ("This/We accept...") names. Fail-closed only: assuming/for-
     // example acceptance stays unnamed (backlog), never
     // loosened here.
@@ -778,7 +794,37 @@ function parseAdr(fileName, text) {
     const clauseLine = clause.split('\n').pop().trim();
     if (/\b(?:perhaps|maybe|possibly|probably|likely|presumably|reportedly|technically|effectively|virtually|essentially|basically|temporarily|provisionally|tentatively|formerly|historically|almost|nearly|sort of|kind of|supposedly|allegedly|apparently|seemingly|purportedly|arguably|nominally|conditionally|in principle|on paper)\b/
           .test(sentence) ||
-        /\bsubject to (?:approval|review|confirmation|consent|sign-?off)\b/
+        /\bsubject to (?:[a-z]+ )?(?:approval|review|confirmation|consent|sign-?off|change)\b/
+          .test(sentence) ||
+        // Trial/pending/short-term/future-effective hedges:
+        // on trial basis, until further notice, pending
+        // confirmation, short term, for the time being, at
+        // this stage, (provisional)/[draft], assuming
+        // approval, after review, effective next quarter,
+        // starting next year, agree/accept later, and may
+        // revisit tomorrow are not this record accepting now.
+        /\bon (?:a )?trial basis\b/.test(sentence) ||
+        /\buntil further notice\b/.test(sentence) ||
+        /\bpending (?:confirmation|approval|review|sign-?off|consent)\b/
+          .test(sentence) ||
+        /\bshort[- ]term\b/.test(sentence) ||
+        /\bfor the time being\b/.test(sentence) ||
+        /\bat this (?:stage|point)\b/.test(sentence) ||
+        /\bfor now\b/.test(sentence) ||
+        /\bin the interim\b/.test(sentence) ||
+        /\(\s*(?:provisional|draft|tentative|temporary)\s*\)/
+          .test(sentence) ||
+        /\[\s*(?:provisional|draft|tentative|temporary)\s*\]/
+          .test(sentence) ||
+        /\bassuming (?:approval|confirmation|consent|sign-?off|review)\b/
+          .test(sentence) ||
+        /\bafter (?:further |final )?review\b/.test(sentence) ||
+        /\b(?:effective|starting|beginning) (?:next|in|from|on)\b/
+          .test(sentence) ||
+        /\blater\b/.test(sentenceTail) ||
+        /\bagree(?:s|d)? later\b/.test(sentence) ||
+        /\bmay revisit\b/.test(sentence) ||
+        /\brevisit\w*\b[^.!?;]*\btomorrow\b/
           .test(sentence) ||
         /\b(?:revok|reject|revers|overturn|withdraw|rescind)\w*\b/
           .test(sentenceTail) ||

@@ -239,8 +239,29 @@ function normalize(doc, label) {
       addSchemas(doc.components.schemas, 'components.schemas');
     }
     if (!kind) {
+      // Any known schema keyword makes a bare document a
+      // schema snapshot, including narrowing keywords that
+      // may be its only key (unevaluatedProperties: false,
+      // dependentRequired, patternProperties, contains,
+      // prefixItems, if/then): adding one on input is then
+      // judged breaking by diffSchema (handled narrowing or
+      // unhandled-until-classified), never refused as an
+      // unrecognized shape or read as no change.
       const schemaKeys = ['type', 'properties', 'required', 'enum', 'const',
-        '$ref', 'items', 'allOf', 'anyOf', 'oneOf', 'additionalProperties'];
+        '$ref', '$dynamicRef', '$recursiveRef', 'items', 'allOf',
+        'anyOf', 'oneOf', 'not', 'additionalProperties',
+        'unevaluatedProperties', 'unevaluatedItems',
+        'patternProperties', 'propertyNames', 'dependentRequired',
+        'dependentSchemas', 'contains', 'prefixItems',
+        'minContains', 'maxContains', 'if', 'then', 'else',
+        'format', 'pattern', 'multipleOf', 'uniqueItems',
+        'minimum', 'exclusiveMinimum', 'maximum',
+        'exclusiveMaximum', 'minLength', 'maxLength', 'minItems',
+        'maxItems', 'minProperties', 'maxProperties',
+        'contentEncoding', 'contentMediaType', 'contentSchema',
+        'readOnly', 'writeOnly', 'deprecated', 'default',
+        '$defs', 'definitions', '$id', '$schema', '$anchor',
+        '$dynamicAnchor', '$vocabulary'];
       if (schemaKeys.some((k) => k in doc)) {
         kind = 'json-schema';
         schemas.set('(root)', doc);

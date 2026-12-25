@@ -111,6 +111,21 @@ function escapingLocalRange(range) {
   return false;
 }
 
+// An npm workspace member is locked as a link:true entry
+// whose resolved is the in-tree member path
+// (node_modules/foo -> packages/foo), beside the member
+// entry itself. That is the pnpm workspace/link shape:
+// contents inside the tree under review, unmeasured by the
+// lockfile (a gap), never a non-registry flag. A link
+// resolved outside the tree (../outside, an absolute path,
+// a URL) installs unmeasured outside code and still flags.
+function inTreeLinkTarget(resolved) {
+  if (!resolved || typeof resolved !== 'string') return false;
+  const target = resolved.trim();
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return false;
+  return !escapingLocalRange('file:' + target);
+}
+
 function readBounded(file, maxBytes, label) {
   let stat;
   try {
@@ -145,7 +160,7 @@ function parsePackageLock(text) {
     throw new Invalid('package-lock.json must be a JSON object');
   }
   const packages = [];
-  const push = (name, entry) => {
+  const push = (name, entry, key) => {
     // A malformed entry is invalid input, never silently dropped:
     // dropping node_modules/evil: "x" measured the rest clean.
     if (!name || !isPlainObject(entry)) {
@@ -163,6 +178,8 @@ function parsePackageLock(text) {
         ? entry.integrity : null,
       dev: Boolean(entry.dev),
       hasInstallScript: Boolean(entry.hasInstallScript),
+      link: Boolean(entry.link),
+      lockPath: typeof key === 'string' ? key : null,
       source: 'package-lock',
     });
   };
@@ -179,7 +196,7 @@ function parsePackageLock(text) {
   const checkDeps = (deps, depth, collect) => {
     if (depth > 50) throw new Invalid('package-lock nesting too deep');
     for (const [name, entry] of Object.entries(deps)) {
-      if (collect) push(name, entry);
+      if (collect) push(name, entry, null);
       else if (!isPlainObject(entry)) {
         throw new Invalid('package-lock.json entry for ' + name +
           ' must be an object; a malformed entry is not measured ' +
@@ -208,7 +225,7 @@ function parsePackageLock(text) {
       const name = entry && typeof entry.name === 'string'
         ? entry.name
         : idx === -1 ? key : key.slice(idx + marker.length);
-      push(name, entry);
+      push(name, entry, key);
     }
     if (isPlainObject(doc.dependencies)) {
       checkDeps(doc.dependencies, 0, false);
@@ -219,7 +236,24 @@ function parsePackageLock(text) {
     throw new Invalid('package-lock.json has neither "packages" nor ' +
       '"dependencies"; nothing measured');
   }
-  return packages;
+  // Dedupe an in-tree workspace link against its member
+  // entry: node_modules/foo {resolved: packages/foo,
+  // link: true} beside packages/foo {name: foo, version}
+  // is one workspace package, not two versions of foo.
+  // The member carries the link marker so the scan names
+  // the unmeasured-contents gap; a link with no member
+  // entry stays, judged by its target alone.
+  const byLockPath = new Map(packages
+    .filter((pkg) => pkg.lockPath)
+    .map((pkg) => [pkg.lockPath, pkg]));
+  return packages.filter((pkg) => {
+    if (!pkg.link || !inTreeLinkTarget(pkg.resolved)) return true;
+    const member = byLockPath.get(
+      pkg.resolved.trim().replace(/^\.\//, ''));
+    if (!member || member === pkg) return true;
+    member.workspaceLink = pkg.resolved.trim();
+    return false;
+  });
 }
 
 // --- pnpm-lock.yaml (subset) ---
@@ -2357,7 +2391,14 @@ function scanSupplyChain(root, options = {}) {
         action: 'confirm this outside-root source is intended, ' +
           'or vendor it inside the repository' });
     }
-    if (pkg.resolved && !/^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
+    if (pkg.workspaceLink ||
+        (pkg.link && inTreeLinkTarget(pkg.resolved))) {
+      gaps.push({ scope: 'declared-dependency',
+        reason: pkg.name + ' is an npm workspace link to the ' +
+          'in-tree member (' +
+          redactUrl(pkg.workspaceLink || pkg.resolved) +
+          '); its contents are not measured by the lockfile' });
+    } else if (pkg.resolved && !/^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
       .test(pkg.resolved)) {
       flags.push({ kind: 'non-registry-source', package: pkg.name,
         version: pkg.version, reachability: reachabilityOf(pkg.name),

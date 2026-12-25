@@ -279,6 +279,29 @@ below can change exit codes or invalidate previously accepted input:
   routing tighten in sibling forms. Models/configs/
   ledgers relying on the old reading lose that pass
   on upgrade.
+- **Round-40 install/docs contract**: Node.js 22 or
+  newer is now the declared floor (`package.json`
+  `engines`, README, INSTALL; CI tests Node 22 — older
+  Node is unsupported, not merely untested). Install
+  refuses Ponytail template hook commands carrying
+  `--env-file`/`--env-file-if-exists`,
+  `--experimental-policy`, `--conditions`,
+  `--permission`/`--experimental-permission`, or
+  `--allow-fs-*` flags (they change what the hook loads
+  or may touch outside the inspected script path).
+  Cursor own-hook recognition now also strips the
+  `env node ...`, `/usr/bin/env node ...`, and
+  `node -- <script>` spellings of Loupe/Ponytail hooks
+  on install/uninstall (an env assignment such as
+  `env NODE_OPTIONS=... node ...` stays foreign), so a
+  hand-edited own hook in those forms no longer
+  duplicates. A `hooks.json` with comments or trailing
+  commas (JSONC) is still refused, now with an error
+  naming the file and the remedy (remove them; strict
+  JSON only). The uninstall hint and INSTALL now list
+  all 24 skills for `npx skills remove` (`db-a-plus`,
+  nine `loupe*`, fourteen `review-*`); skills remain
+  not auto-removed.
 
 ### Whole-stack hardening round 33 (review round 33)
 
@@ -394,7 +417,7 @@ below can change exit codes or invalidate previously accepted input:
   `docs/vendor-ponytail.md`. Tests:
   `tests/whole-stack-r35c.test.js`.
 - Known limitations add: entry-points heuristic growth
-  (10,695 lines) false-positive/maintainability risk.
+  (11,480 lines) false-positive/maintainability risk.
 
 ### Whole-stack hardening round 36 (review round 36)
 
@@ -490,6 +513,26 @@ below can change exit codes or invalidate previously accepted input:
   eval placeholder kin; fullstack JS routing.
 - Breaking/Known-limitations updated. Tests:
   whole-stack-r39a/b/b2.
+
+### Whole-stack hardening round 40 (review round 40)
+
+- HTML-entity hidden policy, demo/dead headings with
+  confusable folding, scope symbol negation, sanitize
+  seed/signtool forms, scanner keys, placeholder
+  kin, PoC trees, home-path SARIF.
+- Entry denied-path truthiness and framework auth
+  guards; entry performance (own repo ~10s);
+  cache-busting loaders; sync osascript/powershell/
+  docker/ssh/nc; pr-status whitespace/Bearer/bare
+  secret/double-encoded credentials.
+- Coverage real todo paths and PHPSESSID/passphrase/
+  Basic secrets; ADR hedges; skill MCP/env; npm
+  workspace links unflagged; eval placeholders;
+  contract narrowing; pr-ledger negation/HEAD;
+  semgrep secret fields; mobile stack routing.
+- Node >=22 engines, 24-skill uninstall, JSONC
+  error, cursor env/node-- own hooks, template
+  flag refusal. Tests: whole-stack-r40a/b/b2/c.
 
 ### Whole-stack hardening round 32 (review round 32)
 
@@ -1773,7 +1816,7 @@ verification, fitness entries pointing at real repo checks.
 - `cleanText` helper is duplicated across five scripts
   with divergent bounds/replacement characters
   (consolidation deferred, not behavior-neutral).
-- entry-points.js heuristic is 10,695 lines; split/ceiling
+- entry-points.js heuristic is 11,480 lines; split/ceiling
   deferred, false positives fail closed to review.
 - Install's exact child-process allowlist will refuse a
   legitimate future Ponytail hook shape until a maintainer
@@ -1856,6 +1899,23 @@ verification, fitness entries pointing at real repo checks.
   Cursor own-hook suffixes, bare sync install lines,
   and non-JS stack routing gaps remain as documented
   above.
+- Round-40 Should backlog (not blockers): no dedicated
+  performance regression suite yet, and stack-routing
+  classification caps/budgets are shape-based rather
+  than measured — a perf suite and cap tuning pass are
+  deferred, so a slow or capped classification is a
+  named limitation, not a clean verdict. Owner
+  email-only and surname-only shapes need a dedicated
+  pass (state a full named person meanwhile; do not
+  rely on an email address or a bare surname counting
+  as the owner). `entry-points.js` size/split remains
+  deferred (recount its line count at release time
+  rather than trusting the figure above). Node support
+  is CI-tested on Node 22 only — no version matrix —
+  and `hooks.json` JSONC (comments/trailing commas)
+  stays unsupported strict-JSON-only, now with a named
+  error. Cursor own-hook recognition still misses the
+  layouts documented above.
 
 ## 1.1.0
 

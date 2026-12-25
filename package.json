@@ -3,6 +3,9 @@
   "version": "1.1.0",
   "description": "Evidence-led engineering review: code quality, security and system design for AI agents.",
   "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
   "author": {
     "name": "heyshahrukh007",
     "url": "https://github.com/heyshahrukh007"

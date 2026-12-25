@@ -237,7 +237,12 @@ supposedly/technically/basically/in principle), temporary/
 provisional/tentative, revoked or later-rejected, superseded,
 formerly/historically/used-to, conditional (once approved,
 unless costs rise, provided costs/approval, subject to
-approval), obligatory (must accept), proposed (propose
+approval/legal sign-off/change, on trial basis, until
+further notice, pending confirmation, short-term, for the
+time being, at this stage, `(provisional)`/`[draft]`,
+assuming approval, after review, effective next quarter,
+starting next year, agree/accept later, may revisit
+tomorrow), obligatory (must accept), proposed (propose
 accepting), optional (accepting is an option), approximate
 (sort of/almost/nearly), inline-code, third-party (the
 vendor/team/board accepts, they accept),

@@ -75,11 +75,19 @@ segment naming `node_modules`/`dist`/`build`, `tmp`/`temp`/
 `.tox`/`.nox`, `.nuxt`/`.output`/`.angular`,
 `storybook-static`, `.vercel`/`.netlify`/`.serverless`/
 `.aws-sam`/`cdk.out`, `site-packages`, `.swiftpm`,
-`elm-stuff`, `bower_components`, `Pods`, `.gradle`, or
-`.terraform` — third-party, generated, cached, or build
-output that vanishes or regenerates is not proof (the
-shape rule also refuses `.<tool>_cache`, `<x>-generated`,
-and kin spellings). `.loupe/poc/` and a plain `poc/` tree
+`elm-stuff`, `bower_components`, `Pods`, `.gradle`,
+`.terraform`, `.svelte-kit`/`.astro`/`.nx`, `.coverage`/
+`test-results`/`playwright-report`/`allure-results`,
+`jspm_packages`/`web_modules`/`.pnp`/`.yarn`/
+`.pnpm-store`/`.eggs`/`dist-packages`/`.bundle`/
+`.cargo`/`.m2`/`.ivy2`, `.stack-work`/`dist-newstyle`/
+`buck-out`/`bazel-out`/`bazel-bin`/`classes`, or
+`autogen`/`.autogen`/`proto-gen` — third-party,
+generated, cached, or build output that vanishes or
+regenerates is not proof (the shape rule also refuses
+`.<tool>_cache`, `<x>-generated`, `<x>-build`,
+`<x>-output`/`output-<x>`, `<x>-tmp`, and kin
+spellings). `.loupe/poc/` and a plain `poc/` tree
 stay accepted. Baseline create records the
 artifact hash in the baseline `files` map (even under `.loupe/`,
 which the tree hash skips) so deleting or editing the PoC after

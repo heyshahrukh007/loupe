@@ -60,7 +60,14 @@ valid. Encoding the credential name itself
 (`?data={"token":"…"}`, raw or percent-encoded), or
 writing it as an auth scheme (`?x=Bearer%20…`,
 `?x=Bearer+…`) refuses and redacts the same way, while
-benign JSON (`?data={"page":"1"}`) stays valid. On the
+benign JSON (`?data={"page":"1"}`) stays valid. An
+auth-scheme value refuses in every whitespace spelling
+(`Bearer%09…`, `Bearer%0A…`), a double-encoded name
+(`?x=%2574oken=…`) decodes to the credential it hides,
+and a bare secret-shaped value (`AKIA…`, `sk-…`)
+refuses under any parameter name; benign session
+compounds (`?session-notes=1`) stay valid while
+`session`/`session_cookie` still refuse. On the
 direct-build path the same names are
 redacted instead of echoed, including inside the nested
 value, so the built comment body never carries it.

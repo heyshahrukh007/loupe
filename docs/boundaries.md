@@ -258,6 +258,12 @@ carried in every report:
   invocation (`const m = jest.mock; m(...)`,
   `let m; m = jest.mock; m(...)`,
   `jest.mock.call(null, ...)`,
+  and cache-busting loaders (`import-fresh`, `decache`,
+  `clear-module`, `require-uncached`, `fresh-require`)
+  through alias, ESM default/namespace, or in place
+  (`require('import-fresh')(...)`); cross-domain
+  targets exit 1, same-domain stay clean, non-literal
+  targets are named gaps,
   `Reflect.apply(jest.mock, null, [...])`);
   same-domain targets stay clean and non-literal targets
   are named gaps. AMD

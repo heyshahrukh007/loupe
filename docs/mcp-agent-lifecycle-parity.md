@@ -107,11 +107,21 @@ first-chunk length, chunk-cap overflow, or missing IEND is a named
 gap), JPEG EXIF/comment metadata (other image formats are a named
 gap, never tier 0), quoted frontmatter keys (`"hooks":`),
 `allowed-tools` list entries like `- Bash(*)`, hooks/`mcpServers`
-(including nested `mcp.servers`) in any JSON config (e.g.
+(including nested `mcp.servers`, and VS Code
+`.vscode/mcp.json` top-level `servers` with a `command`) in
+any JSON config (e.g.
 `.claude/settings.local.json`, `mcp-servers.json`), settings
 `env` assignments of exec-shaped variables (askpass/ssh/git-
-config/openssl/pager/editor/shell helpers, `npm_config_*`
-options, relative `PATH`/`HOME`/`ZDOTDIR`) and VS Code
+config — including `GIT_CONFIG_COUNT`/`KEY`/`VALUE`
+injection — openssl/pager/editor/shell helpers,
+`npm_config_*` options, a `PATH` with a relative or empty
+entry, and relative config-location variables like
+`HOME`/`ZDOTDIR`/`GIT_DIR`/`GIT_WORK_TREE`/
+`GIT_TEMPLATE_DIR`/`GIT_EXEC_PATH`/`XDG_CONFIG_HOME`/
+`APPDATA`/`TEMP`/`RUBYLIB`/`PERL5LIB`/`CLASSPATH`/
+`SSL_CERT_FILE`/`CURL_HOME`/`WGETRC`/`DOCKER_CONFIG`/
+`KUBECONFIG`/`AWS_CONFIG_FILE`/`NPM_CONFIG_USERCONFIG`/
+`PIP_CONFIG_FILE`) and VS Code
 `terminal.integrated.env.*` equivalents, `.mts`/`.cts`/`.jsx`/`.tsx` scripts, and
 extensionless executable/shebang script content, hidden
 zero-width/bidi characters, hidden-element

@@ -42,6 +42,12 @@ const PONYTAIL_TEMPLATE = path.join(PONYTAIL_ROOT, 'hooks', 'cursor-hooks.json')
 // node and kin), and a value-free node flag before the
 // script (node --no-warnings /x/loupe/hooks/...); a flag
 // that loads code (node --require evil.js ...) is foreign.
+// The `env node ...` / `/usr/bin/env node ...` prefix and
+// the `node -- <script>` separator (alone or combined:
+// `env node -- ...`) are the same own hook; an env
+// assignment (`env NODE_OPTIONS=... node ...`) or any
+// other env operand is foreign, since it can inject code
+// or options the template never emitted.
 // The script path
 // may be double- or single-quoted or bare,
 // Windows-backslashed, and spelled with /./, //, or a
@@ -86,7 +92,7 @@ const PATHED_NODE = [
 ];
 function hookScriptPath(entry) {
   if (!entry || typeof entry.command !== 'string') return null;
-  const match = /^\s*(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:--no-warnings\s+)*(?:"([^"]+)"|'([^']+)'|([^\s;|&'"]+))/
+  const match = /^\s*(?:(?:\/usr\/bin\/env|\/bin\/env|env)\s+(?:--\s+)?)?(?:"([^"]+)"|'([^']+)'|(\S+))\s+(?:--no-warnings\s+)*(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;|&'"]+))/
     .exec(entry.command);
   if (!match) return null;
   const interpreter = (match[1] || match[2] || match[3] || '')
@@ -203,12 +209,22 @@ function readConfig(file) {
       throw new Error(file + ' exceeds 1048576 bytes; nothing was changed');
     }
     // Duplicate keys are a parser differential; refuse (64).
+    // A JSONC hooks.json (comments / trailing commas — a
+    // common Cursor hand-edit) must name the file and the
+    // remedy, not surface a bare "invalid JSON at position
+    // N" the user cannot act on. Strict JSON only: nothing
+    // is stripped or rewritten on their behalf.
     try {
       config = parseJsonStrict(
         fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     } catch (error) {
-      if (/duplicate JSON key/.test(error.message)) error.exitCode = 64;
-      throw error;
+      const duplicate = /duplicate JSON key/.test(error.message);
+      const wrapped = new Error(file + ' is not valid strict JSON (' +
+        error.message + '); comments and trailing commas (JSONC) ' +
+        'are not supported — remove them and fix the JSON in ' +
+        file + ', then re-run; nothing was changed');
+      if (duplicate) wrapped.exitCode = 64;
+      throw wrapped;
     }
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
@@ -313,8 +329,14 @@ function entriesFromTemplate(templatePath, token, installRoot, owner) {
   try {
     template = parseJsonStrict(fs.readFileSync(templatePath, 'utf8'));
   } catch (error) {
-    if (/duplicate JSON key/.test(error.message)) error.exitCode = 64;
-    throw error;
+    const duplicate = /duplicate JSON key/.test(error.message);
+    const wrapped = new Error(owner + ' hook template ' +
+      templatePath + ' is not valid strict JSON (' +
+      error.message + '); comments and trailing commas ' +
+      '(JSONC) are not supported — restore the real ' +
+      'checkout template and re-run; nothing was changed');
+    if (duplicate) wrapped.exitCode = 64;
+    throw wrapped;
   }
   if (!template || !template.hooks || typeof template.hooks !== 'object' || Array.isArray(template.hooks)) {
     throw new Error(owner + ' hook template must contain a hooks object');

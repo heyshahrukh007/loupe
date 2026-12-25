@@ -194,7 +194,17 @@ function parseTemplateCommand(command) {
   if (quote) return null;
   segments.push(current);
   const scripts = [];
-  const DANGEROUS_FLAGS = /^(?:-r|--require|--import|--loader|--experimental-loader|--eval|-e|--input-type|--inspect|--inspect-brk)(?:=|$)/;
+  // Refused flag families: code loaders/eval/inspect above,
+  // plus flags that change what the hook process loads or
+  // may touch without naming it in the script path —
+  // --env-file[-if-exists] (loads an env file),
+  // --experimental-policy (policy manifest can grant
+  // loaders/permissions), --conditions (changes package
+  // export resolution), and the permission model
+  // (--permission / --experimental-permission and its
+  // --allow-fs-* grants). A template needing any of these
+  // is uninspected and refused whole.
+  const DANGEROUS_FLAGS = /^(?:-r|--require|--import|--loader|--experimental-loader|--eval|-e|--input-type|--inspect|--inspect-brk|--env-file(?:-if-exists)?|--experimental-policy|--conditions|--permission|--experimental-permission|--allow-fs(?:-[a-z]+)*)(?:=|$)/;
   for (const segment of segments) {
     const tokens = [];
     const tokenPattern = /"([^"]*)"|'([^']*)'|(\S+)/g;

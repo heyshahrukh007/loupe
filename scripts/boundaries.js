@@ -1546,12 +1546,31 @@ function parseSpecifiers(text, relative = '') {
       ['rewiremock/node', 'rewiremock'],
       ['rewiremock/webpack', 'rewiremock'],
       ['mockery', 'mockery'],
+      // Cache-busting loaders name the module they load
+      // (or evict) exactly like require does:
+      // import-fresh(path), decache(path),
+      // clear-module(path), require-uncached(path),
+      // fresh-require(path) — through an alias, an ESM
+      // default/namespace import, or called in place
+      // (require('import-fresh')(path)) alike. A
+      // same-domain target stays clean and a non-literal
+      // specifier is a named gap, as for every loader.
+      ['import-fresh', 'importFresh'],
+      ['decache', 'decache'],
+      ['clear-module', 'clearModule'],
+      ['require-uncached', 'requireUncached'],
+      ['fresh-require', 'freshRequire'],
     ]);
     const bareLoaders = new Map([
       ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
       ['mockRequire', 'mockRequire'],
       ['proxyquireStrict', 'proxyquire'],
       ['rewiremock', 'rewiremock'],
+      ['importFresh', 'importFresh'],
+      ['decache', 'decache'],
+      ['clearModule', 'clearModule'],
+      ['requireUncached', 'requireUncached'],
+      ['freshRequire', 'freshRequire'],
     ]);
     const replaceObjects = new Set(['td', 'testdouble']);
     const mockeryObjects = new Set(['mockery']);

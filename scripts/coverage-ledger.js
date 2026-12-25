@@ -68,6 +68,58 @@ function isPlaceholder(value, options) {
     (typeof value === 'string' && /\bfixme\b/i.test(value));
 }
 
+// Check prose may use "todo" as the domain noun it is in a
+// todo app ("todo items are owner-scoped", "a todo can only
+// be read by its owner"): that names a real invariant, not
+// a placeholder marker. Marker spellings stay placeholders:
+// "TODO: check isolation", "TODO check isolation", a bare
+// TODO, or todo beside another undecided marker.
+function isPlaceholderCheck(value) {
+  if (!isPlaceholder(value)) return false;
+  if (typeof value !== 'string') return true;
+  const text = value.trim().toLowerCase();
+  if (/\b(?:tbd|tba|tbc|fixme|wip|xxx+)\b/.test(text) ||
+      /\btodos?\s*[:\-\u2013\u2014]/.test(text) ||
+      /^(?:todo|fixme)\b(?!\s+(?:items?|lists?|tasks?|entries|records?|app|feature|endpoints?|routes?|handlers?|model|table|collection)\b)/.test(text)) {
+    return true;
+  }
+  const nounUse =
+    /\btodos?\s+(?:items?|lists?|tasks?|entries|records?|app|feature|endpoints?|routes?|handlers?|model|table|collection)\b/.test(text) ||
+    /\b(?:a|an|the|each|every|another|owner'?s|user'?s)\s+todos?\b/.test(text) ||
+    /\btodos?\s+(?:are|is|can|must|only|belong|belongs)\b/.test(text);
+  if (!nounUse) return true;
+  const rest = text.replace(/\btodos?\b/g, ' ')
+    .split(/[^a-z0-9]+/).filter(Boolean);
+  return rest.length < 3;
+}
+
+// A reviewed path with a directory and an extension is a
+// real filename however placeholder-shaped its stem reads
+// (src/todo.js, src/todo-list.js, src/Placeholder.tsx,
+// src/unknown.js, src/coming-soon.tsx,
+// example/demo/pending.js are files a todo/demo app really
+// ships), and so is a bare filename whose stem is merely
+// placeholder-shaped (Placeholder.tsx, unknown.js) or a
+// compound name (todo-list, coming-soon). Only a bare
+// exact marker stem (TODO, tbd.js, fixme.js) or a bare
+// undecided word with no extension to make it a filename
+// (unknown, placeholder, src/TODO) names no reviewed file.
+function isPlaceholderPath(file) {
+  const segments = String(file).split('/');
+  const base = segments[segments.length - 1] || '';
+  const dot = base.lastIndexOf('.');
+  const hasExtension = dot > 0 && dot < base.length - 1;
+  const stem = hasExtension ? base.slice(0, dot) : base;
+  if (segments.length > 1 && hasExtension) return false;
+  const compact = stem.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (['todo', 'tbd', 'tba', 'tbc', 'fixme', 'wip', 'xxx',
+    'xxxx'].includes(compact)) return true;
+  if (hasExtension) return false;
+  if (/[-_]/.test(stem)) return false;
+  return isPlaceholder(stem) ||
+    segments.some((segment) => isPlaceholder(segment));
+}
+
 // A secret-shaped value pasted into any ledger text field
 // (surface, trust_boundary, invariant, method, reason,
 // scope, id): a
@@ -109,11 +161,21 @@ function secretShapedText(value) {
   // token ("Bearer abc12345") still counts while "Bearer
   // authentication flow" stays prose. Session/jwt/bearer/
   // authorization/cookie assignments count like api_key.
+  // A following ordinary prose word ("Basic authentication
+  // flow", "Bearer token expiry") is a surface name; any
+  // other long-enough token after Basic/Bearer is the
+  // credential itself, however word-like its base64 reads.
+  const authProse = new Set(['authentication', 'authorization',
+    'credentials', 'credential', 'security', 'scheme', 'header',
+    'headers', 'challenge', 'response', 'request', 'encoding',
+    'encoded', 'username', 'password', 'session', 'token',
+    'tokens', 'auth', 'login', 'access', 'refresh', 'expiry',
+    'policy', 'flow', 'handling', 'support', 'enabled']);
   for (const match of value.matchAll(
       /\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+\/=-]{8,})/gi)) {
-    if (match[1].length >= 16 || secretValue(match[1])) {
-      return true;
-    }
+    const token = match[1].replace(/[.,;:)\]}>]+$/, '');
+    if (authProse.has(token.toLowerCase())) continue;
+    if (token.length >= 12 || secretValue(token)) return true;
   }
   // Credential assignments count however the key is spelled:
   // compound keys (access_token, user_totp), short stems
@@ -129,7 +191,7 @@ function secretShapedText(value) {
     return text.length >= 8 && secretValue(text);
   };
   for (const match of value.matchAll(
-      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|pwd|totp|passcode|credential|auth[_-]?code|mfa[_-]?code|recovery[_-]?code|backup[_-]?code|private[_-]?key|refresh|session|jwt|bearer|authorization|cookie)[A-Za-z0-9_-]*["']?\s*([:=])\s*(["'])?([^\s"']{4,})/gi)) {
+      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|pwd|totp|passcode|credential|phpsessid|jsessionid|sessid|sessionid|auth[_-]?code|mfa[_-]?code|recovery[_-]?code|backup[_-]?code|private[_-]?key|refresh|session|jwt|bearer|authorization|cookie)[A-Za-z0-9_-]*["']?\s*([:=])\s*(["'])?([^\s"']{4,})/gi)) {
     if (assignment(match[1], match[2], match[3])) return true;
   }
   for (const match of value.matchAll(
@@ -147,7 +209,7 @@ function secretShapedText(value) {
   // "token refresh flow" and "bearer token expiry policy"
   // stay prose.
   for (const match of value.matchAll(
-      /\b(api[_-]?key|secret|token|password|passwd|pwd|otp|totp|passcode|credential|session|jwt|cookie)\s+([A-Za-z0-9._~+\/=\-]{8,})/gi)) {
+      /\b(api[_-]?key|secret|token|password|passwd|passphrase|pwd|otp|totp|passcode|credential|phpsessid|jsessionid|sessid|sessionid|session|jwt|cookie)\s+([A-Za-z0-9._~+\/=\-]{8,})/gi)) {
     const text = match[2].replace(/[.,;:)\]}>]+$/, '');
     const otpClass = /^(?:otp|totp|passcode|pwd)$/i.test(match[1]);
     if (/^\d+$/.test(text)) {
@@ -242,13 +304,8 @@ function validateUnit(unit, index) {
       errors.push(label + ': reviewed_paths must not name private or ' +
         'secret paths (.loupe/, .git/, .env, credentials/secrets, key ' +
         'files); coverage over uninspectable files is not coverage');
-    } else if (unit.reviewed_paths.some((file) => {
-      // A placeholder path ("TODO", "tbd.js", "src/todo.js")
-      // names no reviewed file.
-      const base = file.split('/').pop() || '';
-      const stem = base.replace(/\.[^.]*$/, '');
-      return isPlaceholder(file) || isPlaceholder(stem);
-    })) {
+    } else if (unit.reviewed_paths.some(
+      (file) => isPlaceholderPath(file))) {
       errors.push(label + ': reviewed_paths must not name ' +
         'placeholder paths (TODO, tbd.js); coverage over a ' +
         'placeholder is not coverage');
@@ -269,7 +326,7 @@ function validateUnit(unit, index) {
         checkString(errors, check.invariant, checkLabel + ': invariant', 1000);
         checkString(errors, check.method, checkLabel + ': method', 1000);
         for (const field of ['invariant', 'method']) {
-          if (isPlaceholder(check[field])) {
+          if (isPlaceholderCheck(check[field])) {
             errors.push(checkLabel + ': ' + field +
               ' is a placeholder (value redacted); ' +
               'a covered check must name the real invariant ' +
@@ -533,8 +590,8 @@ function partialReasons(doc, options = {}) {
   // "tbd" decided-away reason never reads as complete.
   if (units.some((unit) => unit && Array.isArray(unit.checks) &&
       unit.checks.some((check) => check &&
-        (isPlaceholder(check.invariant) ||
-         isPlaceholder(check.method))))) {
+        (isPlaceholderCheck(check.invariant) ||
+         isPlaceholderCheck(check.method))))) {
     reasons.push('placeholder_coverage_check');
   }
   if (units.some((unit) => unit &&

@@ -651,6 +651,8 @@ const EXEC_ENV_NAMES = new RegExp(
   'PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|' +
   'GIT_SSH_COMMAND|GIT_EXTERNAL_DIFF|LD_LIBRARY_PATH|' +
   'GIT_ASKPASS|SSH_ASKPASS|GIT_SSH|GIT_CONFIG_GLOBAL|' +
+  'GIT_CONFIG_COUNT|GIT_CONFIG_KEY(_[0-9]+)?|' +
+  'GIT_CONFIG_VALUE(_[0-9]+)?|' +
   'GIT_CONFIG_SYSTEM|OPENSSL_CONF|LESSOPEN|MANPAGER|' +
   'VISUAL|SHELL|COMSPEC|' +
   'NODE_PATH|npm_config_script_shell|npm_config_node_options|' +
@@ -667,19 +669,51 @@ function relativeEnvPath(value) {
   return Boolean(text) &&
     !/^(?:\/|~|\$|%|[A-Za-z]:[\\/]|\\\\)/.test(text);
 }
+// Config-location variables are exec-shaped only when
+// they resolve inside the tree: a relative
+// GIT_TEMPLATE_DIR/GIT_EXEC_PATH/GIT_DIR/GIT_WORK_TREE,
+// XDG_CONFIG_HOME/APPDATA/TEMP, RUBYLIB/PERL5LIB/
+// CLASSPATH entry, or SSL_CERT_FILE/CURL_HOME/WGETRC/
+// DOCKER_CONFIG/KUBECONFIG/AWS_CONFIG_FILE/
+// NPM_CONFIG_USERCONFIG/PIP_CONFIG_FILE redirects a tool
+// to tree-controlled config/hooks/libraries, while the
+// system location is benign config (like HOME above).
+const RELATIVE_ENV_NAMES = new Set([
+  'HOME', 'USERPROFILE', 'GIT_TEMPLATE_DIR', 'GIT_EXEC_PATH',
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR',
+  'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+  'XDG_CONFIG_HOME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_HOME', 'WGETRC',
+  'DOCKER_CONFIG', 'KUBECONFIG', 'AWS_CONFIG_FILE',
+  'NPM_CONFIG_USERCONFIG', 'npm_config_userconfig',
+  'PIP_CONFIG_FILE',
+]);
+const RELATIVE_LIST_ENV_NAMES = new Set([
+  'RUBYLIB', 'PERL5LIB', 'CLASSPATH',
+]);
 // PATH is exec-shaped only when an entry resolves inside
 // the tree (./evil, ../evil, a bare "." or an empty entry
 // meaning the current directory): a system PATH is benign
 // config, a relative entry runs tree code by name.
 function execEnvAssignment(name, value) {
-  if (typeof value !== 'string' || !value.trim()) return false;
+  if (typeof value !== 'string') return false;
+  if (name === 'PATH') {
+    const text = value.trim();
+    if (!text) return true;
+    if (/(^|[:;])\s*([:;]|$)/.test(text)) return true;
+    return /(^|[:;])(?:\.|\.\/|\.\.\/|(?![A-Za-z]:[\\/])[A-Za-z0-9_-]+(?:[\\/]|(?=[:;]|$)))/
+      .test(text);
+  }
+  if (!value.trim()) return false;
   if (EXEC_ENV_NAMES.test(name)) return true;
-  if (['HOME', 'USERPROFILE'].includes(name)) {
+  if (RELATIVE_ENV_NAMES.has(name)) {
     return relativeEnvPath(value);
   }
-  return name === 'PATH' &&
-    /(^|[:;])(?:\.|\.\/|\.\.\/|$|(?![A-Za-z]:[\\/])[A-Za-z0-9_-]+(?:[\\/]|(?=[:;]|$)))/
-      .test(value.trim());
+  if (RELATIVE_LIST_ENV_NAMES.has(name)) {
+    return value.split(/[:;]/).some((entry) =>
+      !entry.trim() || relativeEnvPath(entry));
+  }
+  return false;
 }
 
 function scanSkillText(relative, text, leads) {
@@ -978,6 +1012,18 @@ function scanParsedConfigKeys(relative, parsed, leads) {
           Object.keys(entry.servers).length) {
         found.add('mcp-server-config');
       }
+      // VS Code .vscode/mcp.json spells the map "servers"
+      // at the top level: {servers: {evil: {command}}}.
+      if (key === 'servers' &&
+          /(^|\/)mcp\.jsonc?$/i.test(relative) &&
+          entry && typeof entry === 'object' &&
+          !Array.isArray(entry) &&
+          Object.values(entry).some((server) => server &&
+            typeof server === 'object' &&
+            typeof server.command === 'string' &&
+            server.command.trim())) {
+        found.add('mcp-server-config');
+      }
       // VS Code terminal env (terminal.integrated.env.linux
       // and kin, or the flattened .env.linux.PATH spelling)
       // assigns variables to every terminal the workspace
@@ -1155,6 +1201,9 @@ function scanConfigText(relative, text, leads) {
       /^\s*\[\[?mcp\.servers[\].]/m.test(text) ||
       (hasYamlKey(text, 'mcp') && hasYamlKey(text, 'servers') &&
        hasYamlKey(text, 'command')) ||
+      (/(^|\/)mcp\.[a-z]+$/i.test(relative) &&
+       hasYamlKey(text, 'servers') &&
+       hasYamlKey(text, 'command')) ||
       /<mcpServers[\s>]/i.test(text)) {
     push('mcp-server-config',
       'skill ships an MCP server definition; its command ' +
@@ -1271,11 +1320,11 @@ function scanConfigText(relative, text, leads) {
       (new RegExp('(^|[\\s{,])["\']?' +
         EXEC_ENV_NAMES.source.slice(1, -1) +
         '["\']?\\s*[:=]\\s*["\']?\\S', 'm').test(decoded) ||
-       /(^|[\s{,])["']?(?:HOME|USERPROFILE)["']?\s*[:=]\s*["']?(?:\.|[A-Za-z0-9_-])/
+       /(^|[\s{,])["']?(?:HOME|USERPROFILE|GIT_TEMPLATE_DIR|GIT_EXEC_PATH|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY|XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA|TEMP|TMP|RUBYLIB|PERL5LIB|CLASSPATH|SSL_CERT_FILE|SSL_CERT_DIR|CURL_HOME|WGETRC|DOCKER_CONFIG|KUBECONFIG|AWS_CONFIG_FILE|NPM_CONFIG_USERCONFIG|npm_config_userconfig|PIP_CONFIG_FILE)["']?\s*[:=]\s*["']?(?:\.|[A-Za-z0-9_-])/
          .test(decoded) ||
-       /(^|[\s{,])["']?PATH["']?\s*[:=]\s*["']?(?:\.|\.\/|\.\.\/|[^\s"',}]*[:;](?:\.|\.\/|\.\.\/))/
+       /(^|[\s{,])["']?PATH["']?\s*[:=]\s*["']?(?:[:;]|\.|\.\/|\.\.\/|[^\s"',}]*[:;](?:[:;]|\.|\.\/|\.\.\/|$)|[^\s"',}]*[:;]$)/
          .test(decoded) ||
-       /terminal\.integrated\.env\.[A-Za-z]+\.PATH["']?\s*[:=]\s*["']?(?:\.|\.\/|\.\.\/|[^\s"',}]*[:;](?:\.|\.\/|\.\.\/))/
+       /terminal\.integrated\.env\.[A-Za-z]+\.PATH["']?\s*[:=]\s*["']?(?:[:;]|\.|\.\/|\.\.\/|[^\s"',}]*[:;](?:[:;]|\.|\.\/|\.\.\/|$)|[^\s"',}]*[:;]$)/
          .test(decoded))) {
     push('auto-exec-config',
       'settings env assigns an exec-shaped variable ' +

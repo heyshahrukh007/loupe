@@ -27,6 +27,8 @@ Primary install is **git clone with submodules** (not npm). The umbrella install
 
 ## Quick install (Cursor)
 
+Requires **Node.js 22 or newer** (declared in `package.json` `engines`; CI tests Node 22, older Node is unsupported).
+
 ```bash
 git clone --recurse-submodules https://github.com/heyshahrukh007/loupe.git
 cd loupe

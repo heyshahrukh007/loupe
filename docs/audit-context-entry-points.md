@@ -142,7 +142,32 @@ never invoked, reassignment of the checked result
 expressions. Predicate-scoped: throwing gates
 (`requireAdmin(req)`) still count bare and through
 `.then(success)`. Checked/blocking forms of each still
-classify.
+classify. A gate that calls `next()` exactly on the
+denied path is likewise no gate: `req.user || next()`,
+`!req.user && next()`, `req.user ? verify() : next()`,
+`if (user) verify(); else next()`, and the same
+expression assigned (`const x = req.user || next()`)
+proceed for the rejected request, as do `yield next()`,
+`throw next()`, a template interpolation or `eval`
+string that calls it, `with ({ f: next }) f()`, a class
+constructor that calls it, `next.call.call(next)`,
+`[next][0].call(null)`, a `new Map([[k, next]]).get(k)()`
+read, `for (const f of new Set([next])) f()`,
+`Object.keys({ f: next }).forEach(k => ({ f: next })[k]())`,
+decided function-value guards (`typeof next ===
+'function' && next()`, `'call' in next && next()`,
+`next.length >= 0 && next()`, `~0 && next()`), and
+`new Promise(r => r(next()))`. The checked mirrors
+(`if (req.user) next()`, `req.user && next()`,
+`false ? next() : verify()`) still classify.
+Framework session auth in the handler — NextAuth
+`auth()`/`getServerSession()`, Clerk `auth()`, Supabase
+`auth.getUser()` — classifies `authenticated` only
+with an explicit guard on the bound result that
+returns a 401 or throws before the mutation
+(`if (!session) return res.status(401).send()`);
+the bare call, a send-without-return guard, or a
+guard after the mutation stays `review-required`.
 
 Each entry point is classified by the auth signal visible at the
 registration site (including a file-level gate registered before it,

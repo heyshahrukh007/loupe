@@ -226,16 +226,17 @@ function ledgerRepo() {
   write(root, 'src/a.js', 'export const a = 1;\n');
   git(root, ['add', '.']);
   git(root, ['commit', '-qm', 'init']);
+  git(root, ['branch', 'base-ref']);
   const ledgerFile = write(tmp(), 'ledger.json', JSON.stringify({
     version: 1,
     scope: { globs: ['src/**'] },
-    pr: { baseRef: 'HEAD' },
+    pr: { baseRef: 'base-ref' },
     rounds: [{ round: 1, blocking: 0,
       headSha: git(root, ['rev-parse', 'HEAD']).trim().slice(0, 12) }],
     entries: [],
   }));
   const check = () => run('pr-ledger.js',
-    ['check', ledgerFile, '--root', root, '--base', 'HEAD']);
+    ['check', ledgerFile, '--root', root, '--base', 'base-ref']);
   return { root, check };
 }
 
@@ -434,6 +435,9 @@ test('P-M13 cursor ownership recognized/foreign spellings', () => {
     'node "/old/loupe/./hooks/loupe-activate.js"',
     'node "/old/loupe/hooks//loupe-activate.js"',
     'node "/old/loupe/hooks/loupe-activate.js/"',
+    // Round 40: env-node and node -- spellings are own.
+    'env node "/old/loupe/hooks/loupe-activate.js"',
+    'node -- "/old/loupe/hooks/loupe-activate.js"',
   ];
   for (const command of owned) {
     assert.equal(loupe(command), true, command);
@@ -445,7 +449,6 @@ test('P-M13 cursor ownership recognized/foreign spellings', () => {
     'NODE.EXE "/old/loupe/hooks/loupe-activate.js"',
     'node "/old/loupe/hooks/loupe-activate.js" && evil',
     'FOO=1 node "/old/loupe/hooks/loupe-activate.js"',
-    'env node "/old/loupe/hooks/loupe-activate.js"',
     'node "/old/loupe/hooks/loupe-activate.js" extra-arg',
     '/tmp/evil/node "/old/loupe/hooks/loupe-activate.js"',
     'C:/nodejs/node.exe "/old/loupe/hooks/loupe-activate.js"',

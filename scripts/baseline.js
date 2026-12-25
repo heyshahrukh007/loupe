@@ -1585,7 +1585,7 @@ function scopeCovers(scope, file) {
   // cover nothing (token punctuation stripping must not erase it).
   if (/\b(?:covered|included|coverage)\?/i.test(scope)) return false;
   const stripToken = (token) => token
-    .replace(/^[`'"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013-]+/, '')
+    .replace(/^[`'"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013+!\u2717\u00d7\u2212\u2260\u2209-]+/, '')
     .replace(/[`'"\u201c\u201d\u2018\u2019)\]}>*_~!?\u2026.:;]+$/, '');
   // Space paths ("src/my file.js covered") tokenize into
   // fragments that never equal the file, so an accepted-risk
@@ -1595,7 +1595,16 @@ function scopeCovers(scope, file) {
   // encoded as one token (space -> U+E000, decoded back in
   // `clean` below), so negation windows judge the mention
   // exactly like a space-free path.
-  let foldedScope = foldConfusables(scope);
+  // Preserve \u2260/\u2209 through folding (foldConfusables
+  // maps them to "="/"in-sign"): "src/ \u2260src/a.js" is a
+  // negated mention overriding the broader prefix, not an
+  // assignment. An attached em/en dash ("\u2014src/a.js")
+  // encodes as the U+E001 negation marker before the dash
+  // becomes a token separator below.
+  let foldedScope = foldConfusables(scope
+      .replace(/\u2260/g, '\uE002').replace(/\u2209/g, '\uE003'))
+    .replace(/\uE002/g, '\u2260').replace(/\uE003/g, '\u2209')
+    .replace(/(^|[\s,;])[\u2014\u2013](?=\S)/g, '$1\uE001');
   if (typeof file === 'string' && file.includes(' ')) {
     const candidates = [file];
     let prefix = file;
@@ -1613,13 +1622,18 @@ function scopeCovers(scope, file) {
     .split(/[\s,;]+/)
     .map((token) => {
       // Attached symbol negation (-src/a.js, ^src/a.js,
-      // !=src/a.js, <>src/a.js) is a negated mention, not
-      // punctuation to strip into coverage: encode it as
-      // a U+E001 prefix the mention judge below reads.
-      const unwrapped = token.replace(/^[`'"([{*_#]+/, '');
+      // !=src/a.js, <>src/a.js, and round 40's full
+      // \u2260\u2209\u2212\u2014+*\u2717\u00d7 family) is a
+      // negated mention, not punctuation to strip into
+      // coverage: encode it as a U+E001 prefix the mention
+      // judge below reads. Bold (**src/a.js**) is benign.
+      if (token.startsWith('\uE001')) return token;
+      const unwrapped = token.replace(/^[`'"([{<>#]+/, '');
       const cluster = /^[^\w\s]+/.exec(unwrapped);
       const symbolNegated = Boolean(cluster) &&
-        (/[!~^\u2260\u00ac\u2209\-]/.test(cluster[0]) ||
+        !/^(\*\*|__)$/.test(cluster[0]) &&
+        (/[!~^\u2260\u00ac\u2209\u2212\u2014+*\u2717\u00d7\-]/
+          .test(cluster[0]) ||
          (cluster[0].includes('<') &&
           cluster[0].includes('>')));
       const stripped = stripToken(token);
@@ -1627,6 +1641,21 @@ function scopeCovers(scope, file) {
         ? '\uE001' + stripped : stripped;
     })
     .filter(Boolean)
+    // A spaced unambiguous negation sign ("src/ \u2260
+    // src/a.js", "! src/a.js") negates the next mention
+    // exactly like the attached spelling.
+    .reduce((merged, token) => {
+      if (/^(?:[\u2260\u2209\u2717\u00d7!~^\u00ac]+|!=|<>)$/
+          .test(token)) {
+        merged.push('\uE001');
+      } else if (merged[merged.length - 1] === '\uE001') {
+        merged[merged.length - 1] = '\uE001' + token;
+      } else {
+        merged.push(token);
+      }
+      return merged;
+    }, [])
+    .filter((token) => token !== '\uE001')
     // Slash-joined negation words ("excluded/omitted src/a.js")
     // are prose, not a path: split them so each word can negate.
     .flatMap((token) => {

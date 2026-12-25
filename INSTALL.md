@@ -1,5 +1,7 @@
 # Install
 
+Requires **Node.js 22 or newer** (declared in `package.json` `engines`; CI tests Node 22, older Node is unsupported).
+
 ## Primary (Cursor) — Loupe installs Ponytail full
 
     git clone --recurse-submodules https://github.com/heyshahrukh007/loupe.git
@@ -29,6 +31,10 @@ Uninstall:
 
     node scripts/uninstall.js              # Loupe hooks + Ponytail hooks + restore previous default
     node scripts/uninstall.js --keep-ponytail
+
+Skills are not auto-removed by uninstall. To drop all 24 Loupe skills (`db-a-plus`, the nine `loupe*` skills, and the fourteen `review-*` domain skills):
+
+    npx skills remove db-a-plus loupe loupe-architecture loupe-audit loupe-design loupe-flow loupe-help loupe-pr loupe-review loupe-system-design review-advanced review-api-surface review-assurance review-audit-process review-authz review-business-logic review-dos review-frontend review-injection review-insecure-defaults review-integrations review-privacy-ops review-supply-config review-transport
 
 With `--keep-ponytail`, Ponytail hooks and its current default mode are retained, and Loupe releases ownership of the shared default-mode setting so a later install starts a fresh baseline. During normal uninstall, Loupe restores the previously recorded mode only after the last managed scope is removed, and only if the current value still matches the value Loupe set; later user edits are preserved.
 

@@ -88,6 +88,10 @@ const KEYWORD = '(?:[A-Za-z0-9_-]*?(?:password|passwd|' +
   'passphrases?|secret|token|credentials?|creds|mnemonic|' +
   'cookies?|wallet|totp)' +
   '[A-Za-z0-9_-]*|' +
+  // Round 40: keystore/hmac/salt assignments carry the
+  // credential exactly like a password assignment.
+  '(?:keystore|hmac|salt)(?:[_-]?(?:value|data|hash|text))?' +
+  '[A-Za-z0-9_-]*|' +
   '[A-Za-z0-9_-]*?(?:private|secret|access|encryption|' +
   'signing|account|master|api|auth|session|jwt|ssh|deploy|' +
   'database|db|service|tenant|client|user|hmac|pass|' +
@@ -209,7 +213,7 @@ const KEYWORD_VALUE_RE = new RegExp(
 // policy"); their bare/operator/word forms are already
 // covered by the keyword and discussion patterns.
 const BARE_NAME = '(?:keys?|auths?|codes?|links?|uris?|' +
-  'urls?|digest|checksum|fingerprint)';
+  'urls?|digest|checksum|fingerprint|hmac|salt|keystore)';
 const COMPOUND_HEAD = '(?:tokens?|secrets?|sessions?|' +
   'cookies?|credentials?|passwords?|passphrases?|' +
   'bearers?)';
@@ -339,7 +343,8 @@ const CAMEL_BARE_RE = new RegExp('\\b([A-Za-z][A-Za-z0-9_-]*' +
       '(?:auth|recovery|verification|backup|security|access|' +
       'login|otp|totp|mfa|sms|email|reset|confirmation|device|' +
       'pairing|invite|activation|unlock)Code(?:Value|Data)?|' +
-      'magicLink|otpValue|' +
+      'magicLink|walletSeed|seedPhrase|keystore|hmac|salt|' +
+      'digest|otpValue|' +
       '(?:key|auth|code|link|uri|url|session|cookie|token|secret|credential|password|bearer)(?:Value|Data|Text|String|Content|Raw|Material|Body|Payload|Bytes|Digits|Details?|Chars|Blob|Hex|B64|Base64|Encoded|Cipher|Repr|Literal|Headers?)|' +
       '[A-Za-z][A-Za-z0-9_-]*(?:Url|Uri|Code|Link|Auth))' +
       '\\s+(?:is\\s+)?' + PROSE_VALUE +
@@ -395,6 +400,11 @@ const XML_CREDENTIAL_TOKENS = new Set([
   'pin', 'cvv', 'key', 'signature', 'assertion', 'cipher',
   'psk', 'samlresponse', 'encryptedassertion',
   'encrypteddata', 'signaturevalue', 'ciphervalue',
+  // Round 40: seedPhrase/mnemonic/walletSeed/keystore/
+  // magicLink/hmac/digest/salt element text is the
+  // credential, judged by the same token rule.
+  'mnemonic', 'wallet', 'seed', 'keystore', 'hmac',
+  'digest', 'salt', 'checksum', 'fingerprint',
 ]);
 function xmlNameTokens(name) {
   return name.split(':').pop()
@@ -414,8 +424,10 @@ function isCredentialXmlName(name) {
     (['verification', 'security', 'secret', 'recovery',
       'backup', 'confirmation', 'activation', 'reset',
       'invite', 'device', 'pairing', 'unlock', 'sms',
-      'email', 'access', 'login'].includes(token) &&
-     ['code', 'answer', 'link'].includes(tokens[at + 1])));
+      'email', 'access', 'login', 'magic', 'seed']
+      .includes(token) &&
+     ['code', 'answer', 'link', 'phrase', 'words']
+      .includes(tokens[at + 1])));
 }
 function redactXmlCredentials(text) {
   return text.replace(
@@ -436,11 +448,29 @@ function redactXmlCredentials(text) {
 // percent-encoded %7E/... spelling redact wherever they
 // ride (lead message, SARIF text field), like a secret.
 function redactHomePaths(text) {
-  return text.replace(
-    /(^|[\s"'(\[{=:;])((?:~[A-Za-z0-9._-]*|\$\{HOME\}|\$HOME|%7[eE][A-Za-z0-9._-]*)(?:\/[^\s"'<>\])}]+)?(?=[\s"'<>\])},;]|$))/gi,
-    (match, before, homePath) =>
-      homePath.includes('/') || homePath.length > 1
-        ? before + '[redacted-path]' : match);
+  return text
+    // Round 40: absolute home paths in text fields
+    // (/home/alice/..., /Users/alice/..., C:\\Users\\alice,
+    // file:///home/alice/...) name a person/machine and
+    // redact whole, like the ~/ spelling always did.
+    .replace(/(^|[\s"'(\[{=:;])(?:file:\/+)?(?:\/home\/|\/Users\/)[^\s"'<>\])}]+/gi,
+      '$1[redacted-path]')
+    .replace(/(^|[\s"'(\[{=:;])(?:file:\/+)?[A-Za-z]:[\\/]Users[\\/][^\s"'<>\])}]+/gi,
+      '$1[redacted-path]')
+    // Env-var home prefixes ($USER, ${USER}, $HOME,
+    // ${HOME}, %USERPROFILE%, %HOME%) with a path tail.
+    .replace(/(^|[\s"'(\[{=:;])(\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%)(?:[\\/][^\s"'<>\])}]+)/g,
+      (match, before, prefix, dollarName, percentName) =>
+        ['HOME', 'USER', 'USERPROFILE', 'LOGNAME',
+          'HOMEPATH'].includes(
+          (dollarName || percentName || '').toUpperCase())
+          ? before + '[redacted-path]' : match)
+    .replace(
+      /(^|[\s"'(\[{=:;])((?:[~\uFF5E][A-Za-z0-9._-]*|\$\{HOME\}|\$HOME|%7[eE][A-Za-z0-9._-]*)(?:[\\/][^\s"'<>\])}]+)?(?=[\s"'<>\])},;]|$))/gi,
+      (match, before, homePath) =>
+        homePath.includes('/') || homePath.includes('\\') ||
+        homePath.length > 1
+          ? before + '[redacted-path]' : match);
 }
 
 function sanitizeText(value, max = MAX_MESSAGE) {
@@ -527,6 +557,30 @@ function sanitizeText(value, max = MAX_MESSAGE) {
           .test(folded) ? folded : candidate;
     });
   text = redactHomePaths(redactXmlCredentials(text));
+  // Round 40 property form: name=password value=<v> (and
+  // the quoted XML spelling <property name="password"
+  // value="<v>"/>) carries the credential in the value
+  // attribute; the name attribute says what it is. Judge
+  // the pair together before the keyword patterns can
+  // mangle it into "value=<v>=[redacted]".
+  text = text.replace(
+    /\b(name|key|id)(\s*=\s*)(["']?)([A-Za-z][A-Za-z0-9_-]*)\3([^<>]{0,80}?\bvalue\s*=\s*)(?:(["'])([^"']*)\6|([^\s"'<>\]]+))/gi,
+    (match, attr, eq, quote, nameValue, middle) =>
+      /password|passwd|passphrase|passcode|secret|token|credential|creds|api[_-]?key|auth|seed|mnemonic|wallet|keystore|hmac|digest|salt|magic|private|session|cookie|otp|pin|cvv/i
+        .test(nameValue) && !/count$/i.test(nameValue)
+        ? attr + eq + quote + nameValue + quote + middle +
+          '[redacted]'
+        : match);
+  // A numeric count is a metric, not a credential:
+  // TokenCount=5 / KeyCount=5 stay exact. Stash the pair
+  // past the keyword patterns and restore it after.
+  const protectedCounts = [];
+  text = text.replace(
+    /\b[A-Za-z][A-Za-z0-9_-]*?(?:[Cc]ounts?|_counts?)\s*[:=]\s*\d+(?:\.\d+)?\b/g,
+    (match) => {
+      protectedCounts.push(match);
+      return '\uE004' + (protectedCounts.length - 1) + '\uE005';
+    });
   text = text
     // Private-key blocks, including the PGP spelling
     // (-----BEGIN PGP PRIVATE KEY BLOCK----- ... -----END
@@ -832,6 +886,13 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // bare argument; :env/:file indirection names no value.
     .replace(/(\b(?:keytool|jarsigner|signtool)\b[^\n]*?\s-{1,2}(?:store|key|truststore)[-_]?pass(?:word)?)(?:=|\s+)(?!:(?:env|file)\b)(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1 [redacted]')
+    // Round 40: signtool /p <v> and certutil -p <v>
+    // (importpfx and kin) carry the signing/PFX password
+    // as a bare argument, attached or spaced.
+    .replace(/(\bsigntool(?:\.exe)?\b[^\n]*?\s\/p)(?:=|(?=\S{2,}(?:\s|$))|\s+(?![-\/\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
+    .replace(/(\bcertutil(?:\.exe)?\b[^\n]*?\s-p)(?:=|(?=[A-Za-z0-9]*\d)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1[redacted]')
     .replace(/(\bcurl\b[^\n]*?\s(?:-u|--user)(?:\s+|=))[^\s:]+:\S+/gi,
       '$1[redacted]')
     .replace(/(\bcurl\b[^\n]*?\s-u)[^\s:]+:\S+/gi, '$1[redacted]')
@@ -884,6 +945,8 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(/\b[0-9a-fA-F]{32,}\b/g, '[redacted-hex]')
     .replace(/\b(?=[A-Za-z0-9+/=_-]{0,512}[a-z])(?=[A-Za-z0-9+/=_-]{0,512}[A-Z])(?=[A-Za-z0-9+/=_-]{0,512}[0-9])[A-Za-z0-9+/=_-]{40,}\b/g,
       '[redacted-blob]');
+  text = text.replace(/\uE004(\d+)\uE005/g,
+    (match, at) => protectedCounts[Number(at)] || match);
   return text.length > max ? text.slice(0, max) + '…' : text;
 }
 
@@ -899,8 +962,11 @@ function normalizeUri(uri, root) {
   // Home paths (~/, ~alice/, $HOME/, ${HOME}/, %7E/) are
   // never repo-relative leads, in any spelling.
   const isHomePath = (candidate) =>
-    /^(?:~[^/\\]*|\$\{HOME\}|\$HOME|%7[eE][^/\\]*)(?:[/\\]|$)/i
-      .test(candidate);
+    // Round 40: $USER/${USER}/%USERPROFILE%/%HOME% and
+    // the fullwidth-tilde spelling are home paths too;
+    // any env-var prefix is not a repo-relative lead.
+    /^(?:[~\uFF5E][^/\\]*|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%|%7[eE][^/\\]*)(?:[/\\]|$)/i
+      .test(foldConfusables(candidate));
   if (isHomePath(value)) return null;
   if (/^file:\/\//i.test(value)) {
     value = value.replace(/^file:\/\//i, '');
@@ -930,6 +996,9 @@ function normalizeUri(uri, root) {
     value = value.slice(rootPosix.length + 1);
   }
   value = value.replace(/^\.\//, '');
+  // A secret citation path (.env, id_rsa, credentials)
+  // is never a canonical lead location either.
+  if (isSecretCitationPath(value)) return null;
   return isRepoRelativePath(value) ? value : null;
 }
 
@@ -943,7 +1012,11 @@ function cweFromRule(rule, ruleId) {
   // A negated tag (not-cwe-79) names a class the rule is
   // NOT; minting it tags the lead as that class.
   const isNegated = (value) =>
-    /(?:^|[^a-z0-9])(?:not|no|never|non|exclude|excluded|excluding|exclusion|ignore|ignored|ignoring|skip|skipped|omit|omitted|suppress|suppressed|waive|waived|bypass|bypassed|deny|denied|block|blocked|allowlist|allowlisted|accepted|exception|exempt)[-_ ]?cwe[-_/]?\d/i
+    /(?:^|[^a-z0-9])(?:not|no|never|non|anti|disabled|muted|mute|silenced|silence|grandfathered|permitted|tolerated|exclude|excluded|excluding|exclusion|ignore|ignored|ignoring|skip|skipped|omit|omitted|suppress|suppressed|waive|waived|bypass|bypassed|deny|denied|block|blocked|allowlist|allowlisted|accepted|exception|exempt)[-_ ]?cwe[-_/]?\d/i
+      .test(String(value || '')) ||
+    // Round 40 suffix form: cwe-79-excluded (and kin)
+    // names a class the rule excludes, not the class.
+    /cwe[-_/]?\d+[-_](?:excluded|disabled|muted|ignored|suppressed|waived|bypassed|denied|blocked|allowlisted|accepted|exempt|opted[-_]?out)\b/i
       .test(String(value || '')) ||
     /^[^\w\s]/.test(String(value || '').trim());
   const candidates = [];
@@ -1372,6 +1445,9 @@ const CONFIG_FILES = [
   'eslint.config.mts', 'eslint.config.cts',
   '.trivyignore.yaml',
   '.trivyignore.yml',
+  // Round 40: PMD rulesets and SpotBugs exclude filters
+  // silence analysis exactly like the configs above.
+  'pmd-ruleset.xml', 'spotbugs-exclude.xml',
 ];
 // One exclusion-key vocabulary for the inline pattern and
 // the block-entry judge below, so the two cannot drift:
@@ -1394,7 +1470,11 @@ const EXCLUSION_KEY_STEM =
   'silenced|omit|omitted|unscanned|' +
   'not[_-]?(?:analy[sz]ed|scanned)|no[_-]?scan|accepted|' +
   'acceptances?|vulnerabilities|false[_-]?positives?|' +
-  'known[_-]?issues?|risk[_-]?acceptances?';
+  'known[_-]?issues?|risk[_-]?acceptances?|' +
+  // Round 40 stems: permitted/tolerated/grandfathered,
+  // mute/silence, turned_off, opt_out/opted_out.
+  'permitted|tolerated|grandfathered|mute|silence|' +
+  'turned[-_]?off|switched[-_]?off|opt(?:ed)?[-_]?out';
 const EXCLUSION_KEY_SUFFIX =
   'patterns?|paths?|dirs?|directories|files?|checks?|' +
   'rules?|globs?|regex|ids?|frameworks?|vulns?|' +
@@ -1403,12 +1483,19 @@ const EXCLUSION_KEY_SUFFIX =
   'risks?|issues?|positives?|acceptances?|' +
   'from[-_]?(?:scan|analysis)';
 const EXCLUSION_KEY_SOURCE =
-  '(?:paths(?:[-_]?(?:ignore|exclude|excluded|skip|omit|' +
+  // Round 40: dirsToExclude, known_vulns, and
+  // baseline_exclusions join pathsToSkip/known_issues/
+  // scan_exclusions in the same vocabulary.
+  '(?:(?:paths|dirs|directories)(?:[-_]?(?:ignore|' +
+  'exclude|excluded|skip|omit|' +
   'to[-_]?(?:ignore|exclude|skip|omit)))?|' +
   'files(?:[-_]?(?:to[-_]?(?:ignore|exclude|skip|omit)|' +
   'ignore|exclude|excluded|skip))|' +
-  '(?:scan|source|rule)[-_]?(?:exclusions?|excluded|' +
-  'exclude|ignore|ignored)|(?:' + EXCLUSION_KEY_STEM +
+  'known[-_]?(?:vulns?|vulnerabilities|cves?|issues?|' +
+  'risks?|advisories)|' +
+  '(?:scan|source|rule|baseline)[-_]?(?:exclusions?|' +
+  'excluded|exclude|ignore|ignored)|(?:' +
+  EXCLUSION_KEY_STEM +
   ')(?:[-_]?(?:' + EXCLUSION_KEY_SUFFIX + '))?|' +
   '(?:disabled|skipped)[-_]?(?:' + EXCLUSION_KEY_SUFFIX +
   ')|allow|skips)';
@@ -1455,6 +1542,10 @@ const CONFIG_PATTERNS = [
   // trivyignore.yaml id: "*") ignores every vuln: broad,
   // judged by the quoted "*" like any broad pattern.
   { kind: 'ignored-vuln', re: /IgnoredVulns|ignore\s*=\s*\[|id\s*[:=]\s*["'](?:(?:GHSA|CVE|PYSEC|RUSTSEC)-|\*["'])/i },
+  // XML exclusion elements (PMD <exclude>**</exclude>,
+  // SpotBugs exclude filters) are exclusions in element
+  // spelling, judged broad by the same line rule.
+  { kind: 'exclusion', re: /<\s*(?:exclude|excludes|excluded|exclude-pattern|ignore|ignored|suppress|suppression|mute|silence)[\s>/]/i },
   { kind: 'stopword', re: /stopwords\s*=/i },
   { kind: 'inline-suppression', re: /nosemgrep|gitleaks:allow|zizmor:\s*ignore/i },
 ];
@@ -2164,6 +2255,9 @@ function isBroadLine(line) {
     const candidates = [
       ...(/\s/.test(trimmed) ? [] : [trimmed]),
       ...splitLineCandidates(line),
+      // XML element text is the pattern in element
+      // spelling (<exclude>**</exclude> is **).
+      ...line.replace(/<[^>]+>/g, ' ').split(/\s+/),
     ];
     broad = candidates.some((candidate) => candidate &&
       isBroadPattern(candidate));
@@ -2246,8 +2340,8 @@ function discoverCustomConfigs(root) {
       if (known.has(rel)) continue;
       const name = entry.name.toLowerCase();
       const scannerNamed =
-        /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner|sonar|bandit|eslint)/.test(name) &&
-        /\.(ya?ml|toml|json|ini|cfg|conf)$/.test(name);
+        /(semgrep|gitleaks|trufflehog|trivy|snyk|codeql|checkov|zizmor|osv|scanner|sonar|bandit|eslint|pmd|spotbugs|checkstyle)/.test(name) &&
+        /\.(ya?ml|toml|json|ini|cfg|conf|xml|properties)$/.test(name);
       // A scanner-named directory makes its config files
       // scanner configs whatever they are called:
       // tools/scanner/config.yml, tools/scanner/config,

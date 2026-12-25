@@ -239,16 +239,17 @@ function ledgerRepo() {
   write(root, 'src/a.js', 'export const a = 1;\n');
   git(root, ['add', '.']);
   git(root, ['commit', '-qm', 'init']);
+  git(root, ['branch', 'base-ref']);
   const ledgerFile = write(tmp(), 'ledger.json', JSON.stringify({
     version: 1,
     scope: { globs: ['src/**'] },
-    pr: { baseRef: 'HEAD' },
+    pr: { baseRef: 'base-ref' },
     rounds: [{ round: 1, blocking: 0,
       headSha: git(root, ['rev-parse', 'HEAD']).trim().slice(0, 12) }],
     entries: [],
   }));
   const check = () => run('pr-ledger.js',
-    ['check', ledgerFile, '--root', root, '--base', 'HEAD']);
+    ['check', ledgerFile, '--root', root, '--base', 'base-ref']);
   return { root, check };
 }
 

@@ -171,7 +171,10 @@ and `ignored_advisories`/`allowed_advisories`,
 `not_scanned`, `pathsToSkip`, `excluded_dependencies`,
 `allowlisted_cves`, `denied_cves`, `blocked_cves`,
 `exceptions_list`, `waiver_list`, `risk_acceptances`,
-`false_positives`, `known_issues`) plus an optional
+`false_positives`, `known_issues`, `dirsToExclude`,
+`known_vulns`, `baseline_exclusions`, `permitted_cves`,
+`tolerated_risks`, `grandfathered`, `mute`, `silence`,
+`turned_off`, `opt_out`/`opted_out`) plus an optional
 object suffix (patterns/paths/dirs/files/checks/rules/
 globs/regex/vulnerabilities/cves/advisories/sources/
 modules/packages/dependencies/list/risks/issues), in
@@ -462,8 +465,16 @@ and `GOCSPX-`/`xai-`/`sbp_`/`cfat_`/`ya29.`/`gsk_`/`r8_`/
 `nfp_`/`bkua_`/`phx_`/`glrt-`/`gldt-`/`secret_`/`pul-`/
 `CCIPAT_`/`EAAA…`/`key-…`/Airtable `pat<id>.<secret>` tokens,
 and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/`deployKey=`/`licenseKey=`/`wallet=` names, XML credential elements
-(`<Password>`, `<Secret>`, `<Token>`, `<apiKey>`, namespaced
-or with attributes), archive/user command credentials
+(`<Password>`, `<Secret>`, `<Token>`, `<apiKey>`,
+`<seedPhrase>`, `<mnemonic>`, `<walletSeed>`,
+`<keystore>`, `<magicLink>`, `<hmac>`, `<digest>`,
+`<salt>`, namespaced or with attributes), the same
+names assigned (`keystore=<v>`, `hmac=<v>`, `salt=<v>`),
+the property pair (`name=password value=<v>`,
+`<property name="password" value="<v>"/>`), numeric
+counts staying exact (`TokenCount=5`, `KeyCount=5`),
+`signtool /p <v>` and `certutil -p <v> -importpfx`,
+archive/user command credentials
 (`zip -P <v>` / `-P<v>` / `-rP <v>`, `7z`/`rar`/`unrar`
 `-p<v>` / `-p <v>`, `net user <name> <v> [/add]` — the
 prompt forms `net user <name> *` and `rar -p-` stay), and
@@ -600,7 +611,9 @@ comment syntax and extension. The category must be a known
 finding category (review-pack domains plus the
 insecure-defaults corpus categories) and unknown input fields
 are invalid — an unknown category can never match recurring
-findings, so no rule is generated for it.
+findings, so no rule is generated for it. A secret-shaped
+value in the message, pattern, or either fixture is likewise
+rejected with the value redacted; use a placeholder.
 
 ## Exit codes
 

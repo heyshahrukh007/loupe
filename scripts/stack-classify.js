@@ -199,6 +199,11 @@ const DEP_SIGNALS = [
   ['payments', ['stripe', '@stripe/stripe-js', 'razorpay'], ['review-business-logic', 'review-api-surface'], 'payments SDK'],
   ['mcp-sdk', ['@modelcontextprotocol/sdk'], ['review-integrations', 'review-authz'], 'MCP SDK'],
   ['llm-sdk', ['openai', '@anthropic-ai/sdk', 'ai', 'langchain'], ['review-integrations', 'review-privacy-ops'], 'LLM/agent SDK'],
+  ['native-shell', ['react-native', 'electron',
+    '@tauri-apps/api', 'tauri', '@capacitor/core',
+    'capacitor', 'expo'], ['review-frontend'],
+    'React Native/Electron/Tauri/Capacitor/Expo ' +
+    '(native shell / webview frontend)'],
   ['phaser', ['phaser'], ['review-frontend'], 'Phaser game'],
   ['upload-lib', ['multer', 'busboy', 'formidable'], ['review-injection', 'review-dos'], 'upload library'],
   ['queue', ['bullmq', 'bull', 'agenda'], ['review-business-logic', 'review-dos'], 'job queue'],

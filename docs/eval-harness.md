@@ -98,7 +98,13 @@ contradictory and invalid. Record `run.model` on every run: an
 ablation whose with/without runs record different models, or
 where either side's model is missing/empty or a placeholder
 spelling (`unknown`, `stub`, `changeme`, `demo`, `anonymous`,
-`provider/model`, `openai/model`, numbered kin), is a named gap
+`provider/model`, `openai/model`, numbered/attached-number
+kin like `demo2`, generic class names like `llm`/`gpt`/
+`chatbot`/`assistant`/`engine`, generic descriptions like
+`ai-model`/`my-model`/`local-model`/`prod-model`/`the-llm`/
+`name-of-model`, or a bare version like `v1`/`model-v1`), is
+a named gap — a specific name (`gpt-5`, `claude`, `llama`,
+`qwen`, `model-a`) records a model, a generic one does not
 (exit 10) and earns no context however positive the delta —
 the delta may measure a model change, not the skill, and an
 unrecorded model proves nothing either way. Re-run both

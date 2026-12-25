@@ -469,7 +469,10 @@ Round-27 honesty additions: supply-chain also measures Deno
 `scopes` and workspace-member import maps, HTML import-map
 `scopes`, `.yarnrc.yml` `npmAuthIdent` (redacted), `catalog:`
 dependencies (clean only when the pnpm-workspace catalog range
-is what the lockfile measures), root `prepack`, nested
+is what the lockfile measures), npm workspace members locked
+as `link: true` to an in-tree path (unmeasured-contents gap
+like pnpm workspace/link, never a non-registry flag; a link
+resolved outside the tree still flags), root `prepack`, nested
 `.pnpm/` store install scripts, `resolutions` `npm:` alias
 redirects (with or without a version), `bunfig.toml` registry
 redirects, and HTML video/source/audio/embed/object/form/

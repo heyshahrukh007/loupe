@@ -202,16 +202,17 @@ function ledgerRepo(gitignore) {
   write(root, 'src/a.js', 'export const a = 1;\n');
   git(root, ['add', '.']);
   git(root, ['commit', '-qm', 'init']);
+  git(root, ['branch', 'base-ref']);
   const ledgerFile = write(tmp(), 'ledger.json', JSON.stringify({
     version: 1,
     scope: { globs: ['src/**'] },
-    pr: { baseRef: 'HEAD' },
+    pr: { baseRef: 'base-ref' },
     rounds: [{ round: 1, blocking: 0,
       headSha: git(root, ['rev-parse', 'HEAD']).trim().slice(0, 12) }],
     entries: [],
   }));
   const check = (rootArg = root) => run('pr-ledger.js',
-    ['check', ledgerFile, '--root', rootArg, '--base', 'HEAD']);
+    ['check', ledgerFile, '--root', rootArg, '--base', 'base-ref']);
   return { root, ledgerFile, check };
 }
 
@@ -448,7 +449,6 @@ test('B-S6 cursor ownership requires exact template command shape', () => {
     'C:/nodejs/node.exe "/old/loupe/hooks/loupe-activate.js"',
     '"node" "/old/loupe/hooks/loupe-activate.js"',
     'FOO=1 node "/old/loupe/hooks/loupe-activate.js"',
-    'env node "/old/loupe/hooks/loupe-activate.js"',
     'node "/old/loupe/hooks/loupe-activate.js" extra-arg',
   ];
   for (const command of foreign) {
@@ -465,6 +465,11 @@ test('B-S6 cursor ownership requires exact template command shape', () => {
   assert.equal(loupe(
     'node "/old/loupe-r22/hooks/loupe-mode-tracker.js"'), true);
   assert.equal(loupe('node.exe "/old/loupe/hooks/loupe-activate.js"'),
+    true);
+  // Round 40: env-node and node -- spellings are own hooks.
+  assert.equal(loupe('env node "/old/loupe/hooks/loupe-activate.js"'),
+    true);
+  assert.equal(loupe('node -- "/old/loupe/hooks/loupe-activate.js"'),
     true);
   // Round 33: compound with a foreign segment is foreign, so
   // install/uninstall never strips the user's second command.

@@ -144,6 +144,7 @@ perspective:
 | changed error contract, changed auth scope, any annotation-hint flip (readOnly/destructive/idempotent/openWorld), `$id`/`$schema` identity change | schema `deprecated` marking, description added/removed/changed |
 | `$ref`/composition/`propertyNames` change (compatibility unprovable from the snapshot) | |
 | unknown tool field or custom annotation hint added/removed/changed (`security`, `permissions`, `execution`, `version`, `deprecated`, `_meta`, `rateLimit`, ...), unknown schema keyword change | tool title wording |
+| narrowing keyword added on input (`unevaluatedProperties: false`, `dependentRequired`, `patternProperties`, `contains`/`prefixItems`, `if`/`then`, ...) — including as the only key of a bare schema snapshot | the same keyword removed/loosened on input, or added on output (narrowed output) |
 
 Deprecation has two different homes and they are not the same
 change: the JSON Schema `deprecated` annotation has defined

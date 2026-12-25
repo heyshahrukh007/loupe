@@ -116,6 +116,33 @@ const SECRET_SHAPED_ID =
 function isSecretShapedId(id) {
   return typeof id === 'string' && SECRET_SHAPED_ID.test(id);
 }
+// A secret-shaped value anywhere in the message, pattern,
+// or a fixture (a live key pasted into the rule text, a
+// credential assignment in the canary) must never ride
+// into generated YAML or fixture files: rejected with the
+// value redacted, exactly like a secret-shaped id. Use a
+// placeholder in the fixture/pattern instead. Ordinary
+// code (eval($X), token = getToken(), "Bearer token
+// expiry") carries no credential and stays valid.
+const SECRET_SHAPED_TEXT =
+  /(?:\b(?:sk|rk)[-_](?:live|test)[-_][A-Za-z0-9_-]{8,}\b|\bsk-ant-[A-Za-z0-9_-]{20,}\b|\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b|\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxox[baprs]-[A-Za-z0-9-]{10,}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bglpat-[A-Za-z0-9_-]{20,}\b|\bnpm_[A-Za-z0-9]{20,}\b|\bpypi-[A-Za-z0-9_-]{20,}\b|\bhf_[A-Za-z0-9]{16,}\b|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b|\bwhsec_[A-Za-z0-9_-]{16,}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]{4,}@)/i;
+function isSecretShapedText(value) {
+  if (typeof value !== 'string') return false;
+  if (SECRET_SHAPED_TEXT.test(value)) return true;
+  // Credential assignment with a literal value:
+  // token = "abc123...", password: '...', PHPSESSID=...
+  if (/\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|credential|private[_-]?key|phpsessid|jsessionid|sessionid)[A-Za-z0-9_-]*["']?\s*[:=]\s*["'][^"'\s]{8,}["']/i
+      .test(value)) return true;
+  if (/\b(?:phpsessid|jsessionid|sessid|sessionid|connect\.sid)\s*=\s*[^\s;"']{8,}/i
+      .test(value)) return true;
+  // Bearer/Basic credential token (prose words exempt).
+  for (const match of value.matchAll(
+      /\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+\/=-]{12,})/gi)) {
+    if (!/^(?:authentication|authorization|credentials?|security|scheme|header|challenge|token|session)$/i
+        .test(match[1])) return true;
+  }
+  return false;
+}
 // Known finding categories: the review-pack domains plus the
 // insecure-defaults corpus categories. An unknown category can
 // never match recurring findings, so a tripwire for it would
@@ -258,6 +285,14 @@ function validateTripwireInput(input) {
       new Set(input.findingIds).size !== input.findingIds.length) {
     errors.push('findingIds must not contain duplicates; a ' +
       'duplicated id inflates the recurrence evidence');
+  }
+  for (const field of ['pattern', 'message', 'positive',
+    'negative']) {
+    if (isSecretShapedText(input[field])) {
+      errors.push('--' + field + ' contains a secret-shaped ' +
+        'value (value redacted); a tripwire names the class, ' +
+        'never a credential — use a placeholder');
+    }
   }
   for (const field of ['positive', 'negative']) {
     if (typeof input[field] === 'string' &&
@@ -478,6 +513,10 @@ function validateTripwireYaml(yaml, id) {
           isSecretShapedId(findingId))) {
       errors.push('rule YAML loupe-findings contains a ' +
         'secret-shaped id (value redacted)');
+    } else if (['message', 'pattern'].includes(scalar[1]) &&
+        isSecretShapedText(value)) {
+      errors.push('rule YAML ' + scalar[1] + ' contains a ' +
+        'secret-shaped value (value redacted)');
     }
   }
   return errors;

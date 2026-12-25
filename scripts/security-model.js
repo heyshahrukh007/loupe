@@ -225,7 +225,14 @@ const POLICY_WEAK_QUALIFIERS =
   'illustration|exemplar|bygone|erstwhile|abandoned|' +
   'discarded|scrapped|shelved|dormant|frozen|halted|' +
   'ended|inoperative|dead|prospective|imminent|' +
-  'intended|envisioned|wip|work[- ]in[- ]progress';
+  'intended|envisioned|wip|work[- ]in[- ]progress|' +
+  // Round 40: prototype/fictional/simulated/fake/test/
+  // sandbox/trial/toy/null/extinct/EOL headings are not
+  // live policy in qualifier position either; descriptive
+  // prose stays live ("Exclusions for test tenants",
+  // "Exclusions for archived records").
+  'prototype|fictional|simulated|fake|test|sandbox|' +
+  'trial|toy|null|extinct|eol';
 function stripHeadingPrefix(text) {
   let out = text;
   for (let i = 0; i < 3; i += 1) {
@@ -237,7 +244,12 @@ function stripHeadingPrefix(text) {
   return out;
 }
 function isNegatedPolicyHeading(heading) {
-  const text = stripHeadingPrefix(heading.toLowerCase()
+  // Confusable folding first: a qualifier spelled with a
+  // Cyrillic/fullwidth lookalike or a zero-width joiner
+  // ("Pr\u043etotype exclusions", fullwidth, proto\u200btype)
+  // judges as the word it reads as.
+  const text = stripHeadingPrefix(foldConfusables(heading)
+    .toLowerCase()
     .replace(/[*_`#]/g, ' ').replace(/\s+/g, ' ').trim());
   const noun = '(?:invariants?|exclusions?|accepted\\s+risks?)';
   if (new RegExp('^(?:not|no|never|non[- ]?|we\\s+(?:do\\s+not|don.t|reject|refuse)|do\\s+not\\s+accept|' +
@@ -249,17 +261,30 @@ function isNegatedPolicyHeading(heading) {
   // "(not active)", "— for example"): the separator, not
   // the bracket shape, marks the qualifier position.
   if (new RegExp('\\b' + noun +
-      '\\b\\s*(?:\\(|\\[|\\{|\\u2014|\\u2013|-|:|\\||/)' +
-      '\\s*(?:(?:not\\s+(?:active|live|current|in\\s+effect))|' +
-      '(?:for\\s+(?:example|instance|illustration))|' +
+      '\\b\\s*(?:\\(|\\[|\\{|<|\\u2014|\\u2013|-|:|\\||/)' +
+      '\\s*(?:(?:not\\s+(?:active|live|current|in\\s+effect|' +
+      'real|actual|genuine))|' +
+      '(?:for\\s+(?:example|instance|illustration|' +
+      POLICY_WEAK_QUALIFIERS + '))|' +
       '(?:' + POLICY_WEAK_QUALIFIERS + '))\\b')
       .test(text)) return true;
+  // Descriptive scope prose is live policy, not a dead
+  // heading: "Exclusions for archived records" scopes the
+  // exclusions to archived records exactly like "for demo
+  // tenants" scopes them to demo tenants. Only a qualifier
+  // in qualifier position (prefix, separator, trailing
+  // predicate) closes the section, so the for-phrase is
+  // neutralized before the trailing-strong check.
+  const scopedText = text.replace(new RegExp(
+    '\\bfor\\s+(?:' + POLICY_QUALIFIERS + '|' +
+    POLICY_WEAK_QUALIFIERS + ')\\s+[a-z][a-z-]*\\b', 'g'),
+    'for scoped');
   if (new RegExp('\\b' + noun + '\\b[^.]*\\b(?:' +
       POLICY_QUALIFIERS + '|not accepted|no longer|we reject|' +
       'we do not|not granted|not approved|do not accept|' +
       "don't accept|not in effect|not active|not live|" +
-      'in abeyance)\\b')
-      .test(text)) return true;
+      'not real|in abeyance)\\b')
+      .test(scopedText)) return true;
   // A bare qualifier/rejection subheading ("### Draft",
   // "### Expired") inside a live section ends it the same way.
   // Bare forms carry trailing punctuation or an
@@ -269,14 +294,15 @@ function isNegatedPolicyHeading(heading) {
   return new RegExp('^(?:(?:' + POLICY_QUALIFIERS + '|' +
     POLICY_WEAK_QUALIFIERS +
     ')(?:\\s+(?:only|version))?|' +
+    'for\\s+(?:example|instance|illustration)|' +
     'not accepted|no longer accepted|on hold|' +
-    'not in effect|not active|in abeyance)[:.]?$')
+    'not in effect|not active|not real|in abeyance)[:.]?$')
     .test(text);
 }
 
 function sectionOf(heading) {
   if (isNegatedPolicyHeading(heading)) return null;
-  const text = heading.toLowerCase();
+  const text = foldConfusables(heading).toLowerCase();
   if (/invariant/.test(text)) return 'invariants';
   if (/exclusion/.test(text)) return 'exclusions';
   if (/accepted\s+risks?/.test(text)) return 'acceptedRisks';
@@ -357,14 +383,46 @@ function fenceTransition(line, fence) {
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed',
   'hr', 'img', 'input', 'link', 'meta', 'param', 'source',
   'track', 'wbr']);
+// HTML entities decode before judging style/class (and
+// every other attribute): display:&#110;one, display:
+// &Tab;none, visibility:hid&#100;en, class="hid&#100;en"
+// are the hidden spellings they read as. Numeric (decimal
+// and hex) references decode generally; named references
+// cover the punctuation/whitespace vocabulary a style or
+// class value can hide behind.
+const NAMED_ENTITIES = {
+  tab: '\t', newline: '\n', colon: ':', semi: ';',
+  comma: ',', period: '.', sol: '/', bsol: '\\',
+  lpar: '(', rpar: ')', lsqb: '[', rsqb: ']',
+  lcub: '{', rcub: '}', equals: '=', plus: '+',
+  minus: '-', lowbar: '_', hyphen: '-', amp: '&',
+  quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ',
+  verbar: '|', ast: '*', num: '#', percnt: '%',
+  dollar: '$', commat: '@', excl: '!', quest: '?',
+  hat: '^', grave: '`', tilde: '~',
+};
+function decodeHtmlEntities(text) {
+  return String(text).replace(
+    /&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([A-Za-z][A-Za-z0-9]+));/g,
+    (match, decimal, hex, name) => {
+      if (decimal !== undefined || hex !== undefined) {
+        const code = decimal !== undefined
+          ? parseInt(decimal, 10) : parseInt(hex, 16);
+        return code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code) : match;
+      }
+      const value = NAMED_ENTITIES[name.toLowerCase()];
+      return value === undefined ? match : value;
+    });
+}
 function tagAttributes(inner) {
   const attrs = new Map();
   const pattern = /(?:^|\s)([A-Za-z_:][-A-Za-z0-9_:.]*)(\s*=\s*("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
   let match;
   while ((match = pattern.exec(inner)) !== null) {
     const raw = match[3] || '';
-    attrs.set(match[1].toLowerCase(),
-      raw.replace(/^["']|["']$/g, ''));
+    attrs.set(decodeHtmlEntities(match[1]).toLowerCase(),
+      decodeHtmlEntities(raw.replace(/^["']|["']$/g, '')));
   }
   return attrs;
 }
@@ -389,7 +447,7 @@ function normalizeStyle(raw) {
   // value arguments (clip-path:inset(50% 0),
   // rgb(0 0 0 / 0%)); spaces around punctuation go, so
   // "display : none" still reads display:none.
-  return cssUnescape(String(raw || '')
+  return cssUnescape(decodeHtmlEntities(String(raw || ''))
     .replace(/\/\*[\s\S]*?\*\//g, ''))
     .toLowerCase().replace(/\s+/g, ' ')
     .replace(/\s*([:;,()])\s*/g, '$1').trim();
@@ -633,6 +691,28 @@ function styleDeclHides(style) {
           }
         }
       }
+      const polygon = /^polygon\((.*)\)$/.exec(value);
+      if (polygon) {
+        // A zero-area polygon (all points zero, identical,
+        // or collinear: polygon(0 0,0 0,0 0)) clips the
+        // box to nothing exactly like inset(50% 50%).
+        const points = splitTopLevel(polygon[1], ',')
+          .map((part) => part.trim())
+          .filter((part) => part &&
+            !/^(?:evenodd|nonzero)$/.test(part))
+          .map((part) => part.split(/\s+/)
+            .map((coord) => evalCalc(coord)));
+        if (points.length &&
+            points.every((point) => point.length === 2 &&
+              point.every((num) => num !== null))) {
+          let area = 0;
+          points.forEach((point, at) => {
+            const next = points[(at + 1) % points.length];
+            area += point[0] * next[1] - next[0] * point[1];
+          });
+          if (area === 0) return true;
+        }
+      }
       const round = /^(?:circle|ellipse)\((.*)\)$/.exec(value);
       if (round) {
         const radii = round[1].split(/\s+at\s+/)[0]
@@ -856,7 +936,7 @@ function styleBlockRules(lines) {
   }).join('\n');
   for (const block of text.matchAll(
       /<style(?:\s[^>]*)?>([\s\S]*?)(?:<\/style\s*>|$)/gi)) {
-    const css = cssUnescape(block[1]
+    const css = cssUnescape(decodeHtmlEntities(block[1])
       .replace(/\/\*[\s\S]*?\*\//g, ''));
     for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       const declarations = normalizeStyle(rule[2]);
@@ -1153,7 +1233,8 @@ function parseModel(relative, text) {
   let fence = null;
   let indentedCode = false;
   let blankSeen = true;
-  const lines = visibleLines(text.split(/\r?\n/));
+  const rawLines = text.split(/\r?\n/);
+  const lines = visibleLines(rawLines);
   // Setext headings: a text line underlined with === (level 1) or
   // --- (level 2) is a heading ("Accepted risks\n---"), not prose
   // the parser may skip past an expired risk.
@@ -1171,9 +1252,14 @@ function parseModel(relative, text) {
     if (transition !== undefined) { fence = transition; current = null; return; }
     if (fence) return;
     if (setext.has(index)) {
-      const named = sectionOf(line);
+      // Judge the raw heading text: visibleLines strips
+      // tags, so "Exclusions <demo>" would lose its
+      // qualifier. The visible line being a heading at
+      // all proves it is not hidden.
+      const headingText = rawLines[index] || line;
+      const named = sectionOf(headingText);
       const level = setext.get(index);
-      if (isNegatedPolicyHeading(line)) {
+      if (isNegatedPolicyHeading(headingText)) {
         section = null;
         sectionLevel = 0;
       } else if (named) {
@@ -1190,8 +1276,12 @@ function parseModel(relative, text) {
     if (index > 0 && setext.has(index - 1)) return; // underline
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
-      const named = sectionOf(heading[2]);
-      if (isNegatedPolicyHeading(heading[2])) {
+      const rawHeading = /^(#{1,6})\s+(.*)$/
+        .exec(rawLines[index] || '');
+      const headingText = rawHeading ? rawHeading[2]
+        : heading[2];
+      const named = sectionOf(headingText);
+      if (isNegatedPolicyHeading(headingText)) {
         section = null;
         sectionLevel = 0;
       } else if (named) {
@@ -1553,7 +1643,13 @@ function exclusionScope(entry) {
   // Cyrillic/Greek lookalike, fullwidth letters, or accents
   // ("\u0435xcluded", "p\u0435nding") tokenizes as the word
   // it reads as, so it cannot slip past the qualifier set.
-  const text = foldConfusables(String(entry.text || ''))
+  // foldConfusables maps \u2260 to "=" and \u2209 to the
+  // in-sign; preserve both through the fold or a negated
+  // scope ("category \u2260 authz", "\u2260`src/a.js`") reads
+  // as a plain separator/assignment.
+  const text = foldConfusables(String(entry.text || '')
+      .replace(/\u2260/g, '\uE002').replace(/\u2209/g, '\uE003'))
+    .replace(/\uE002/g, '\u2260').replace(/\uE003/g, '\u2209')
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, '')
     .replace(INVISIBLE_STRIP, '');
   const isNegToken = (token) => token.replace(/'/g, '').split('-')
@@ -1597,13 +1693,22 @@ function exclusionScope(entry) {
       // <>`src/a.js`) negates the same way; benign wrappers
       // (**`src/a.js`**, (`src/a.js`)) do not.
       symbolNegated: (() => {
-        const cluster = /([^\w\s`]+)$/
-          .exec(text.slice(0, spanMatch.index));
-        return Boolean(cluster) &&
-          (/[!~^\u2260\u00ac\u2209\-]/.test(cluster[1]) ||
-           (cluster[1].includes('<') &&
-            cluster[1].includes('>'))) &&
-          !/^(\*\*|__)$/.test(cluster[1]);
+        const before = text.slice(0, spanMatch.index);
+        // Attached symbol cluster (round 40: the full
+        // \u2260\u2209\u2212\u2014+*\u2717\u00d7 family joins
+        // !~^\u00ac-): any of them negates the file; bold
+        // (**`src/a.js`**) is a benign wrapper.
+        const cluster = /([^\w\s`]+)$/.exec(before);
+        if (cluster && !/^(\*\*|__)$/.test(cluster[1]) &&
+            (/[!~^\u2260\u00ac\u2209\u2212\u2014+*\u2717\u00d7\-]/
+              .test(cluster[1]) ||
+             (cluster[1].includes('<') &&
+              cluster[1].includes('>')))) return true;
+        // A spaced unambiguous negation sign ("\u2260
+        // `src/a.js`", "! `src/a.js`") negates the same
+        // way; a spaced dash/plus/star is list punctuation.
+        return /(?:[\u2260\u2209\u2717\u00d7!~^\u00ac]+|!=|<>)\s+$/
+          .test(before);
       })(),
     });
   }
@@ -1651,13 +1756,17 @@ function exclusionScope(entry) {
       const raw = tokenMatch[0];
       if (raw.includes('`')) continue;
       for (const piece of raw.split('+')) {
-        const symbolCluster = /^[^\w\s"'(\[{<*_#>|]+/
+        const symbolCluster = /^[^\w\s"'(\[{<>#>|]+/
           .exec(piece);
-        const symbolNegated = Boolean(symbolCluster) &&
-          /[!~^\u2260\u00ac\u2209\-=]/
-            .test(symbolCluster[0]);
+        const symbolNegated = raw.startsWith('+') ||
+          (Boolean(symbolCluster) &&
+          !/^(\*\*|__)$/.test(symbolCluster[0]) &&
+          (/[!~^\u2260\u00ac\u2209\u2212\u2014*\u2717\u00d7\-=]/
+            .test(symbolCluster[0]) ||
+           (symbolCluster[0].includes('<') &&
+            symbolCluster[0].includes('>'))));
         const token = piece
-          .replace(/^[^\w\s"'(\[{<*_#>|]+/, '')
+          .replace(/^[^\w\s"'(\[{<>#>|]+/, '')
           .replace(/^["'([{<*_~#>|]+/, '')
           .replace(/["')\]}>*_~!?….:;]+$/, '');
         if (!token || !/[A-Za-z*]/.test(token)) continue;
@@ -1714,7 +1823,7 @@ function exclusionScope(entry) {
   const categoryPattern = new RegExp(
     'categor(?:y|ies)\\s*(?:[:=]\\s*|\\s+)(?:' +
     '([`"\\\'])([^`"\\\']*)\\1|\\[([^\\]]*)\\]|\\(([^)]*)\\)|' +
-    '(\\*\\*?|-|\\u2014|\\u2013|' +
+    '(\\*\\*?(?![a-z])|[-\\u2014\\u2013](?![a-z])|' +
     '(?:(?:not|excluding|except|never|no|non|sans)[-_\\s]+' +
     '|[^\\w\\s,;\\])}`"\']+\\s*)?' +
     '[a-z][a-z0-9_-]*(?:\\s*,\\s*' +
@@ -1984,7 +2093,7 @@ function isConfirmedText(text, today) {
   if (/(?<!\*)\bconfirmed\*(?!\*)/i.test(folded)) return false;
   // Round 38: "confirmed (example|prior|template)" is an
   // illustrative/historical confirmation, not a live one.
-  if (/\bconfirmed\s*[({[]\s*(?:example|prior|template|sample|illustrative|hypothetical|demo|mock|dummy|fictitious|specimen|bygone|prospective|illustration|exemplar|placeholder|erstwhile|abandoned|discarded|scrapped|shelved|dormant|frozen|halted|ended|inoperative|dead|imminent|intended|envisioned|wip|not\s+active)\b/i
+  if (/\bconfirmed\s*[({[<]\s*(?:for\s+)?(?:example|prior|template|sample|illustrative|hypothetical|demo|mock|dummy|fictitious|specimen|bygone|prospective|illustration|exemplar|placeholder|erstwhile|abandoned|discarded|scrapped|shelved|dormant|frozen|halted|ended|inoperative|dead|imminent|intended|envisioned|wip|prototype|fictional|simulated|fake|test|sandbox|trial|toy|null|extinct|eol|not\s+(?:active|real))\b/i
       .test(folded)) return false;
   const cleaned = folded
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,

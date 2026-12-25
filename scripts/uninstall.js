@@ -76,7 +76,7 @@ function main() {
     }
   }
 
-  console.log('Skills are not auto-removed. To drop Loupe skills: npx skills remove loupe loupe-review loupe-audit loupe-help loupe-pr loupe-system-design loupe-design loupe-architecture loupe-flow');
+  console.log('Skills are not auto-removed. To drop all 24 Loupe skills: npx skills remove db-a-plus loupe loupe-architecture loupe-audit loupe-design loupe-flow loupe-help loupe-pr loupe-review loupe-system-design review-advanced review-api-surface review-assurance review-audit-process review-authz review-business-logic review-dos review-frontend review-injection review-insecure-defaults review-integrations review-privacy-ops review-supply-config review-transport');
 
   if (errors.length) {
     for (const error of errors) console.error(error);
