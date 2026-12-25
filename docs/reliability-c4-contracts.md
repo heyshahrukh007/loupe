@@ -129,9 +129,21 @@ node <loupe>/scripts/contract-diff.js --self-test
 Zero-dependency diff of MCP tool manifests (`{tools:[...]}`,
 optionally under `result`, or a bare tool array) and JSON Schema
 snapshots (`{schemas|definitions|$defs:{...}}`,
-`{components:{schemas:{...}}}`, or one bare schema judged
-input-shaped). Changes are classified from existing clients'
-perspective:
+`{components:{schemas:{...}}}`, one bare schema, or a hybrid root
+schema beside one of those containers — the normal 2020-12 shape
+`{$schema,$id,type:object,properties:{id:{$ref:"#/$defs/Id"}},
+required:["id"],$defs:{Id:{...}}}`, its draft-07 `definitions`
+twin, and the `components.schemas` twin — all judged
+input-shaped). A hybrid document diffs as the bare root schema
+plus the container's named schemas: adding an optional root
+property or a root description is compatible, adding an unused
+named schema is compatible, and removing a required root
+property or narrowing the root type still breaks. Annotation
+keywords (`title`/`description`/`examples`/`$comment`) beside a
+container are root annotations; a container alone is a schema
+map, not a root schema, and a named schema literally called
+`(root)` beside a root schema is invalid (64, duplicate name).
+Changes are classified from existing clients' perspective:
 
 | Breaking (needs a decision) | Compatible |
 |---|---|
@@ -207,4 +219,12 @@ refused.
 This is deliberately not an OpenAPI differ. For OpenAPI
 documents, run **oasdiff** (or an equivalent) externally in the
 target repo's CI; Loupe recommends it and never vendors, bundles,
-or requires it.
+or requires it. A full OpenAPI/Swagger document fed here anyway
+diffs only its `components.schemas`/`definitions`: the `info`
+block is metadata and is ignored (an `info.version` bump alone
+is not a contract change — `info` beside a `components.schemas`
+container without the `openapi`/`swagger` marker is ignored the
+same way, while `info` beside any other shape stays an
+unclassified surface), and `paths`, the `openapi`/`swagger`
+version key, and every other top-level surface stay breaking
+until classified, exactly like the unknown surfaces above.

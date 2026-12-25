@@ -17,7 +17,14 @@
 // against that governing schema (narrowing via declaration breaks;
 // removal still governed by it is not false-breaking), an output
 // guarantee dropped by declaring the field optional breaks, and
-// integer beside number is redundant, not a type change. A document
+// integer beside number is redundant, not a type change. A root
+// JSON Schema beside a named-schema container ($defs, definitions,
+// schemas, or components.schemas — the normal 2020-12 / draft-07 /
+// components hybrid shape) diffs as the bare root schema plus the
+// named schemas: adding an optional root property or a root
+// description is compatible, removing a required root property or
+// narrowing the root type still breaks, and an unused named schema
+// added beside it stays compatible. A document
 // carrying both tools and result.tools is
 // invalid (64): one surface would be silently dropped. Unknown
 // top-level surfaces beside the measured one (prompts, resources,
@@ -39,7 +46,11 @@
 //
 // This is deliberately not an OpenAPI differ. For OpenAPI documents,
 // run oasdiff (or an equivalent) externally in the target repo's CI;
-// Loupe never vendors or bundles it.
+// Loupe never vendors or bundles it. A full OpenAPI/Swagger document
+// still diffs its components.schemas/definitions here; its `info`
+// block is metadata and is ignored (an info.version bump alone is
+// not a contract change), while paths and every other top-level
+// surface stay breaking-until-classified above.
 //
 // Exit codes: 0 no breaking change (or --report-only), 1 breaking
 // change, 10 incomplete (zero items inspected, or one side empty
@@ -123,8 +134,10 @@ function displayFieldName(name) {
 // Normalize a snapshot into {tools: Map, schemas: Map, kind}.
 // Accepted shapes: MCP manifest {tools:[...]} (optionally nested
 // under result), a bare tool array, {schemas|definitions|$defs:
-// {Name: schema}}, {components:{schemas:{...}}}, or one bare JSON
-// Schema (treated as a request/input-shaped contract; see docs).
+// {Name: schema}}, {components:{schemas:{...}}}, one bare JSON
+// Schema, or a hybrid root schema beside one of those containers
+// (root diffed as '(root)', container entries as named schemas;
+// both treated as request/input-shaped contracts; see docs).
 function normalize(doc, label) {
   const tools = new Map();
   const schemas = new Map();
@@ -201,12 +214,84 @@ function normalize(doc, label) {
       kind = 'mcp-tools';
       manifest.tools.forEach(addTool);
     }
+    // A full OpenAPI/Swagger document is not a root schema even
+    // if a schema keyword sits at its top level: its named
+    // schemas diff, `info` is ignored metadata (below), and
+    // paths/openapi/every other top-level key stays an
+    // unclassified surface. `info` is likewise metadata beside
+    // an OpenAPI components.schemas container without the
+    // openapi/swagger marker; beside any other shape it stays
+    // an unclassified surface / unknown root keyword.
+    const openApiDoc = 'openapi' in doc || 'swagger' in doc;
+    const hasContainer = ['schemas', 'definitions', '$defs']
+      .some((key) => isPlainObject(doc[key])) ||
+      (isPlainObject(doc.components) &&
+       isPlainObject(doc.components.schemas));
+    const ignoreInfo = openApiDoc ||
+      (isPlainObject(doc.components) &&
+       isPlainObject(doc.components.schemas));
+    // Root schema beside a container (or a bare root schema):
+    // any known schema keyword makes the non-container part of
+    // the document a schema snapshot, including narrowing
+    // keywords that may be its only key (unevaluatedProperties:
+    // false, dependentRequired, patternProperties, contains,
+    // prefixItems, if/then): adding one on input is then judged
+    // breaking by diffSchema (handled narrowing or
+    // unhandled-until-classified), never refused as an
+    // unrecognized shape or read as no change. The container
+    // keys themselves ($defs/definitions/schemas/components)
+    // are not root keywords — a container alone is a schema
+    // map, not a root schema — but annotation keywords
+    // (title/description/examples/$comment) beside a container
+    // are root annotations, so adding a root description to a
+    // hybrid document is compatible, not a surface change.
+    // A tools manifest or an OpenAPI document never grows a
+    // root schema: root keywords there stay surfaces.
+    let rootSchema = null;
+    if (!manifest && !openApiDoc) {
+      const schemaKeys = ['type', 'properties', 'required', 'enum', 'const',
+        '$ref', '$dynamicRef', '$recursiveRef', 'items', 'allOf',
+        'anyOf', 'oneOf', 'not', 'additionalProperties',
+        'unevaluatedProperties', 'unevaluatedItems',
+        'patternProperties', 'propertyNames', 'dependentRequired',
+        'dependentSchemas', 'contains', 'prefixItems',
+        'minContains', 'maxContains', 'if', 'then', 'else',
+        'format', 'pattern', 'multipleOf', 'uniqueItems',
+        'minimum', 'exclusiveMinimum', 'maximum',
+        'exclusiveMaximum', 'minLength', 'maxLength', 'minItems',
+        'maxItems', 'minProperties', 'maxProperties',
+        'contentEncoding', 'contentMediaType', 'contentSchema',
+        'readOnly', 'writeOnly', 'deprecated', 'default',
+        '$id', '$schema', '$anchor',
+        '$dynamicAnchor', '$vocabulary'];
+      const annotationKeys = hasContainer
+        ? ['title', 'description', 'examples', 'example', '$comment']
+        : [];
+      if ([...schemaKeys, ...annotationKeys].some((k) => k in doc)) {
+        // The root schema is the document minus its containers
+        // (diffed as named schemas), minus ignored OpenAPI
+        // `info`, and minus the JSON-RPC envelope / result
+        // wrapper (result.* surfaces are collected below).
+        // Unknown top-level keys stay in the root, so they
+        // classify exactly as in a bare schema (unhandled
+        // keyword, breaking) instead of vanishing.
+        rootSchema = {};
+        for (const key of Object.keys(doc)) {
+          if (['schemas', 'definitions', '$defs', 'components',
+              'result', 'jsonrpc', 'id'].includes(key)) continue;
+          if (key === 'info' && ignoreInfo) continue;
+          rootSchema[key] = doc[key];
+        }
+      }
+    }
     // Collect every surface this differ does not classify, so a
     // prompts/resources surface beside tools (or emptied between
     // snapshots) diffs as breaking-until-classified instead of
-    // vanishing. Envelope/pagination keys are not surfaces.
+    // vanishing. Envelope/pagination keys are not surfaces, and
+    // neither is ignored OpenAPI `info` metadata.
     const handledTop = new Set(['tools', 'schemas', 'definitions',
       '$defs', 'components', 'result', 'jsonrpc', 'id']);
+    if (ignoreInfo) handledTop.add('info');
     for (const key of Object.keys(doc)) {
       if (!handledTop.has(key)) {
         surfaces[surfaceKey([key])] = doc[key];
@@ -227,6 +312,25 @@ function normalize(doc, label) {
         }
       }
     }
+    if (rootSchema) {
+      kind = 'json-schema';
+      // A malformed root (type: 123, properties: []) is invalid
+      // input (64) even when it is only added/removed and
+      // diffSchema never pairs it, like a malformed named
+      // schema. A named '(root)' beside a root schema would
+      // collide with it, so that shape is invalid too, never
+      // a silently dropped surface.
+      validateSchemaShape(rootSchema, label + ': (root)', 0);
+      schemas.set('(root)', rootSchema);
+      // A root schema's top-level keys are schema keywords,
+      // already diffed (handled or unhandled) by diffSchema;
+      // do not double-report them as unknown surfaces. Any
+      // result/components surface beside it stays collected.
+      for (const key of Object.keys(surfaces)) {
+        const segments = JSON.parse(key);
+        if (segments.length === 1) delete surfaces[key];
+      }
+    }
     for (const key of ['schemas', 'definitions', '$defs']) {
       if (isPlainObject(doc[key])) {
         kind = kind || 'json-schema';
@@ -237,43 +341,6 @@ function normalize(doc, label) {
         isPlainObject(doc.components.schemas)) {
       kind = kind || 'json-schema';
       addSchemas(doc.components.schemas, 'components.schemas');
-    }
-    if (!kind) {
-      // Any known schema keyword makes a bare document a
-      // schema snapshot, including narrowing keywords that
-      // may be its only key (unevaluatedProperties: false,
-      // dependentRequired, patternProperties, contains,
-      // prefixItems, if/then): adding one on input is then
-      // judged breaking by diffSchema (handled narrowing or
-      // unhandled-until-classified), never refused as an
-      // unrecognized shape or read as no change.
-      const schemaKeys = ['type', 'properties', 'required', 'enum', 'const',
-        '$ref', '$dynamicRef', '$recursiveRef', 'items', 'allOf',
-        'anyOf', 'oneOf', 'not', 'additionalProperties',
-        'unevaluatedProperties', 'unevaluatedItems',
-        'patternProperties', 'propertyNames', 'dependentRequired',
-        'dependentSchemas', 'contains', 'prefixItems',
-        'minContains', 'maxContains', 'if', 'then', 'else',
-        'format', 'pattern', 'multipleOf', 'uniqueItems',
-        'minimum', 'exclusiveMinimum', 'maximum',
-        'exclusiveMaximum', 'minLength', 'maxLength', 'minItems',
-        'maxItems', 'minProperties', 'maxProperties',
-        'contentEncoding', 'contentMediaType', 'contentSchema',
-        'readOnly', 'writeOnly', 'deprecated', 'default',
-        '$defs', 'definitions', '$id', '$schema', '$anchor',
-        '$dynamicAnchor', '$vocabulary'];
-      if (schemaKeys.some((k) => k in doc)) {
-        kind = 'json-schema';
-        schemas.set('(root)', doc);
-        // A bare schema's top-level keys are schema keywords,
-        // already diffed (handled or unhandled) by diffSchema;
-        // do not double-report them as unknown surfaces. Any
-        // result/components surface beside it stays collected.
-        for (const key of Object.keys(surfaces)) {
-          const segments = JSON.parse(key);
-          if (segments.length === 1) delete surfaces[key];
-        }
-      }
     }
   }
   if (!kind) {
@@ -2511,6 +2578,35 @@ function selfTest() {
     invalid = e instanceof Invalid;
   }
   check('unrecognized shape is invalid', invalid);
+  const hybrid = {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    type: 'object',
+    properties: { id: { $ref: '#/$defs/Id' } },
+    required: ['id'],
+    $defs: { Id: { type: 'string' } },
+  };
+  const hybridNote = clone(hybrid);
+  hybridNote.properties.note = { type: 'string' };
+  check('hybrid root optional field is compatible',
+    diffContracts(hybrid, hybridNote).breaking.length === 0);
+  const hybridDesc = clone(hybrid);
+  hybridDesc.description = 'Root wording';
+  check('hybrid root description is compatible',
+    diffContracts(hybrid, hybridDesc).breaking.length === 0);
+  const hybridRemoved = clone(hybrid);
+  delete hybridRemoved.properties.id;
+  hybridRemoved.required = [];
+  check('hybrid root required field removal breaks',
+    kinds(diffContracts(hybrid, hybridRemoved))
+      .includes('field-removed'));
+  const openApi = {
+    openapi: '3.1.0', info: { title: 'T', version: '1.0.0' },
+    paths: {}, components: { schemas: { Id: { type: 'string' } } },
+  };
+  const openApiBump = clone(openApi);
+  openApiBump.info.version = '1.0.1';
+  check('OpenAPI info.version bump alone is not breaking',
+    diffContracts(openApi, openApiBump).breaking.length === 0);
   const report = diffContracts(base, required);
   check('breaking changes emit design findings',
     report.findings.length === report.breaking.length &&

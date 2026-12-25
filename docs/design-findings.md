@@ -239,8 +239,16 @@ formerly/historically/used-to, conditional (once approved,
 unless costs rise, provided costs/approval, subject to
 approval/legal sign-off/change, on trial basis, on a
 temporary/provisional/interim basis, with reservations/
-caveats/conditions, as a stopgap, for the moment, at
-present, reluctantly/under protest, until further notice,
+caveats/conditions/strings attached/misgivings, as a
+stopgap, as a temporary fix/workaround/experiment/trial,
+in the meantime/meanwhile, until we revisit/reviewed,
+not permanently/finally, semi-permanently,
+experimentally, in theory, ostensibly, half-heartedly,
+by default/in practice/de facto (de-facto acceptance is
+no deliberate decision), for now, pending/subject to
+review (a does-not-name error, not placeholder-only),
+for the moment, at present, reluctantly/under protest,
+until further notice,
 pending confirmation, short-term, for the time being, at
 this stage, `(provisional)`/`[draft]`, assuming approval,
 after review, effective next quarter, starting next year,
@@ -251,7 +259,11 @@ accepting), optional (accepting is an option), approximate
 vendor/team/board accepts, they accept),
 expected/hoped/considered, template, strikethrough, or
 few/rarely acceptance, or naming a different
-finding (`D-999`) names nothing. An `accepted-tradeoff` finding
+finding (`D-999`) names nothing. Unqualified acceptance
+still names: plain, unconditionally, without
+reservations or caveats/strings attached, on a permanent
+basis, and indefinitely (an unbounded duration, like
+permanent, is not a hedge). An `accepted-tradeoff` finding
 must link an ADR that exists and is `accepted` and names it —
 checked on baseline create/check — because an acceptance without
 a decision record is just suppression.

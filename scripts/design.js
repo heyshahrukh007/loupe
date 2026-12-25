@@ -385,13 +385,20 @@ function isPlaceholderOrDeferral(value) {
     ['when', 'appropriate'],
   ];
   return lines.length > 0 && lines.every((line) => {
-    // A pending-confirmation acceptance sentence is a
-    // hedged decision statement (judged by the naming
-    // check, which rejects it), not a placeholder-only
-    // section: "Pending confirmation, this accepts
-    // finding D-1" states a position, however hedged.
-    if (/\bpending (?:confirmation|approval|review|sign-?off)\b[^.!?]*\baccept(?:s|ing|ed)?\s+(?:the\s+)?findings?\b/i
-        .test(line)) return false;
+    // A hedged acceptance sentence is a hedged decision
+    // statement (judged by the naming check, which
+    // rejects it), not a placeholder-only section:
+    // "Pending confirmation, this accepts finding D-1"
+    // and "This accepts finding D-1 for now / pending
+    // review / subject to review" state a position,
+    // however hedged, so the error is does-not-name,
+    // consistently with temporary/reservations
+    // acceptance. An acceptance beside a bare TBD with
+    // no hedge stays placeholder-only.
+    if (/\baccept(?:s|ing|ed)?\s+(?:the\s+)?findings?\b/i
+          .test(line) &&
+        /\b(?:pending|for now|subject to|until|temporary|provisional|tentative|interim|workaround|in the meantime|meanwhile|experimentally|ostensibly|in theory|by default|in practice|de facto|reservations?|caveats?)\b/i
+          .test(line)) return false;
     // A bare ISO date is a real (if thin) revisit trigger,
     // not placeholder text: the shared placeholder rule
     // rejects all-digit tokens as evidence reasons
@@ -795,7 +802,7 @@ function parseAdr(fileName, text) {
     const clauseWords = clause.trim().split(/\s+/)
       .filter(Boolean);
     const clauseLine = clause.split('\n').pop().trim();
-    if (/\b(?:perhaps|maybe|possibly|probably|likely|presumably|reportedly|technically|effectively|virtually|essentially|basically|temporarily|provisionally|tentatively|formerly|historically|almost|nearly|sort of|kind of|supposedly|allegedly|apparently|seemingly|purportedly|arguably|nominally|conditionally|in principle|on paper)\b/
+    if (/\b(?:perhaps|maybe|possibly|probably|likely|presumably|reportedly|technically|effectively|virtually|essentially|basically|temporarily|provisionally|tentatively|formerly|historically|almost|nearly|sort of|kind of|supposedly|allegedly|apparently|seemingly|purportedly|arguably|nominally|conditionally|in principle|on paper|in theory|theoretically|ostensibly|experimentally|half[- ]heartedly|halfheartedly)\b/
           .test(sentence) ||
         /\bsubject to (?:[a-z]+ )?(?:approval|review|confirmation|consent|sign-?off|change|reservations?|caveats?|conditions?)\b/
           .test(sentence) ||
@@ -806,11 +813,35 @@ function parseAdr(fileName, text) {
         // present, reluctantly/under protest. Unqualified
         // controls still name: "without reservations",
         // "on a permanent basis".
-        /\bon (?:an? )?(?:temporary|provisional|tentative|interim|stopgap|short[- ]term) basis\b/
+        /\bon (?:an? )?(?:temporary|provisional|tentative|interim|stopgap|short[- ]term|experimental|trial) basis\b/
           .test(sentence) ||
-        /\bwith (?:[a-z]+ )?(?:reservations?|caveats?|conditions?)\b/
+        /\bwith (?:[a-z]+ )?(?:reservations?|caveats?|conditions?|strings attached|misgivings?|doubts?|hesitation|qualifications?)\b/
           .test(sentence) ||
         /\bas an? (?:stopgap|interim measure|temporary measure|provisional measure)\b/
+          .test(sentence) ||
+        // Hedged-acceptance families, however spelled:
+        // interim time (in the meantime/meanwhile), a
+        // temporary fix/workaround/experiment/trial, an
+        // until-revisit/review bound, a negated or
+        // semi-permanent duration (not permanently/finally,
+        // semi-/partly-permanently), and de-facto
+        // acceptance (by default/in practice/de facto --
+        // no deliberate decision). Controls still name:
+        // unconditionally, without reservations or
+        // caveats/strings attached, on a permanent basis,
+        // and indefinitely (an unbounded duration, like
+        // permanent, not a hedge).
+        /\b(?:in the meantime|meanwhile)\b/.test(sentence) ||
+        /\bas an? (?:temporary |provisional |interim |short[- ]term |experimental )?(?:fix|workaround|measure|solution|patch|hack|expedient|experiment|trial|pilot)\b/
+          .test(sentence) ||
+        /\bworkaround\b/.test(sentence) ||
+        /\buntil (?:we |it is |this is )?(?:revisit\w*|review\w*|reconsider\w*|further notice)\b/
+          .test(sentence) ||
+        /\bnot (?:permanently|finally|fully|completely|entirely)\b/
+          .test(sentence) ||
+        /\b(?:semi|partly|partially)[- ]permanently\b/
+          .test(sentence) ||
+        /\b(?:by default|in practice|de facto)\b/
           .test(sentence) ||
         /\bfor the moment\b/.test(sentence) ||
         /\bat present\b/.test(sentence) ||

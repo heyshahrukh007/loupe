@@ -9,6 +9,17 @@ below can change exit codes or invalidate previously accepted input:
 
 - **Exit code 64** is now the invalid-usage/input code across all
   checker CLIs (was 1/2 in places); recorded coverage gaps exit 10.
+- **Install malformed `hooks.json` exits 64** (was 1): JSONC
+  comments/trailing commas, a non-object config, `hooks` not an
+  object, or a `hooks.<event>` that is not an array is invalid
+  input to fix and re-run (nothing is changed); other install
+  refusals/failures stay exit 1.
+- **Contract-diff malformed root schema is invalid (64)** even
+  when the root schema is only added or removed beside a
+  `$defs`/`definitions`/`schemas`/`components.schemas`
+  container (was classified schema-added/removed); a named
+  schema literally called `(root)` beside a root schema is
+  likewise invalid (duplicate name).
 - **Owners must be named people**: team/crew/org/company/
   role-title/placeholder owners (Payments Team, Acme Corp,
   Chief Technology Officer, todo) are invalid; a team may
@@ -595,6 +606,46 @@ below can change exit codes or invalidate previously accepted input:
   earn nothing; coverage singular todo/placeholder
   noun phrases valid, bare markers invalid.
   Tests: whole-stack-r41a/b/b2/c/cov.
+
+### Whole-stack hardening round 42 (review round 42)
+
+- Negation glyph shape family (cross/ban/dash/
+  combining-overlay) negates scope; any-separator
+  confirmed-qualifier confirms nothing; sanitize
+  XML service-url/conn/private and CLI login/upload
+  families; filler reasons/owners suppress nothing.
+  Shoulds: heading separators, absolute-home broad
+  patterns, PoC suffix/output trees, benign
+  descriptor preservation, hidden classes, scanner
+  off/none/all/files/folders keys.
+- Entry effect-free statements credit no auth;
+  assignment-call, class-method, computed/optional
+  auth-alias, Proxy apply/revocable, copying-array,
+  Function/eval-alias next forms review-required;
+  ES export keyword no longer makes file-route
+  GETs sensitive; budget gaps named consistently;
+  boundaries tsx tsImport loader.
+- Design hedge families name nothing (by default/
+  in practice hedges; indefinitely names); eval
+  descriptor model names earn nothing; coverage
+  filler invariants invalid, fixme/todo/placeholder
+  noun phrases widened; supply link labels canonical.
+  Tests: whole-stack-r42a/b/b2.
+- Group C: contract-diff hybrid root schema beside
+  `$defs`/`definitions`/`schemas`/`components.schemas`
+  diffs as root plus named schemas (optional root field /
+  root description / unused named schema compatible;
+  required-field removal and root type narrowing still
+  break; identical hybrids clean); full OpenAPI/Swagger
+  `info` metadata ignored (`info.version` bump alone
+  clean, `paths`/version key still breaking surfaces,
+  oasdiff still the OpenAPI differ); fitness
+  `--run-fitness` messages state only
+  `command: node <script>` executes and
+  npm/`script:`/`reference:` checks are shape-validated
+  only and gap (exit 10); install malformed/JSONC
+  `hooks.json` exits 64 (was 1). Tests:
+  `tests/whole-stack-r42c.test.js`.
 
 ### Whole-stack hardening round 32 (review round 32)
 
@@ -1878,7 +1929,7 @@ verification, fitness entries pointing at real repo checks.
 - `cleanText` helper is duplicated across five scripts
   with divergent bounds/replacement characters
   (consolidation deferred, not behavior-neutral).
-- entry-points.js heuristic is 12,404 lines; split/ceiling
+- entry-points.js heuristic is 13,560 lines; split/ceiling
   deferred, false positives fail closed to review.
 - Install's exact child-process allowlist will refuse a
   legitimate future Ponytail hook shape until a maintainer
@@ -1983,9 +2034,11 @@ verification, fitness entries pointing at real repo checks.
   blockers): coverage placeholder-noun prose was
   fixed in round 41 — singular todo/placeholder
   noun phrases (`POST /api/todo-items`, `todo
-  deletion requires owner`) are valid in every
-  prose field; bare `TODO:`/`FIXME:` markers and
-  marker-beside-noun forms stay invalid.
+  deletion requires owner`) are valid in the
+  noun-phrase shapes the placeholder check
+  recognizes — a shape boundary, not every prose
+  field or phrasing; bare `TODO:`/`FIXME:` markers
+  and marker-beside-noun forms stay invalid.
   Framework-auth guard spellings beyond the
   explicit 401 return/throw form — Next.js
   `redirect('/login')` after `auth()`, Clerk
@@ -1997,12 +2050,24 @@ verification, fitness entries pointing at real repo checks.
   a named gap, not measured contents: the
   in-tree member's own dependencies still need
   their own lockfile scan. `entry-points.js`
-  was recounted at 12,404 lines after round-41
+  was recounted at 13,560 lines after round-42
   code landed, matching the figure above;
   recount again before release rather than
   trusting either number. Node support remains CI-tested on
   Node 22 only, and the 24-skill uninstall list
   is manual (`npx skills remove`, see INSTALL).
+
+- Round-42 Should backlog (not blockers): pr-status
+  paste forms `#12` and `owner/repo#12` are friction
+  (paste the full PR URL meanwhile); contract-diff
+  OpenAPI handling ignores the whole `info` block
+  (title/description/version, even its removal) beside
+  `components.schemas`/`definitions`, while `paths`
+  and the `openapi`/`swagger` version key stay
+  breaking-until-classified surfaces — it is not an
+  OpenAPI differ, so use oasdiff for OpenAPI
+  documents and review `info` changes by hand if
+  they matter.
 
 ## 1.1.0
 

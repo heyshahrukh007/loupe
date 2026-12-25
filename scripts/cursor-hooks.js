@@ -223,22 +223,22 @@ function readConfig(file) {
         error.message + '); comments and trailing commas (JSONC) ' +
         'are not supported — remove them and fix the JSON in ' +
         file + ', then re-run; nothing was changed');
-      if (duplicate) wrapped.exitCode = 64;
+      wrapped.exitCode = 64; // invalid input, like install
       throw wrapped;
     }
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
-    throw new Error(file + ' must contain a JSON object; nothing was changed');
+    const e = new Error(file + ' must contain a JSON object; nothing was changed'); e.exitCode = 64; throw e;
   }
   if (config.hooks === undefined) config.hooks = {};
   if (!config.hooks || typeof config.hooks !== 'object' || Array.isArray(config.hooks)) {
-    throw new Error(file + ': hooks must be an object; nothing was changed');
+    const e = new Error(file + ': hooks must be an object; nothing was changed'); e.exitCode = 64; throw e;
   }
   for (const [event, entries] of Object.entries(config.hooks)) {
     if (!Array.isArray(entries)) {
-      throw new Error(file + ': hooks.' + event + ' must be an array; nothing was changed');
+      const e = new Error(file + ': hooks.' + event + ' must be an array; nothing was changed'); e.exitCode = 64; throw e;
     }
   }
   return config;
@@ -335,7 +335,7 @@ function entriesFromTemplate(templatePath, token, installRoot, owner) {
       error.message + '); comments and trailing commas ' +
       '(JSONC) are not supported — restore the real ' +
       'checkout template and re-run; nothing was changed');
-    if (duplicate) wrapped.exitCode = 64;
+    wrapped.exitCode = 64; // invalid input, like install
     throw wrapped;
   }
   if (!template || !template.hooks || typeof template.hooks !== 'object' || Array.isArray(template.hooks)) {

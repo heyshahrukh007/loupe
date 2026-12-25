@@ -1040,9 +1040,11 @@ function validateNotes(root, options = {}) {
         !e.weakProtection)
     : [];
   for (const entry of notExecuted) {
-    gaps.push('fitness ' + entry.id + ' check was not executed or ' +
-      'validated (' + entry.check + '); only command: node <script> ' +
-      'and npm script checks are shape-validated');
+    gaps.push('fitness ' + entry.id + ' check was not executed (' +
+      entry.check + '); only command: node <script> checks execute ' +
+      'under --run-fitness — npm/script:/reference: checks are ' +
+      'shape-validated only and gap (exit 10) here rather than ' +
+      'passing; rewrite as command: node <script> to execute it');
   }
   return {
     ok: errors.length === 0 && gaps.length === 0 && findings.length === 0,
@@ -1293,15 +1295,19 @@ function main(argv) {
     }
   }
   if (runFitness && !trustRepo) {
-    console.error('design-notes: --run-fitness executes scripts ' +
-      'named by this repo\'s fitness registry. Re-run with ' +
+    console.error('design-notes: --run-fitness executes only ' +
+      'command: node <script> checks named by this repo\'s fitness ' +
+      'registry (npm/script:/reference: checks are shape-validated ' +
+      'only and gap, exit 10 — they never execute). Re-run with ' +
       '--i-trust-this-repo only if you trust this repo\'s code.');
     return 64;
   }
   if (runFitness) {
-    console.error('design-notes: WARNING executing fitness checks ' +
-      'from ' + path.resolve(root) + ' (trusted-repo mode, ' +
-      'scrubbed environment)');
+    console.error('design-notes: WARNING --run-fitness executes ' +
+      'only command: node <script> fitness checks from ' +
+      path.resolve(root) + ' (trusted-repo mode, scrubbed ' +
+      'environment); npm/script:/reference: checks are ' +
+      'shape-validated only and gap (exit 10), never executed');
   }
   try {
     if (fs.lstatSync(path.resolve(root)).isSymbolicLink()) {

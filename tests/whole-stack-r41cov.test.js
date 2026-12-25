@@ -69,7 +69,6 @@ test('r41cov marker spellings stay invalid', () => {
     'todo items',
     'todo items pending review',
     'placeholder images tbd',
-    'todo deletion requires owner approval',
     'placeholder text here',
   ]) {
     assert.ok(invariantErrors(invariant).length > 0, invariant);

@@ -122,7 +122,11 @@ Rules the checker enforces or the review follows:
   `text-transparent` / `scale-0` classes (including the
   Tailwind important spellings `!hidden` / `hidden!`, the
   arbitrary-property class `[display:none]`, and
-  `w-0 h-0 overflow-hidden`), and a `<style>`-block rule
+  `w-0 h-0 overflow-hidden`), the utility spellings
+  `u-hidden` / `srOnly` / `hidden-xs` / `visuallyHidden`
+  (short prefix and/or responsive suffix around the hidden
+  stem; `overflow-hidden` alone, `not-hidden`, and
+  `unhidden` stay visible), and a `<style>`-block rule
   judged as a selector: element (`section{display:none}`,
   `DIV.gone` — element names are case-insensitive,
   class/id names are not, so `.Gone` matches
@@ -172,7 +176,11 @@ Rules the checker enforces or the review follows:
   "### Example only" / "### Prior version" /
   "### Draft version" / "### Demo" / "### Dead" /
   "### Prototype" / "### Fictional" / "### Test only" /
-  "### For example"), as do
+  "### For example"), any punctuation separator before a
+  trailing qualifier ("Exclusions · demo", "Exclusions =
+  demo", "Exclusions... demo", "Exclusions \\ demo"), and
+  a bracketed prefix qualifier ("[Demo] exclusions",
+  "(Demo) exclusions"), as do
   "Exclusions not in effect" and "Exclusions in abeyance".
   Trailing descriptive prose stays live: "Exclusions for
   legacy API", "Exclusions for prior incidents",
@@ -188,13 +196,32 @@ Rules the checker enforces or the review follows:
   (example)" / "confirmed (demo)" /
   "confirmed (prototype)" confirms nothing, and neither
   does a separator spelling ("confirmed: prototype",
-  "confirmed/prototype", 'confirmed "prototype"'). A
+  "confirmed/prototype", 'confirmed "prototype"'): any
+  non-word separator between "confirmed" and an
+  illustrative qualifier (prototype/mock/demo/fake/test/
+  sandbox/trial/fictional/simulated and kin), in either
+  order ("confirmed · prototype", "confirmed
+  *prototype*", "confirmed `prototype`", "confirmed
+  <prototype>", "confirmed _prototype_", bare "confirmed
+  prototype", "prototype confirmed", "(prototype)
+  confirmed"), confirms nothing, and a strong qualifier
+  spelled as an angle tag ("Status: confirmed <draft>",
+  "<pending>", "<revoked>", "<open>", ...) is read as
+  text, not markup, and breaks confirmation the same
+  way; substantive text ("confirmed: authz guard
+  verified") still confirms. A
   symbol-cluster scope (`≠`/`∉`/`−`/`—`/`+`/`*`/`✗`/`×`
   before a backticked path, `category ≠ authz`,
   `category: *authz`) negates that mention and
   suppresses nothing, as do the not-a-member /
   not-identical / no-entry / empty-set / cross /
-  set-minus glyphs and a spaced negation sign
+  set-minus glyphs, the cross/ban/circle-slash/dash
+  glyph family (`✖`/`❌`/`⛔`/`⌀`/`⊖`/`⦸`/`‒`/`―`/`⸺`
+  and kin, judged by Unicode shape) and combining-overlay
+  math (`∉`/`≠`/`∌`/`≢`/`⊄`/`≉`/`∤` — base plus
+  U+0338/U+20D2-family overlay, preserved through
+  confusable folding) attached, spaced, or bare, and a
+  spaced negation sign
   (`src/ ! src/a.js`, `src/ -- src/a.js` overriding a
   broader prefix); bold (`**src/a.js**`,
   **`src/a.js`**) stays a benign wrapper and covers. A bare scope name (`Scope: admin`,

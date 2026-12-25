@@ -48,8 +48,15 @@ MCP `fetch_url`/`read_file`,
 `curl`/`wget`/`db_query`/`query`/`search`/`command`/
 `terminal`/`fs_read`/`request`/`api_call`
 tools inventory as sensitive (SSRF/file-read surfaces;
-`search_products`/`query_products` stay plain reads), and a
-recognisable body mutation (`db.delete()`) makes a
+`search_products`/`query_products` stay plain reads).
+The ES module `export` declaration keyword is syntax,
+not a data export: a plain Next/SvelteKit file-route
+read (`export async function GET` in
+`src/app/api/catalog/route.ts`, `export function GET`
+in `src/routes/api/ping/+server.js`) is out of scope
+like `app.get('/health')`, while a data-export name
+token (`/export`, an `exportData` handler) stays a
+sensitive read, and a recognisable body mutation (`db.delete()`) makes a
 neutral-named tool — or a `GET` route — state-changing.
 Django `views.py` view functions taking `request` inventory
 even without a decorator (routing lives in `urls.py`);
@@ -170,7 +177,33 @@ forms likewise never gate: `[next()].length`,
 `Reflect.construct(next, [])` (including through a
 bound alias), `new Function("next", "next()")(next)`,
 `eval("next")()`, `Function.prototype.call.call(next)`,
-and `await Promise.resolve(next())`. Decided
+and `await Promise.resolve(next())`. The same holds
+for an effect-free statement beside `next()` — a
+literal/template/regex/object/array expression
+(`"hello"; next();`, `` `hi`; next(); ``,
+`/re/; next();`, `({}); next();`, `[]; next();`),
+a bare reference/member read, or a function/class
+definition checks nothing, exactly like `123;` —
+for an assignment-expression call
+(`(x = next)()`, `[x = next][0]()`), a class-method
+invocation (`class A { m() { next(); } }
+new A().m();`, the static/getter/field spellings),
+a Proxy whose apply trap calls through
+(`new Proxy(next, { apply(t) { return t(); } })()`)
+or a revocable proxy (`Proxy.revocable(next, {})
+.proxy()`, through an alias or destructuring), a
+copying-array container read
+(`[next].toReversed()[0]()`, `toSorted`, `with`,
+`toSpliced`, `reverse`, `sort`, `fill`), and a
+Function/eval alias (`const F = Function;
+F("next()")();`, `const E = eval; E("next()");`,
+`globalThis.Function("next()")();`,
+`const { Function: F } = globalThis; F(...)();`).
+Denied-path aliases keep their meaning through
+computed/optional/destructured spellings too
+(`if (!req["user"]) next();`,
+`const u = req?.user; if (!u) next();`,
+`const { user: u } = req; if (!u) next();`). Decided
 conditions (`JSON.parse("{}") && next()`,
 `if (1 === 1) next()`, `if ("a" === "a") next()`) and
 denied-path aliases (`const ok = req.user;
@@ -181,10 +214,13 @@ for the rejected request too. The checked mirrors
 `!req.user || next()`, `false ? next() : verify()`)
 still classify. Gate-body analysis is budgeted
 (step, recursion-depth, and logical/ternary-chain
-caps): deeply nested if/try statements and long
-`&&`/ternary chains that exceed the budget fail
-closed to `review-required` with a named analysis
-gap, never `authenticated` and never a crash.
+caps): deeply nested if/try statements, long
+`&&`/ternary/concatenation chains, deep bracket
+nesting (2000 parentheses around a call), and long
+template-interpolation runs that exceed the budget
+fail closed to `review-required` with a named
+analysis gap, never `authenticated` and never a
+crash.
 Framework session auth in the handler — NextAuth
 `auth()`/`getServerSession()`, Clerk `auth()`, Supabase
 `auth.getUser()` — classifies `authenticated` only

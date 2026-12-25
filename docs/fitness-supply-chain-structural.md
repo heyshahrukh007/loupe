@@ -39,15 +39,23 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   `reference: <path>`. Validation never executes anything; it
   proves the target exists (script/reference file, `node <path>`
   script, `npm run <name>` / `npm test` defined in package.json).
+  Only `command: node <script>` is an executable check form:
+  `npm ...`, `script:`, and `reference:` checks are
+  shape-validated only, in every mode.
 - `Mode: blocking` gates; `Mode: tracked` reports drift as
   incomplete (exit 10) and never gates. Tracked is for checks a
   team is still earning trust in — it is not a silent skip, because
   tracked drift is never reported clean.
-- `--run-fitness` **executes code from the repo under audit** — the
-  registry names the scripts, so a hostile repo's registry is a code
-  execution vector. It therefore requires the explicit acknowledgement
-  `--i-trust-this-repo`, prints a loud warning, and runs with a
-  scrubbed environment (no inherited tokens/secrets). Only use it on
+- `--run-fitness` **executes only `command: node <script>` checks
+  from the repo under audit** — the registry names those scripts, so
+  a hostile repo's registry is a code execution vector. It does not
+  execute `npm`/`script:`/`reference:` checks: those stay
+  shape-validated only and gap (exit 10) under `--run-fitness`
+  rather than passing. It therefore requires the explicit
+  acknowledgement `--i-trust-this-repo`, prints a loud warning
+  naming that only `command: node <script>` checks execute, and
+  runs with a scrubbed environment (no inherited tokens/secrets).
+  Only use it on
   repos you trust; validation without it never executes anything.
   With it, only `command: node <repo-relative .js> [safe args]` checks
   execute (no shell, bounded time/output). Every other check is
@@ -476,7 +484,14 @@ resolved outside the tree — including a percent-encoded
 traversal spelling — still flags, a link with no resolved
 target is a named gap, and canonical link spellings such
 as `packages/foo/` or `packages//foo` dedupe against the
-member entry instead of reading as a second version),
+member entry instead of reading as a second version; a
+link whose canonical target is not exactly a same-named
+member entry -- `packages/foo/../../outside`,
+`packages/../outside`, `packages\..\outside`,
+`outside/foo`, `packages/foo2`, `PACKAGES/foo` -- is
+still an unmeasured-contents gap, worded by its
+canonical target as a non-member in-tree link, never
+claimed as an in-tree member),
 root `prepack`, nested
 `.pnpm/` store install scripts, `resolutions` `npm:` alias
 redirects (with or without a version), `bunfig.toml` registry

@@ -867,6 +867,30 @@ function ablation(root, withFile, withoutFile) {
     'general', 'primary', 'secondary', 'fallback', 'backup',
     'temporary', 'temp', 'newest', 'stable', 'live',
     'deployed', 'serving', 'state', 'art',
+    // Descriptor-adjective family: deictic/comparative
+    // (that/another/different), ordinariness (regular/
+    // normal/typical/ordinary/common/usual/average),
+    // quality/tier (simple/basic/advanced/powerful/
+    // intelligent/capable/flagship/premium/pro/plus/
+    // ultra/max/elite/ultimate/superior/enhanced), size
+    // (mini/nano/micro), and access/shape (api/online/
+    // general-purpose/multi-modal) words describe a
+    // model without naming one: api-model, that-model,
+    // regular-model, flagship-model, pro-model,
+    // mini-model and kin earn no context, like
+    // large-model/frontier-model. Matching stays
+    // all-token, so a descriptor beside a real name
+    // (gpt-5-mini, gemini-pro) still earns, as do
+    // codename-shaped names (xyz, abc123, model-x).
+    'that', 'another', 'different', 'alternate',
+    'alternative', 'regular', 'normal', 'typical',
+    'ordinary', 'common', 'usual', 'average', 'simple',
+    'basic', 'advanced', 'powerful', 'intelligent',
+    'capable', 'flagship', 'premium', 'pro', 'plus',
+    'ultra', 'max', 'mini', 'nano', 'micro', 'api',
+    'elite', 'ultimate', 'superior', 'enhanced', 'next',
+    'gen', 'online', 'offline', 'purpose', 'multi',
+    'modal',
   ]);
   // Adjectives that only describe a model generically:
   // ai/my/a/this/our/each/one/local/custom/other/main/

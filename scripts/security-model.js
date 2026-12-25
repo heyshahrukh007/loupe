@@ -28,7 +28,8 @@ const {
   QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, SCOPE_STATE_PHRASES,
   FORWARD_NEGATIONS,
   REVOKED_QUALIFIERS,
-  foldConfusables, isSecretCitationPath, isWholeTreePattern,
+  foldConfusables, hasNegationGlyph, isSecretCitationPath,
+  isWholeTreePattern,
   stripBenignClauses, benignClauseLength, CLAIM_NOUNS,
   INVISIBLE_STRIP,
 } = require('./lib');
@@ -257,7 +258,7 @@ function isNegatedPolicyHeading(heading) {
     // is still neutralized below and stays live.
     .replace(/\be\.g\.?\b/g, 'eg')
     .replace(/\bi\.e\.?\b/g, 'ie')
-    .replace(/[*_`#"'\u201c\u201d\u2018\u2019]/g, ' ')
+    .replace(/[*_`#"'\u201c\u201d\u2018\u2019\[\](){}<>]/g, ' ')
     .replace(/\s+/g, ' ').trim());
   const noun = '(?:invariants?|exclusions?|accepted\\s+risks?)';
   if (new RegExp('^(?:not|no|never|non[- ]?|we\\s+(?:do\\s+not|don.t|reject|refuse)|do\\s+not\\s+accept|' +
@@ -269,8 +270,8 @@ function isNegatedPolicyHeading(heading) {
   // "(not active)", "— for example"): the separator, not
   // the bracket shape, marks the qualifier position.
   if (new RegExp('\\b' + noun +
-      '\\b\\s*(?:\\(|\\[|\\{|<|\\u2014|\\u2013|-|:|\\||/)' +
-      '\\s*(?:(?:not\\s+(?:active|live|current|in\\s+effect|' +
+      '\\b\\s*[^\\w\\s]+\\s*' +
+      '(?:(?:not\\s+(?:active|live|current|in\\s+effect|' +
       'real|actual|genuine))|' +
       '(?:for\\s+(?:example|instance|illustration|' +
       POLICY_WEAK_QUALIFIERS + '))|' +
@@ -1057,9 +1058,37 @@ function isHiddenTag(tag, attrs, rules, ancestors, siblings) {
     'scale-x-0', 'scale-y-0', 'visibility-hidden'];
   if (lower.some((name) => HIDDEN_CLASSES.includes(name) ||
       /^(?:is-|has-)?(?:hidden|hide|invisible)$/.test(name) ||
-      /^scale(?:-[xy])?-0$/.test(name))) {
+      /^scale(?:-[xy])?-0$/.test(name) ||
+      // Round 42 utility spellings, by shape: a short
+      // prefix and/or responsive suffix around the hidden
+      // stem (u-hidden, hidden-xs, uHidden, hiddenXs),
+      // and the screen-reader-only camel/kebab family
+      // (srOnly, sr-only, visuallyHidden). Negated forms
+      // (not-hidden, unhidden) and overflow-hidden alone
+      // stay visible.
+      /^(?!(?:not|un|no)[-_])(?:[a-z]{1,3}[-_])?(?:hidden|invisible|hide)(?:[-_](?:xs|sm|md|lg|xl|xxl|only|all|up|down|mobile|desktop|print|screen))?$/
+        .test(name) ||
+      /^(?:sr|screen[-_]?reader|visually)[-_]?only$/.test(name) ||
+      /^visually[-_]?hidden$/.test(name))) {
     return true;
   }
+  // Camel spellings judge by their segments: srOnly,
+  // visuallyHidden, uHidden, hiddenXs hide like the
+  // kebab spellings above.
+  const camelHidden = classes.some((name) => {
+    const segments = name
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const joined = segments.join('-');
+    return joined === 'sr-only' ||
+      joined === 'visually-hidden' ||
+      (/^(?:[a-z]{1,3}-)?(?:hidden|invisible|hide)(?:-(?:xs|sm|md|lg|xl|xxl|only|all|up|down|mobile|desktop|print|screen))?$/
+        .test(joined) &&
+       !segments.includes('overflow') &&
+       !segments.includes('not') &&
+       !segments.includes('un'));
+  });
+  if (camelHidden) return true;
   if (lower.includes('collapse') && !lower.includes('show')) {
     return true;
   }
@@ -1227,6 +1256,32 @@ function visibleLines(lines) {
       }
       rest = rest.slice(end + 1);
       const tag = parsed[2].toLowerCase();
+      // Round 42: a qualifier spelled as an angle tag
+      // ("Status: confirmed <draft>", "<prototype>
+      // confirmed") is qualifier TEXT, not markup to
+      // strip: stripping it laundered the status into a
+      // plain confirmation. Emit it as visible text (a
+      // hidden-attributed spelling still hides normally
+      // below). The vocabulary is the shared qualifier
+      // set plus the illustrative/policy families.
+      const qualifierTag = QUALIFIER_NEGATIONS.has(tag) ||
+        /^(?:prototype|mock|demo|fake|test|sandbox|trial|fictional|simulated|example|sample|placeholder|hypothetical|illustrative|dummy|specimen|exemplar|toy|pretend|sham|bogus|fabricated|imaginary|nonexistent|prior|historical|legacy|outdated|future|upcoming|old|past|draft|pending|proposed|inactive|revoked|void|withdrawn|suspended|lapsed|expired|unverified|tentative|conditional|partial|stale|deprecated|cancelled|canceled|rejected|denied|disputed|uncertain|unresolved|open)$/
+          .test(tag);
+      if (qualifierTag && parsed[1] === '/') {
+        emit(tagText);
+        continue;
+      }
+      if (qualifierTag && parsed[1] !== '/') {
+        const tagAttrs = tagAttributes(parsed[3]);
+        const hiddenSpelling = tagAttrs.has('hidden') ||
+          (tagAttrs.get('aria-hidden') || '').trim()
+            .toLowerCase() === 'true' ||
+          styleDeclHides(normalizeStyle(tagAttrs.get('style')));
+        if (!hiddenSpelling) {
+          emit(tagText);
+          continue;
+        }
+      }
       if (parsed[1] === '/') {
         // Close the matching open element (and anything left
         // unclosed inside it); a stray close closes nothing.
@@ -1770,7 +1825,8 @@ function exclusionScope(entry) {
         // (**`src/a.js`**) is a benign wrapper.
         const cluster = /([^\w\s`]+)$/.exec(before);
         if (cluster && !/^(\*\*|__)$/.test(cluster[1]) &&
-            (/[!~^\u2260\u00ac\u2209\u2212\u2014+*\u2717\u00d7\-\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289]/
+            (hasNegationGlyph(cluster[1]) ||
+             /[!~^\u2260\u00ac\u2209\u2212\u2014+*\u2717\u00d7\-\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289]/
               .test(cluster[1]) ||
              (cluster[1].includes('<') &&
               cluster[1].includes('>')))) return true;
@@ -1778,7 +1834,7 @@ function exclusionScope(entry) {
         // `src/a.js`", "! `src/a.js`", "!! / \u2260\u2260 /
         // ^^ / -- `src/a.js`", round 41) negates the same
         // way; a spaced plus/star is list punctuation.
-        return /(?:[\u2260\u2209\u2717\u00d7!~^\u00ac\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289]+|!=|<>|--)\s+$/
+        return /(?:[\u2260\u2209\u2717\u00d7!~^\u00ac\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289\u2716\u274c\u26d4\u2300\u2296\u229d\u233d\u2349\u235c\u2572\u29b8\u29bb\u29bc\u29f5\u29f6\u29f7\u2a38\u2012\u2015\u2e3a\u2e3b\ufe58\ufe63\u{1f5d9}\u{1f6ab}]+|[^\w\s`][\u0337\u0338\u20d2\u20e0\u20e5\u20e6\u20eb]|!=|<>|--)\s+$/u
           .test(before);
       })(),
     });
@@ -1839,7 +1895,8 @@ function exclusionScope(entry) {
         const symbolNegated = raw.startsWith('+') ||
           (Boolean(symbolCluster) &&
           !/^(\*\*|__)$/.test(symbolCluster[0]) &&
-          (/[!~^\u2260\u00ac\u2209\u2212\u2014*\u2717\u00d7\-=\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289]/
+          (hasNegationGlyph(symbolCluster[0]) ||
+           /[!~^\u2260\u00ac\u2209\u2212\u2014*\u2717\u00d7\-=\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289]/
             .test(symbolCluster[0]) ||
            (symbolCluster[0].includes('<') &&
             symbolCluster[0].includes('>'))));
@@ -2176,11 +2233,46 @@ function isConfirmedText(text, today) {
   if (/(?<!\*)\bconfirmed\*(?!\*)/i.test(folded)) return false;
   // Round 38: "confirmed (example|prior|template)" is an
   // illustrative/historical confirmation, not a live one.
-  // Round 41: the separator spelling does not matter --
-  // "confirmed: prototype", "confirmed \u2014 prototype",
-  // "confirmed/prototype", 'confirmed "prototype"' (and
-  // comma/semicolon/equals/pipe kin) confirm nothing.
-  if (/\bconfirmed\s*(?:[({[<]|:|\u2014|\u2013|-|--|\/|"|\\u201c|'|\u2018|,|;|=|\|)\s*(?:for\s+)?(?:example|prior|template|sample|illustrative|hypothetical|demo|mock|dummy|fictitious|specimen|bygone|prospective|illustration|exemplar|placeholder|erstwhile|abandoned|discarded|scrapped|shelved|dormant|frozen|halted|ended|inoperative|dead|imminent|intended|envisioned|wip|prototype|fictional|simulated|fake|test|sandbox|trial|toy|null|extinct|eol|not\s+(?:active|real|live))\b/i
+  // Round 42, generalized: an illustrative qualifier
+  // ADJACENT to "confirmed" -- any non-word separator
+  // (middle dot, bullet, plus, emphasis/code/angle
+  // wrappers, &, #, @, ~, !, ellipsis, backslash,
+  // underscore emphasis), a bare space, or the qualifier
+  // first ("prototype confirmed", "(prototype)
+  // confirmed") -- confirms nothing. Substantive text
+  // after the separator still confirms ("confirmed:
+  // authz guard verified"): only the qualifier word
+  // itself, adjacent, voids it. Strong qualifiers
+  // (draft/pending/revoked/...) already void via the
+  // qualifier window below; their angle-bracket spelling
+  // in an entry is preserved as text by visibleLines.
+  const ILLUSTRATIVE =
+    'examples?|prior|templates?|samples?|illustrative|' +
+    'illustrations?|hypothetical|demos?|mocks?|dummy|' +
+    'dummies|fictitious|fictional|specimens?|exemplars?|' +
+    'placeholders?|prototypes?|simulated|simulation|' +
+    'fakes?|test|sandbox(?:es)?|trials?|toys?|pretend|' +
+    'shams?|bogus|fabricated|imaginary|nonexistent|' +
+    'bygone|prospective|erstwhile|imminent|intended|' +
+    'envisioned|wip|null|extinct|eol|' +
+    'not\\s+(?:active|real|live)';
+  const SEPARATOR = '(?:[^\\w]|_)*';
+  if (new RegExp('(?<![A-Za-z0-9])confirmed(?![A-Za-z0-9])' +
+        SEPARATOR +
+        '(?:(?:for|as)\\s+)?(?<![A-Za-z0-9])(?:' +
+        ILLUSTRATIVE + ')(?![A-Za-z0-9])|' +
+        '(?<![A-Za-z0-9])(?:' + ILLUSTRATIVE + ')' +
+        '(?![A-Za-z0-9])' + SEPARATOR +
+        'confirmed(?![A-Za-z0-9])', 'i').test(folded)) {
+    return false;
+  }
+  // The strong-qualifier separator spellings that predate
+  // the adjacency rule (abandoned/discarded/scrapped/
+  // shelved/dormant/frozen/halted/ended/inoperative/dead
+  // behind a separator) still void; a benign trailing
+  // clause in its own sentence ("confirmed. Stale cache
+  // checked.") is judged by the window/sentence rules.
+  if (/\bconfirmed\s*(?:[({[<]|:|\u2014|\u2013|-|--|\/|"|\u201c|'|\u2018|,|;|=|\|)\s*(?:for\s+)?(?:abandoned|discarded|scrapped|shelved|dormant|frozen|halted|ended|inoperative|dead)\b/i
       .test(folded)) return false;
   const cleaned = folded
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,

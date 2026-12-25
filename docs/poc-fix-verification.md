@@ -80,7 +80,16 @@ segment naming `node_modules`/`dist`/`build`, `tmp`/`temp`/
 `test-results`/`playwright-report`/`allure-results`,
 `artifacts`/`reports`/`logs`, `.idea`/`.vscode`,
 `external`/`deps`/`.deps`, `site`/`_site`,
-`release`/`debug`,
+`release`/`debug`, numeric-suffix siblings of any
+ephemeral name (`tmp2`/`build2`/`dist2`/`artifacts2`/
+`.idea2`/`.vscode2`), `backup(s)`/`archive(s)`/
+`snapshot(s)`/`dump(s)`/`export(s)`/`upload(s)`/
+`download(s)`/`dependencies`/`extern`/`jacoco`/`lcov`/
+`xcuserdata`/`media`/`assets`/`static`/`public`/
+`resources` (the last five can be legit source trees in
+some repos; the any-segment shape rule still refuses
+them as PoC homes — keep PoCs in `poc/` or
+`.loupe/poc/`),
 `jspm_packages`/`web_modules`/`.pnp`/`.yarn`/
 `.pnpm-store`/`.eggs`/`dist-packages`/`.bundle`/
 `.cargo`/`.m2`/`.ivy2`, `.stack-work`/`dist-newstyle`/

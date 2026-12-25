@@ -105,7 +105,15 @@ kin like `demo2`, generic class names like `llm`/`gpt`/
 `name-of-model`, generic class/platform/vendor-only names
 like `agent`/`endpoint`/`anthropic`/`azure`/`ollama`,
 descriptor names like `large-language-model`/
-`frontier-model`/`base-model`, numbered or attached-number
+`frontier-model`/`base-model` and the descriptor-adjective
+family (`api-model`, `that-model`, `another-model`,
+`regular-model`, `normal-model`, `typical-model`,
+`ordinary-model`, `common-model`, `simple-model`,
+`basic-model`, `advanced-model`, `powerful-model`,
+`intelligent-model`, `capable-model`, `flagship-model`,
+`premium-model`, `pro-model`, `plus-model`, `ultra-model`,
+`max-model`, `mini-model`, `nano-model`, `micro-model`
+and kin), numbered or attached-number
 kin like `ai-1`/`ai2`/`model-version-1`, withheld/
 undisclosed kin, `to-be-determined`/`not-available`/
 `fill-in-model` filler, or a bare version like
@@ -114,7 +122,10 @@ a named gap — a specific name (`gpt-5`, `claude`, `llama`,
 `qwen`, `model-a`) records a model, a generic one does not
 (exit 10) and earns no context however positive the delta —
 the delta may measure a model change, not the skill, and an
-unrecorded model proves nothing either way. Re-run both
+unrecorded model proves nothing either way. A descriptor
+beside a real name (`gpt-5-mini`) and codename-shaped
+names (`xyz`, `abc123`, `model-x`) still record a model;
+matching is all-token, never substring. Re-run both
 sides on one recorded model.
 
 ### Two claims, reported separately

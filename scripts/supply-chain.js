@@ -264,8 +264,14 @@ function parsePackageLock(text) {
   // link: true} beside packages/foo {name: foo, version}
   // is one workspace package, not two versions of foo.
   // The member carries the link marker so the scan names
-  // the unmeasured-contents gap; a link with no member
-  // entry stays, judged by its target alone.
+  // the unmeasured-contents gap. Only a canonical target
+  // that is exactly a same-named member entry dedupes:
+  // packages/foo/../../outside, packages/../outside,
+  // packages\..\outside (canonical: outside),
+  // outside/foo, packages/foo2 and PACKAGES/foo are not
+  // the packages/foo member, however in-tree they read,
+  // so their link stays and is judged (and worded) as a
+  // non-member in-tree link, never an in-tree member.
   const byLockPath = new Map(packages
     .filter((pkg) => pkg.lockPath)
     .map((pkg) => [pkg.lockPath, pkg]));
@@ -273,7 +279,9 @@ function parsePackageLock(text) {
     if (!pkg.link || !inTreeLinkTarget(pkg.resolved)) return true;
     const canonical = canonicalLinkTarget(pkg.resolved);
     const member = canonical ? byLockPath.get(canonical) : null;
-    if (!member || member === pkg) return true;
+    if (!member || member === pkg || member.name !== pkg.name) {
+      return true;
+    }
     member.workspaceLink = canonical;
     return false;
   });
@@ -2422,13 +2430,25 @@ function scanSupplyChain(root, options = {}) {
         reason: pkg.name + ' is a link entry with no ' +
           'resolved target; where it points and what it ' +
           'contains are not measured by the lockfile' });
-    } else if (pkg.workspaceLink ||
-        (pkg.link && inTreeLinkTarget(pkg.resolved))) {
+    } else if (pkg.workspaceLink) {
+      // Proven member: the canonical target is exactly a
+      // same-named member entry (dedupe above).
       gaps.push({ scope: 'declared-dependency',
         reason: pkg.name + ' is an npm workspace link to the ' +
           'in-tree member (' +
-          redactUrl(pkg.workspaceLink || pkg.resolved) +
+          redactUrl(pkg.workspaceLink) +
           '); its contents are not measured by the lockfile' });
+    } else if (pkg.link && inTreeLinkTarget(pkg.resolved)) {
+      // In-tree but not a workspace member entry: still a
+      // gap (never clean), worded by its canonical target
+      // without claiming membership it does not have.
+      gaps.push({ scope: 'declared-dependency',
+        reason: pkg.name + ' is a link entry to an in-tree ' +
+          'path (' +
+          redactUrl(canonicalLinkTarget(pkg.resolved) || '.') +
+          ') that is not a workspace member entry in the ' +
+          'lockfile; its contents are not measured by the ' +
+          'lockfile' });
     } else if (pkg.resolved && !/^https:\/\/(registry\.npmjs\.org|registry\.yarnpkg\.com)\//
       .test(pkg.resolved)) {
       flags.push({ kind: 'non-registry-source', package: pkg.name,

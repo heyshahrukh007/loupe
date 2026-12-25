@@ -21,6 +21,32 @@ function fail(message, exitCode = 1) {
   process.exit(exitCode);
 }
 
+// Exit-code convention: 64 is invalid usage/input, 1 is an
+// install refusal/failure. A malformed hooks.json (JSONC
+// comments/trailing commas, non-object config, hooks not an
+// object, a hooks.<event> that is not an array) is invalid
+// input the user must fix, so install exits 64 for it —
+// cursor-hooks.js already does this for duplicate keys; the
+// other malformed shapes arrive here without an exitCode.
+// The match is anchored to those hooks.json shapes (with
+// their "nothing was changed" tail); symlinked/oversized
+// hooks files, template refusals, and every other failure
+// keep exit 1.
+function installErrorExitCode(error) {
+  if (error && error.exitCode) return error.exitCode;
+  const message = error && error.message ? String(error.message) : '';
+  if (/hooks\.json is not valid strict JSON \(/.test(message) ||
+      /hooks\.json must contain a JSON object; nothing was changed/
+        .test(message) ||
+      /hooks\.json: hooks must be an object; nothing was changed/
+        .test(message) ||
+      /hooks\.json: hooks\..+ must be an array; nothing was changed/
+        .test(message)) {
+    return 64;
+  }
+  return 1;
+}
+
 // Mask comments and string/template/regex literals for the
 // vendored-code scan: a require('lodash'), import(name), or
 // the word createRequire inside a comment or string is prose,
@@ -1488,8 +1514,8 @@ if (require.main === module) {
   try {
     main();
   } catch (error) {
-    fail(error.message || String(error), error.exitCode || 1);
+    fail(error.message || String(error), installErrorExitCode(error));
   }
 }
 
-module.exports = { ensureVendor, maskVendorCode, parseTemplateCommand, installSkills, installPonytailAndConfigure, scrubbedSkillsEnv, isCmdSafePath, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };
+module.exports = { ensureVendor, maskVendorCode, parseTemplateCommand, installSkills, installPonytailAndConfigure, scrubbedSkillsEnv, isCmdSafePath, installErrorExitCode, PONYTAIL_HOOKS, PONYTAIL_TEMPLATE };

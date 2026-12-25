@@ -47,6 +47,12 @@ If install says Ponytail is missing:
 git submodule update --init --recursive
 ```
 
+If install exits **64** naming your `hooks.json`, that file is
+malformed input: it must be strict JSON (JSONC comments/trailing
+commas are not supported) containing a `hooks` object whose
+entries are arrays. Fix the file as the error describes and
+re-run; nothing was changed.
+
 ## Commands
 
 | Command | Owner | Purpose |

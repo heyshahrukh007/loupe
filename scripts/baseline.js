@@ -47,7 +47,8 @@ const {
   INVARIANT_ID, EVIDENCE_LEVELS, FINGERPRINT_ID,
   validatePocFields, fixVerificationGaps, validateSpecVerdict,
   validateOutcomeFields, parseJsonStrict, gitInvocation,
-  SCOPE_NEGATIONS, validOwner, isSecretCitationPath,
+  SCOPE_NEGATIONS, validOwner, PLACEHOLDER_FIRST_NAMES,
+  isSecretCitationPath,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
 const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
@@ -57,7 +58,7 @@ const {
   SEVERITY_RANK, skipDirs, isPlainObject, inside,
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
   QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
-  foldConfusables,
+  foldConfusables, hasNegationGlyph,
   isPlaceholderText, isPocEphemeralDir, controlNameAt,
   stripBenignClauses,
   benignClauseLength,
@@ -973,7 +974,14 @@ function dispositionSuppresses(finding, now = new Date()) {
       CONTROL_OR_BIDI.test(finding.outcomeReason) ||
       // A placeholder reason (TODO/tbd) suppresses nothing,
       // however valid the rest of the disposition looks.
-      isPlaceholderText(finding.outcomeReason)) return false;
+      isPlaceholderText(finding.outcomeReason) ||
+      // A bare role word is no disposition reason either
+      // ("owner"), though "owner accepted" and a coverage
+      // invariant named "owner" stay readable elsewhere.
+      /^(?:owner|owners)$/i.test(
+        foldConfusables(finding.outcomeReason).trim())) {
+    return false;
+  }
   if (finding.verdictReason !== undefined &&
       (typeof finding.verdictReason !== 'string' ||
        isPlaceholderText(finding.verdictReason))) return false;
@@ -987,6 +995,17 @@ function dispositionSuppresses(finding, now = new Date()) {
       !scopeCovers(finding.outcomeScope, finding.file)) return false;
   if (finding.outcome === 'accepted-risk') {
     if (!validOwner(finding.outcomeOwner)) return false;
+    // Round 42: a single placeholder first name (john/
+    // jane/doe/alice/bob) is no accepted-risk owner,
+    // however resolvable a bare first name is as a
+    // security-model owner; Alice Chen stays valid.
+    const ownerTokens = foldConfusables(
+      String(finding.outcomeOwner)).toLowerCase()
+      .split(/[^a-z0-9]+/).filter(Boolean);
+    if (ownerTokens.length === 1 &&
+        PLACEHOLDER_FIRST_NAMES.has(ownerTokens[0])) {
+      return false;
+    }
   } else if (finding.outcomeOwner !== undefined) return false;
   const controlRequired = ['false-positive', 'mitigated', 'used-in-tests']
     .includes(finding.outcome);
@@ -1585,7 +1604,7 @@ function scopeCovers(scope, file) {
   // cover nothing (token punctuation stripping must not erase it).
   if (/\b(?:covered|included|coverage)\?/i.test(scope)) return false;
   const stripToken = (token) => token
-    .replace(/^[`'\"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013+!~^\u00ac\u2717\u00d7\u2212\u2260\u2209\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289-]+/, '')
+    .replace(/^[`'"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013+!~^\u00ac\u2717\u00d7\u2212\u2260\u2209\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289\u2716\u274c\u26d4\u2300\u2296\u229d\u233d\u2349\u235c\u2572\u29b8\u29bb\u29bc\u29f5\u29f6\u29f7\u2a38\u2012\u2015\u2e3a\u2e3b\ufe58\ufe63\u2208\u220b\u2261\u2282\u2283\u2248\u2223\u2225\u2194\u2203\u224d\u2286\u2287\u0337\u0338\u20d2\u20e0\u20e5\u20e6\u20eb=\u{1f5d9}\u{1f6ab}-]+/u, '')
     .replace(/[`'"\u201c\u201d\u2018\u2019)\]}>*_~!?\u2026.:;]+$/, '');
   // Space paths ("src/my file.js covered") tokenize into
   // fragments that never equal the file, so an accepted-risk
@@ -1657,7 +1676,8 @@ function scopeCovers(scope, file) {
       const cluster = /^[^\w\s]+/.exec(unwrapped);
       const symbolNegated = Boolean(cluster) &&
         !/^(\*\*|__)$/.test(cluster[0]) &&
-        (/[!~^\u2260\u00ac\u2209\u2212\u2014+*\u2717\u00d7\-\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289]/
+        (hasNegationGlyph(cluster[0]) ||
+         /[!~^\u2260\u00ac\u2209\u2212\u2014+*\u2717\u00d7\-\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289]/
           .test(cluster[0]) ||
          (cluster[0].includes('<') &&
           cluster[0].includes('>')));

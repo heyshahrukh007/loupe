@@ -267,7 +267,12 @@ carried in every report:
   jiti default export called directly or as a factory
   with a base filename/URL; `importx(specifier,
   parent)` through named/default/namespace/alias or
-  in place); cross-domain
+  in place; `tsImport(specifier, base)` from
+  `tsx/esm/api` (base `import.meta.url`) and
+  `tsx/cjs/api` (base `__filename`) through
+  named/aliased/namespace/default/direct-require
+  forms — the second argument is the base, the first
+  is the loaded specifier); cross-domain
   targets exit 1, same-domain stay clean, non-literal
   targets are named gaps,
   `Reflect.apply(jest.mock, null, [...])`);

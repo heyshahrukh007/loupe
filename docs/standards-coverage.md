@@ -165,11 +165,24 @@ stem (`src/todo.js`, `src/Placeholder.tsx`,
 only a bare exact marker stem or a bare undecided word with
 no extension is a placeholder path. Prose fields (surface, trust_boundary, invariant,
 method, scope, reason, check prose) may use "todo"/
-"placeholder" as a domain noun, singular included
+"placeholder"/"fixme" as a domain noun, singular included
 ("todo items are owner-scoped", `POST /api/todo-items`,
-"todo deletion requires owner"); marker spellings
-(`TODO: check ...`) and marker-beside-noun forms stay
-placeholders.
+"todo deletion requires owner", "placeholder profile
+image is public", "placeholder text is escaped before
+rendering", "fixme comments are not shipped", "fixme
+reports are triaged weekly", and in check prose "todo
+deletion requires owner approval" -- a named subject
+requiring an actor's approval is a control claim, while
+a bare "requires owner approval" defers); marker
+spellings (`TODO: check ...`, hyphenated `place-holder`,
+`to-do: check`, `fix-me`), bare meta phrases
+("placeholder text", "fixme comments"), and
+marker-beside-noun forms stay placeholders. Bare/filler
+invariants name no check either: a reference with no
+claim ("see ticket", "as discussed") or a generic
+assurance with no specific subject ("standard checks
+apply", "usual invariant holds") is placeholder
+evidence.
 Secret-shaped values in any ledger text — including
 `PHPSESSID=`/`passphrase=` assignments and a `Basic <value>`
 credential (prose like "Basic authentication flow" stays

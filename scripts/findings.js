@@ -17,7 +17,8 @@ const { validateCoverage, isPartial } = require('./coverage-ledger');
 const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
-  QUALIFIER_NEGATIONS, isPlaceholderText, isSecretCitationPath,
+  QUALIFIER_NEGATIONS, isPlaceholderText, PLACEHOLDER_FILLER,
+  isSecretCitationPath,
   isPocEphemeralDir, foldConfusables, parseJsonStrict,
   findDuplicateJsonKeys,
   cliGate,
@@ -442,6 +443,41 @@ const PLACEHOLDER_NUMERIC_STEMS = [
   'letmein', 'changeme', 'default', 'temp', 'temporary',
 ];
 
+// Round 42 owner filler: a person/role label (person,
+// human, point of contact, poc, developer, superadmin), a
+// field label (username/login/handle/email/value/input/
+// text/string/title/label/id/key/token/secret/password,
+// first/last), or a deferral/state word (available/
+// waiting/eventually/someday/planned/scheduled/queued/
+// backlog/in progress/under review) names nobody when it
+// is ALL the owner is, alone or combined with the shared
+// placeholder filler vocabulary. A named person beside
+// such a word (Alice Chen, Alice Developer) stays valid.
+const OWNER_FILLER_TOKENS = new Set([
+  'person', 'human', 'point', 'contact', 'poc',
+  'developer', 'developers', 'superadmin', 'super',
+  'username', 'login', 'handle', 'email', 'value',
+  'input', 'text', 'string', 'title', 'label', 'id',
+  'key', 'token', 'secret', 'password', 'passwd', 'first',
+  'last', 'standard', 'misc', 'other', 'etc', 'void',
+  'visitor', 'public', 'some', 'available', 'waiting',
+  'eventually', 'someday', 'planned', 'scheduled',
+  'queued', 'backlog', 'progress', 'review', 'under',
+  'in', 'a', 'an', 'the', 'of', 'for', 'filler', 'name',
+  'owner', 'assignee', 'employee', 'staff', 'member',
+  'qwerty', 'asdf', 'zxcv',
+]);
+// Canonical placeholder people, single-token form: a bare
+// John/Jane/Doe/Alice/Bob (and the crypto-example kin)
+// names nobody accountable; the same name with a surname
+// (Alice Chen, John Smith) is a person. John/Jane Doe in
+// either order already rejects above.
+const PLACEHOLDER_FIRST_NAMES = new Set([
+  'john', 'jane', 'doe', 'alice', 'bob', 'carol', 'dave',
+  'eve', 'frank', 'grace', 'heidi', 'ivan', 'judy',
+  'mallory', 'oscar', 'peggy', 'rupert', 'sybil', 'ted',
+  'victor', 'walter', 'wendy', 'charlie', 'dan', 'erin',
+]);
 function ownerTokens(owner) {
   // Confusable folding: a placeholder owner spelled with a
   // Cyrillic/Greek lookalike, fullwidth letters, or accents
@@ -492,19 +528,29 @@ function validOwner(owner) {
         .includes(token))) {
     return false;
   }
-  // Round 41: an owner made ONLY of filler/assent words
-  // (soon, because, stuff, ok, yes, approved, accepted,
-  // known, legacy, business, test user) names nobody; a
-  // named person beside such a word (Alice Legacy) is a
-  // name and stays valid.
+  // Round 41/42: an owner made ONLY of filler words
+  // (soon, because, stuff, test user, person, point of
+  // contact, username, first last, in progress, under
+  // review) names nobody; a named person beside such a
+  // word (Alice Legacy, Alice Chen) is a name and stays
+  // valid.
   if (tokens.every((token) =>
-      ['unspecified', 'null', 'undefined', 'whatever',
-        'idk', 'dunno', 'someone', 'anyone', 'team',
-        'admin', 'root', 'user', 'users', 'test', 'zxcv',
-        'letmein', 'changeme', 'default', 'temp',
-        'temporary', 'soon', 'because', 'stuff', 'ok',
-        'okay', 'yes', 'approved', 'accepted', 'known',
-        'legacy', 'business'].includes(token))) {
+      PLACEHOLDER_FILLER.has(token) ||
+      OWNER_FILLER_TOKENS.has(token))) {
+    return false;
+  }
+  // Keyboard mash, a repeated-character token, or an
+  // alphabet/keyboard sequence (aaaa, abcd, qwerty)
+  // names nobody. A bare placeholder first name (alice)
+  // stays a resolvable owner here; the stricter
+  // disposition gate in baseline.js rejects it as an
+  // accepted-risk outcomeOwner (round 42).
+  if (tokens.length === 1 &&
+      (
+       /^(.)\1{2,}$/.test(tokens[0]) ||
+       'abcdefghijklmnopqrstuvwxyz'.includes(tokens[0]) &&
+         tokens[0].length >= 4 ||
+       /^(?:qwerty|asdf|zxcv|qwertz|azerty)/.test(tokens[0]))) {
     return false;
   }
   if (tokens.some((token, at) =>
@@ -1636,7 +1682,7 @@ module.exports = {
   PLACEHOLDER_OWNER_TOKENS,
   ROLE_OWNER_TOKENS,
   PLACEHOLDER_NUMERIC_STEMS,
-  validOwner,
+  validOwner, PLACEHOLDER_FIRST_NAMES,
   isSecretCitationPath,
   findDuplicateJsonKeys,
   parseJsonStrict,

@@ -34,12 +34,14 @@ function main() {
   const keepPonytail = args.includes('--keep-ponytail');
   const scope = project ? 'project:' + process.cwd() : 'user';
   const errors = [];
+  const errorCodes = [];
 
   try {
     const file = uninstallLoupeHooks(scope);
     console.log(file ? 'Removed Loupe hooks from ' + file : 'No Loupe hooks to remove.');
   } catch (error) {
     errors.push('Loupe hooks: ' + error.message);
+    errorCodes.push(error.exitCode);
   }
 
   if (keepPonytail) {
@@ -55,6 +57,7 @@ function main() {
       }
     } catch (error) {
       errors.push('Ponytail configuration: ' + error.message);
+      errorCodes.push(error.exitCode);
     }
   } else {
     try {
@@ -73,6 +76,7 @@ function main() {
       }
     } catch (error) {
       errors.push('Ponytail configuration: ' + error.message);
+      errorCodes.push(error.exitCode);
     }
   }
 
@@ -80,7 +84,7 @@ function main() {
 
   if (errors.length) {
     for (const error of errors) console.error(error);
-    process.exitCode = 1;
+    process.exitCode = errorCodes.includes(64) ? 64 : 1;
   }
 }
 

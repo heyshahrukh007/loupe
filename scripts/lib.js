@@ -742,6 +742,35 @@ const FORWARD_NEGATIONS = new Set([
   'other', 'outside', 'beyond', 'non', 'but',
 ]);
 
+// Negation glyphs, judged by shape family (round 42): the
+// cross family (multiplication/cross marks), the ban /
+// circle-slash family (no-entry, empty set, circled minus
+// and kin), the dash family (hyphen through two/three-em
+// dash, minus, set-minus), the not sign, and ANY base
+// carrying a combining negation overlay (long/short solidus
+// overlay, vertical-line overlay, reverse-solidus overlay,
+// enclosing circle-backslash): a precomposed negated math
+// sign decomposes to base + overlay under NFD, so preserving
+// the overlay through foldConfusables below makes every
+// such glyph negate without listing each code point.
+// One helper for baseline scopeCovers and security-model
+// exclusionScope, so the glyph vocabulary cannot drift.
+const NEGATION_OVERLAYS = new Set([
+  '\u0337', '\u0338', '\u20d2', '\u20e5', '\u20e6',
+  '\u20eb', '\u20e0',
+]);
+const NEGATION_GLYPH_RE = new RegExp(
+  '[!~^\\u00ac\\u00d7\\u2010\\u2012\\u2013\\u2014\\u2015' +
+  '\\u2212\\u2216\\u2205\\u2296\\u2298\\u229d\\u2300\\u233d' +
+  '\\u2349\\u235c\\u2572\\u2573\\u26d4\\u2715\\u2716\\u2717' +
+  '\\u2718\\u274c\\u29b8\\u29bb\\u29bc\\u29f5\\u29f6\\u29f7' +
+  '\\u2a2f\\u2a38\\u2e3a\\u2e3b\\ufe58\\ufe63' +
+  '\\u{1f5d9}\\u{1f6ab}]|' +
+  '[\\u0337\\u0338\\u20d2\\u20e0\\u20e5\\u20e6\\u20eb]', 'u');
+function hasNegationGlyph(cluster) {
+  return NEGATION_GLYPH_RE.test(String(cluster || ''));
+}
+
 // Unicode confusable folding for the confirmation / scope /
 // owner / placeholder tokenizers: NFKC (fullwidth, ligatures,
 // mathematical letters), accent stripping (pend\u00edng ->
@@ -818,9 +847,23 @@ function foldConfusables(value) {
   // (ǫ -> o + ogonek) before the map could claim them.
   const map = (text) => text.replace(CONFUSABLE_RE,
     (char) => CONFUSABLES[char] || char);
+  // Combining negation overlays survive accent stripping
+  // (round 42): NFD decomposes a precomposed negated sign
+  // to base + U+0338, and a hand-spelled base + overlay
+  // reads negated too; stripping the overlay left the
+  // positive base and the negation evaporated. Other
+  // marks (accents) still strip. Private-use stand-ins
+  // keep NFC from recomposing base + overlay and hiding
+  // the overlay again.
+  const overlays = [...NEGATION_OVERLAYS];
   return map(map(stripped).normalize('NFKC'))
-    .normalize('NFD').replace(/\p{M}/gu, '')
-    .normalize('NFC');
+    .normalize('NFD')
+    .replace(/\p{M}/gu, (mark) => NEGATION_OVERLAYS.has(mark)
+      ? String.fromCharCode(0xE010 + overlays.indexOf(mark))
+      : '')
+    .normalize('NFC')
+    .replace(/[\uE010-\uE016]/g, (standIn) =>
+      overlays[standIn.charCodeAt(0) - 0xE010]);
 }
 
 // Placeholder evidence/reason text, one definition for coverage
@@ -844,7 +887,7 @@ const PLACEHOLDER_ANYWHERE = new Set( // r37: fixme too
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2, wip3): the owner rule already knew these;
 // evidence/reason text now shares the shape.
-const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|test|sample|demo|mock|example|dummy|fictitious|specimen|blah|asdf|qwerty|fake|stub|foo|bar|baz|foobar|abc|xyz|unspecified|whatever|idk|dunno|someone|anyone|team|admin|root|user|zxcv|letmein|changeme|default|temp|temporary|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
+const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|test|sample|demo|mock|example|dummy|fictitious|specimen|blah|asdf|qwerty|fake|stub|foo|bar|baz|foobar|abc|xyz|unspecified|whatever|idk|dunno|someone|anyone|team|admin|root|user|zxcv|letmein|changeme|default|temp|temporary|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised|nobody|noone|anybody|somebody|person|human|filler|wontfix|asap|someday|eventually|benign|harmless|minor|trivial|cosmetic|generic|standard|misc|backlog|queued|planned|scheduled|roadmap|poc|beta|alpha|internal|staging|sandbox|fixture|snapshot|baseline|allowlisted|suppressed|ignored|disabled|unused|historical|archived|obsolete|outdated|stale|expired|overdue|deprecated)\d+$/;
 const PLACEHOLDER_EXACT = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'example',
   'dummy', 'undecided', 'unknown', 'none', 'xxx', 'wip',
@@ -892,6 +935,80 @@ const PLACEHOLDER_EXACT = new Set([
   'temp', 'temporary', 'soon', 'because', 'stuff', 'ok',
   'yes', 'approved', 'accepted', 'known', 'legacy',
   'business']);
+// Round 42 filler vocabulary, by family: nobody-in-
+// particular people, deferral/time, dismissal ("not an
+// issue", "by design", "low risk", "ship it"), environment-
+// only, dead/legacy state, generic descriptors, reference-
+// elsewhere, and process nouns (check/review/audit/spike)
+// name no evidence. A reason made ONLY of these words (any
+// combination: "minor issue, will fix later", "internal
+// test data only", "see ticket, follow up next sprint")
+// is placeholder; one substantive token ("admin guard
+// rejects cross-tenant requests") breaks the shape and
+// the claim rules below judge the sentence.
+const PLACEHOLDER_FILLER = new Set([
+  'nobody', 'noone', 'anybody', 'somebody', 'everybody',
+  'everyone', 'someone', 'anyone', 'person', 'persons',
+  'human', 'humans', 'employee', 'employees', 'staff',
+  'member', 'members', 'assignee',
+  'assignees', 'developer', 'developers', 'admin', 'user',
+  'users', 'team', 'root', 'visitor', 'visitors', 'public',
+  'individual', 'folks',
+  'someday', 'eventually', 'asap', 'shortly', 'soon',
+  'later', 'tomorrow', 'underway', 'ongoing', 'backlog',
+  'queued', 'scheduled', 'planned', 'roadmap', 'next',
+  'sprint', 'follow', 'up', 'followup', 'action', 'actions',
+  'item', 'items', 'needs', 'need', 'work', 'will', 'fix',
+  'fixes', 'tbf', 'waiting', 'awaiting', 'progress',
+  'wontfix', 'wont', 'won', 't', 'as', 'is', 'leave', 'no',
+  'not', 'an', 'a', 'issue', 'issues', 'bug', 'bugs', 'by',
+  'design', 'intended', 'expected', 'behavior', 'behaviour',
+  'behaviors', 'false', 'alarm', 'alarms', 'benign',
+  'harmless', 'low', 'risk', 'risks', 'acceptable',
+  'accepted', 'tolerated', 'waived', 'exempt', 'exception',
+  'exceptions', 'special', 'case', 'cases', 'edge', 'known',
+  'limitation', 'limitations', 'tradeoff', 'tradeoffs',
+  'workaround', 'workarounds', 'hack', 'hacks', 'quick',
+  'good', 'enough', 'fine', 'for', 'now', 'ship', 'it',
+  'yolo', 'important', 'priority', 'minor', 'trivial',
+  'cosmetic', 'info', 'note', 'notes', 'comment', 'comments',
+  'observation', 'observations', 'finding', 'findings',
+  'problem', 'problems', 'concern', 'concerns', 'question',
+  'questions', 'check', 'checks', 'verify', 'review',
+  'reviews', 'audit', 'audits', 'spike', 'poc', 'experiment',
+  'experiments', 'pilot', 'beta', 'alpha',
+  'internal', 'dev', 'staging', 'test', 'qa', 'sandbox',
+  'demo', 'only', 'fake', 'data', 'fixture', 'fixtures',
+  'snapshot', 'snapshots', 'baseline', 'baselines', 'mock',
+  'sample', 'example', 'dummy',
+  'allowlisted', 'suppressed', 'ignored', 'skipped',
+  'disabled', 'dead', 'code', 'unused', 'legacy', 'old',
+  'historical', 'archived', 'obsolete', 'outdated', 'stale',
+  'expired', 'overdue', 'deprecated', 'retired',
+  'generic', 'standard', 'standards', 'normal', 'regular',
+  'usual', 'typical', 'common', 'general', 'various',
+  'misc', 'other', 'etc', 'stuff', 'thing', 'things',
+  'reason', 'reasons',
+  'discussed', 'agreed', 'per', 'discussion', 'see',
+  'ticket', 'tickets', 'above', 'below', 'doc', 'docs',
+  'document', 'documents', 'link', 'reference', 'ref',
+  'filler', 'text', 'placeholder', 'blah', 'whatever',
+  'because', 'ok', 'okay', 'yes', 'approved', 'business',
+  'temp', 'temporary', 'default', 'unspecified', 'null',
+  'undefined', 'idk', 'dunno', 'zxcv', 'letmein',
+  'changeme', 'todo', 'tbd', 'tba', 'tbc', 'wip', 'fixme',
+  'pending', 'unknown', 'none', 'xxx', 'xxxx', 'lorem',
+  'ipsum', 'asdf', 'qwerty', 'foo', 'bar', 'baz', 'foobar',
+  'abc', 'xyz', 'qux', 'stub', 'nothing', 'something',
+  'missing', 'omitted', 'withheld', 'confidential',
+  'the', 'this', 'that', 'of', 'to', 'in', 'on', 'at', 'or',
+  'and', 'be', 'been', 'being', 'are', 'was', 'were', 'do',
+  'does', 'done', 'has', 'have', 'had', 'our', 'we', 'you',
+  'me', 'my', 'here', 'there', 'all', 'any', 'some', 'more',
+  'most', 'very', 'really', 'just', 'also', 'still', 'yet',
+  'already', 'currently', 'presently', 'available', 'void',
+  'waiting', 'eventually', 'someday',
+]);
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
@@ -1717,7 +1834,7 @@ function isPlaceholderText(value, options = {}) {
     return false;
   }
   if (['tbd', 'todo', 'tobedetermined', 'tobedecided', 'na',
-      'notapplicable'].includes(compact)) {
+      'notapplicable', 'asis'].includes(compact)) {
     return true;
   }
   if (tokens.some((token) => PLACEHOLDER_ANYWHERE.has(token) ||
@@ -1748,18 +1865,29 @@ function isPlaceholderText(value, options = {}) {
   // requests", "business owner approved compensating
   // control after review") breaks the all-filler shape
   // and the claim rules below judge it.
+  // Grammar words alone ("a", "no", "as") are not filler
+  // evidence: a coverage surface "a" and a verdictReason
+  // "no" are terse, not placeholder. An all-filler reason
+  // needs at least one substantive filler token beside
+  // any grammar ("no action", "not an issue").
+  const GRAMMAR = ['a', 'an', 'the', 'as', 'is', 'are',
+    'was', 'were', 'be', 'been', 'being', 'by', 'for',
+    'of', 'to', 'in', 'on', 'at', 'or', 'and', 'it', 'its',
+    'this', 'that', 'no', 'not', 'up', 't', 'per', 'do',
+    'does', 'has', 'have', 'had', 'our', 'we', 'you', 'me',
+    'my', 'here', 'there', 'all', 'any', 'some', 'more',
+    'most', 'very', 'really', 'just', 'also', 'still',
+    'yet', 'already', 'currently', 'presently'];
   if (tokens.length >= 2 && tokens.every((token) =>
-      ['unspecified', 'null', 'undefined', 'whatever',
-        'idk', 'dunno', 'someone', 'anyone', 'team',
-        'admin', 'root', 'user', 'users', 'test', 'zxcv',
-        'letmein', 'changeme', 'default', 'temp',
-        'temporary', 'soon', 'because', 'stuff', 'ok',
-        'okay', 'yes', 'approved', 'accepted', 'known',
-        'legacy', 'business', 'by', 'the', 'a', 'an', 'is',
-        'it', 'this', 'that', 'for', 'reason', 'reasons',
-        'risk', 'issue', 'thing', 'things']
-        .includes(token))) return true;
-  if (tokens.length === 1) return PLACEHOLDER_EXACT.has(tokens[0]);
+      PLACEHOLDER_FILLER.has(token)) &&
+      tokens.some((token) => !GRAMMAR.includes(token))) {
+    return true;
+  }
+  if (tokens.length === 1) {
+    return !GRAMMAR.includes(tokens[0]) &&
+      (PLACEHOLDER_EXACT.has(tokens[0]) ||
+       PLACEHOLDER_FILLER.has(tokens[0]));
+  }
   // Fake subject: unknown/nobody/fake/imaginary/
   // nonexistent + a control noun ("unknown guard
   // rejects cross-tenant requests in
@@ -3461,6 +3589,21 @@ const POC_EPHEMERAL_DIRS = new Set([
   'artifacts', 'reports', 'logs', '.idea', '.vscode',
   'external', 'deps', '.deps', 'site', '_site',
   'release', 'debug',
+  // Round 42 ephemeral trees: backup/archive/snapshot/
+  // dump/export/upload/download output, dependency and
+  // extern trees, coverage output (jacoco/lcov), Xcode
+  // user state, and media/assets/static/public/resources
+  // trees. The last group can be legitimate source in
+  // some repos; the existing shape rule (any segment)
+  // still refuses an artifact under them, because a PoC
+  // in a served/static tree is not proof either way --
+  // keep PoCs in poc/ or .loupe/poc/.
+  'backup', 'backups', 'archive', 'archives', 'snapshot',
+  'snapshots', 'dump', 'dumps', 'export', 'exports',
+  'upload', 'uploads', 'download', 'downloads',
+  'dependencies', 'extern', 'jacoco', 'lcov',
+  'xcuserdata', 'media', 'assets', 'static', 'public',
+  'resources',
 ]);
 // Shape rule beside the set, so the next spelling of the
 // same tree (.<tool>_cache, <x>-generated, .<x>-output,
@@ -3468,8 +3611,14 @@ const POC_EPHEMERAL_DIRS = new Set([
 // private home (.loupe/poc/) and a plain poc/ tree are
 // not ephemeral and stay accepted.
 function isPocEphemeralDir(segment) {
-  const name = String(segment).toLowerCase();
-  if (POC_EPHEMERAL_DIRS.has(name)) return true;
+  const raw = String(segment).toLowerCase();
+  // Numeric-suffix siblings (round 42): tmp2/build2/
+  // dist2/artifacts2/.idea2/.vscode2 and the separated
+  // spellings (tmp-2, build_2) are the same vanishing
+  // tree with a counter, so judge the stem.
+  const name = raw.replace(/[-_.]?\d+$/, '');
+  if (POC_EPHEMERAL_DIRS.has(raw) ||
+      POC_EPHEMERAL_DIRS.has(name)) return true;
   return /(^|[._-])cache([._-]|$)/.test(name) ||
     /(^|[._-])generated([._-]|$)/.test(name) ||
     /(^|[._-])codegen([._-]|$)/.test(name) ||
@@ -3485,6 +3634,12 @@ function isPocEphemeralDir(segment) {
     // <x>-external/deps/site/release/debug (and the
     // prefixed spellings) are the same vanishing trees.
     /(^|[._-])(?:artifacts?|reports?|logs?|external|deps|site|release|debug)([._-]|$)/
+      .test(name) ||
+    // Round 42 shape siblings: <x>-backup/archive/
+    // snapshot/dump/export/upload/download/dependencies/
+    // extern/media/assets/static/public/resources (and
+    // the prefixed spellings) are the same trees.
+    /(^|[._-])(?:backups?|archives?|snapshots?|dumps?|exports?|uploads?|downloads?|dependencies|extern|jacoco|lcov|xcuserdata|media|assets|static|public|resources)([._-]|$)/
       .test(name);
 }
 // TypeScript declaration files are not runtime source; one
@@ -3511,11 +3666,13 @@ module.exports = {
   SCOPE_STATE_PHRASES,
   FORWARD_NEGATIONS,
   foldConfusables,
+  hasNegationGlyph,
   benignClauseLength,
   stripBenignClauses,
   CLAIM_NOUNS,
   INVISIBLE_STRIP,
   PLACEHOLDER_PHRASES,
+  PLACEHOLDER_FILLER,
   isPlaceholderText,
   POC_EPHEMERAL_DIRS,
   isPocEphemeralDir,

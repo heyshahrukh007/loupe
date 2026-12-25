@@ -1570,6 +1570,16 @@ function parseSpecifiers(text, relative = '') {
       // non-literal specifier is a named gap.
       ['jiti', 'jiti'],
       ['importx', 'importx'],
+      // tsx's API entry points export tsImport
+      // (specifier, base): tsImport(specifier,
+      // import.meta.url) from 'tsx/esm/api' and
+      // tsImport(specifier, __filename) from
+      // 'tsx/cjs/api' load the specifier relative to
+      // the base argument, exactly like importx. The
+      // package value is the module object; the
+      // tsImport member is the loader.
+      ['tsx/esm/api', 'tsx'],
+      ['tsx/cjs/api', 'tsx'],
     ]);
     const bareLoaders = new Map([
       ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
@@ -1584,6 +1594,7 @@ function parseSpecifiers(text, relative = '') {
       ['createJiti', 'jitiFactory'],
       ['jiti', 'jiti'],
       ['importx', 'importx'],
+      ['tsImport', 'tsImport'],
     ]);
     const replaceObjects = new Set(['td', 'testdouble']);
     const mockeryObjects = new Set(['mockery']);
@@ -2024,6 +2035,10 @@ function parseSpecifiers(text, relative = '') {
             name === 'importx') {
           return { type: 'loader', kind: 'importx' };
         }
+        if (bareLoaders.get(member[1]) === 'tsx' &&
+            name === 'tsImport') {
+          return { type: 'loader', kind: 'tsImport' };
+        }
         if (['jiti', 'jitiInstance'].includes(
               bareLoaders.get(member[1])) &&
             name === 'import') {
@@ -2100,6 +2115,12 @@ function parseSpecifiers(text, relative = '') {
           if (name === 'importx' &&
               current.type === 'loader' &&
               current.kind === 'importx' && !called) {
+            continue;
+          }
+          if (name === 'tsImport' &&
+              current.type === 'loader' &&
+              current.kind === 'tsx' && !called) {
+            current = { type: 'loader', kind: 'tsImport' };
             continue;
           }
           if (name === 'import' &&
@@ -2213,13 +2234,14 @@ function parseSpecifiers(text, relative = '') {
       // proxyquire.noCallThru().load, proxyquire.default
       // (then curried: proxyquire.default.noCallThru()).
       const terminal =
-        /^([\s\S]+?)(?:\s*(?:\?\.|\.)\s*(load|reRequire|stop|proxy|default|createJiti|importx|import)|\s*(?:\?\.)?\s*\[\s*(\u0001\d+\u0002)\s*\])$/
+        /^([\s\S]+?)(?:\s*(?:\?\.|\.)\s*(load|reRequire|stop|proxy|default|createJiti|importx|tsImport|import)|\s*(?:\?\.)?\s*\[\s*(\u0001\d+\u0002)\s*\])$/
           .exec(text);
       if (terminal) {
         const method = terminal[2] ||
           boundaryStringValue(terminal[3]);
         if (['load', 'reRequire', 'stop', 'proxy',
-            'default', 'createJiti', 'importx', 'import']
+            'default', 'createJiti', 'importx', 'tsImport',
+            'import']
             .includes(method)) {
           const base = exprKind(terminal[1]);
           if (base && base.type === 'loader' &&
@@ -2230,6 +2252,11 @@ function parseSpecifiers(text, relative = '') {
           if (base && base.type === 'loader' &&
               method === 'importx' &&
               base.kind === 'importx') return base;
+          if (base && base.type === 'loader' &&
+              method === 'tsImport' &&
+              base.kind === 'tsx') {
+            return { type: 'loader', kind: 'tsImport' };
+          }
           if (base && base.type === 'loader' &&
               method === 'import' &&
               ['jiti', 'jitiInstance'].includes(base.kind)) {
@@ -2455,10 +2482,20 @@ function parseSpecifiers(text, relative = '') {
             objectMemberLoaders.set(
               alias + '.importx', 'importx');
           }
+          if (kind === 'tsx') {
+            objectMemberLoaders.set(
+              alias + '.tsImport', 'tsImport');
+          }
         }
       } else if (kind === 'td') replaceObjects.add(alias);
       else if (kind === 'mockery') mockeryObjects.add(alias);
-      else bareLoaders.set(alias, kind);
+      else {
+        bareLoaders.set(alias, kind);
+        if (kind === 'tsx') {
+          objectMemberLoaders.set(
+            alias + '.tsImport', 'tsImport');
+        }
+      }
     }
     // A curried loader bound to a name carries it too:
     // const pq = proxyquire.noPreserveCache(); pq(path).
@@ -2513,6 +2550,9 @@ function parseSpecifiers(text, relative = '') {
         } else if (kind === 'importx' &&
             property === 'importx') {
           bareLoaders.set(alias, 'importx');
+        } else if (kind === 'tsx' &&
+            property === 'tsImport') {
+          bareLoaders.set(alias, 'tsImport');
         }
       }
     }
@@ -2828,6 +2868,19 @@ function parseSpecifiers(text, relative = '') {
         const pkg = (strings[Number(match[1])] || {}).value;
         const kind = loaderPackages.get(pkg);
         if (!kind || kind === 'jiti') continue;
+        if (kind === 'tsx') {
+          const restAt = match.index + match[0].length;
+          const member =
+            /^\s*(?:(?:\?\.|\.)\s*(tsImport)\b|(?:\?\.)?\s*\[\s*\u0001(\d+)\u0002\s*\])\s*(?:\?\.)?\s*\(/
+              .exec(masked.slice(restAt));
+          if (member && (member[1] ||
+              (strings[Number(member[2])] || {}).value ===
+                'tsImport')) {
+            loaderCall(match.index,
+              restAt + member[0].length - 1, {});
+          }
+          continue;
+        }
         const restAt = match.index + match[0].length;
         const rest = masked.slice(restAt);
         const direct = /^\s*(?:\?\.)?\s*\(/.exec(rest);
@@ -3027,6 +3080,11 @@ function parseSpecifiers(text, relative = '') {
               kind.type === 'member')) {
             const close = balancedCloseAt(open);
             if (close === -1) return;
+            if (kind.kind === 'tsx') {
+              // The tsx API module object is not the
+              // loader; its tsImport member is.
+              return;
+            }
             if (kind.kind === 'jitiFactory') {
               // createJiti(base)(specifier): the factory
               // argument is a base, not a specifier;

@@ -156,7 +156,12 @@ they silence a rule wholesale), including broad lists under
 `ignored_paths` / `ignores` / `whitelist` /
 `white_list` / `white-list` / `allow` /
 `allow_list` / `skip_paths` / `bypass` / `exceptions` /
-`overrides` / `disabled_rules` / `suppress` keys. The key
+`overrides` / `disabled_rules` / `suppress` keys, and the
+bare scope/disable keys `off` / `none` / `all` /
+`everything` / `any` / `files` / `folders` /
+`directories` / `dirs` (broad only when the value is
+broad: `files: ["**"]` flags, a narrow file list does
+not). The key
 vocabulary is generic: an exclusion stem
 (exclude/ignore/skip/suppress/disabled/omit/allowlist and
 kin — including `ignored_vulnerabilities`/`ignored_cves`/
@@ -470,17 +475,45 @@ and `cookie=`/`totp=`/`mnemonic=`/`seedPhrase=`/`sshKey=`/`deployKey=`/`licenseK
 `<seedPhrase>`, `<mnemonic>`, `<walletSeed>`,
 `<keystore>`, `<magicLink>`, `<hmac>`, `<digest>`,
 `<salt>`, `<csrf>`, `<databaseUrl>`,
-`<connectionString>`, `<dsn>`, namespaced or with
+`<connectionString>`, `<dsn>`, one-time-code names
+(`<oneTimeCode>`, `<one-time-code>`, `<onetimecode>`),
+service connection names by shape (`<mongoUri>`,
+`<postgresUrl>`, `<smtpUrl>`, `<kafkaUrl>`, `<grpcUrl>`,
+`<wsUrl>`, `<mongoString>`, `<dbConn>`, `<redisConn>`,
+`<databaseConn>` and kin service stems), and
+`<privateValue>` / `<privateData>`, namespaced or with
 attributes), the same
 names assigned (`keystore=<v>`, `hmac=<v>`, `salt=<v>`),
 the property pair (`name=password value=<v>`,
 `<property name="password" value="<v>"/>`), numeric
 counts staying exact (`TokenCount=5`, `KeyCount=5`),
-descriptor assignments staying readable
-(`passwordPolicy=strong`, `tokenType=bearer`,
-`cookieConsent=yes`),
-`signtool /p <v>`, `certutil -p <v> -importpfx`, and
-`plink -pw <v>` (`-pwfile` names a file and stays),
+descriptor assignments staying readable by descriptor
+stem (`passwordPolicy=strong`, `tokenType=bearer`,
+`cookieConsent=yes`, `passwordPolicyLength=12`,
+`passwordExpiryDays=90`, `tokenLifetimeHours=24`,
+`secretRotationDays=30`, `cookieConsentVersion=2`,
+`passwordMinLength=8`, `sessionCookieName=session`,
+`cookieDomain=example.com`, `tokenIssuer=auth.example.com`,
+`passwordResetUrl=https://example.com/reset`,
+`secretName=mysecret`, `tokenName=mytoken`,
+`<passwordExpiry>90</passwordExpiry>`, and the phrase
+spellings `token count is 5` / `password policy is
+strong`; a credential-shaped descriptor value still
+redacts),
+`signtool /p <v>`, `certutil -p <v> -importpfx`,
+`plink -pw <v>` and putty kin (`kitty`/`mputty`/
+`superputty -pw <v>`; `-pwfile` names a file and stays),
+the CLI credential families by flag shape
+(`schtasks /rp <v>`, `net use Z: \\server\share <v>`,
+login/upload `-p`/`--password` for `az`/`buildah`/
+`oras`/`twine` and kin, `curl --proxy-user user:<v>`,
+`openssl enc -k <v>`, `dotnet nuget push -k <v>`,
+`lftp -u user,<v>`, `ncftp -p <v>`, `memcached -Y <v>`,
+`age`/`rage -p <v>`), positional token logins
+(`vault login <v>`, `cargo login <v>`, `mkpasswd <v>`,
+flag values like `--registry <name>` skipped), and
+`mysql -p 3306` staying readable as a port (attached
+`-p<v>` and non-numeric values still redact),
 archive/user command credentials
 (`zip -P <v>` / `-P<v>` / `-rP <v>`, `7z`/`rar`/`unrar`
 `-p<v>` / `-p <v>`, `net user <name> <v> [/add]` — the
@@ -493,7 +526,13 @@ bare-space npm credential names (`_authToken <v>`, `_auth
 Glob `?` is single-char in broad-allowlist judging: `sr?/**`
 and `s?c/**` match the `src` tree and are broad, as are
 home/env whole-tree patterns (`~/**`, `$HOME/**`,
-`%USERPROFILE%/**`, `$env:USERPROFILE/**`). Home paths
+`%USERPROFILE%/**`, `$env:USERPROFILE/**`) and absolute
+whole-tree patterns (`/home/**`, `/home/alice/**`,
+`/Users/alice/**`, `/root/**`, `C:\Users\alice\**`,
+`C:\**`, `C:/**`, `file:///home/alice/**` — a named file
+under an absolute path, `/home/alice/x.js`, stays
+narrow; `white_list: ["/home/**"]` flags broad and
+config-audit exits 1). Home paths
 redact in text and SARIF alike, including `/root/...`,
 `%APPDATA%\...`, `$env:USERPROFILE\...`, and
 `${env:HOME}/...`.

@@ -68,31 +68,47 @@ function isPlaceholder(value, options) {
     (typeof value === 'string' && /\bfixme\b/i.test(value));
 }
 
-// Ledger prose may use "todo" / "placeholder" as the domain
-// nouns they are in a todo app or an image service ("todo
-// items are owner-scoped", "a todo can only be read by its
-// owner", "POST /api/todo-items", "todo owner boundary",
-// "todo deletion requires owner", "placeholder images are
-// public", "todo app surface reviewed"): a singular noun
-// modifier before a concrete head noun (todo deletion,
-// placeholder image), an article + todo/placeholder, or
-// todo as subject names a real surface/invariant/reason,
-// not a placeholder marker. Marker spellings stay
-// placeholders: "TODO: check isolation", "TODO check
-// isolation", "TODO - items", a bare TODO/FIXME/placeholder,
-// "todo reason" / "placeholder text" (meta head nouns are
-// not domain heads), or a noun use beside another undecided
-// marker ("todo items pending review", "placeholder images
-// tbd"). Rescue replaces the modifier with a neutral noun
-// and re-judges the rest with the shared definition, so
-// other placeholder phrases in the same field still void
-// it; at least two tokens must remain besides the modifier,
-// so a bare noun phrase ("todo items") is no claim. In
-// check prose only, "requires owner / authorization /
-// permission / consent" states the invariant's actor or
-// control, not the deferral template lib.js reads it as
-// ("requires owner approval" still defers); in a reason
-// the same words defer and stay placeholders.
+// Ledger prose may use "todo" / "placeholder" / "fixme" as
+// the domain nouns they are in a todo app, an image
+// service, or a comment linter ("todo items are
+// owner-scoped", "a todo can only be read by its owner",
+// "POST /api/todo-items", "todo owner boundary", "todo
+// deletion requires owner", "placeholder images are
+// public", "placeholder profile image is public",
+// "placeholder text is escaped before rendering", "fixme
+// comments are not shipped", "fixme reports are triaged
+// weekly", "todo app surface reviewed"): a noun modifier
+// before a concrete head noun (todo deletion, placeholder
+// image, optionally through a domain modifier --
+// placeholder profile/user image), a meta head noun with
+// a predicate (placeholder text is escaped, fixme reports
+// are triaged -- a bare "placeholder text" / "fixme
+// comments" is no claim), an article + marker noun, or
+// the marker noun as subject names a real
+// surface/invariant/reason, not a placeholder marker.
+// Marker spellings stay placeholders, hyphenated variants
+// included (place-holder, to-do: check, fix-me):
+// "TODO: check isolation", "TODO check isolation",
+// "TODO - items", a bare TODO/FIXME/placeholder, "todo
+// reason", or a noun use beside another undecided marker
+// ("todo items pending review", "placeholder images
+// tbd"). Bare/filler shapes name no invariant either:
+// a reference with no claim ("see ticket", "refer to the
+// issue", "as discussed/agreed/noted") or a generic
+// assurance with no specific subject ("standard checks
+// apply", "usual invariant holds", "normal controls
+// pass", "the invariant holds"). Rescue replaces the
+// modifier with a neutral noun and re-judges the rest
+// with the shared definition, so other placeholder
+// phrases in the same field still void it; at least two
+// tokens must remain besides the modifier, so a bare noun
+// phrase ("todo items") is no claim. In check prose only,
+// "requires owner / authorization / permission / consent"
+// and, with a named subject, "todo deletion requires
+// owner approval" state the invariant's actor or control,
+// not the deferral template lib.js reads them as; a bare
+// "requires owner approval", and the same words in a
+// reason, defer and stay placeholders.
 const NOUN_MODIFIER_HEADS =
   'items?|lists?|tasks?|subtasks?|entr(?:y|ies)|records?|' +
   'apps?|applications?|features?|endpoints?|routes?|' +
@@ -108,38 +124,98 @@ const NOUN_MODIFIER_HEADS =
   'graphics?|illustrations?|banners?|logos?|sprites?|' +
   'backgrounds?|wallpapers?|covers?|galler(?:y|ies)|' +
   'videos?|audio';
+// Bare/filler field shapes: a reference or generic
+// assurance standing alone names no surface, invariant,
+// or reason, however it is spelled. Bounded to the whole
+// value, so a specific claim merely mentioning a ticket
+// or a discussion still validates.
+function isFillerField(text) {
+  const joined = text.split(/[^a-z0-9]+/).filter(Boolean)
+    .join(' ');
+  return /^(?:see|refer to|check|consult) (?:the |a )?(?:ticket|issue|discussion|doc|document|link|notes?|thread|record|above|below|elsewhere)$/
+      .test(joined) ||
+    /^as (?:discussed|agreed|noted|mentioned|above|below|expected|usual|before|planned)$/
+      .test(joined) ||
+    /^(?:the )?(?:standard|usual|normal|regular|typical|common|generic|default|ordinary) (?:checks?|invariants?|controls?|rules?|validations?|tests?|guards?)(?: apply| applies| holds?| pass| passes| passed| are in place| in place)?$/
+      .test(joined) ||
+    /^(?:the |all )?(?:invariant|check|control|rule|checks|controls|invariants) (?:holds?|applies|apply|passes|pass|passed)$/
+      .test(joined);
+}
 function isPlaceholderField(value, options = {}) {
-  if (!isPlaceholder(value, options)) return false;
-  if (typeof value !== 'string') return true;
-  const text = value.trim().toLowerCase();
+  if (typeof value !== 'string') {
+    return isPlaceholder(value, options);
+  }
+  // Hyphenated marker variants are the same markers:
+  // place-holder / to-do / fix-me judge as placeholder /
+  // todo / fixme (so a bare place-holder and to-do: check
+  // are placeholders, while to-do list claims rescue like
+  // todo list claims). Spaced variants count with marker
+  // punctuation or standing alone.
+  const text = value.trim().toLowerCase()
+    .replace(/\bplace-holder\b/g, 'placeholder')
+    .replace(/\bto-do\b/g, 'todo')
+    .replace(/\bfix-me\b/g, 'fixme')
+    .replace(/^(place holder|to do|fix me)(?=\s*(?:[:\-–—]|$))/,
+      (match) => match.replace(' ', ''));
+  if (isFillerField(text)) return true;
+  if (!isPlaceholder(text, options)) return false;
   // Marker punctuation: a colon or a spaced dash after the
   // word is the TODO: / TODO - spelling, never a compound
   // (todo-items, with no space around the hyphen, is one).
-  if (/\b(?:todos?|placeholder)(?:\s*:|\s+[-–—]|\s*[-–—]\s)/.test(text)) {
+  if (/\b(?:todos?|placeholders?|fixmes?)(?:\s*:|\s+[-–—]|\s*[-–—]\s)/.test(text)) {
     return true;
   }
   let rescued = 0;
+  const rescue = () => { rescued += 1; return 'record'; };
+  // Meta head + predicate (placeholder text is escaped,
+  // fixme reports are triaged), then modifier-through-
+  // domain-modifier + concrete head (placeholder profile
+  // image), then direct concrete head.
   let transformed = text.replace(
-    new RegExp('\\b(?:todos?|placeholder)' +
-      '(?=[\\s\\-_/]+(?:' + NOUN_MODIFIER_HEADS + ')\\b)', 'g'),
-    () => { rescued += 1; return 'record'; });
+    /\b(?:todos?|placeholders?|fixmes?)(?=[\s\-_/]+(?:text|content|values?|names?|titles?|descriptions?|messages?|comments?|reports?|profiles?)\s+(?:is|are|was|were|must|can|cannot|contains?|requires?|never|only)\b)/g,
+    rescue);
   transformed = transformed.replace(
-    /\b(a|an|the|each|every|another|owner'?s|user'?s)\s+(?:todos?|placeholder)\b/g,
+    new RegExp('\\b(?:todos?|placeholders?|fixmes?)' +
+      '(?=[\\s\\-_/]+(?:profile|user|account|tenant|customer|member|default|public|private)' +
+      '[\\s\\-_/]+(?:' + NOUN_MODIFIER_HEADS + ')\\b)', 'g'),
+    rescue);
+  transformed = transformed.replace(
+    new RegExp('\\b(?:todos?|placeholders?|fixmes?)' +
+      '(?=[\\s\\-_/]+(?:' + NOUN_MODIFIER_HEADS + ')\\b)', 'g'),
+    rescue);
+  transformed = transformed.replace(
+    /\b(a|an|the|each|every|another|owner'?s|user'?s)\s+(?:todos?|placeholders?|fixmes?)\b/g,
     (match, article) => { rescued += 1; return article + ' record'; });
   transformed = transformed.replace(
-    /\btodos?\s+(?=(?:are|is|can|must|only|belong|belongs)\b)/g,
+    /\b(?:todos?|placeholders?|fixmes?)\s+(?=(?:are|is|can|must|only|belong|belongs)\b)/g,
     () => { rescued += 1; return 'record '; });
-  if (!rescued) return true;
-  // Any unrescued todo/placeholder token (bare, trailing, or
-  // numeric-suffixed) is still the marker it reads as.
-  if (/\b(?:todos?|placeholder)\d*\b/.test(transformed)) return true;
-  const tokens = text.split(/[^a-z0-9]+/).filter(Boolean);
-  if (tokens.length - rescued < 2) return true;
+  let approvalRescued = false;
   if (options.check) {
+    // A named subject requiring an actor's approval is a
+    // control claim ("todo deletion requires owner
+    // approval"); a bare "requires owner approval" has
+    // no subject and stays a deferral.
+    transformed = transformed.replace(
+      /\b(needs?|requires?)\s+(?:a\s+|an\s+|the\s+)?(?:owner|admin|administrator|manager|approver)(?:'s)?\s+(approval|consent|authorization|authorisation|sign-?off)\b/g,
+      (match, verb, noun, offset) => {
+        const subject = transformed.slice(0, offset)
+          .split(/[^a-z0-9]+/).filter(Boolean);
+        if (subject.length < 2) return match;
+        approvalRescued = true;
+        return verb + ' actor ' + noun;
+      });
     transformed = transformed.replace(
       /\b(needs?|requires?)\s+(?:a\s+|an\s+|the\s+)?(owner|authorization|authorisation|permission|consent)\b(?!\s*(?:'s\b|approval|signoff|sign-off|decision|review|confirmation|input|feedback|reply|to\s+(?:approve|sign|confirm|decide|review)\b))/g,
       '$1 actor');
   }
+  if (!rescued && !approvalRescued) return true;
+  // Any unrescued marker token (bare, trailing, or
+  // numeric-suffixed) is still the marker it reads as.
+  if (/\b(?:todos?|placeholders?|fixmes?)\d*\b/.test(transformed)) {
+    return true;
+  }
+  const tokens = text.split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens.length - rescued < 2) return true;
   return isPlaceholder(transformed, options);
 }
 function isPlaceholderCheck(value) {
