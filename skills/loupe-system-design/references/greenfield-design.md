@@ -11,7 +11,7 @@ Use the user's conversation, PRD, business brief, workflows, diagrams and constr
 - Constraints: existing systems, integrations, platforms, data residency, technology mandates, budget, delivery window and team capabilities when supplied.
 - Explicit exclusions and known dependencies.
 
-If the product goal or target system is missing, ask one concise question before designing. Greenfield input scope follows analysis depth: focused uses the canonical brief and constraints plus capability documents whose paths match the named target; standard uses only the canonical product brief and constraints; deep adds supporting artifacts from clearly scoped architecture/design, ADR/RFC, requirements/specification, API/contract, data/schema/database, domain/capability, integration, event-design, security/threat-model or deployment/infrastructure-design paths, plus explicitly named architecture, API, data-model, security, ADR/RFC or specification files. Relevant structured specifications and diagrams in those scopes can also be included. A `.md` extension alone does not make a file relevant. Do not broaden standard scope by reading every Markdown file. For focused capability design, retain only the canonical product brief and constraints document plus capability documents whose paths identify the target. Do not scan unrelated document contents to discover a match; ask for a document or path when the named capability cannot be located from the bounded inputs. Do not send a large questionnaire. Ask the highest-impact unanswered question first. If the user requests a best-effort design, continue with clearly disclosed assumptions instead of blocking.
+If the product goal or target system is missing, ask one concise question before designing. Greenfield input scope follows analysis depth: focused uses the canonical brief and constraints plus capability documents whose paths match the named target; standard uses only the canonical product brief and constraints; deep adds supporting artifacts from clearly scoped architecture/design, ADR/RFC, requirements/specification, API/contract, data-model/schema, domain/capability, integration-design, event-design, security/threat-model or deployment/infrastructure-design paths, plus explicitly named architecture, API, data-model, security, ADR/RFC or specification files. Relevant structured specifications and diagrams in those scopes can also be included. A `.md` extension alone does not make a file relevant. Do not broaden standard scope by reading every Markdown file. For focused capability design, retain only the canonical product brief and constraints document plus capability documents whose paths identify the target. Do not scan unrelated document contents to discover a match; ask for a document or path when the named capability cannot be located from the bounded inputs. Do not send a large questionnaire. Ask the highest-impact unanswered question first. If the user requests a best-effort design, continue with clearly disclosed assumptions instead of blocking.
 
 ## 2. Build a traceable requirement register
 
@@ -23,7 +23,7 @@ Assign stable IDs:
 
 For each requirement record its statement, source, priority (must/should/could), acceptance criteria, proposed design coverage, validation method and status (addressed/partial/open). Normalize duplicates and expose contradictions; do not silently resolve conflicting stakeholder requirements.
 
-Trace each must-have requirement to one or more proposed components, relationships, data rules, decisions or an explicit gap. Record stable element IDs in the requirement's `coveredBy` list; do not use a free-text coverage sentence as the only link. A diagram label alone is not proof of coverage.
+Trace each must-have requirement to one or more proposed components, relationships or data rules (a decision alone is not coverage), or an explicit gap. Record stable element IDs in the requirement's `coveredBy` list; do not use a free-text coverage sentence as the only link. A diagram label alone is not proof of coverage.
 
 ## 3. Identify non-functional requirements and unknowns
 
@@ -79,7 +79,7 @@ For each consequential architecture decision, create a decision record with:
 - Status: proposed, accepted or deferred.
 - Validation needed before implementation or launch.
 
-For each assumption state its reason, impact if wrong, and how/when it must be validated. For each open question state why it matters and whether it blocks design readiness. Do not hide an unresolved decision inside narrative prose.
+For each assumption state its reason, impact if wrong, owner, due point, and how/when it must be validated. For each open question state why it matters, its owner, due point, and whether it blocks design readiness. Do not hide an unresolved decision inside narrative prose.
 
 ## 7. Validate consistency and readiness
 
@@ -96,7 +96,7 @@ Run a design consistency pass:
 - Risks, assumptions and missing measurements are visible.
 
 Assign one design-readiness status:
-- **ready** — requirements needed to begin implementation planning are sufficiently clear; no blocking requirement or question remains.
+- **ready** — requirements needed to begin implementation planning are sufficiently clear; the brief was inspected (or supplied in conversation), and no blocking requirement/question, open critical/high finding, blocking unknown or unvalidated assumption remains. Proposed decisions alone do not block `ready`; deferred decisions do.
 - **ready-with-open-decisions** — a coherent design can proceed, but named non-blocking decisions or assumptions still need owners and due points.
 - **not-ready** — a critical product decision, must-have requirement or blocking unknown prevents a responsible design recommendation.
 

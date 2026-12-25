@@ -4,7 +4,7 @@ Loupe is the umbrella install: it vendors and activates **Ponytail** (default le
 
 - **Ponytail** owns always-on lean work and `/ponytail lite|full|ultra|off`. Quality-only: `/ponytail-review`, `/ponytail-audit`.
 - **Loupe** `/loupe-review` / `/loupe-audit` run **Ponytail quality + Loupe security** (domain `review-*` / `db-a-plus`). Read-only unless asked to fix (then follow Ponytail). Say **security-only** to skip Ponytail on a Loupe command.
-- **System Design**: `/loupe-design existing|proposed|compare` analyzes implemented architecture, evaluates proposed designs or compares both. Depth `focused|standard|deep` is independent of mode; default standard. `/loupe-architecture` maps architecture; `/loupe-flow` traces critical flows. Read-only by default.
+- **System Design**: `/loupe-design existing|proposed|greenfield|compare` analyzes implemented architecture, evaluates proposed designs, creates a new architecture from a brief, or compares intent with implementation. Depth `focused|standard|deep` is independent of mode; default standard. `/loupe-architecture` maps architecture; `/loupe-flow` traces critical flows. Read-only by default.
 - **`/loupe-pr`** runs the PR review lifecycle (default **review-only**: one GitHub review, no code changes). Pass **`drive`** to fix/reply/re-review/approve. No merge unless asked.
 - When a PR is in scope, post the Loupe status loader (`scripts/pr-status.js start`) **immediately** — before diff read or analysis — and `complete`/`fail` when the review finishes.
 
@@ -16,6 +16,7 @@ Do not install Loupe session hooks alongside Ponytail. Use `node scripts/install
 |-----|-----|
 | Existing architecture analysis | `loupe-system-design` / `/loupe-design existing` |
 | Proposed architecture evaluation | `loupe-system-design` / `/loupe-design proposed` |
+| New architecture from a brief | `loupe-system-design` / `/loupe-design greenfield` |
 | Design vs implementation comparison | `loupe-system-design` / `/loupe-design compare` |
 
 ## Review routing

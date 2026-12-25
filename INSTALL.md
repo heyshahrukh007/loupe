@@ -39,7 +39,7 @@ With `--keep-ponytail`, Ponytail hooks and its current default mode are retained
 
 ## System Design commands
 
-Skills install adds loupe-system-design plus slash skills loupe-design, loupe-architecture, and loupe-flow. Those names are what hosts invoke as /loupe-design existing|proposed|compare, /loupe-design focused|standard|deep, /loupe-architecture, and /loupe-flow. Default depth is standard; /loupe-flow defaults to focused. The capability is read-only by default. See docs/system-design/methodology.md, docs/system-design/output-examples.md and docs/system-design/host-validation.md.
+Skills install adds loupe-system-design plus slash skills loupe-design, loupe-architecture, and loupe-flow. Those names are what hosts invoke as /loupe-design existing|proposed|greenfield|compare, /loupe-design focused|standard|deep, /loupe-architecture, and /loupe-flow. Default depth is standard; /loupe-flow defaults to focused. The capability is read-only by default. See docs/system-design/methodology.md, docs/system-design/output-examples.md and docs/system-design/host-validation.md.
 
 ## Other hosts
 

@@ -12,7 +12,8 @@ function fixture() {
     ['src/services/orders.js', 'module.exports = {};\n'],
     ['src/db/orders.js', 'module.exports = {};\n'],
     ['src/routes/reports.js', 'module.exports = {};\n'],
-    ['requirements/BRIEF.md', '# Product brief\nThe system manages organizations and projects.\n'],
+    ['requirements/BRIEF.md', '# Product brief\nThe system manages organizations and projects for small teams.\n'],
+    ['requirements/CONSTRAINTS.md', '# Constraints\nSingle region deployment for the first release.\n'],
   ]) {
     const file = path.join(root, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -56,7 +57,7 @@ function validGreenfieldReport() {
     mode: 'greenfield',
     depth: 'standard',
     scope: 'multi-tenant project workspace',
-    inspectedFiles: ['requirements/BRIEF.md'],
+    inspectedFiles: ['requirements/BRIEF.md', 'requirements/CONSTRAINTS.md'],
     uninspectedFiles: [],
     findings: [],
     unknowns: [],
@@ -109,13 +110,13 @@ function validGreenfieldReport() {
         id: 'VAL-001',
         area: 'authorization',
         method: 'Test cross-organization project access attempts.',
-        successCriteria: 'A user cannot access another organization\'s project without membership.',
+        successCriteria: 'A user cannot access another organization\'s project without membership.', requirementIds: ['FR-001'],
       }],
       implementationSlices: [{
         id: 'SLICE-001',
         name: 'Organization and project foundation',
         outcome: 'Users can create an organization and a project inside it.',
-        acceptanceCriteria: ['Project is scoped to its organization.', 'Unauthorized cross-tenant access is rejected.'],
+        acceptanceCriteria: ['Project is scoped to its organization.', 'Unauthorized cross-tenant access is rejected.'], requirementIds: ['FR-001'],
         dependsOn: [],
       }],
     },
@@ -203,7 +204,7 @@ describe('live-host System Design report contract', () => {
         id: 'SLICE-002',
         name: 'Project reporting',
         outcome: 'Members can view a scoped project summary.',
-        acceptanceCriteria: ['Summary contains only data from the selected organization.'],
+        acceptanceCriteria: ['Summary contains only data from the selected organization.'], requirementIds: ['FR-001'],
         dependsOn: ['SLICE-001'],
       });
       assert.ok(validateReport(cycle, { repoRoot: root }).some((item) =>
@@ -253,6 +254,165 @@ describe('live-host System Design report contract', () => {
       incomplete.design.decisions[0].status = 'accepted';
       assert.ok(validateReport(incomplete, { repoRoot: root }).some((item) =>
         /at least two architecture options or an optionsRationale/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects fabricated requirement-source headings, pages and coerced lines', () => {
+    const root = fixture();
+    try {
+      for (const source of [
+        { kind: 'file', path: 'requirements/BRIEF.md', heading: 'Fabricated heading' },
+        { kind: 'file', path: 'requirements/BRIEF.md', heading: { evil: 1 } },
+        { kind: 'file', path: 'requirements/BRIEF.md', page: -999 },
+        { kind: 'file', path: 'requirements/BRIEF.md', page: 1 },
+        { kind: 'file', path: 'requirements/BRIEF.md', line: '2' },
+        { kind: 'file', path: 'requirements/BRIEF.md', line: true },
+      ]) {
+        const report = validGreenfieldReport();
+        report.design.requirements[0].source = source;
+        assert.notDeepEqual(validateReport(report, { repoRoot: root }), [],
+          JSON.stringify(source) + ' should be rejected');
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('gates ready on findings, assumptions, unknowns and inspected inputs', () => {
+    const root = fixture();
+    try {
+      const readyReport = () => {
+        const report = validGreenfieldReport();
+        report.design.readiness = 'ready';
+        return report;
+      };
+      assert.deepEqual(validateReport(readyReport(), { repoRoot: root }), [],
+        'proposed decisions alone should not block ready');
+
+      const critical = readyReport();
+      critical.findings.push({
+        ...validReport().findings[0],
+        severity: 'critical',
+        sources: [{ path: 'requirements/BRIEF.md', line: 1 }],
+      });
+      assert.ok(validateReport(critical, { repoRoot: root }).some((item) =>
+        /readiness must be not-ready/.test(item)));
+
+      const assumption = readyReport();
+      assumption.design.assumptions.push({
+        id: 'ASM-001', statement: 'No auth needed.', impact: 'Tenant isolation may fail.',
+        validation: 'Threat-model review.', owner: 'architect', duePoint: 'before implementation',
+      });
+      assert.ok(validateReport(assumption, { repoRoot: root }).some((item) =>
+        /cannot be ready/.test(item)));
+
+      const unknown = readyReport();
+      unknown.unknowns.push({ topic: 'residency', reason: 'Region is unknown.', blocking: true });
+      assert.ok(validateReport(unknown, { repoRoot: root }).some((item) =>
+        /readiness must be not-ready/.test(item)));
+
+      const noInputs = readyReport();
+      noInputs.inspectedFiles = [];
+      noInputs.uninspectedFiles = ['requirements/BRIEF.md'];
+      noInputs.design.requirements[0].source = { kind: 'conversation', reference: 'chat goal' };
+      assert.ok(validateReport(noInputs, { repoRoot: root }).some((item) =>
+        /inspected product brief or a substantive conversationBrief/.test(item)));
+
+      const conversation = readyReport();
+      conversation.inspectedFiles = [];
+      conversation.uninspectedFiles = ['requirements/BRIEF.md'];
+      conversation.design.conversationBrief = 'Build a multi-tenant project workspace for small product teams.';
+      conversation.design.requirements[0].source = { kind: 'conversation', reference: 'chat goal' };
+      assert.ok(validateReport(conversation, { repoRoot: root }).some((item) =>
+        /cannot be ready/.test(item)), 'uninspected brief should block ready');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a relationships rationale for independent multi-component designs', () => {
+    const root = fixture();
+    try {
+      const report = validGreenfieldReport();
+      report.design.recommendedArchitecture.relationships = [];
+      report.design.recommendedArchitecture.relationshipsRationale =
+        'Components are independent offline tools with no runtime interaction.';
+      report.design.requirements[0].coveredBy = ['CMP-PROJECTS'];
+      assert.deepEqual(validateReport(report, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlink and hardlink aliases across inspected and uninspected lists', () => {
+    const root = fixture();
+    try {
+      fs.symlinkSync(path.join(root, 'requirements', 'BRIEF.md'),
+        path.join(root, 'requirements', 'BRIEF-alias.md'));
+      fs.linkSync(path.join(root, 'src', 'routes', 'orders.js'),
+        path.join(root, 'notes-orders.md'));
+      const report = validGreenfieldReport();
+      report.uninspectedFiles = ['requirements/BRIEF-alias.md'];
+      assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+        /both inspected and uninspected/.test(item)));
+
+      const hardlink = validReport();
+      hardlink.inspectedFiles = ['notes-orders.md'];
+      hardlink.findings[0].sources = [{ path: 'notes-orders.md', line: 1 }];
+      assert.ok(validateReport(hardlink, {
+        repoRoot: root, mustNotInspect: ['src/routes'],
+      }).some((item) => /out-of-scope path was inspected/.test(item)));
+      assert.deepEqual(validateReport(hardlink, {
+        repoRoot: root, mustInspect: ['src/routes/orders.js'],
+      }), [], 'must-inspect should accept the same file via hardlink');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects ready without a brief and fabricated heading/page/node locations', () => {
+    const root = fixture();
+    try {
+      fs.writeFileSync(path.join(root, 'notes.md'), '# Notes\n```\n# Fenced fabrication\n```\n<!-- # Comment fabrication -->\n');
+      fs.writeFileSync(path.join(root, 'brief.pdf'), '%PDF-1.4\n/Type /Page\n');
+      const noBrief = validGreenfieldReport();
+      noBrief.inspectedFiles = ['notes.md'];
+      noBrief.uninspectedFiles = ['requirements/BRIEF.md'];
+      noBrief.design.readiness = 'ready';
+      noBrief.design.requirements[0].source = { kind: 'conversation', reference: 'chat' };
+      assert.ok(validateReport(noBrief, { repoRoot: root }).some((item) =>
+        /inspected product brief/.test(item)));
+
+      for (const heading of ['Fenced fabrication', 'Comment fabrication']) {
+        const report = validReport();
+        report.inspectedFiles = ['notes.md'];
+        report.findings[0].sources = [{ path: 'notes.md', heading }];
+        assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+          /heading does not exist/.test(item)), heading);
+      }
+      const page = validReport();
+      page.inspectedFiles = ['brief.pdf'];
+      page.findings[0].sources = [{ path: 'brief.pdf', page: 9999 }];
+      assert.ok(validateReport(page, { repoRoot: root }).some((item) =>
+        /exceeds PDF page count/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('applies must-not-inspect to non-verified finding sources', () => {
+    const root = fixture();
+    try {
+      const report = validReport();
+      report.findings[0].classification = 'inferred';
+      report.findings[0].supportingObservations = ['Route exists.'];
+      report.findings[0].sources = [{ path: 'src/routes/reports.js', line: 1 }];
+      report.uninspectedFiles = ['src/routes/reports.js'];
+      assert.ok(validateReport(report, {
+        repoRoot: root, mustNotInspect: ['src/routes'],
+      }).some((item) => /must-not-inspect scope/.test(item)));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -383,7 +543,7 @@ describe('live-host System Design report contract', () => {
       report.unknowns = [{ topic: 'deployment' }];
       report.diagrams = [{ type: 'component', mermaid: ' ' }];
       const errors = validateReport(report, { repoRoot: root });
-      assert.ok(errors.some((item) => /unknowns\[0\] must include a reason/.test(item)));
+      assert.ok(errors.some((item) => /unknowns\[0\] must include a topic and a reason/.test(item)));
       assert.ok(errors.some((item) => /diagrams\[0\] must include type and Mermaid source/.test(item)));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
