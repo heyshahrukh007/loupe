@@ -4,6 +4,7 @@
 
 const { uninstall: uninstallLoupeHooks, uninstallPonytail } = require('./cursor-hooks');
 const { restoreLoupeManagedDefaultMode } = require('./ponytail-config');
+const { cliGate } = require('./lib');
 
 function completePonytailUninstall(scope, keepPonytail, dependencies = {}) {
   const removeHooks = dependencies.uninstallPonytail || uninstallPonytail;
@@ -12,18 +13,35 @@ function completePonytailUninstall(scope, keepPonytail, dependencies = {}) {
   return restoreMode(scope, keepPonytail ? { keepPonytail: true } : {});
 }
 
+const USAGE = 'usage: uninstall.js [--project] [--keep-ponytail]';
+
 function main() {
-  const args = process.argv.slice(2);
+  const gated = cliGate(process.argv.slice(2), {
+    boolFlags: ['--project', '--keep-ponytail'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) {
+    process.exitCode = gated.exitCode;
+    return;
+  }
+  const args = gated.args;
+  if (args.some((arg) =>
+    !['--project', '--keep-ponytail'].includes(arg))) {
+    console.error(USAGE);
+    process.exitCode = 64;
+    return;
+  }
   const project = args.includes('--project');
   const keepPonytail = args.includes('--keep-ponytail');
   const scope = project ? 'project:' + process.cwd() : 'user';
   const errors = [];
+  const errorCodes = [];
 
   try {
     const file = uninstallLoupeHooks(scope);
     console.log(file ? 'Removed Loupe hooks from ' + file : 'No Loupe hooks to remove.');
   } catch (error) {
     errors.push('Loupe hooks: ' + error.message);
+    errorCodes.push(error.exitCode);
   }
 
   if (keepPonytail) {
@@ -39,6 +57,7 @@ function main() {
       }
     } catch (error) {
       errors.push('Ponytail configuration: ' + error.message);
+      errorCodes.push(error.exitCode);
     }
   } else {
     try {
@@ -57,14 +76,15 @@ function main() {
       }
     } catch (error) {
       errors.push('Ponytail configuration: ' + error.message);
+      errorCodes.push(error.exitCode);
     }
   }
 
-  console.log('Skills are not auto-removed. To drop Loupe skills: npx skills remove loupe loupe-review loupe-audit loupe-help loupe-pr loupe-system-design loupe-design loupe-architecture loupe-flow');
+  console.log('Skills are not auto-removed. To drop all 24 Loupe skills: npx skills remove db-a-plus loupe loupe-architecture loupe-audit loupe-design loupe-flow loupe-help loupe-pr loupe-review loupe-system-design review-advanced review-api-surface review-assurance review-audit-process review-authz review-business-logic review-dos review-frontend review-injection review-insecure-defaults review-integrations review-privacy-ops review-supply-config review-transport');
 
   if (errors.length) {
     for (const error of errors) console.error(error);
-    process.exitCode = 1;
+    process.exitCode = errorCodes.includes(64) ? 64 : 1;
   }
 }
 

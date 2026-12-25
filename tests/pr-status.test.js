@@ -66,12 +66,17 @@ describe('pr-status bodies', () => {
 });
 
 describe('pr-status helpers', () => {
-  it('findStatusComment matches marker', () => {
-    const hit = findStatusComment([
-      { id: 1, body: 'hello' },
-      { id: 2, body: MARKER + '\n<img src="x" width="28" /> **Loupe**' },
-    ]);
-    assert.equal(hit.id, 2);
+  it('findStatusComment matches marker for the posting author', () => {
+    const comments = [
+      { id: 1, body: 'hello', user: { login: 'me' } },
+      { id: 2, body: MARKER + '\n<img src="x" width="28" /> **Loupe**',
+        user: { login: 'me' } },
+    ];
+    assert.equal(findStatusComment(comments, 'me').id, 2);
+    // Fail closed: unknown posting identity selects nothing
+    // for PATCH (a forged marker+signature is never Loupe's).
+    assert.equal(findStatusComment(comments, null), undefined);
+    assert.equal(findStatusComment(comments), undefined);
   });
 
   it('parseArgs reads stage and flags', () => {

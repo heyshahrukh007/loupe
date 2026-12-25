@@ -32,8 +32,10 @@ audit, before finalizing — run a variant sweep:
 5. **Loop until nothing new.** A step that surfaces a new variant
    restarts at step 2 with that variant as a known bug. The sweep
    ends when a full pass over the axes finds nothing new.
-6. **Stay narrow.** One sweep inspects at most ~40 files
-   (`filesScanned` is validated ≤ 40). A wider hunt is split into
+6. **Stay narrow.** One sweep inspects 1–40 files
+   (`filesScanned` is validated as an integer 1–40; 0 is
+   invalid for either outcome — a sweep that scanned zero
+   files is no sweep). A wider hunt is split into
    further sweeps, each with its own recorded query — narrow and
    triaged beats broad and skimmed.
 
@@ -55,7 +57,8 @@ so anyone can re-run it:
   starting with `-`, so a recorded pattern cannot become a grep
   option when re-run). Re-run as `git grep -n -e '<pattern>' -- .`.
 - `axes`: each axis generalized, from the list in step 3.
-- `filesScanned`: integer 0–40.
+- `filesScanned`: integer **1–40** (0 is rejected whatever the
+  outcome; split a hunt wider than 40 into further sweeps).
 - `outcome`: `variants_found` | `none_found`. `none_found` with the
   recorded query is evidence; "we looked" without a query is not.
 
@@ -193,12 +196,64 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   staged, and unstaged — plus untracked files) must match the
   declared `scope.globs` (`**` crosses directories, `*`/`?` stay in
   one segment, a pattern without `/` matches root level only, so
-  write `**/*.md` for Markdown anywhere). Declare scope at drive
+  write `**/*.md` for Markdown anywhere; `!src/secret.js`
+  excludes that path from an otherwise in-scope tree, and at
+  least one positive glob is required). An invalid scope
+  (a doubled `!!` or spaced `! ` negation, a lone `!`,
+  duplicate globs, no positive glob) is a named gap in the
+  analysis itself and never converges, and a changed file
+  must be one canonical repository-relative spelling —
+  `src/../etc/passwd`, `src/./a.js`, `src//a.js`,
+  `./src/a.js`, or a percent-encoded separator/dot is a
+  scope violation, not the in-scope file it spells.
+  Declare scope at drive
   start from the PR's intent; widening it mid-drive is a decision to
   name in chat, not a silent edit. Out-of-scope files include
-  residue (below).
+  residue (below). A scope glob matching everything (`**`, `**/**`,
+  `*/**`, `*`, and wild-segment spellings like `**/?*` / `**/*?`)
+  is a gap and never converges, glob star counts are bounded
+  against ReDoS-shaped patterns, and unknown ledger fields are
+  rejected, not ignored. `--base` is cross-checked against the
+  ledger: `pr.baseRef` must name that ref (`origin/main` for
+  `main`, or an explicitly recorded remote, e.g.
+  `refs/remotes/upstream/main` checked as `upstream/main`) or
+  resolve to the same commit. A slashed recorded branch
+  (`feature/main`) is a branch name, not a recorded remote:
+  `refs/remotes/feature/main` never matches it unless the
+  remote was recorded explicitly. Only `origin` or the recorded remote may
+  stand in for the recorded base: `refs/remotes/evil/main`
+  never matches a recorded `main`, even at the same commit —
+  stripping any remote would let a foreign remote's branch pose
+  as the base. Recording `pr.baseRef: "HEAD"` is itself
+  invalid (64) — it names the head, not a base. `--base HEAD`
+  against
+  a `main` base diffs the head against itself, empties the
+  scope, and is invalid (exit 64) — and the latest recorded
+  round `headSha` must match `HEAD`, or the ledger describes a
+  different head than the one being checked (exit 64; record a
+  new round). Omitting `pr.baseRef` or the latest round's
+  `headSha` does not dodge the cross-check: each omission is a
+  named incomplete gap and the drive never converges (exit 10)
+  until both are recorded. `--root` must be
+  the repository
+  toplevel (a subdirectory root would hide files outside it;
+  exit 64), skip-worktree / assume-unchanged files are named
+  gaps because `git diff` cannot see their modifications —
+  including inside a submodule, where gitignored content
+  and hidden-index (skip-worktree / assume-unchanged)
+  files are invisible to the submodule's own status
+  exactly as at the top level, so the submodule is named
+  in `dirtySubmodules` and convergence is a gap
+  (exit 10), recursively for nested submodules — scope
+  violation filenames are bidi-sanitized in output, and git is
+  invoked with dangerous repo config (`core.fsmonitor`,
+  `core.hooksPath`, external diff/pager, `ext::` transport)
+  neutralized — a crafted `.git/config` must not execute during
+  the check.
 - **Converged** only when the latest round reports zero blocking, no
-  entry is open, no detector fired, and the scope guard ran clean.
+  entry is open, no detector fired, the scope guard ran clean,
+  and `pr.baseRef` plus the latest round's `headSha` are
+  recorded (missing either is incomplete, never converged).
   Deferrals and fix-pin waivers make a converged drive **partial**
   (exit 10) and are named in the report.
 - **Loud non-convergence**: at `maxRounds` (default 10) without

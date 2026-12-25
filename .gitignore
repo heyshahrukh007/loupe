@@ -6,3 +6,4 @@ node_modules/
 !.loupe/boundaries.json
 !.loupe/controls.json
 !.loupe/guidance.md
+!.loupe/fitness.md

@@ -36,8 +36,8 @@ describe('Loupe System Design', () => {
   });
   it('keeps Windows skills-install paths slash-normalized', () => {
     const src = fs.readFileSync(path.join(root, 'scripts', 'install.js'), 'utf8');
-    assert.ok(src.includes("ROOT.replace(/\\\\/g, '/')"));
-    assert.equal(src.includes("ROOT.replace(/\\\\\\\\/g, '/')"), false);
+    assert.ok(src.includes("root.replace(/\\\\/g, '/')"));
+    assert.equal(src.includes("root.replace(/\\\\\\\\/g, '/')"), false);
     assert.equal('E:\\projects\\loupe'.replace(/\\/g, '/'), 'E:/projects/loupe');
     assert.equal('\\\\server\\share\\loupe'.replace(/\\/g, '/'), '//server/share/loupe');
   });

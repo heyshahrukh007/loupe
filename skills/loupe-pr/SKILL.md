@@ -351,9 +351,13 @@ A PR that changes skill prose is a behaviour change: require
 `scripts/eval-check.js validate` green, the touched skill's `SPEC.md`
 updated in the same PR, and — before any claim the change helps — a
 with/without-skill ablation delta over `evals/` (trigger-rate and
-effectiveness reported separately). No seeded case for the skill, or
-delta at/below zero, is a finding/gap to name, not a detail to wave
-through. Details: `docs/eval-harness.md`.
+effectiveness reported separately). The skill earns its context
+only when an effectiveness axis (detection, safe) improves and no
+gating axis (trigger, detection, safe) regresses; passRate delta
+never gates, and a trigger-only improvement earns nothing. No
+seeded case for the skill, or an ablation that does not earn its
+context, is a finding/gap to name, not a detail to wave through.
+Details: `docs/eval-harness.md`.
 
 ## Rationalizations to Reject
 

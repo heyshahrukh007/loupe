@@ -1,0 +1,16 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-fixture-0001",
+      "aliases": ["CVE-0000-0001"],
+      "affected": [
+        {
+          "package": { "name": "express", "ecosystem": "npm" },
+          "ranges": [
+            { "type": "SEMVER", "events": [{ "introduced": "0" }, { "fixed": "4.19.0" }] }
+          ]
+        }
+      ]
+    }
+  ]
+}

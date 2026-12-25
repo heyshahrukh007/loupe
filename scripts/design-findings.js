@@ -22,6 +22,11 @@
 // (baseline + decisions), and findings-to-sarif.js (design run).
 
 const crypto = require('node:crypto');
+const {
+  CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
+  validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
+  cliGate,
+} = require('./lib');
 
 const DESIGN_AXES = new Set([
   'correctness', 'boundaries-ownership', 'data-consistency',
@@ -66,12 +71,7 @@ const DESIGN_GATES = new Set([
 const RULE_ID = /^[a-z][a-z0-9-]{2,80}$/;
 const DECISION_REF = /^ADR-\d{1,6}$/;
 const MAX_STRING = 10000;
-const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/u;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?)?$/;
-
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 function normalizeForFingerprint(value) {
   return String(value || '').normalize('NFC').toLowerCase()
@@ -96,17 +96,10 @@ function optionalString(errors, finding, field, label, max = MAX_STRING) {
   }
 }
 
-function validCalendarDate(ymd) {
-  const [y, m, d] = ymd.split('-').map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
-  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 &&
-    date.getUTCDate() === d;
-}
-
 function isIsoDate(value) {
   return typeof value === 'string' && ISO_DATE.test(value) &&
     validCalendarDate(value.slice(0, 10)) &&
-    !Number.isNaN(Date.parse(value.length === 10 ? value + 'T00:00:00Z' : value));
+    !Number.isNaN(Date.parse(value.length === 10 ? value + 'T23:59:59.999Z' : value));
 }
 
 // Identity is ruleId + component/flow + invariant: rewording the title,
@@ -136,7 +129,7 @@ function isExpiredAcceptance(finding, now = new Date()) {
   return ['accepted-tradeoff', 'deferred-debt'].includes(finding.status) &&
     isIsoDate(finding.expiresAt) &&
     Date.parse(finding.expiresAt.length === 10
-      ? finding.expiresAt + 'T00:00:00Z' : finding.expiresAt) <= now.getTime();
+      ? finding.expiresAt + 'T23:59:59.999Z' : finding.expiresAt) <= now.getTime();
 }
 
 function effectiveStatus(finding, now = new Date()) {
@@ -154,10 +147,18 @@ function isGatingDesignFinding(finding, now = new Date()) {
     DESIGN_SEVERITY_RANK[finding.severity] >= DESIGN_SEVERITY_RANK.major;
 }
 
-function validateDesignFinding(finding, index) {
+const DESIGN_FINDING_FIELDS = new Set([
+  'kind', 'id', 'title', 'flow', 'component', 'invariant',
+  'consequence', 'smallestFix', 'ruleId', 'axis', 'severity',
+  'confidence', 'evidenceKind', 'reversibility', 'blastRadius',
+  'status', 'gate', 'verdict', 'decisionRef', 'revisitWhen',
+  'expiresAt', 'location', 'fitnessMode', 'fingerprint',
+]);
+
+function validateDesignFinding(finding, index, options = {}) {
   const label = 'findings[' + index + ']';
   if (!isPlainObject(finding)) return [label + ' must be an object'];
-  const errors = [];
+  const errors = unknownKeyErrors(finding, DESIGN_FINDING_FIELDS, label);
   if (finding.kind !== 'design') {
     errors.push(label + ': kind must be "design"');
   }
@@ -191,6 +192,8 @@ function validateDesignFinding(finding, index) {
       [...DESIGN_CONFIDENCES].join(', '));
   }
   const evidenceKind = finding.evidenceKind;
+  errors.push(...unknownKeyErrors(evidenceKind,
+    new Set(['state', 'source', 'strength']), label + '.evidenceKind'));
   if (!isPlainObject(evidenceKind) ||
       !EVIDENCE_STATES.has(evidenceKind.state) ||
       !EVIDENCE_SOURCES.has(evidenceKind.source) ||
@@ -235,10 +238,25 @@ function validateDesignFinding(finding, index) {
     'needs-evidence': 'needs-evidence',
     refuted: 'refuted',
   };
-  if (statusVerdict[finding.status] && verdict !== 'unchecked' &&
+  if (statusVerdict[finding.status] &&
       verdict !== statusVerdict[finding.status]) {
+    // Agreement is required at every severity: a minor
+    // accepted-tradeoff with no verifier verdict is suppression
+    // the verifier never saw, exactly like a major one.
     errors.push(label + ': status ' + finding.status +
       ' requires verdict ' + statusVerdict[finding.status]);
+  }
+  if (finding.fitnessMode !== undefined &&
+      !['blocking', 'tracked'].includes(finding.fitnessMode)) {
+    errors.push(label + ': fitnessMode must be blocking or tracked ' +
+      'when present');
+  }
+  if (finding.fingerprint !== undefined &&
+      (typeof finding.fingerprint !== 'string' ||
+       !/^loupe-design-[0-9a-f]{16}$/.test(finding.fingerprint) ||
+       finding.fingerprint !== designFingerprint(finding))) {
+    errors.push(label + ': fingerprint must be the design ' +
+      'fingerprint of this finding (loupe-design-<16 hex>)');
   }
   if (finding.status === 'open' &&
       ['tradeoff-accepted', 'debt-recorded'].includes(verdict)) {
@@ -274,6 +292,11 @@ function validateDesignFinding(finding, index) {
   optionalString(errors, finding, 'revisitWhen', label, 1000);
   if (finding.expiresAt !== undefined && !isIsoDate(finding.expiresAt)) {
     errors.push(label + ': expiresAt must be an ISO date or date-time');
+  } else if (finding.expiresAt !== undefined &&
+      !expiryWithinHorizon(finding.expiresAt.slice(0, 10),
+        options.now || new Date())) {
+    errors.push(label + ': expiresAt is more than 2 years out; an ' +
+      'acceptance that far away is suppression without a review date');
   }
   // Severity calibration, enforced where it is mechanical:
   // - a confirmed blocker/major rests on documented or observed
@@ -299,12 +322,10 @@ function validateDesignFinding(finding, index) {
   // stays in the report/baseline, out of code scanning.
   if (finding.location !== undefined) {
     const location = finding.location;
+    errors.push(...unknownKeyErrors(location,
+      new Set(['file', 'lineStart', 'lineEnd']), label + '.location'));
     if (!isPlainObject(location) ||
-        typeof location.file !== 'string' || !location.file ||
-        location.file.startsWith('/') || location.file.includes('\\') ||
-        /[\0-\x20\x7f-\u009f\u202a-\u202e\u2066-\u2069%#:]/.test(location.file) ||
-        location.file.split('/').some(
-          (part) => !part || part === '.' || part === '..') ||
+        !isRepoRelativePath(location.file) ||
         !Number.isInteger(location.lineStart) ||
         location.lineStart < 1 || location.lineStart > 10000000 ||
         (location.lineEnd !== undefined &&
@@ -316,6 +337,18 @@ function validateDesignFinding(finding, index) {
     }
   }
   return errors;
+}
+
+// Library only: running it directly is invalid usage (64),
+// never a silent exit 0 that reads as a clean check.
+if (require.main === module) {
+  const usage = 'usage: design-findings.js is a library ' +
+    '(validateDesignFinding); run scripts/design.js or ' +
+    'scripts/validate-findings.js instead';
+  const gated = cliGate(process.argv.slice(2), {}, usage);
+  process.exitCode = gated.exitCode !== undefined
+    ? gated.exitCode : 64;
+  if (gated.exitCode === undefined) console.error(usage);
 }
 
 module.exports = {
@@ -338,5 +371,4 @@ module.exports = {
   effectiveStatus,
   isGatingDesignFinding,
   normalizeForFingerprint,
-  CONTROL_OR_BIDI,
 };

@@ -32,7 +32,7 @@ Lifecycle: generate → store → access → use → rotate → version → revo
 
 ## Dependencies
 
-Manifest + lockfile. Check: unpinned, install scripts, typosquat, dependency confusion, known CVE with **reachable** path and runtime exposure.
+Manifest + lockfile. Check: unpinned, install scripts, typosquat, dependency confusion, known CVE with **reachable** path and runtime exposure. Measure first with `node <loupe>/scripts/supply-chain.js scan --root . [--osv <osv.json>]`: it parses package-lock/pnpm-lock itself, offline — install/build scripts, missing integrity, non-registry sources, publisher concentration from offline metadata (absent metadata is `not_inspected`, not zero), duplicate versions. Advisories arrive only as user-supplied OSV JSON (never a network query by default; absence is a named gap, zero measured refuses clean, verdicts clean/flagged/unassessable exit 0/1/10/64). Reachability is direct-imported / direct-declared / transitive-only: an advisory on a direct package is flagged for the reachable-path trace, a transitive-only advisory is guidance to trace the parent chain — never a finding, never dismissed. Counts are measured; acceptable-risk is narrative judgement recorded with evidence. Details: `docs/fitness-supply-chain-structural.md`.
 
 ## CI/CD
 

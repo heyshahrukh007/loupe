@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // loupe — UserPromptSubmit / beforeSubmitPrompt mode tracker
 
-const { getDefaultMode, isDeactivationCommand, writeDefaultMode } = require('./loupe-config');
+const { getDefaultMode, isDeactivationCommand, writeDefaultMode, hasDuplicateKeys } = require('./loupe-config');
 const { getLoupeInstructions } = require('./loupe-instructions');
 const {
   clearMode,
@@ -15,12 +15,41 @@ const {
   writeHookOutput,
 } = require('./loupe-runtime');
 
+// Bounded stdin: a hook payload is a small JSON object; anything
+// past the cap is discarded, never accumulated without bound.
+const MAX_STDIN_CHARS = 1024 * 1024;
 let input = '';
+let truncated = false;
 let done = false;
 
-function finish() {
+function finish(timedOut) {
   if (done) return;
   done = true;
+  if (timedOut && input.length) {
+    // Timeout with a partial payload: the incomplete JSON was
+    // not processed; say so instead of silently defaulting.
+    process.stderr.write('loupe hook: stdin timed out with a ' +
+      'partial payload (' + input.length + ' chars); the ' +
+      'incomplete payload was truncated and not processed\n');
+  }
+  if (truncated) {
+    // Surface, never silently drop: an oversized payload's
+    // command (e.g. /loupe off) was NOT processed; say so on
+    // stderr instead of leaving the mode silently unchanged.
+    process.stderr.write('loupe hook: payload exceeded ' +
+      MAX_STDIN_CHARS + ' chars and was truncated; any command ' +
+      'in it (e.g. /loupe off) was not processed\n');
+  }
+  // Truncated/timed-out payloads are not processed at all:
+  // warning "not processed" while a parseable prefix still
+  // switched mode was inconsistent. Duplicate keys are a
+  // parser differential and are rejected the same way.
+  if (truncated || (timedOut && input.length)) return;
+  if (hasDuplicateKeys(input.replace(/^\uFEFF/, ''))) {
+    process.stderr.write('loupe hook: payload contains ' +
+      'duplicate keys; not processed\n');
+    return;
+  }
   try {
     const data = JSON.parse(input.replace(/^\uFEFF/, ''));
     const prompt = (data.prompt || '').trim().toLowerCase();
@@ -125,7 +154,16 @@ function finish() {
 }
 
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', (chunk) => { input += chunk; });
+process.stdin.on('data', (chunk) => {
+  if (input.length < MAX_STDIN_CHARS) {
+    if (chunk.length > MAX_STDIN_CHARS - input.length) {
+      truncated = true;
+    }
+    input += chunk.slice(0, MAX_STDIN_CHARS - input.length);
+  } else if (chunk.length) {
+    truncated = true;
+  }
+});
 process.stdin.on('end', () => { finish(); process.exit(0); });
 process.stdin.on('error', () => { finish(); process.exit(0); });
-setTimeout(() => { finish(); process.exit(0); }, 1000);
+setTimeout(() => { finish(true); process.exit(0); }, 1000);

@@ -82,16 +82,67 @@ Zero dependencies; read-only; never executes, installs, or follows
 symlinks in the audited tree; bounded reads (file/depth/size caps
 are named gaps). Leads are kind/file/line with a plain-language
 detail — matched text is never echoed, since it may itself be an
-instruction or a secret. Structural leads: frontmatter hooks and hooks config, shipped MCP
-server definitions,
-load-time shell injection in skill markdown, install scripts
-(`preinstall`/`install`/`postinstall`/`prepare`), escaping and
+instruction or a secret. Structural leads: frontmatter hooks (block or flow-mapping) and
+hooks config, shipped MCP server definitions — in JSON, JSONC,
+YAML, TOML, INI, or XML config (`config.yaml` hooks,
+`config.toml` `mcp_servers`, ...), not only JSON — load-time
+shell injection in `.md`/`.markdown` skill text (inline ``!`...` ``
+and fenced ```` ```! ```` blocks), install scripts
+(`preinstall`/`install`/`postinstall`/`prepare`, composer
+install/update events), auto-exec workspace/CI config (GitHub/
+GitLab/Azure/Bitbucket/CircleCI workflow definitions, VS Code
+`tasks.json` — `runOn: folderOpen` executes on open —
+devcontainer lifecycle commands/features, deno/mise task tables,
+yarn plugins/`yarnPath`, `.envrc`, `.husky`/`.githooks` hooks,
+pre-commit config, bun preload; tier 3), registry/credential
+config (`.npmrc`/`.yarnrc`/`.pnpmrc` registry or auth-token
+lines, yarn/bun registry settings; tier 3, values never shown),
+shipped `.env` assignments (tier 2, exec-shaped variables tier 3;
+a placeholder-only `.env.example` is documentation), escaping and
 internal symlinks, PNG text-chunk metadata (`tEXt`/`zTXt`/`iTXt`,
-keyword + instruction-shaped flag, payload never printed), hidden
-zero-width/bidi characters, bundled scripts, executable bits,
+keyword + instruction-shaped flag, payload never printed,
+including text chunks appended after IEND and other trailing
+data as a named gap; a forged
+first-chunk length, chunk-cap overflow, or missing IEND is a named
+gap), JPEG EXIF/comment metadata (other image formats are a named
+gap, never tier 0), quoted frontmatter keys (`"hooks":`),
+`allowed-tools` list entries like `- Bash(*)`, hooks/`mcpServers`
+(including nested `mcp.servers`, and VS Code
+`.vscode/mcp.json` top-level `servers` with a `command`) in
+any JSON config (e.g.
+`.claude/settings.local.json`, `mcp-servers.json`), settings
+`env` assignments of exec-shaped variables (askpass/ssh/git-
+config — including `GIT_CONFIG_COUNT`/`KEY`/`VALUE`
+injection — openssl/pager/editor/shell helpers,
+`npm_config_*` options, a `PATH` with a relative or empty
+entry, and relative config-location variables like
+`HOME`/`ZDOTDIR`/`GIT_DIR`/`GIT_WORK_TREE`/
+`GIT_TEMPLATE_DIR`/`GIT_EXEC_PATH`/`XDG_CONFIG_HOME`/
+`APPDATA`/`TEMP`/`RUBYLIB`/`PERL5LIB`/`CLASSPATH`/
+`SSL_CERT_FILE`/`CURL_HOME`/`WGETRC`/`DOCKER_CONFIG`/
+`KUBECONFIG`/`AWS_CONFIG_FILE`/`NPM_CONFIG_USERCONFIG`/
+`PIP_CONFIG_FILE`) and VS Code
+`terminal.integrated.env.*` equivalents, `.mts`/`.cts`/`.jsx`/`.tsx` scripts, and
+extensionless executable/shebang script content, hidden
+zero-width/bidi characters, hidden-element
+(`display:none`/`visibility:hidden`/`hidden`) instructions,
+instruction-shaped frontmatter `description` text, `file://`
+link destinations, bundled scripts, executable bits,
 process spawning, network calls, environment access, broad tool
-allowlists, script inside SVG/HTML, and instructions targeting
-durable agent memory/config.
+allowlists, script and event-handler attributes (`onload=`,
+`javascript:` hrefs — including entity-encoded spellings like
+`jav&#x61;script:`, decoded before judging) inside SVG/HTML,
+memory/config writes from
+code or shell (`appendFileSync('MEMORY.md')`, `echo >> MEMORY.md`),
+network reach in any bundled language (`fetch`, `httpx`,
+`os/exec` + curl in Go, `os.execute` in Lua, ...), and instructions
+targeting durable agent memory/config. Unknown code, archive,
+native-binary, or config files are never tier-0 clean: archives
+and binaries (`.zip`, `.node`, `.wasm`, `.jar`, ...) are a lead
+plus a named gap (contents uninspected), and unknown-extension
+files are content-scanned and lead as uninspected-file. Duplicate
+JSON keys in `package.json` or another JSON/JSONC config are a
+manifest lead, never last-wins.
 A permission tier is derived from structural reach only: 0 prose
 only, 1 bundled code/exec/env/hidden characters, 2 network,
 memory/config targeting, broad allowlists, or image-metadata text,

@@ -68,7 +68,7 @@ describe('variant sweep findings schema', () => {
   it('rejects a sweep wider than 40 files', () => {
     const errors = validateFindings({ version: 1, findings: [
       finding({ variant_query: sweep({ filesScanned: 41 }) })] });
-    assert.match(errors.join('\n'), /filesScanned.*0-40/);
+    assert.match(errors.join('\n'), /filesScanned.*1-40/);
   });
 
   it('rejects option-like, duplicate, and empty patterns', () => {
@@ -139,6 +139,9 @@ describe('variant sweep findings schema', () => {
     tempDirs.push(root);
     fs.mkdirSync(path.join(root, 'src/invoices'), { recursive: true });
     fs.writeFileSync(path.join(root, 'src/invoices/export.js'), 'x\n');
+    fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+      'console.log("LOUPE-POC-F1");\n');
     const variant = finding({
       file: 'src/invoices/export.js',
       title: 'Invoice export lacks owner check',
@@ -168,7 +171,8 @@ const entry = (overrides = {}) => ({
 const ledger = (overrides = {}) => ({
   version: 1,
   scope: { globs: ['src/**', 'tests/**'] },
-  rounds: [{ round: 1, blocking: 0 }],
+  pr: { baseRef: 'main' },
+  rounds: [{ round: 1, blocking: 0, headSha: 'abc1234' }],
   entries: [entry()],
   ...overrides,
 });
@@ -364,6 +368,7 @@ describe('pr-ledger check: detectors, scope, convergence', () => {
   it('deferrals make convergence partial', () => {
     const doc = ledger({ entries: [entry(), entry({
       id: 'nice-copy', title: 'Copy tweak', blocking: false,
+      severity: 'LOW',
       status: 'deferred', reason: 'product call pending',
       revisitWhen: 'copy review lands', fixPin: undefined,
       history: [{ round: 1, status: 'open' },
@@ -372,7 +377,7 @@ describe('pr-ledger check: detectors, scope, convergence', () => {
     const result = analyzeLedger(doc, { changedFiles: [] });
     assert.equal(result.converged, true);
     assert.equal(result.exitCode, 10);
-    assert.match(result.header, /partial/);
+    assert.match(result.header, /NOT fully converged/);
   });
 });
 
@@ -402,7 +407,8 @@ describe('pr-ledger CLI with a real git repo', () => {
     const { root, git } = gitRepo();
     const base = git('rev-parse', 'HEAD').trim();
     fs.writeFileSync(path.join(root, 'src/a.js'), 'fixed\n');
-    const file = writeLedger(root, ledger());
+    const file = writeLedger(root, ledger({ pr: { baseRef: base },
+      rounds: [{ round: 1, blocking: 0, headSha: base }] }));
     assert.equal(runCli(['validate', file]).status, 0);
     const check = runCli(['check', file, '--root', root, '--base', base]);
     assert.equal(check.status, 0, check.stderr + check.stdout);
@@ -413,7 +419,8 @@ describe('pr-ledger CLI with a real git repo', () => {
     const { root, git } = gitRepo();
     const base = git('rev-parse', 'HEAD').trim();
     fs.writeFileSync(path.join(root, 'scratch-debug.js'), 'console.log(1)\n');
-    const file = writeLedger(root, ledger());
+    const file = writeLedger(root, ledger({ pr: { baseRef: base },
+      rounds: [{ round: 1, blocking: 0, headSha: base }] }));
     const check = runCli(['check', file, '--root', root, '--base', base]);
     assert.equal(check.status, 1);
     assert.deepEqual(JSON.parse(check.stdout).scopeViolations,
@@ -426,6 +433,8 @@ describe('pr-ledger CLI with a real git repo', () => {
     git('add', '-f', '.loupe/pr-ledger.json');
     git('commit', '-qm', 'oops');
     const base = git('rev-parse', 'HEAD').trim();
+    writeLedger(root, ledger({ pr: { baseRef: base },
+      rounds: [{ round: 1, blocking: 0, headSha: base }] }));
     const check = runCli(['check', file, '--root', root, '--base', base]);
     assert.equal(check.status, 1);
     assert.ok(JSON.parse(check.stdout).escalations.some(

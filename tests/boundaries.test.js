@@ -250,7 +250,7 @@ describe('boundaries: resolution and coverage honesty', () => {
     const root = tempRepo({
       'src/app.js': "import { b } from './b.js';\nexport const a = b;\n",
       'src/b.js': 'export const b = 1;\n',
-      'src/credentials.js':
+      'src/.env.local.js':
         "import { a } from './app.js';\nexport const secret = a;\n",
     });
     const outside = tempRepo({
@@ -401,7 +401,9 @@ describe('boundaries: CLI and Loupe self-check', () => {
     assert.equal(report.exitCode, 0);
     assert.equal(report.findings.length, 0);
     assert.equal(report.gaps.length, 0);
-    assert.ok(report.allowed.length >= 1);
+    // The coverage->findings cycle is gone (coverage-ledger leaf),
+    // so no allowlist exception is needed or shipped.
+    assert.equal(report.allowed.length, 0);
     assert.ok(report.filesInspected > 20);
   });
 });
@@ -446,7 +448,10 @@ describe('boundaries: regression (review rounds)', () => {
       now: NOW,
     });
     assert.equal(report.summary.boundaryViolations, 1);
-    assert.equal(report.findings[0].location, undefined);
+    // Round 28: space filenames are recordable, so the location
+    // is carried instead of dropped.
+    assert.deepEqual(report.findings[0].location,
+      { file: 'src/domain/my order.js', lineStart: 1 });
     assert.deepEqual(validateFindings(
       { version: 1, findings: report.findings, gaps: report.gaps }), []);
   });

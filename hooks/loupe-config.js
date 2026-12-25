@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const DEFAULT_MODE = 'full';
 const RUNTIME_MODES = ['off', 'lite', 'full', 'ultra'];
 const MAX_MODE_BYTES = 64;
+const MAX_CONFIG_BYTES = 1024 * 1024;
 
 function normalizeMode(mode) {
   if (typeof mode !== 'string') return null;
@@ -28,7 +29,11 @@ function isShellSafe(p) {
 }
 
 function getConfigDir() {
-  if (process.env.XDG_CONFIG_HOME) {
+  // Relative XDG_CONFIG_HOME is invalid per the XDG spec and
+  // would resolve against the hook's cwd: ignore it and use
+  // the absolute home config dir.
+  if (process.env.XDG_CONFIG_HOME &&
+      path.isAbsolute(process.env.XDG_CONFIG_HOME)) {
     return path.join(process.env.XDG_CONFIG_HOME, 'loupe');
   }
   if (process.platform === 'win32') {
@@ -52,12 +57,101 @@ function getQoderDir() {
   return process.env.QODER_CONFIG_DIR || path.join(os.homedir(), '.qoder');
 }
 
+// Duplicate keys are a parser differential ({"defaultMode":
+// "off","defaultMode":"full"} last-wins): detect them with a
+// string-aware scan before JSON.parse decides for us.
+function hasDuplicateKeys(text) {
+  const stack = [];
+  let i = 0;
+  while (i < text.length) {
+    const char = text[i];
+    if (char === '"') {
+      let j = i + 1;
+      while (j < text.length) {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '"') break;
+        j += 1;
+      }
+      const top = stack[stack.length - 1];
+      if (top && top.type === 'object' && top.expectKey) {
+        let key;
+        try { key = JSON.parse(text.slice(i, j + 1)); }
+        catch (_) { return false; }
+        if (top.keys.has(key)) return true;
+        top.keys.add(key);
+        top.expectKey = false;
+      }
+      i = j + 1;
+      continue;
+    }
+    if (char === '{') {
+      stack.push({ type: 'object', keys: new Set(),
+        expectKey: true });
+    } else if (char === '[') {
+      stack.push({ type: 'array' });
+    } else if (char === '}' || char === ']') {
+      stack.pop();
+    } else if (char === ',') {
+      const top = stack[stack.length - 1];
+      if (top && top.type === 'object') top.expectKey = true;
+    }
+    i += 1;
+  }
+  return false;
+}
+
+function configError(message) {
+  const err = new Error(message);
+  err.code = 'LOUPE_CONFIG_INVALID';
+  return err;
+}
+
+// Bounded, symlink-refusing, duplicate-key-rejecting config
+// read. Returns null when the file does not exist.
+function readConfigObject(configPath) {
+  let stat;
+  try {
+    stat = fs.lstatSync(configPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw configError('config.json must be a regular file, ' +
+      'not a symlink. Correct the file and try again.');
+  }
+  if (stat.size > MAX_CONFIG_BYTES) {
+    throw configError('config.json exceeds ' + MAX_CONFIG_BYTES +
+      ' bytes. Correct the file and try again.');
+  }
+  const text = fs.readFileSync(configPath, 'utf8')
+    .replace(/^\uFEFF/, '');
+  if (hasDuplicateKeys(text)) {
+    throw configError('config.json contains duplicate keys. ' +
+      'Correct the file and try again.');
+  }
+  let config;
+  try {
+    config = JSON.parse(text);
+  } catch (_) {
+    throw configError('config.json must contain a valid JSON ' +
+      'object. Correct the file and try again.');
+  }
+  if (!config || typeof config !== 'object' ||
+      Array.isArray(config)) {
+    throw configError('config.json must contain a valid JSON ' +
+      'object. Correct the file and try again.');
+  }
+  return config;
+}
+
 function getDefaultMode() {
   const envMode = normalizeMode(process.env.LOUPE_DEFAULT_MODE);
   if (envMode) return envMode;
   try {
-    const config = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8').replace(/^\uFEFF/, ''));
-    const configMode = normalizeMode(config.defaultMode);
+    const config = readConfigObject(getConfigPath());
+    const configMode = config &&
+      normalizeMode(config.defaultMode);
     if (configMode) return configMode;
   } catch (_) { /* fall through */ }
   return DEFAULT_MODE;
@@ -107,25 +201,24 @@ function writeDefaultMode(mode) {
   const normalized = normalizeMode(mode);
   if (!normalized) return null;
   const configPath = getConfigPath();
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  let config = {};
-  try {
-    config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
-  } catch (e) {
-    if (e.code !== 'ENOENT') {
-      if (e instanceof SyntaxError) {
-        const err = new Error('config.json must contain a valid JSON object. Correct the file and try again.');
-        err.code = 'LOUPE_CONFIG_INVALID';
-        throw err;
-      }
-      throw e;
+  const configDir = path.dirname(configPath);
+  // A symlinked config directory (or its parent) must not
+  // redirect the write outside the config home.
+  for (const component of [path.dirname(configDir), configDir]) {
+    let stat = null;
+    try { stat = fs.lstatSync(component); } catch (_) { /* new */ }
+    if (stat && stat.isSymbolicLink()) {
+      throw configError('config directory is a symlink (' +
+        component + '); refusing to write through it. ' +
+        'Correct the directory and try again.');
+    }
+    if (stat && !stat.isDirectory()) {
+      throw configError('config directory is not a directory (' +
+        component + '). Correct it and try again.');
     }
   }
-  if (!config || typeof config !== 'object' || Array.isArray(config)) {
-    const err = new Error('config.json must contain a valid JSON object. Correct the file and try again.');
-    err.code = 'LOUPE_CONFIG_INVALID';
-    throw err;
-  }
+  fs.mkdirSync(configDir, { recursive: true });
+  const config = readConfigObject(configPath) || {};
   config.defaultMode = normalized;
   const temp = configPath + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
   try {
@@ -152,4 +245,6 @@ module.exports = {
   writeModeFlag,
   isDeactivationCommand,
   writeDefaultMode,
+  hasDuplicateKeys,
+  readConfigObject,
 };

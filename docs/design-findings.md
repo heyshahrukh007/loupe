@@ -178,7 +178,13 @@ node <loupe>/scripts/design.js baseline check  --root . --findings .loupe/findin
   with no design findings cannot create a design baseline (exit 10;
   `--allow-empty` overrides) — a checker that inspected zero design
   findings must not report clean.
-- `--now <ISO date>` pins the expiry clock for reproducible checks.
+- `--now <ISO date>` pins the expiry clock for reproducible checks,
+  but a `--now` in the past is **refused** (exit 64): backdating
+  revives expired acceptances silently. Inject a clock through the
+  library API in tests instead. Acceptance/debt `expiresAt` must be
+  **within 2 years** of the validation date, and unknown fields in
+  design findings and the design baseline are rejected, not
+  ignored.
 
 ## Decision records: `.loupe/decisions/`
 
@@ -212,12 +218,77 @@ How we will know the decision still holds (a check, a metric, a test).
 Rules the validator enforces: filename `NNNN-short-title.md` matching
 the `ADR-NNNN` heading; `Status` one of
 `proposed|accepted|rejected|deprecated|superseded`; ISO `Date`;
-non-empty Context/Decision/Consequences; accepted ADRs need a
-non-empty Confirmation and a `Revisit-when` trigger; supersession
-links resolve and are reciprocal; `Findings:` lists related finding
-ids/fingerprints. An `accepted-tradeoff` finding must link an ADR
-that exists and is `accepted` — checked on baseline create/check —
-because an acceptance without a decision record is just suppression.
+non-empty Context/Decision/Consequences (deferral-only text —
+"See discussion", "Coming soon", "In discussion", "Draft",
+"See ticket" — is placeholder, and sections collapsed inside
+`<details>` are not content); accepted ADRs need a
+non-empty Confirmation and a real `Revisit-when` trigger
+("when needed", "someday", "eventually", "if required",
+"as needed", "when appropriate" are invalid); supersession
+links resolve and are reciprocal; the ADR must name the finding it
+accepts. The naming spellings authors actually write all count: a
+plain, bulleted (`- Findings: D-1`), or bold (`**Findings:** D-1`)
+label, with ids backticked (``Findings: `D-1` ``), bracketed
+(`Findings: [D-1]`), or followed by a parenthetical note
+(`Findings: D-1 (dual-write)`), and prose acceptance in the record
+("This accepts finding D-1"). A bare mention with no label or
+acceptance verb, a negated, hedged (perhaps/probably/likely/
+supposedly/technically/basically/in principle), temporary/
+provisional/tentative, revoked or later-rejected, superseded,
+formerly/historically/used-to, conditional (once approved,
+unless costs rise, provided costs/approval, subject to
+approval/legal sign-off/change, on trial basis, on a
+temporary/provisional/interim basis, with reservations/
+caveats/conditions/strings attached/misgivings, as a
+stopgap, as a temporary fix/workaround/experiment/trial,
+in the meantime/meanwhile, until we revisit/reviewed,
+not permanently/finally, semi-permanently,
+experimentally, in theory, ostensibly, half-heartedly,
+by default/in practice/de facto and their hyphenated/
+joined spellings (by-default/in-practice/de-facto/
+defacto), in effect, for (all) practical purposes, as
+things/it/matters stand(s), in reality (de-facto
+acceptance is no deliberate decision), frequency/
+generality hedges (generally speaking, in general, as a
+(general) rule, typically/normally/ordinarily/usually/
+commonly/often, in most cases, for the most part),
+qualified durations (semi indefinitely, semi-/pseudo-
+permanently, indefinitely-/permanently-/forever-/
+forevermore-/once-and-for-all-/for-good-ish),
+approximators (more or less, pretty much, all things/
+everything considered, roughly/approximately),
+present-time bounds (currently/presently, as of now/
+today, right now, at the moment/this time, for the
+present), for now, pending/subject to
+review and an unbounded duration beside pending in
+either order (indefinitely/permanently/forever pending;
+a does-not-name error, not placeholder-only),
+for the moment, at present, reluctantly/under protest,
+until further notice,
+pending confirmation, short-term, for the time being, at
+this stage, `(provisional)`/`[draft]`, assuming approval,
+after review, effective next quarter, starting next year,
+agree/accept later, may revisit tomorrow), obligatory
+(must accept), proposed (propose
+accepting), optional (accepting is an option), approximate
+(sort of/almost/nearly), inline-code, third-party (the
+vendor/team/board accepts, they accept),
+expected/hoped/considered, template, strikethrough, or
+few/rarely acceptance, or naming a different
+finding (`D-999`) names nothing. Unqualified acceptance
+still names: plain, unconditionally, without
+reservations or caveats/strings attached, permanently,
+on a permanent basis, for good, indefinitely/forever/
+forevermore/in perpetuity (unbounded durations, like
+permanent, are not hedges), and once and for all /
+once-and-for-all at either end of the sentence (a
+permanent acceptance, not a once-approved condition;
+the -ish spelling is the qualified hedge above, and a
+permanent phrase beside pending review still names
+nothing). An `accepted-tradeoff` finding
+must link an ADR that exists and is `accepted` and names it —
+checked on baseline create/check — because an acceptance without
+a decision record is just suppression.
 
 ### Decision-debt register
 
@@ -252,13 +323,53 @@ it is a note, not debt. `principal` is the one-off pay-down cost
 interest × frequency + risk against principal, with catastrophic
 gate debt non-compensable — no numeric debt score gates anything.
 
+Debt-register rules the validator enforces:
+
+- `title`, `interest`, and `trigger` must be substantive, but short
+  real names pass: a title `API`, a trigger `Q3`, interest `5h`.
+  Placeholder/deferral text (`x`, `TODO`, `someday`, `when needed`)
+  records no debt.
+- The `trigger` is the primary due mechanism and `dueDate` its
+  backstop. Unlocking the longer backstop needs more than a
+  substantive field: the trigger must name an event with real
+  substance — at least two distinct words totalling 8+ characters
+  with one word of 4+ letters (`platform migration`, `second
+  writer`), a single 12+-letter word, or 4+ CJK characters of
+  substance (CJK placeholder text such as `待定事项` names no
+  event and does not unlock it on length alone). Then
+  the backstop may sit up to **5 years** out (exactly 5 years
+  passes, 5 years + 1 day refuses; a platform migration three
+  years away is a real horizon). Short real names (`API`, `Q3`,
+  `5h`, a two-character trigger like `ef`) pass as fields but do
+  not unlock it, and placeholder/deferral trigger text does not
+  either: both keep the usual **2-year** horizon (exactly 2 years
+  passes, +1 day refuses), and the error names which branch
+  refused — too-thin trigger, placeholder trigger, or a date
+  beyond even the 5-year backstop (`9999-12-31` is forever
+  wearing a date costume either way).
+- Only an **open** debt past its `dueDate` is overdue (incomplete,
+  exit 10). `paid`, `accepted`, and `dropped` are decisions that
+  resolve the entry; a past `dueDate` on one of those is history,
+  not a debt that stays overdue forever.
+- A `deferred-debt` finding must be backed by an open, current
+  register entry naming it in `findingIds`. A shared entry may
+  also name findings outside the document being checked
+  (`["D-1", "D-2"]` audited for `D-1` only): the backing entry
+  must name a finding in the document, but its other ids need not
+  resolve against a partial audit.
+
 ```bash
 node <loupe>/scripts/design.js decisions validate --root .
 ```
 
 Exit 0 valid · 10 zero decision records inspected (incomplete, not
-clean) · 64 invalid. Symlinked decision files/directories are
-refused: decision records suppress findings, so they are policy.
+clean) · 64 invalid (including a nonexistent `--root`, in every
+subcommand — never a raw `ENOENT`, never incomplete).
+`Supersedes:`/`Superseded-by:` references normalize like titles
+and `decisionRef` links (`ADR-2` is `ADR-0002`), so the
+reciprocal pair resolves. Symlinked decision files/directories
+are refused: decision records suppress findings, so they are
+policy.
 
 ## SARIF: separate "Loupe Design" run
 

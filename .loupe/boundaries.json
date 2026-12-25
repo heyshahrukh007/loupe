@@ -22,14 +22,5 @@
       "severity": "major",
       "message": "Session hooks must not depend on test code."
     }
-  ],
-  "allowlist": [
-    {
-      "rule": "cycle",
-      "from": "scripts/coverage.js",
-      "to": "scripts/findings.js",
-      "reason": "coverage.js lazily requires findings.js inside sharedRules() for the shared path/control-character rules, so there is no load-time cycle; extract the shared rules into a leaf module to remove this exception.",
-      "expires": "2027-06-30"
-    }
   ]
 }

@@ -51,7 +51,7 @@ function unit(overrides = {}) {
     checks: [{
       invariant: 'invoice reads are owner-only',
       method: 'source trace route to query',
-      result: 'finding_raised',
+      result: 'no_issue_found',
     }],
     ...overrides,
   };
@@ -70,6 +70,14 @@ function tempRepo() {
   fs.writeFileSync(path.join(root, 'src', 'invoices.js'), 'export const x = 1;\n');
   tempDirs.push(root);
   return root;
+}
+
+// r35: baseline create requires the poc artifact to exist
+// as a regular in-repo file; fixtures must write it.
+function writePoc(root) {
+  fs.mkdirSync(path.join(root, '.loupe', 'poc'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.loupe', 'poc', 'f-1.js'),
+    'console.log("LOUPE-POC-F1");\n');
 }
 
 function runCli(script, args) {
@@ -243,7 +251,14 @@ describe('coverage honesty semantics', () => {
       unit({ status: 'not_applicable', reason: 'n/a' }),
     ] } }));
     assert.equal(na.coveragePercent, null);
-    assert.equal(na.partial, false);
+    // Zero covered units is partial (SS7): all-not_applicable must
+    // not read as complete without an explicit opt-out.
+    assert.equal(na.partial, true);
+    assert.ok(na.reasons.includes('no_covered_units'));
+    const optedOut = summarizeCoverage(doc([], { coverage: { units: [
+      unit({ status: 'not_applicable', reason: 'n/a' }),
+    ] } }), { allowNoCovered: true });
+    assert.equal(optedOut.partial, false);
   });
 
   it('no ledger is incomplete for the coverage gate, valid as findings', () => {
@@ -389,6 +404,7 @@ describe('sarif two layers', () => {
 describe('baseline interplay', () => {
   it('adding tags to an untagged baselined finding keeps it known', () => {
     const root = tempRepo();
+    writePoc(root);
     const untagged = finding();
     delete untagged.standards;
     const baseline = createBaseline(root, doc([untagged]));
@@ -399,6 +415,7 @@ describe('baseline interplay', () => {
 
   it('reclassifying or dropping tags un-knows; secondary change does not', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     assert.deepEqual(validateBaseline(baseline), []);
     assert.equal(baseline.findings[0].standards.cwe, 'CWE-862');
@@ -421,6 +438,7 @@ describe('baseline interplay', () => {
 
   it('crafted baseline with invalid standards is rejected', () => {
     const root = tempRepo();
+    writePoc(root);
     const baseline = createBaseline(root, doc([finding()]));
     const crafted = JSON.parse(JSON.stringify(baseline));
     crafted.findings[0].standards = { cwe: '862', owaspTop10: 'A01' };
@@ -429,6 +447,7 @@ describe('baseline interplay', () => {
 
   it('partial coverage cannot create a baseline without --allow-incomplete', () => {
     const root = tempRepo();
+    writePoc(root);
     const findingsFile = path.join(root, 'findings.json');
     fs.writeFileSync(findingsFile, JSON.stringify(doc([finding()], {
       coverage: { units: [unit({ status: 'deferred', reason: 'later' })] },

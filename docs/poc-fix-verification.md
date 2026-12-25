@@ -40,7 +40,13 @@ Rules the validator enforces (`scripts/validate-findings.js`):
   PoC, it is a waiver with a reason.
 - **Marker:** the exact output string emitted on exploitation. Before/
   after runs are judged on the marker appearing/disappearing, not on
-  exit codes or vibes.
+  exit codes or vibes. The marker is the output the PoC emits
+  when run, not a literal the artifact must contain: a PoC that
+  computes/prints the marker (or prints a status the marker
+  names) is legit proof, so baseline create does not require
+  the literal marker in the artifact — non-empty,
+  hash-recorded, and outside ephemeral trees is the artifact
+  check, and reproduced/blocked is judged on output.
 - **Reproduces on baseline:** a confirmed finding's PoC was run
   against the pre-fix code and exploited it
   (`reproducesOnBaseline: true`). An unrun or non-reproducing PoC is a
@@ -57,7 +63,64 @@ Rules the validator enforces (`scripts/validate-findings.js`):
   hold. "Probably reachable" is not a trace.
 
 PoC artifacts live under `.loupe/poc/` (private, gitignored like the
-baseline — they are working exploits). They are never committed,
+baseline — they are working exploits). Baseline create refuses an
+empty artifact and one under an ephemeral tree — any path
+segment naming `node_modules`/`dist`/`build`, `tmp`/`temp`/
+`.tmp`, `.cache`/`cache` and tool caches (`.pytest_cache`,
+`.mypy_cache`, `.ruff_cache`, `.nyc_output`, `htmlcov`),
+`vendor`/`third_party`, `generated` (including
+`src/generated/`), `.generated`/`__generated__`, `gen`/
+`codegen`, `out`/`output`/`target`/`bin`/`obj`, `_build`/
+`.build`/`DerivedData`, `.venv`/`venv`/`__pycache__`,
+`.tox`/`.nox`, `.nuxt`/`.output`/`.angular`,
+`storybook-static`, `.vercel`/`.netlify`/`.serverless`/
+`.aws-sam`/`cdk.out`, `site-packages`, `.swiftpm`,
+`elm-stuff`, `bower_components`, `Pods`, `.gradle`,
+`.terraform`, `.svelte-kit`/`.astro`/`.nx`, `.coverage`/
+`test-results`/`playwright-report`/`allure-results`,
+`artifacts`/`reports`/`logs`, `.idea`/`.vscode`,
+`external`/`deps`/`.deps`, `site`/`_site`,
+`release`/`debug`, numeric-suffix siblings of any
+ephemeral name (`tmp2`/`build2`/`dist2`/`artifacts2`/
+`.idea2`/`.vscode2`), `backup(s)`/`archive(s)`/
+`snapshot(s)`/`dump(s)`/`export(s)`/`upload(s)`/
+`download(s)`/`dependencies`/`extern`/`jacoco`/`lcov`/
+`xcuserdata`/`media`/`assets`/`static`/`public`/
+`resources` (the last five can be legit source trees in
+some repos; the any-segment shape rule still refuses
+them as PoC homes — keep PoCs in `poc/` or
+`.loupe/poc/`),
+`jspm_packages`/`web_modules`/`.pnp`/`.yarn`/
+`.pnpm-store`/`.eggs`/`dist-packages`/`.bundle`/
+`.cargo`/`.m2`/`.ivy2`, `.stack-work`/`dist-newstyle`/
+`buck-out`/`bazel-out`/`bazel-bin`/`classes`, or
+`autogen`/`.autogen`/`proto-gen` — third-party,
+generated, cached, or build output that vanishes or
+regenerates is not proof (the shape rule also refuses
+`.<tool>_cache`, `<x>-generated`, `<x>-build`,
+`<x>-output`/`output-<x>`, `<x>-tmp`, and kin
+spellings), served trees `www`/`wwwroot`/`htdocs`/`html`/
+`webroot`/`docroot` and the served/application trees
+`served`/`serve`/`server`/`web`/`website`/`content`/
+`templates`/`views`/`pages`/`api`/`handlers`/
+`controllers`/`middleware`/`plugins`/`extensions`/
+`themes`, hyphen-suffix siblings of an
+ephemeral stem (`dist-prod`/`out-dir` and kin),
+`caches`/`scratch`/`env`/`packages`/`.npm`, and artifact
+suffixes `.bak`/`~`/`.orig`/`.swp` (backup/editor),
+`.min.js`/`.bundle.js`/`.js.map` (minified/bundled/
+mapped), `.zip`/`.tar.gz` (archive),
+`.exe`/`.dll`/`.so`/`.class`/`.pyc` (compiled binary),
+and package/installer/image/native/database/document
+suffixes `.whl`/`.egg`/`.gem`/`.nupkg`/`.vsix`/`.crx`/
+`.xpi`/`.apk`/`.ipa`/`.dmg`/`.pkg`/`.msi`/`.deb`/`.rpm`/
+`.iso`/`.img`/`.pyd`/`.core`/`.db`/`.sqlite`/`.pdf` —
+none of those is proof. `.loupe/poc/` and a plain `poc/`
+tree stay accepted. Baseline create records the
+artifact hash in the baseline `files` map (even under `.loupe/`,
+which the tree hash skips) so deleting or editing the PoC after
+baselining is detected and un-knows the finding. They are
+never committed,
 never pasted into PR comments, and never exported: SARIF carries only
 the proof summary `{bounded, usesLiveCredentials, usesRealData,
 reproducesOnBaseline}` plus waiver reason, trace, and fix-verification
@@ -100,11 +163,14 @@ document. Closure is a conjunction — all of:
    nothing by failing after the fix.
 2. `pocAfter: "blocked"` — the same PoC, judged on the same marker,
    no longer exploits the fixed build.
-3. `variantsTried >= 2` — payload/route/auth-state variants of the
+3. `2 <= variantsTried <= 50` — payload/route/auth-state variants of the
    same root cause were tried against the fix (2–3 is the norm).
 4. `siblingPathsChecked: true` — the variant sweep over sibling paths
    ran (see `docs/variant-sweep-pr-drive.md`).
-5. `regressionTest` present with `failsOnPreFix: true` — the durable
+5. `regressionTest` present with `failsOnPreFix: true`, cited at a
+   canonical test path (never production/secret/private paths;
+   closure enforces the same bound and test-path rule even on an
+   unvalidated record) — the durable
    asset is a test in the repo's suite that fails on the pre-fix code
    and passes after. Loupe **proposes the regression test** (writes it
    as a proposal/patch for the owner to land); it does not silently
@@ -144,24 +210,78 @@ node scripts/pre-check.js patch-check --root . <file.patch>
   adds (a key already in the repo is the audit's problem; a key this
   diff adds is stopped here). Curated provider key shapes (AWS,
   GitHub, Anthropic, OpenAI, Slack, Google, Stripe live, private-key
-  blocks, JWTs) plus generic secret-named assignments of long mixed
-  literals. Placeholder-shaped values and env lookups are not live
+  blocks, JWTs, Shopify `shppa_`, DigitalOcean `dop_v1_`,
+  HuggingFace `hf_`, SendGrid `SG.`, npm `npm_`, PyPI
+  `pypi-`, Docker `dckr_pat_`, Twilio `SK…`) plus generic
+  secret-named assignments of long mixed literals (including
+  `dbPass`, `passcode`, `passwd`, `pwd`), `Authorization:
+  Basic` credentials (short user:password pairs included),
+  bare `Bearer <long token>` values (lowercase `bearer`
+  included), Azure `AccountKey=…` connection strings and
+  `SharedAccessSignature=…&sig=…` SAS signatures, Twilio
+  `AC…` account SIDs, URL credentials
+  (`postgres://user:pass@host`, `https://user:pass@host`,
+  empty-user `redis://:pass@host`), and secret-assembly
+  leads (array-join, `parts.join('')`, concatenation,
+  template interpolation and `atob`/`Buffer.from`
+  base64/hex-decode construction under a secret name). Placeholder-shaped values and env lookups are not live
   keys. Reports carry **file/line/kind only — never the value, never
   the line text** — so the report is safe to paste anywhere. Loupe
   never live-verifies a flagged key.
 - **Pattern pre-check:** dangerous shapes a reviewer flags on sight
   (`eval`, `new Function`, shell-exec interpolation, `innerHTML`
-  assignment, TLS verification off, `Math.random` for secrets) in
-  code files only. A hit is a lead with file/line/kind, not a finding.
+  assignment, TLS verification off, `Math.random` for secrets,
+  `pickle.loads`, unsafe `yaml.load`, `os.system`, `shell=True`,
+  `dangerouslySetInnerHTML`, Vue `v-html`, Svelte `{@html}`,
+  `document.write`, `outerHTML` assignment,
+  `insertAdjacentHTML`, bare `exec(`, `execSync(`,
+  `spawn(…, {shell: true})`, string `setTimeout('…')`,
+  SQL string concatenation/template interpolation,
+  `subprocess` `shell=<flag>`, Python `exec`, `mark_safe`,
+  `autoescape=False`, PHP `unserialize`, Ruby
+  `Marshal.load`, CORS wildcard/reflect-`origin: true`/
+  regex-origin-plus-credentials, JWT
+  `alg: 'none'`, `DEBUG=True`/`debug: true`, `shelve.open`)
+  in code files only. A hit is a lead with file/line/kind, not a finding.
 - **Inclusion/exclusion taxonomy** (`classifyPath`): `included` may be
-  read by the model; `secret` (`.env*`, credential files, key
-  material, `.aws/`/`.ssh/`/…) is **never sent to a model** but is
+  read by the model; `secret` — the shared
+  `isSecretCitationPath` definition (`gh/hosts.yml`,
+  `google-services.json`, vault/otp/keychain/truststore/
+  password-store stores, any secret segment such as
+  `config/.env/prod` or `a/id_rsa/b`) plus data dumps
+  (`backup.sql`, `dump.sql`, `prod.db`, `data.db3`,
+  `db.bak`) — is
+  **never sent to a model** but is
   still key-scanned locally — excluded from the model must not mean
   excluded from checking; `excluded` (vendored, generated, binary,
   lockfiles, private `.loupe/` state) is not scanned and is named in
   `skipped` when a diff touches it. Anything skipped for size, binary
   content, or symlink reasons is named and makes the run incomplete
-  (exit 10), never silently clean.
+  (exit 10), never silently clean — including a diff section that
+  adds, deletes or retargets a symlink (mode 120000, including
+  the `index abc..def 120000` retarget form with no mode lines)
+  or a gitlink/submodule (mode 160000, `Subproject commit`),
+  whose target/commit was not inspected; CRLF patches are read
+  with the trailing `\r` stripped so mode lines cannot hide.
+  Patch mode (`patch-check`) names the same sensitive modes,
+  deduplicated (a gitlink names 160000 once, not once per
+  mode/Subproject line). A working-tree or `--staged` diff also
+  names **untracked files** in `skipped` (git diff cannot see
+  them; gitignored files are not named, except a gitignored
+  secret-named file such as `.env`, which is named in
+  `skipped` and makes the run incomplete, exit 10 — it was
+  not scanned) and the **opposite half**
+  of the change: `--staged` names unstaged modifications and a
+  plain diff names staged modifications (a file changed in both
+  halves is named too — its unscanned half was not judged), so
+  neither half is silently unscanned and the run is incomplete
+  (exit 10) until that half is scanned; `--base` ranges and
+  `--diff-file` inputs are explicit captures, judged as given. A
+  diff that scans
+  zero files is incomplete (exit 10), never clean — a live key
+  in an untracked file must not read as a clean zero-file scan.
+  `--base` ranges and `--diff-file` captures are explicit inputs,
+  judged as given (zero scanned is still incomplete).
 
 Run it at the start of a review/audit/PR round and in CI as a gate:
 it is cheaper than a model call and catches the one class of mistake
