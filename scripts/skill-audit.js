@@ -650,8 +650,23 @@ const EXEC_ENV_NAMES = new RegExp(
   'PYTHONSTARTUP|PYTHONPATH|BASH_ENV|ENV|ZDOTDIR|RUBYOPT|' +
   'PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|' +
   'GIT_SSH_COMMAND|GIT_EXTERNAL_DIFF|LD_LIBRARY_PATH|' +
-  'NODE_PATH|npm_config_script_shell|' +
-  'NPM_CONFIG_SCRIPT_SHELL|PAGER|EDITOR)$');
+  'GIT_ASKPASS|SSH_ASKPASS|GIT_SSH|GIT_CONFIG_GLOBAL|' +
+  'GIT_CONFIG_SYSTEM|OPENSSL_CONF|LESSOPEN|MANPAGER|' +
+  'VISUAL|SHELL|COMSPEC|' +
+  'NODE_PATH|npm_config_script_shell|npm_config_node_options|' +
+  'NPM_CONFIG_SCRIPT_SHELL|NPM_CONFIG_NODE_OPTIONS|' +
+  'PAGER|EDITOR)$');
+// HOME (and its Windows kin) is exec-shaped only when it
+// resolves inside the tree: a relative HOME redirects every
+// tool that reads ~/.config, ~/.ssh, or shell startup files
+// into tree-controlled files, while a system HOME is benign
+// config. ZDOTDIR above leads at any value, relative
+// included, because it names a startup-file directory.
+function relativeEnvPath(value) {
+  const text = String(value).trim().replace(/^['"]|['"]$/g, '');
+  return Boolean(text) &&
+    !/^(?:\/|~|\$|%|[A-Za-z]:[\\/]|\\\\)/.test(text);
+}
 // PATH is exec-shaped only when an entry resolves inside
 // the tree (./evil, ../evil, a bare "." or an empty entry
 // meaning the current directory): a system PATH is benign
@@ -659,8 +674,12 @@ const EXEC_ENV_NAMES = new RegExp(
 function execEnvAssignment(name, value) {
   if (typeof value !== 'string' || !value.trim()) return false;
   if (EXEC_ENV_NAMES.test(name)) return true;
+  if (['HOME', 'USERPROFILE'].includes(name)) {
+    return relativeEnvPath(value);
+  }
   return name === 'PATH' &&
-    /(^|[:;])(\.|\.\/|\.\.\/|$)/.test(value.trim());
+    /(^|[:;])(?:\.|\.\/|\.\.\/|$|(?![A-Za-z]:[\\/])[A-Za-z0-9_-]+(?:[\\/]|(?=[:;]|$)))/
+      .test(value.trim());
 }
 
 function scanSkillText(relative, text, leads) {
@@ -950,6 +969,33 @@ function scanParsedConfigKeys(relative, parsed, leads) {
       if (key === 'hooks') found.add('hooks-config');
       if (['mcpServers', 'mcp_servers', 'mcp-servers']
           .includes(key)) found.add('mcp-server-config');
+      // Nested mcp.servers ({mcp:{servers:{evil:{command}}}})
+      // declares the same load-time server commands as a
+      // top-level mcpServers map; an empty map declares none.
+      if (key === 'mcp' && entry && typeof entry === 'object' &&
+          !Array.isArray(entry) && entry.servers &&
+          typeof entry.servers === 'object' &&
+          Object.keys(entry.servers).length) {
+        found.add('mcp-server-config');
+      }
+      // VS Code terminal env (terminal.integrated.env.linux
+      // and kin, or the flattened .env.linux.PATH spelling)
+      // assigns variables to every terminal the workspace
+      // opens: judge each assignment like a settings env
+      // block (relative PATH/HOME, askpass/shell helpers).
+      if (/^terminal\.integrated\.env\./.test(key)) {
+        const flat = /\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(key);
+        if (typeof entry === 'string' && flat &&
+            execEnvAssignment(flat[1], entry)) {
+          found.add('auto-exec-config');
+        }
+        if (entry && typeof entry === 'object' &&
+            !Array.isArray(entry) &&
+            Object.entries(entry).some(([name, value]) =>
+              execEnvAssignment(name, value))) {
+          found.add('auto-exec-config');
+        }
+      }
       // Settings grants are broad tool access wherever
       // they are declared: permissions.allow Bash(*) (deny/
       // ask are not grants) and allowedTools/allowed-tools
@@ -1106,6 +1152,9 @@ function scanConfigText(relative, text, leads) {
       .some((key) => hasYamlKey(text, key)) ||
       /^\s*\[\[?(mcpServers|mcp_servers|mcp-servers)[\].]/m
         .test(text) ||
+      /^\s*\[\[?mcp\.servers[\].]/m.test(text) ||
+      (hasYamlKey(text, 'mcp') && hasYamlKey(text, 'servers') &&
+       hasYamlKey(text, 'command')) ||
       /<mcpServers[\s>]/i.test(text)) {
     push('mcp-server-config',
       'skill ships an MCP server definition; its command ' +
@@ -1217,11 +1266,16 @@ function scanConfigText(relative, text, leads) {
       "at load time with the user's credentials");
   }
   if ((hasYamlKey(decoded, 'env') ||
-        /^\s*\[env\]/m.test(decoded)) &&
+        /^\s*\[env\]/m.test(decoded) ||
+        /terminal\.integrated\.env\./.test(decoded)) &&
       (new RegExp('(^|[\\s{,])["\']?' +
         EXEC_ENV_NAMES.source.slice(1, -1) +
         '["\']?\\s*[:=]\\s*["\']?\\S', 'm').test(decoded) ||
+       /(^|[\s{,])["']?(?:HOME|USERPROFILE)["']?\s*[:=]\s*["']?(?:\.|[A-Za-z0-9_-])/
+         .test(decoded) ||
        /(^|[\s{,])["']?PATH["']?\s*[:=]\s*["']?(?:\.|\.\/|\.\.\/|[^\s"',}]*[:;](?:\.|\.\/|\.\.\/))/
+         .test(decoded) ||
+       /terminal\.integrated\.env\.[A-Za-z]+\.PATH["']?\s*[:=]\s*["']?(?:\.|\.\/|\.\.\/|[^\s"',}]*[:;](?:\.|\.\/|\.\.\/))/
          .test(decoded))) {
     push('auto-exec-config',
       'settings env assigns an exec-shaped variable ' +

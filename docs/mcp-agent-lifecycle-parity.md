@@ -107,8 +107,12 @@ first-chunk length, chunk-cap overflow, or missing IEND is a named
 gap), JPEG EXIF/comment metadata (other image formats are a named
 gap, never tier 0), quoted frontmatter keys (`"hooks":`),
 `allowed-tools` list entries like `- Bash(*)`, hooks/`mcpServers`
-in any JSON config (e.g. `.claude/settings.local.json`,
-`mcp-servers.json`), `.mts`/`.cts`/`.jsx`/`.tsx` scripts, and
+(including nested `mcp.servers`) in any JSON config (e.g.
+`.claude/settings.local.json`, `mcp-servers.json`), settings
+`env` assignments of exec-shaped variables (askpass/ssh/git-
+config/openssl/pager/editor/shell helpers, `npm_config_*`
+options, relative `PATH`/`HOME`/`ZDOTDIR`) and VS Code
+`terminal.integrated.env.*` equivalents, `.mts`/`.cts`/`.jsx`/`.tsx` scripts, and
 extensionless executable/shebang script content, hidden
 zero-width/bidi characters, hidden-element
 (`display:none`/`visibility:hidden`/`hidden`) instructions,

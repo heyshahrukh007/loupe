@@ -844,7 +844,7 @@ const PLACEHOLDER_ANYWHERE = new Set( // r37: fixme too
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2, wip3): the owner rule already knew these;
 // evidence/reason text now shares the shape.
-const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
+const PLACEHOLDER_NUMERIC = /^(?:tbd|tba|tbc|todo|pending|placeholder|unknown|wip|fixme|xxx+|test|sample|demo|mock|example|dummy|fictitious|specimen|blah|asdf|qwerty|uninspected|unexamined|unaudited|unassessed|unevaluated|unproven|unattested|unratified|unendorsed|unapproved|unpermitted|unconsented|unauthorized|unauthorised)\d+$/;
 const PLACEHOLDER_EXACT = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'pending', 'placeholder', 'example',
   'dummy', 'undecided', 'unknown', 'none', 'xxx', 'wip',
@@ -860,7 +860,11 @@ const PLACEHOLDER_EXACT = new Set([
   // Round 31 un- attestation forms.
   'unattested', 'unratified', 'unendorsed', 'unauthorized',
   'unauthorised', 'unpermitted', 'unconsented', 'unapproved',
-  'fixme', 'insert', 'details', 'lorem', 'blah', 'asdf']);
+  'fixme', 'insert', 'details', 'lorem', 'blah', 'asdf',
+  // Round 39 bare placeholder reasons.
+  'demo', 'mock', 'illustrative', 'specimen', 'qwerty',
+  'fictitious', 'exemplar', 'asdfasdf', 'test123',
+  'sample123']);
 const PLACEHOLDER_LEADING = new Set([
   'todo', 'tbd', 'tba', 'tbc', 'placeholder', 'undecided',
   'skip', 'skipped', 'deferred', 'unreviewed', 'unchecked',
@@ -1020,7 +1024,8 @@ const PLACEHOLDER_PHRASES = (() => {
     add('not', 'yet', verb);
   }
   for (const word of ['fake', 'mock', 'stub', 'example',
-    'sample', 'dummy', 'placeholder']) {
+    'sample', 'dummy', 'placeholder', 'demo',
+    'illustrative', 'specimen', 'fictitious', 'exemplar']) {
     add(word, 'reason'); add(word, 'evidence');
     add(word, 'justification'); add(word, 'text');
   }
@@ -1162,6 +1167,53 @@ const PLACEHOLDER_PHRASES = (() => {
     add('should', 'be', verb);
     add('being', verb);
   }
+  // Round 39 placeholder templates, generated like the
+  // rest so one spelling cannot leave siblings behind:
+  // to be written/completed/filled/...; fill/write/enter/
+  // insert/add/provide/replace/change/edit/update + this/
+  // me/here/<noun> (fill this, fill me in, write here,
+  // enter text, provide details, add text, insert value,
+  // replace this, change/edit/update me); <noun> here and
+  // your <noun> (text/content/description/summary/name
+  // here, your text here); none yet / n/a yet; blah blah.
+  for (const participle of ['written', 'completed',
+      'filled', 'provided', 'entered', 'inserted',
+      'supplied', 'drafted', 'authored', 'documented',
+      'described', 'added', 'done', 'finished']) {
+    add('to', 'be', participle);
+    add('yet', 'to', 'be', participle);
+    add('will', 'be', participle);
+    add('needs', 'to', 'be', participle);
+  }
+  for (const verb of ['fill', 'write', 'enter', 'insert',
+      'add', 'provide', 'type', 'put', 'replace', 'change',
+      'edit', 'update', 'supply']) {
+    add(verb, 'this'); add(verb, 'me'); add(verb, 'here');
+    add(verb, 'this', 'in'); add(verb, 'me', 'in');
+    add(verb, 'in', 'this'); add(verb, 'in', 'here');
+    for (const noun of ['text', 'content', 'description',
+        'summary', 'name', 'details', 'value', 'reason',
+        'evidence', 'justification']) {
+      add(verb, noun); add(verb, 'your', noun);
+      // "insert the owner check in src/a.js ..." is a real
+      // instruction, not a template: verb+the+noun only for
+      // the template nouns, never reason/evidence/owner.
+      if (['text', 'content', 'description', 'summary',
+          'name', 'details', 'value'].includes(noun)) {
+        add(verb, 'the', noun);
+      }
+    }
+  }
+  for (const noun of ['text', 'content', 'description',
+      'summary', 'name', 'details', 'value', 'reason',
+      'evidence', 'justification', 'owner']) {
+    add(noun, 'here'); add('your', noun);
+    add('your', noun, 'here');
+  }
+  add('none', 'yet'); add('n', 'a', 'yet'); add('na', 'yet');
+  add('nothing', 'yet'); add('blah', 'blah');
+  add('asdf', 'asdf'); add('not', 'yet', 'provided');
+  add('not', 'yet', 'written');
   // Round 34 article forms, derived from every template
   // above: "needs the waiver / green light / approval /
   // sign-off", "waiting for the approval", "awaiting the
@@ -1376,6 +1428,10 @@ function isHardDeferral(phrase) {
       'pending', 'fake', 'mock', 'stub', 'example', 'sample',
       'dummy', 'placeholder', 'insert', 'add', 'fill', 'coming',
       'enter', 'provide', 'being', 'still', 'lorem', 'none', 'replace', 'details', 'stay', 'more',
+      'write', 'change', 'edit', 'update', 'type', 'put',
+      'supply', 'demo', 'mock', 'illustrative', 'specimen',
+      'fictitious', 'exemplar', 'blah', 'asdf', 'qwerty',
+      'your', 'nothing', 'n', 'na',
       'unattested', 'unratified', 'unendorsed',
       'unauthorized', 'unauthorised', 'unpermitted',
       'unconsented', 'unapproved']
@@ -1617,6 +1673,15 @@ function isPlaceholderText(value, options = {}) {
   }
   if (tokens.some((token) => PLACEHOLDER_ANYWHERE.has(token) ||
       PLACEHOLDER_NUMERIC.test(token))) return true;
+  // Keyboard mash and repeated filler (asdfasdf, qwerty,
+  // blah blah) are placeholder shape, not evidence.
+  if (tokens.some((token) =>
+      /^(?:asdf|qwerty|qwertz|azerty|zxcvbn|hjkl|asdfgh)/.test(token) &&
+      token.length >= 4)) return true;
+  if (tokens.length >= 2 && tokens.every((token) =>
+      token === tokens[0] &&
+      ['blah', 'asdf', 'test', 'sample', 'demo', 'mock',
+        'xxx', 'lorem'].includes(token))) return true;
   if (tokens.length === 1) return PLACEHOLDER_EXACT.has(tokens[0]);
   // Fake subject: unknown/nobody/fake/imaginary/
   // nonexistent + a control noun ("unknown guard
@@ -3284,7 +3349,32 @@ const POC_EPHEMERAL_DIRS = new Set([
   'target', 'bin', 'obj', '.venv', 'venv', '__pycache__',
   '.nuxt', '.output', 'bower_components', 'pods',
   '.gradle', '.terraform',
+  // Round 39 ephemeral trees: tool caches, codegen and
+  // build output, framework/deploy output, installed
+  // package trees — same vanishing/regenerating shape.
+  '.tmp', 'cache', 'output', 'gen', 'codegen',
+  '.generated', '__generated__', '.nyc_output', 'htmlcov',
+  '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox',
+  '.nox', '_build', '.build', 'deriveddata', '.angular',
+  'storybook-static', '.vercel', '.netlify', '.serverless',
+  '.aws-sam', 'cdk.out', 'site-packages', '.swiftpm',
+  'elm-stuff',
 ]);
+// Shape rule beside the set, so the next spelling of the
+// same tree (.<tool>_cache, <x>-generated, .<x>-output,
+// _build/<x>_build) refuses without a list edit. The
+// private home (.loupe/poc/) and a plain poc/ tree are
+// not ephemeral and stay accepted.
+function isPocEphemeralDir(segment) {
+  const name = String(segment).toLowerCase();
+  if (POC_EPHEMERAL_DIRS.has(name)) return true;
+  return /(^|[._-])cache([._-]|$)/.test(name) ||
+    /(^|[._-])generated([._-]|$)/.test(name) ||
+    /(^|[._-])codegen([._-]|$)/.test(name) ||
+    /^(?:[._-])?build(?:[._-].*)?$/.test(name) ||
+    /^[._-].*-output$/.test(name) ||
+    /^(?:\.|_)?(?:tmp|temp)(?:[._-].*)?$/.test(name);
+}
 // TypeScript declaration files are not runtime source; one
 // definition so checkers cannot drift (.d.ts/.d.mts/.d.cts).
 const DECL_FILE = /\.d\.(ts|mts|cts)$/i;
@@ -3316,6 +3406,7 @@ module.exports = {
   PLACEHOLDER_PHRASES,
   isPlaceholderText,
   POC_EPHEMERAL_DIRS,
+  isPocEphemeralDir,
   isSecretCitationPath,
   controlNameAt,
   CONTROL_OR_BIDI,

@@ -1526,7 +1526,17 @@ function parseSpecifiers(text, relative = '') {
   // loader called in place, a plain/object/array alias,
   // call/apply/Reflect.apply invocation, a destructured
   // or aliased jest, vitest, rewiremock.proxy, and a
-  // namespace import's default member.
+  // namespace import's default member. Container reads
+  // (a[0], pq = a[0], Object.assign/Object.values
+  // aliases), a decided selection
+  // (pq = true ? proxyquire : verify), bind/curried
+  // chains (proxyquire.bind(null),
+  // require('proxyquire').noCallThru()
+  // .noPreserveCache()(...)), a jest member alias
+  // (m = jest.mock, let m; m = jest.mock), and
+  // call/apply/Reflect.apply of a jest member
+  // (jest.mock.call(...), Reflect.apply(jest.mock, ...))
+  // name the same module again.
   {
     const loaderPackages = new Map([
       ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
@@ -1555,6 +1565,724 @@ function parseSpecifiers(text, relative = '') {
     // const { replace } = require('testdouble');
     // const { registerMock } = require('mockery');
     const bareMemberLoaders = new Map();
+    // Member accesses holding a jest/td/mockery member
+    // function (const o = { m: jest.mock }; o.m(path))
+    // or a whole jest/td/mockery object
+    // (const o = { j: jest }; o.j.mock(path),
+    // const a = [jest]; a[0].mock(path)).
+    const objectMemberMembers = new Map();
+    const memberObjects = new Map();
+    const mockeryMembers = new Set([
+      'registerMock', 'registerSubstitute',
+      'registerAllowable', 'registerAllowables',
+    ]);
+    // Loader-expression evaluation: an expression that
+    // evaluates to a DI loader, a jest/td/mockery member
+    // function, or a whole jest/td/mockery object,
+    // however it is spelled — a plain alias, a container
+    // read (a[0], o.pq, Object.values({ f: proxyquire })
+    // [0], Object.assign({}, { f: proxyquire }).f), a
+    // decided selection (true ? proxyquire : verify), a
+    // bind/curried chain (proxyquire.bind(null),
+    // proxyquire.noCallThru().noPreserveCache()), a
+    // directly-required loader, or an IIFE returning one.
+    // An undecided selection that may yield the loader
+    // counts: calling it may load the named module.
+    const stripBoundaryParens = (expr) => {
+      let text = String(expr || '').trim();
+      while (text.startsWith('(')) {
+        let depth = 0;
+        let close = -1;
+        for (let i = 0; i < text.length; i += 1) {
+          if ('([{'.includes(text[i])) depth += 1;
+          else if (')]}'.includes(text[i])) {
+            depth -= 1;
+            if (depth === 0) { close = i; break; }
+          }
+        }
+        if (close !== text.length - 1) break;
+        text = text.slice(1, -1).trim();
+      }
+      return text;
+    };
+    const splitBoundaryTop = (text, separator) => {
+      const parts = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        const char = text[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) depth -= 1;
+        else if (depth === 0 &&
+            text.startsWith(separator, i)) {
+          parts.push(text.slice(start, i));
+          i += separator.length - 1;
+          start = i + 1;
+        }
+      }
+      parts.push(text.slice(start));
+      return parts;
+    };
+    const boundaryCallArgs = (text, open) => {
+      let depth = 0;
+      for (let i = open; i < text.length; i += 1) {
+        if ('([{'.includes(text[i])) depth += 1;
+        else if (')]}'.includes(text[i])) {
+          depth -= 1;
+          if (depth === 0) {
+            return { args: splitBoundaryTop(
+                text.slice(open + 1, i), ',')
+              .map((arg) => arg.trim()).filter(Boolean),
+              close: i };
+          }
+        }
+      }
+      return null;
+    };
+    const boundaryStringValue = (expr) => {
+      const found = /^\u0001(\d+)\u0002$/
+        .exec(String(expr || '').trim());
+      return found
+        ? (strings[Number(found[1])] || {}).value : null;
+    };
+    const objectEntriesOf = (expr) => {
+      const text = stripBoundaryParens(expr);
+      if (text.startsWith('{') && text.endsWith('}')) {
+        const members = new Map();
+        for (const part of splitBoundaryTop(
+            text.slice(1, -1), ',')) {
+          const entry = part.trim();
+          if (!entry) continue;
+          if (entry.startsWith('...')) {
+            const spread = objectEntriesOf(
+              entry.slice(3).trim());
+            if (spread) {
+              for (const [key, value] of spread) {
+                members.set(key, value);
+              }
+            } else members.clear();
+            continue;
+          }
+          const pair = /^([A-Za-z_$][\w$]*|\u0001\d+\u0002)\s*:\s*([\s\S]*)$/
+            .exec(entry);
+          if (pair) {
+            const key = boundaryStringValue(pair[1]) || pair[1];
+            members.set(key, pair[2].trim());
+          } else if (/^[A-Za-z_$][\w$]*$/.test(entry)) {
+            members.set(entry, entry);
+          }
+        }
+        return members;
+      }
+      const assign = /^Object\s*\.\s*assign\s*\(/.exec(text);
+      if (assign) {
+        const call = boundaryCallArgs(
+          text, assign[0].length - 1);
+        if (!call || call.close !== text.length - 1) {
+          return null;
+        }
+        const members = new Map();
+        for (const arg of call.args) {
+          const source = objectEntriesOf(arg);
+          if (!source) { members.clear(); continue; }
+          for (const [key, value] of source) {
+            members.set(key, value);
+          }
+        }
+        return members;
+      }
+      const fromEntries =
+        /^Object\s*\.\s*fromEntries\s*\(/.exec(text);
+      if (fromEntries) {
+        const call = boundaryCallArgs(
+          text, fromEntries[0].length - 1);
+        if (!call || call.close !== text.length - 1) {
+          return null;
+        }
+        const pairs = arrayEntriesOf(call.args[0] || '');
+        if (!pairs) return null;
+        const members = new Map();
+        for (const pairText of pairs) {
+          const pair = arrayEntriesOf(pairText);
+          if (!pair || pair.length < 2) continue;
+          const key = boundaryStringValue(pair[0]);
+          if (key) members.set(key, pair[1]);
+        }
+        return members;
+      }
+      if (/^[A-Za-z_$][\w$]*$/.test(text)) {
+        const members = new Map();
+        for (const [access, kind] of objectMemberLoaders) {
+          if (access.startsWith(text + '.')) {
+            members.set(access.slice(text.length + 1),
+              { loaderKind: kind });
+          }
+        }
+        for (const [access, member] of objectMemberMembers) {
+          if (access.startsWith(text + '.')) {
+            members.set(access.slice(text.length + 1),
+              { memberName: member });
+          }
+        }
+        return members.size ? members : null;
+      }
+      const read = containerReadOf(text);
+      return read && typeof read === 'string'
+        ? objectEntriesOf(read) : null;
+    };
+    const arrayEntriesOf = (expr) => {
+      const text = stripBoundaryParens(expr);
+      if (text.startsWith('[') && text.endsWith(']')) {
+        const elements = [];
+        for (const part of splitBoundaryTop(
+            text.slice(1, -1), ',')) {
+          const entry = part.trim();
+          if (!entry) continue;
+          if (entry.startsWith('...')) {
+            const spread = arrayEntriesOf(
+              entry.slice(3).trim());
+            if (spread) elements.push(...spread);
+            else elements.push('');
+            continue;
+          }
+          elements.push(entry);
+        }
+        return elements;
+      }
+      const factory =
+        /^(?:Array\s*\.\s*(of|from)|Object\s*\.\s*(values|entries|keys))\s*\(/
+          .exec(text);
+      if (factory) {
+        const call = boundaryCallArgs(
+          text, factory[0].length - 1);
+        if (!call || call.close !== text.length - 1) {
+          const read = containerReadOf(text);
+          return read && typeof read === 'string'
+            ? arrayEntriesOf(read) : null;
+        }
+        if (factory[1] === 'of') return call.args;
+        if (factory[1] === 'from') {
+          return call.args.length > 1
+            ? null : arrayEntriesOf(call.args[0] || '');
+        }
+        const members = objectEntriesOf(call.args[0] || '');
+        if (!members) return null;
+        if (factory[2] === 'values') {
+          return [...members.values()];
+        }
+        if (factory[2] === 'keys') return [...members.keys()];
+        return [...members].map(([key, value]) =>
+          typeof value === 'string'
+            ? '[\u0001' + '0\u0002, ' + value + ']'
+            : value);
+      }
+      if (/^[A-Za-z_$][\w$]*$/.test(text)) {
+        const elements = [];
+        for (const [access, kind] of objectMemberLoaders) {
+          const found = new RegExp('^' + text +
+            '\\.(\\d+)$').exec(access);
+          if (found) {
+            elements[Number(found[1])] = { loaderKind: kind };
+          }
+        }
+        for (const [access, member] of objectMemberMembers) {
+          const found = new RegExp('^' + text +
+            '\\.(\\d+)$').exec(access);
+          if (found) {
+            elements[Number(found[1])] =
+              { memberName: member };
+          }
+        }
+        return elements.length ? elements : null;
+      }
+      const read = containerReadOf(text);
+      return read && typeof read === 'string'
+        ? arrayEntriesOf(read) : null;
+    };
+    // The entry expression a container read names:
+    // a[0], o.pq, o['pq'], [proxyquire].at(0) / .pop() /
+    // .shift(), Object.values({ f: proxyquire })[0].
+    const containerReadOf = (expr) => {
+      const text = stripBoundaryParens(expr);
+      const elementMethod =
+        /^([\s\S]+?)\s*(?:\?\.|\.)\s*(at|pop|shift)\s*(?:\?\.)?\s*\(([^()]*)\)$/
+          .exec(text);
+      if (elementMethod) {
+        const elements = arrayEntriesOf(elementMethod[1]);
+        if (!elements || !elements.length) return null;
+        let at = null;
+        if (elementMethod[2] === 'pop') {
+          at = elements.length - 1;
+        } else if (elementMethod[2] === 'shift') at = 0;
+        else if (/^-?\d+$/.test(elementMethod[3].trim())) {
+          const index = Number(elementMethod[3].trim());
+          at = index < 0 ? elements.length + index : index;
+        }
+        return at === null ? null : elements[at] || null;
+      }
+      if (text.endsWith(']')) {
+        let depth = 0;
+        let open = -1;
+        for (let i = text.length - 1; i >= 0; i -= 1) {
+          if (text[i] === ']') depth += 1;
+          else if (text[i] === '[') {
+            depth -= 1;
+            if (depth === 0) { open = i; break; }
+          }
+        }
+        if (open <= 0) return null;
+        const base = stripBoundaryParens(
+          text.slice(0, open).replace(/\?\.\s*$/, ''));
+        const keyText = text.slice(open + 1, -1).trim();
+        if (/^-?\d+$/.test(keyText)) {
+          const elements = arrayEntriesOf(base);
+          if (!elements) return null;
+          const index = Number(keyText);
+          return elements[
+            index < 0 ? elements.length + index : index] ||
+            null;
+        }
+        const key = boundaryStringValue(keyText);
+        if (!key) return null;
+        const members = objectEntriesOf(base);
+        return members && members.has(key)
+          ? members.get(key) : null;
+      }
+      const memberRead =
+        /^([\s\S]+?)\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)$/
+          .exec(text);
+      if (memberRead) {
+        const members = objectEntriesOf(memberRead[1]);
+        return members && members.has(memberRead[2])
+          ? members.get(memberRead[2]) : null;
+      }
+      return null;
+    };
+    const boundaryTruthiness = (expr) => {
+      const text = stripBoundaryParens(expr);
+      if (/^(?:true|Infinity)$/.test(text) ||
+          (/^-?\d+(?:\.\d+)?$/.test(text) &&
+            Number(text) !== 0) ||
+          /^-?(?:0[xX][0-9a-fA-F_]+|\d[\d_]*)n$/.test(text) &&
+            !/^[0_]+n$/.test(text.replace(/^-/, ''))) {
+        return true;
+      }
+      if (/^(?:false|null|undefined|NaN|0|0\.0|0n)$/
+          .test(text)) return false;
+      const string = boundaryStringValue(text);
+      if (string !== null) return string.length > 0;
+      if (text.startsWith('!')) {
+        const inner = boundaryTruthiness(text.slice(1));
+        return inner === null ? null : !inner;
+      }
+      if ((text.startsWith('[') && text.endsWith(']')) ||
+          (text.startsWith('{') && text.endsWith('}')) ||
+          /^Symbol\s*\(/.test(text) ||
+          /^new\s+/.test(text)) return true;
+      const kind = exprKind(text);
+      if (kind) return true;
+      return null;
+    };
+    const splitBoundaryTernary = (text) => {
+      let depth = 0;
+      let question = -1;
+      for (let i = 0; i < text.length; i += 1) {
+        const char = text[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) depth -= 1;
+        else if (depth === 0 && char === '?' &&
+            text[i + 1] !== '.' && text[i + 1] !== '?') {
+          question = i;
+          break;
+        }
+      }
+      if (question === -1) return null;
+      depth = 0;
+      let nested = 0;
+      for (let i = question + 1; i < text.length; i += 1) {
+        const char = text[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) depth -= 1;
+        else if (depth === 0 && char === '?' &&
+            text[i + 1] !== '.' && text[i + 1] !== '?') {
+          nested += 1;
+        } else if (depth === 0 && char === ':') {
+          if (nested === 0) {
+            return [text.slice(0, question),
+              text.slice(question + 1, i),
+              text.slice(i + 1)];
+          }
+          nested -= 1;
+        }
+      }
+      return null;
+    };
+    const mayKind = (kinds) => {
+      const present = kinds.filter(Boolean);
+      if (!present.length) return null;
+      const loader = present.find(
+        (kind) => kind.type === 'loader');
+      if (loader) return loader;
+      const member = present.find(
+        (kind) => kind.type === 'member');
+      if (member) return member;
+      return present[0];
+    };
+    function exprKind(expr) {
+      const text = stripBoundaryParens(
+        String(expr || '').trim().replace(/^await\s+/, ''));
+      if (!text) return null;
+      if (/^[A-Za-z_$][\w$]*$/.test(text)) {
+        if (bareLoaders.has(text)) {
+          return { type: 'loader',
+            kind: bareLoaders.get(text) };
+        }
+        if (bareMemberLoaders.has(text)) {
+          return { type: 'member',
+            member: bareMemberLoaders.get(text) };
+        }
+        if (jestObjects.has(text)) return { type: 'jest' };
+        if (replaceObjects.has(text)) return { type: 'td' };
+        if (mockeryObjects.has(text)) {
+          return { type: 'mockery' };
+        }
+        return null;
+      }
+      // Member of a known object: jest.mock, j.doMock,
+      // td.replace, mockery.registerMock, o.pq, a[0]
+      // (through the container maps below).
+      const member =
+        /^([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(\u0001\d+\u0002|\d+)\s*\])$/
+          .exec(text);
+      if (member) {
+        const name = member[2] ||
+          boundaryStringValue(member[3]) || member[3];
+        const access = member[1] + '.' + name;
+        if (objectMemberLoaders.has(access)) {
+          return { type: 'loader',
+            kind: objectMemberLoaders.get(access) };
+        }
+        if (objectMemberMembers.has(access)) {
+          return { type: 'member',
+            member: objectMemberMembers.get(access) };
+        }
+        if (memberObjects.has(access)) {
+          return { type: memberObjects.get(access) };
+        }
+        if (jestObjects.has(member[1]) &&
+            testMockNames.has(name)) {
+          return { type: 'member', member: name };
+        }
+        if (replaceObjects.has(member[1]) &&
+            name === 'replace') {
+          return { type: 'member', member: 'replace' };
+        }
+        if (mockeryObjects.has(member[1]) &&
+            mockeryMembers.has(name)) {
+          return { type: 'member', member: name };
+        }
+      }
+      // Directly-required loader/object, optionally
+      // curried/bound/defaulted in a chain:
+      // require('proxyquire').noCallThru()
+      // .noPreserveCache(), require('proxyquire').bind(x).
+      const directRequire =
+        /^(?:require|import)\s*(?:\?\.)?\s*\(\s*(\u0001\d+\u0002)\s*\)([\s\S]*)$/
+          .exec(text);
+      if (directRequire) {
+        const pkg = boundaryStringValue(directRequire[1]);
+        const kind = loaderPackages.get(pkg);
+        if (!kind) return null;
+        let current = kind === 'td' ? { type: 'td' }
+          : kind === 'mockery' ? { type: 'mockery' }
+            : { type: 'loader', kind };
+        let rest = directRequire[2].trim();
+        while (rest) {
+          const step =
+            /^(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)/.exec(rest) ||
+            /^(?:\?\.)?\s*\[\s*(\u0001\d+\u0002)\s*\]/
+              .exec(rest);
+          if (!step) return null;
+          const name = step[1] &&
+              /^[A-Za-z_$]/.test(step[1])
+            ? step[1] : boundaryStringValue(step[1]);
+          rest = rest.slice(step[0].length).trim();
+          let called = false;
+          const invoke = /^(?:\?\.)?\s*\(/.exec(rest);
+          if (invoke) {
+            const call = boundaryCallArgs(
+              rest, invoke[0].length - 1);
+            if (!call) return null;
+            called = true;
+            rest = rest.slice(call.close + 1).trim();
+          }
+          if (name === 'default' && !called) continue;
+          if (['noCallThru', 'callThru', 'preserveCache',
+              'noPreserveCache', 'bind'].includes(name) &&
+              called && current.type === 'loader') continue;
+          // An uncalled load kin is the loader itself:
+          // require('proxyquire').load,
+          // require('proxyquire').noCallThru().load,
+          // require('mock-require').reRequire. Called, it
+          // is the loaded module, not a loader.
+          if (['load', 'reRequire', 'stop', 'proxy']
+              .includes(name) && !called &&
+              current.type === 'loader') continue;
+          if (current.type === 'td' && name === 'replace') {
+            current = { type: 'member', member: 'replace' };
+            continue;
+          }
+          if (current.type === 'mockery' &&
+              mockeryMembers.has(name)) {
+            current = { type: 'member', member: name };
+            continue;
+          }
+          return null;
+        }
+        return current;
+      }
+      // Object.assign copy of a whole jest/td/mockery
+      // object: const j = Object.assign({}, jest).
+      const assignObject =
+        /^Object\s*\.\s*assign\s*\(/.exec(text);
+      if (assignObject) {
+        const call = boundaryCallArgs(
+          text, assignObject[0].length - 1);
+        if (call && call.close === text.length - 1) {
+          for (const arg of call.args) {
+            const kind = exprKind(arg);
+            if (kind && ['jest', 'td', 'mockery']
+                .includes(kind.type)) return kind;
+          }
+        }
+      }
+      // Bind/curried chain on any loader expression, at
+      // any depth and in dot or computed spelling:
+      // proxyquire.bind(null), o.pq.bind(null),
+      // jest.mock.bind(null),
+      // proxyquire.noCallThru().noPreserveCache(),
+      // proxyquire['noCallThru']()['noPreserveCache']().
+      const chain =
+        /^([\s\S]+?)(?:\s*(?:\?\.|\.)\s*(bind|noCallThru|callThru|preserveCache|noPreserveCache)|\s*(?:\?\.)?\s*\[\s*(\u0001\d+\u0002)\s*\])\s*(?:\?\.)?\s*\([\s\S]*\)$/
+          .exec(text);
+      if (chain) {
+        const method = chain[2] ||
+          boundaryStringValue(chain[3]);
+        if (['bind', 'noCallThru', 'callThru',
+            'preserveCache', 'noPreserveCache']
+            .includes(method)) {
+          const base = exprKind(chain[1]);
+          if (base && (base.type === 'loader' ||
+              (base.type === 'member' &&
+                method === 'bind'))) return base;
+        }
+      }
+      // An uncalled load kin or default member of any
+      // loader expression is the loader itself:
+      // proxyquire.load, proxyquire['load'],
+      // proxyquire.noCallThru().load, proxyquire.default
+      // (then curried: proxyquire.default.noCallThru()).
+      const terminal =
+        /^([\s\S]+?)(?:\s*(?:\?\.|\.)\s*(load|reRequire|stop|proxy|default)|\s*(?:\?\.)?\s*\[\s*(\u0001\d+\u0002)\s*\])$/
+          .exec(text);
+      if (terminal) {
+        const method = terminal[2] ||
+          boundaryStringValue(terminal[3]);
+        if (['load', 'reRequire', 'stop', 'proxy',
+            'default'].includes(method)) {
+          const base = exprKind(terminal[1]);
+          if (base && (base.type === 'loader' ||
+              (method === 'default' &&
+                ['jest', 'td', 'mockery']
+                  .includes(base.type)))) return base;
+        }
+      }
+      // IIFE returning a loader: (() => proxyquire)(),
+      // (function () { return proxyquire; })().
+      const iife =
+        /^\(\s*(?:async\s*)?(?:function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\([^()]*\)\s*\{([\s\S]*)\}|\([^()]*\)\s*=>\s*([\s\S]*?))\s*\)\s*(?:\?\.)?\s*\([^()]*\)$/
+          .exec(text);
+      if (iife) {
+        const body = (iife[1] !== undefined
+          ? iife[1] : iife[2]).trim();
+        const returned = iife[1] !== undefined
+          ? (/^return\b\s*([\s\S]*?);?$/.exec(body) || [])[1]
+          : body.startsWith('{')
+            ? (/^\{\s*return\b\s*([\s\S]*?);?\s*\}$/
+                .exec(body) || [])[1]
+            : body;
+        if (returned) return exprKind(returned);
+      }
+      // Decided/undecided selection.
+      const ternary = splitBoundaryTernary(text);
+      if (ternary) {
+        const truth = boundaryTruthiness(ternary[0]);
+        if (truth === true) return exprKind(ternary[1]);
+        if (truth === false) return exprKind(ternary[2]);
+        return mayKind([exprKind(ternary[1]),
+          exprKind(ternary[2])]);
+      }
+      for (const operator of ['||', '&&', '??']) {
+        const parts = splitBoundaryTop(text, operator);
+        if (parts.length < 2) continue;
+        const possible = [];
+        let decided = null;
+        for (let at = 0; at < parts.length; at += 1) {
+          const part = parts[at];
+          const last = at === parts.length - 1;
+          const truth = operator === '??'
+            ? (/^(?:null|undefined)$/
+                .test(stripBoundaryParens(part))
+                ? false
+                : boundaryTruthiness(part) === true
+                  ? true : null)
+            : boundaryTruthiness(part);
+          if (operator === '||') {
+            if (truth === true) {
+              decided = exprKind(part);
+              break;
+            }
+            if (truth === false && !last) continue;
+            possible.push(exprKind(part));
+          } else if (operator === '&&') {
+            if (truth === false) {
+              decided = exprKind(part);
+              break;
+            }
+            if (truth === true && !last) continue;
+            possible.push(exprKind(part));
+          } else {
+            if (truth === true) {
+              decided = exprKind(part);
+              break;
+            }
+            if (truth === false && !last) continue;
+            possible.push(exprKind(part));
+          }
+        }
+        return decided || mayKind(possible);
+      }
+      const comma = splitBoundaryTop(text, ',');
+      if (comma.length > 1 && !text.startsWith('[') &&
+          !text.startsWith('{')) {
+        return exprKind(comma[comma.length - 1]);
+      }
+      // Container read: a[0], o.pq, [proxyquire].pop(),
+      // Object.values({ f: proxyquire })[0],
+      // Object.assign({}, { f: proxyquire }).f.
+      const read = containerReadOf(text);
+      if (read) {
+        if (typeof read === 'string') return exprKind(read);
+        if (read.loaderKind) {
+          return { type: 'loader', kind: read.loaderKind };
+        }
+        if (read.memberName) {
+          return { type: 'member', member: read.memberName };
+        }
+      }
+      return null;
+    }
+    const registerKindBinding = (name, kind) => {
+      if (!name || !kind) return;
+      if (kind.type === 'loader') {
+        bareLoaders.set(name, kind.kind);
+      } else if (kind.type === 'member') {
+        bareMemberLoaders.set(name, kind.member);
+      } else if (kind.type === 'jest') jestObjects.add(name);
+      else if (kind.type === 'td') replaceObjects.add(name);
+      else if (kind.type === 'mockery') {
+        mockeryObjects.add(name);
+      }
+    };
+    const registerContainerBinding = (name, rhs) => {
+      const registerEntry = (access, entry) => {
+        const kind = typeof entry === 'string'
+          ? exprKind(entry)
+          : entry && entry.loaderKind
+            ? { type: 'loader', kind: entry.loaderKind }
+            : entry && entry.memberName
+              ? { type: 'member', member: entry.memberName }
+              : null;
+        if (!kind) return;
+        if (kind.type === 'loader') {
+          objectMemberLoaders.set(access, kind.kind);
+        } else if (kind.type === 'member') {
+          objectMemberMembers.set(access, kind.member);
+        } else memberObjects.set(access, kind.type);
+      };
+      const elements = arrayEntriesOf(rhs);
+      if (elements) {
+        elements.forEach((entry, at) =>
+          registerEntry(name + '.' + at, entry));
+        return;
+      }
+      const members = objectEntriesOf(rhs);
+      if (members) {
+        for (const [key, entry] of members) {
+          registerEntry(name + '.' + key, entry);
+        }
+      }
+    };
+    // Prefilter for the generic scans: an RHS/callee that
+    // mentions no known loader/member/object name cannot
+    // evaluate to one, so most assignments in most files
+    // skip expression evaluation entirely. A directly
+    // required loader mentions its package only as a
+    // masked string (require('proxyquire') is
+    // require(<placeholder>)), so the placeholder of
+    // every loader-package string counts as a mention
+    // too; without it a curried direct chain
+    // (require('proxyquire').noCallThru()
+    // .noPreserveCache()(path)) never reaches exprKind.
+    const relevantNames = () => {
+      const names = new Set([
+        ...bareLoaders.keys(), ...bareMemberLoaders.keys(),
+        ...jestObjects, ...replaceObjects, ...mockeryObjects,
+      ]);
+      for (const access of [...objectMemberLoaders.keys(),
+          ...objectMemberMembers.keys(),
+          ...memberObjects.keys()]) {
+        names.add(access.slice(0, access.lastIndexOf('.')));
+      }
+      const placeholders = strings
+        .map((entry, index) => loaderPackages.has(entry.value)
+          ? '\\u0001' + index + '\\u0002' : null)
+        .filter(Boolean);
+      return new RegExp('\\b(?:' + [...names]
+        .map((name) =>
+          name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('|') + ')\\b' +
+        (placeholders.length
+          ? '|(?:' + placeholders.join('|') + ')' : ''));
+    };
+    // Every caller discards an RHS longer than 4000
+    // chars, so scanning further than a generous cap
+    // past that is wasted work: without the cap, each
+    // assignment in a terminator-free run
+    // (const x = a + const x = a + ...) scans to EOF,
+    // which is quadratic (67s on the hostile
+    // import-spam pin, 158ms at the previous round).
+    // Past the cap an over-long sentinel stands in for
+    // the RHS, so callers skip it exactly as they skip
+    // any other over-long RHS.
+    const extractRhs = (start) => {
+      const limit = Math.min(masked.length, start + 8192);
+      let depth = 0;
+      for (let i = start; i < limit; i += 1) {
+        const char = masked[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) {
+          if (depth === 0) return masked.slice(start, i);
+          depth -= 1;
+        } else if (depth === 0 &&
+            (char === ';' || char === ',' ||
+              char === '\n')) {
+          return masked.slice(start, i);
+        }
+      }
+      return limit < masked.length
+        ? 'x'.repeat(4001) : masked.slice(start);
+    };
     const aliasPattern =
       /(?:\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:require\s*(?:\?\.)?\s*\(\s*|import\s*(?:\?\.)?\s*\(\s*)\u0001(\d+)\u0002|\bimport\s+(\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*\u0001(\d+)\u0002|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*require\s*(?:\?\.)?\s*\(\s*\u0001(\d+)\u0002)/g;
     while ((match = aliasPattern.exec(masked)) !== null) {
@@ -1565,9 +2293,16 @@ function parseSpecifiers(text, relative = '') {
       if (!alias || !kind) continue;
       if (match[3]) {
         // Namespace import: the loader is its default
-        // member, not the namespace itself.
-        if (kind !== 'td' && kind !== 'mockery') {
+        // member (pq.default(path)), and the namespace
+        // itself is called the same way through interop
+        // (pq(path)); a td/mockery namespace is the
+        // object itself (td.replace(path)).
+        if (kind === 'td') replaceObjects.add(alias);
+        else if (kind === 'mockery') {
+          mockeryObjects.add(alias);
+        } else {
           objectMemberLoaders.set(alias + '.default', kind);
+          bareLoaders.set(alias, kind);
         }
       } else if (kind === 'td') replaceObjects.add(alias);
       else if (kind === 'mockery') mockeryObjects.add(alias);
@@ -1667,7 +2402,8 @@ function parseSpecifiers(text, relative = '') {
     for (let round = 0; round < 8; round += 1) {
       const before = bareLoaders.size + replaceObjects.size +
         mockeryObjects.size + jestObjects.size +
-        bareMemberLoaders.size + objectMemberLoaders.size;
+        bareMemberLoaders.size + objectMemberLoaders.size +
+        objectMemberMembers.size + memberObjects.size;
       const plainAlias =
         /(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*([A-Za-z_$][\w$]*)(?:\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*))?\s*(?=[;\n,)\]])/g;
       while ((match = plainAlias.exec(masked)) !== null) {
@@ -1736,9 +2472,119 @@ function parseSpecifiers(text, relative = '') {
           }
         });
       }
+      // Generic assignment binding: any RHS that
+      // evaluates to a loader/member/object binds it
+      // (const pq = a[0], pq = true ? proxyquire :
+      // verify, const pq = proxyquire.bind(null),
+      // const m = jest.mock, let m; m = jest.mock,
+      // const pq = Object.values({ f: proxyquire })[0]),
+      // and any container RHS registers its members
+      // (const a = [proxyquire]; a[0](path),
+      // const o = Object.assign({}, { pq: proxyquire });
+      // o.pq(path), const o = { m: jest.mock }; o.m(path)).
+      const relevant = relevantNames();
+      const assignmentScan =
+        /(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
+      while ((match = assignmentScan.exec(masked)) !== null) {
+        const rhs = extractRhs(
+          match.index + match[0].length).trim();
+        if (!rhs || rhs.length > 4000 ||
+            !relevant.test(rhs)) continue;
+        registerKindBinding(match[1], exprKind(rhs));
+        registerContainerBinding(match[1], rhs);
+      }
+      const memberAssignmentScan =
+        /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(\u0001\d+\u0002|\d+)\s*\])\s*=(?![=>])\s*/g;
+      while ((match =
+          memberAssignmentScan.exec(masked)) !== null) {
+        const rhs = extractRhs(
+          match.index + match[0].length).trim();
+        if (!rhs || rhs.length > 4000 ||
+            !relevant.test(rhs)) continue;
+        const member = match[2] ||
+          boundaryStringValue(match[3]) || match[3];
+        const access = match[1] + '.' + member;
+        const kind = exprKind(rhs);
+        if (!kind) continue;
+        if (kind.type === 'loader') {
+          objectMemberLoaders.set(access, kind.kind);
+        } else if (kind.type === 'member') {
+          objectMemberMembers.set(access, kind.member);
+        } else memberObjects.set(access, kind.type);
+      }
+      const objectDestructureScan =
+        /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*/g;
+      while ((match =
+          objectDestructureScan.exec(masked)) !== null) {
+        const rhs = extractRhs(
+          match.index + match[0].length).trim();
+        if (!rhs || rhs.length > 4000 ||
+            !relevant.test(rhs)) continue;
+        const members = objectEntriesOf(rhs);
+        const objectKind = exprKind(rhs);
+        for (const entry of match[1].split(',')) {
+          const parsed =
+            /^\s*([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?\s*(?:=[\s\S]*)?$/
+              .exec(entry);
+          if (!parsed) continue;
+          const alias = parsed[2] || parsed[1];
+          const held = members && members.get(parsed[1]);
+          if (held) {
+            registerKindBinding(alias,
+              typeof held === 'string'
+                ? exprKind(held)
+                : held.loaderKind
+                  ? { type: 'loader', kind: held.loaderKind }
+                  : held.memberName
+                    ? { type: 'member',
+                        member: held.memberName }
+                    : null);
+          } else if (objectKind &&
+              objectKind.type === 'jest' &&
+              testMockNames.has(parsed[1])) {
+            bareMemberLoaders.set(alias, parsed[1]);
+          } else if (objectKind &&
+              objectKind.type === 'td' &&
+              parsed[1] === 'replace') {
+            bareMemberLoaders.set(alias, 'replace');
+          } else if (objectKind &&
+              objectKind.type === 'mockery' &&
+              mockeryMembers.has(parsed[1])) {
+            bareMemberLoaders.set(alias, parsed[1]);
+          }
+        }
+      }
+      const arrayDestructureScan =
+        /\b(?:const|let|var)\s*\[([^\]]*)\]\s*=\s*/g;
+      while ((match =
+          arrayDestructureScan.exec(masked)) !== null) {
+        const rhs = extractRhs(
+          match.index + match[0].length).trim();
+        if (!rhs || rhs.length > 4000 ||
+            !relevant.test(rhs)) continue;
+        const elements = arrayEntriesOf(rhs);
+        if (!elements) continue;
+        match[1].split(',').forEach((entry, at) => {
+          const alias = entry.trim()
+            .replace(/\s*=[\s\S]*$/, '');
+          if (!/^[A-Za-z_$][\w$]*$/.test(alias) ||
+              !elements[at]) return;
+          registerKindBinding(alias,
+            typeof elements[at] === 'string'
+              ? exprKind(elements[at])
+              : elements[at].loaderKind
+                ? { type: 'loader',
+                    kind: elements[at].loaderKind }
+                : elements[at].memberName
+                  ? { type: 'member',
+                      member: elements[at].memberName }
+                  : null);
+        });
+      }
       const after = bareLoaders.size + replaceObjects.size +
         mockeryObjects.size + jestObjects.size +
-        bareMemberLoaders.size + objectMemberLoaders.size;
+        bareMemberLoaders.size + objectMemberLoaders.size +
+        objectMemberMembers.size + memberObjects.size;
       if (after === before) break;
     }
     const callArgs = (openParen) => {
@@ -1864,21 +2710,70 @@ function parseSpecifiers(text, relative = '') {
         }
       }
     }
-    // Member-held loaders: o.pq(path), pq.default(path).
+    // Member-held loaders: o.pq(path), pq.default(path),
+    // a[0](path) for const a = [proxyquire].
+    const accessPattern = (access) => {
+      const dot = access.lastIndexOf('.');
+      const objectName = access.slice(0, dot);
+      const memberName = access.slice(dot + 1);
+      return /^\d+$/.test(memberName)
+        ? '(?<![\\w$.])' + escapeName(objectName) +
+            '\\s*(?:\\?\\.)?\\s*\\[\\s*' + memberName +
+            '\\s*\\]'
+        : '(?<![\\w$.])' + escapeName(objectName) +
+            '(?:\\s*(?:\\?\\.|\\.)\\s*' +
+            escapeName(memberName) + '\\b' +
+            '|\\s*(?:\\?\\.)?\\s*\\[\\s*\\u0001(\\d+)\\u0002\\s*\\])';
+    };
+    const accessMemberName = (access) =>
+      access.slice(access.lastIndexOf('.') + 1);
     for (const [access, kind] of objectMemberLoaders) {
-      const [objectName, memberName] = access.split('.');
       const callPattern = new RegExp(
-        '(?<![\\w$.])' + escapeName(objectName) +
-        '(?:\\s*(?:\\?\\.|\\.)\\s*' +
-        escapeName(memberName) + '\\b' +
-        '|\\s*(?:\\?\\.)?\\s*\\[\\s*\\u0001(\\d+)\\u0002\\s*\\])' +
+        accessPattern(access) +
         '\\s*(?:\\?\\.)?\\s*\\(', 'g');
       while ((match = callPattern.exec(masked)) !== null) {
         if (match[1] && (strings[Number(match[1])] || {})
-            .value !== memberName) continue;
+            .value !== accessMemberName(access)) continue;
         loaderCall(match.index,
           match.index + match[0].length - 1,
           { stubKeys: kind === 'proxyquire' });
+      }
+    }
+    // Member-held member functions and objects:
+    // const o = { m: jest.mock }; o.m(path);
+    // const a = [jest.mock]; a[0](path);
+    // const o = { j: jest }; o.j.mock(path);
+    // const a = [jest]; a[0].mock(path).
+    for (const [access, member] of objectMemberMembers) {
+      const callPattern = new RegExp(
+        accessPattern(access) +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      while ((match = callPattern.exec(masked)) !== null) {
+        if (match[1] && (strings[Number(match[1])] || {})
+            .value !== accessMemberName(access)) continue;
+        loaderCall(match.index,
+          match.index + match[0].length - 1,
+          { objectForm: member === 'replace' });
+      }
+    }
+    for (const [access, type] of memberObjects) {
+      const methods = type === 'jest'
+        ? 'mock|doMock|requireActual|importActual|' +
+          'requireMock|unmock|deepUnmock|setMock|' +
+          'unstable_mockModule'
+        : type === 'td' ? 'replace'
+          : 'registerMock|registerSubstitute|' +
+            'registerAllowable|registerAllowables';
+      const callPattern = new RegExp(
+        accessPattern(access) +
+        '\\s*(?:\\?\\.|\\.)\\s*(?:' + methods + ')\\b' +
+        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
+      while ((match = callPattern.exec(masked)) !== null) {
+        if (match[1] && (strings[Number(match[1])] || {})
+            .value !== accessMemberName(access)) continue;
+        loaderCall(match.index,
+          match.index + match[0].length - 1,
+          { objectForm: type === 'td' });
       }
     }
     // Jest-object aliases: const j = jest; j.mock(path)
@@ -1912,46 +2807,245 @@ function parseSpecifiers(text, relative = '') {
     // Loader invoked through call/apply/Reflect.apply:
     // proxyquire.call(null, path, stubs),
     // proxyquire.apply(null, [path, stubs]),
-    // Reflect.apply(proxyquire, null, [path, stubs]).
-    // The specifier is the first loader argument either
-    // way; a non-literal one is a named gap.
-    const applyArgs = (at, args, kind) => {
+    // Reflect.apply(proxyquire, null, [path, stubs]),
+    // jest.mock.call(null, path),
+    // Reflect.apply(jest.mock, null, [path]). The
+    // specifier is the first loader argument either
+    // way; a non-literal one is a named gap. Direct
+    // container/bind/curried calls name it too:
+    // Object.assign({}, { pq: proxyquire }).pq(path),
+    // Object.values({ f: proxyquire })[0](path),
+    // [proxyquire][0](path), proxyquire.bind(null)(path),
+    // proxyquire.noCallThru().noPreserveCache()(path),
+    // require('proxyquire').noCallThru()
+    // .noPreserveCache()(path), jest.mock.bind(null)(path).
+    const applyArgs = (at, args, kind, options = {}) => {
       const list = (args[1] || '').trim();
       if (list.startsWith('[') &&
           list.endsWith(']')) {
         loaderCallArgs(at,
           splitArgs(list.slice(1, -1)),
-          { stubKeys: kind === 'proxyquire' });
+          { stubKeys: kind === 'proxyquire',
+            objectForm: Boolean(options.objectForm) });
       } else if (list) {
         pushDynamic('test-mock', lineAt(at));
       }
     };
-    for (const [name, kind] of bareLoaders) {
-      const callPattern = new RegExp(
-        '(?<![\\w$.])' + escapeName(name) +
-        '\\s*(?:\\?\\.|\\.)\\s*(call|apply)\\b' +
-        '\\s*(?:\\?\\.)?\\s*\\(', 'g');
-      while ((match = callPattern.exec(masked)) !== null) {
-        const args = splitArgs(callArgs(
-          match.index + match[0].length - 1));
-        if (match[1] === 'call') {
-          loaderCallArgs(match.index, args.slice(1),
-            { stubKeys: kind === 'proxyquire' });
-        } else applyArgs(match.index, args, kind);
+    const balancedCloseAt = (open) => {
+      const pairs = { '(': ')', '[': ']', '{': '}' };
+      let depth = 0;
+      for (let i = open; i < masked.length; i += 1) {
+        if ('([{'.includes(masked[i])) depth += 1;
+        else if (')]}'.includes(masked[i])) {
+          depth -= 1;
+          if (depth === 0) return i;
+        }
       }
-    }
+      return -1;
+    };
+    const kindOptions = (kind, method) => ({
+      stubKeys: Boolean(kind && kind.type === 'loader' &&
+        kind.kind === 'proxyquire' &&
+        (!method || method === 'load')),
+      objectForm: Boolean(kind && kind.type === 'member' &&
+        kind.member === 'replace') || method === 'replace',
+    });
+    const walkRelevant = relevantNames();
+    const walkLoaderCall = (start, primaryEnd) => {
+      let calleeEnd = primaryEnd;
+      for (let step = 0; step < 32; step += 1) {
+        const rest = masked.slice(calleeEnd);
+        const invoke = /^\s*(?:\?\.)?\s*\(/.exec(rest);
+        if (invoke) {
+          const open = calleeEnd + invoke[0].length - 1;
+          const callee = masked.slice(start, calleeEnd);
+          const kind = callee.length <= 1000 &&
+              walkRelevant.test(callee)
+            ? exprKind(callee) : null;
+          if (kind && (kind.type === 'loader' ||
+              kind.type === 'member')) {
+            loaderCall(start, open, kindOptions(kind));
+            return;
+          }
+          // An IIFE step: (() => proxyquire)()(path) —
+          // consume this invocation and judge the next.
+          const close = balancedCloseAt(open);
+          if (close === -1) return;
+          calleeEnd = close + 1;
+          const nextKind = exprKind(
+            masked.slice(start, calleeEnd));
+          if (!nextKind &&
+              !/^\s*(?:\?\.)?\s*(?:\(|\.)/.test(
+                masked.slice(calleeEnd))) return;
+          continue;
+        }
+        const read =
+          /^\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(\u0001\d+\u0002|\d+)\s*\])/
+            .exec(rest);
+        if (!read) return;
+        const member = read[1] ||
+          boundaryStringValue(read[2]) || read[2];
+        const afterRead = calleeEnd + read[0].length;
+        const following = masked.slice(afterRead);
+        const memberInvoke = /^\s*(?:\?\.)?\s*\(/
+          .exec(following);
+        if (!memberInvoke) {
+          calleeEnd = afterRead;
+          continue;
+        }
+        const open = afterRead + memberInvoke[0].length - 1;
+        if (member === 'call' || member === 'apply') {
+          const kind = exprKind(
+            masked.slice(start, calleeEnd));
+          if (!kind || (kind.type !== 'loader' &&
+              kind.type !== 'member')) return;
+          const args = splitArgs(callArgs(open));
+          if (member === 'call') {
+            loaderCallArgs(start, args.slice(1),
+              kindOptions(kind));
+          } else {
+            applyArgs(start, args,
+              kind.type === 'loader' ? kind.kind : '',
+              kindOptions(kind));
+          }
+          return;
+        }
+        if (['load', 'proxy', 'reRequire', 'stop',
+            'replace', 'registerMock', 'registerSubstitute',
+            'registerAllowable', 'registerAllowables']
+            .includes(member)) {
+          const kind = exprKind(
+            masked.slice(start, calleeEnd));
+          if (!kind) return;
+          if (member === 'proxy' &&
+              !(kind.type === 'loader' &&
+                kind.kind === 'rewiremock')) return;
+          loaderCall(start, open, kindOptions(kind, member));
+          return;
+        }
+        if (['at', 'pop', 'shift', 'bind', 'noCallThru',
+            'callThru', 'preserveCache', 'noPreserveCache']
+            .includes(member)) {
+          const close = balancedCloseAt(open);
+          if (close === -1) return;
+          calleeEnd = close + 1;
+          continue;
+        }
+        const kind = exprKind(masked.slice(start, afterRead));
+        if (kind && (kind.type === 'loader' ||
+            kind.type === 'member')) {
+          loaderCall(start, open, kindOptions(kind));
+        }
+        return;
+      }
+    };
     {
+      const candidates = [];
+      const candidateScan =
+        /Object\s*\.\s*(?:assign|values|entries|fromEntries)\s*\(|Array\s*\.\s*of\s*\(|\[|\(\s*\{|\(\s*\(|\(\s*(?:async\s*)?function\b|\(/g;
+      while ((match = candidateScan.exec(masked)) !== null) {
+        // A parenthesized callee:
+        // (require('proxyquire').noCallThru()
+        // .noPreserveCache())(path). Only a grouping
+        // paren counts; a call's argument list does not
+        // (verify(proxyquire)(path) calls verify's
+        // result, not proxyquire).
+        if (match[0] === '(') {
+          // Only the trailing token before the paren
+          // decides grouping vs call: scan back over
+          // whitespace and that one word. Slicing and
+          // regexing the whole prefix per paren is
+          // quadratic on large files (the own-repo
+          // self-scan took ~27s, 24s of it in that
+          // one trailing-word regex).
+          let end = match.index;
+          while (end > 0 && /\s/.test(masked[end - 1])) {
+            end -= 1;
+          }
+          const last = end > 0 ? masked[end - 1] : '';
+          let start = end;
+          while (start > 0 &&
+              /[\w$]/.test(masked[start - 1])) {
+            start -= 1;
+          }
+          // The trailing identifier, as
+          // /([A-Za-z_$][\w$]*)$/ on the prefix would
+          // find it: from the first letter/_/$ of the
+          // trailing word-character run (1abc -> abc,
+          // 123 -> none). Only keyword equality and
+          // existence matter, so a long word needs no
+          // slice.
+          let word = null;
+          for (let at = start; at < end; at += 1) {
+            if (/[A-Za-z_$]/.test(masked[at])) {
+              word = end - at <= 6
+                ? masked.slice(at, end) : 'x';
+              break;
+            }
+          }
+          if (last === '.' ||
+              /[\d)\]\u0002]/.test(last) ||
+              (word && !['return', 'typeof', 'void',
+                'delete', 'await', 'yield', 'case', 'do',
+                'else', 'throw', 'in', 'of']
+                .includes(word))) continue;
+        }
+        const open = match.index + match[0].length - 1;
+        const close = balancedCloseAt(
+          match[0].startsWith('[') ? match.index
+            : match[0].startsWith('(') ? match.index
+              : open);
+        if (close !== -1) {
+          candidates.push([match.index, close + 1]);
+        }
+      }
+      const requireScan =
+        /(?<![\w$.])require\s*(?:\?\.)?\s*\(\s*\u0001(\d+)\u0002\s*\)/g;
+      while ((match = requireScan.exec(masked)) !== null) {
+        const pkg = (strings[Number(match[1])] || {}).value;
+        if (loaderPackages.has(pkg)) {
+          candidates.push(
+            [match.index, match.index + match[0].length]);
+        }
+      }
+      const nameCandidates = [
+        ...bareLoaders.keys(), ...bareMemberLoaders.keys(),
+        ...jestObjects, ...replaceObjects, ...mockeryObjects,
+      ];
+      for (const name of nameCandidates) {
+        const scan = new RegExp(
+          '(?<![\\w$.])' + escapeName(name) + '(?![\\w$])',
+          'g');
+        while ((match = scan.exec(masked)) !== null) {
+          candidates.push(
+            [match.index, match.index + name.length]);
+        }
+      }
+      for (const access of [...objectMemberLoaders.keys(),
+          ...objectMemberMembers.keys(),
+          ...memberObjects.keys()]) {
+        const scan = new RegExp(accessPattern(access), 'g');
+        while ((match = scan.exec(masked)) !== null) {
+          if (match[1] && (strings[Number(match[1])] || {})
+              .value !== accessMemberName(access)) continue;
+          candidates.push(
+            [match.index, match.index + match[0].length]);
+        }
+      }
+      for (const [start, primaryEnd] of candidates) {
+        walkLoaderCall(start, primaryEnd);
+      }
       const reflectApply =
         /(?<![\w$.])Reflect\s*(?:\?\.|\.)\s*apply\s*(?:\?\.)?\s*\(/g;
       while ((match = reflectApply.exec(masked)) !== null) {
         const args = splitArgs(callArgs(
           match.index + match[0].length - 1));
-        const target = (args[0] || '').trim()
-          .replace(/\s+/g, '').replace(/\?\./g, '.');
-        const kind = bareLoaders.get(target) ||
-          objectMemberLoaders.get(target);
-        if (kind) {
-          applyArgs(match.index, args.slice(1), kind);
+        const kind = exprKind(args[0] || '');
+        if (kind && (kind.type === 'loader' ||
+            kind.type === 'member')) {
+          applyArgs(match.index, args.slice(1),
+            kind.type === 'loader' ? kind.kind : '',
+            kindOptions(kind));
         }
       }
     }

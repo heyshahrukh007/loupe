@@ -702,7 +702,9 @@ function parseAdr(fileName, text) {
     // Future/hypothetical modal directly governing the
     // acceptance verb ("will accept", "would gladly
     // accept", "going to accept", "plan to accept").
-    if (/\b(?:will|would|shall|should|may|might|could|can)(?:\s+\w+ly)?\s*$/
+    if (/\b(?:will|would|shall|should|may|might|could|can|must)(?:\s+\w+ly)?\s*$/
+        .test(clause.trim()) ||
+        /\b(?:have|has|had|need|needs|needed|ought) to\s*$/
         .test(clause.trim()) ||
         (/^accept\b/i.test(match[0]) &&
          /\b(?:will|would|shall)\b[^.!?;]*,\s*$/
@@ -757,17 +759,37 @@ function parseAdr(fileName, text) {
     // whether-it-is-open question, accepting-would-be-wrong,
     // strikethrough, a template, few/rarely subjects, and
     // trailing "accept: no" / "not really" are not this
-    // record accepting. Fail-closed only: assuming/for-
+    // record accepting either. So are probably/likely/
+    // presumably/reportedly/technically/effectively/
+    // virtually/essentially/basically hedges, temporary/
+    // provisional/tentative acceptance (before or after),
+    // provided-costs/approval conditions, must-accept
+    // obligation, propose/suggest/recommend accepting, a
+    // team/management/board/they subject, accepted-but-
+    // later-rejected/reversed, superseded-by-ADR,
+    // formerly/historically/used-to acceptance, accepting
+    // as an option, sort-of/kind-of/almost/nearly, and
+    // inline-code or fenced acceptance. Only this record
+    // ("This/We accept...") names. Fail-closed only: assuming/for-
     // example acceptance stays unnamed (backlog), never
     // loosened here.
     const clauseWords = clause.trim().split(/\s+/)
       .filter(Boolean);
     const clauseLine = clause.split('\n').pop().trim();
-    if (/\b(?:perhaps|maybe|possibly|supposedly|allegedly|apparently|seemingly|purportedly|arguably|nominally|conditionally|in principle|on paper)\b/
+    if (/\b(?:perhaps|maybe|possibly|probably|likely|presumably|reportedly|technically|effectively|virtually|essentially|basically|temporarily|provisionally|tentatively|formerly|historically|almost|nearly|sort of|kind of|supposedly|allegedly|apparently|seemingly|purportedly|arguably|nominally|conditionally|in principle|on paper)\b/
           .test(sentence) ||
         /\bsubject to (?:approval|review|confirmation|consent|sign-?off)\b/
           .test(sentence) ||
-        /\brevok\w*\b/.test(sentenceTail) ||
+        /\b(?:revok|reject|revers|overturn|withdraw|rescind)\w*\b/
+          .test(sentenceTail) ||
+        /\bsuperseded\b/.test(sentence) ||
+        /\bprovided\b/.test(
+          sentence.replace(/\bas provided\b/g, '')) ||
+        /\bused to\b/.test(clause) ||
+        /\bin the past\b/.test(clause) ||
+        /^\s*(?:is|remains|would be|was)\s+(?:an?|one|the)?\s*option\b/
+          .test(sentenceTail) ||
+        /^\s*(?:is|remains)\s+optional\b/.test(sentenceTail) ||
         /\brevoked\b/.test(clause) ||
         /\bold (?:adr|decision|record|version)\b/.test(clause) ||
         /\bpreviously\b/.test(clause) ||
@@ -777,10 +799,10 @@ function parseAdr(fileName, text) {
         /^(?:when|once|unless)\b/.test(clauseLine) ||
         /^\s*,?\s*(?:when|once|unless|if)\b/
           .test(sentenceTail) ||
-        /(?:vendor|alice|someone|anyone)(?:\s+\w+ly)?\s*$/
+        /(?:^|\s)(?:the\s+)?(?:vendor|alice|someone|anyone|team|management|board|they|he|she|committee|leadership|customer|client|users?|developers?|engineers?)(?:\s+\w+ly)?\s*$/
           .test(clause.trim()) ||
         clauseWords.slice(-4).some((word) =>
-          /^(?:expect\w*|hope\w*|hoping|considering)$/
+          /^(?:expect\w*|hope\w*|hoping|considering|propos\w*|suggest\w*|recommend\w*)$/
             .test(word)) ||
         /\bwhether\b/.test(clause) ||
         /\bwould be (?:wrong|premature|a mistake)\b/
@@ -795,7 +817,21 @@ function parseAdr(fileName, text) {
     const paragraph = before.slice(
       Math.max(before.lastIndexOf('\n\n'),
         before.lastIndexOf('\n#')) + 1);
-    if (/^\s*>/.test(prose.slice(lineStart, match.index)) ||
+    // Inline-code acceptance (`this accepts...`) is quoted
+    // example text, as is acceptance inside a fenced block:
+    // an unmatched backtick run on the line before the verb,
+    // or an odd fence count before it, names nothing. A
+    // closed code span earlier in the sentence, and a
+    // backticked finding id after the verb, still name.
+    const linePrefix = prose.slice(lineStart, match.index);
+    let codeRun = 0;
+    for (const run of linePrefix.matchAll(/`+/g)) {
+      if (!codeRun) codeRun = run[0].length;
+      else if (run[0].length === codeRun) codeRun = 0;
+    }
+    const fences = (before.match(/^(?:```|~~~)/gm) || []).length;
+    if (/^\s*>/.test(linePrefix) || codeRun ||
+        fences % 2 === 1 ||
         (paragraph.match(/"/g) || []).length % 2 === 1 ||
         /["'\u2018\u201c`]\s*$/.test(clause.trimEnd()) ||
         clause.includes('\u201c')) continue;

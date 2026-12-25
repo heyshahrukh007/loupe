@@ -828,16 +828,21 @@ function ablation(root, withFile, withoutFile) {
     'generic', 'unnamed', 'redacted', 'not', 'no', 'name',
     'fill', 'insert', 'your', 'here', 'value',
     'sample', 'fake', 'mock', 'foo', 'bar', 'the', 'some',
-    'modelname',
+    'modelname', 'stub', 'changeme', 'change', 'me', 'demo',
+    'anonymous', 'anon', 'provider', 'vendor', 'openai',
   ]);
   // A numbered placeholder (unknown-1, tbd-1, default-1,
-  // latest-1, placeholder-1) records no model either; the
-  // numeric suffix does not make it a version. A provider
-  // prefix over an unknown model (provider/unknown,
-  // openai/unknown) likewise names no model. CamelCase
+  // latest-1, placeholder-1, stub-1, demo-1) records no
+  // model either; the numeric suffix does not make it a
+  // version. A provider prefix over a placeholder model
+  // (provider/unknown, openai/unknown, provider/model,
+  // openai/model) likewise names no model, as do bare
+  // stub/changeme/demo/anonymous spellings. CamelCase
   // placeholders (defaultModel) split like hyphenated ones.
   const NUMBERED_PLACEHOLDER_STEMS = new Set([
     'unknown', 'tbd', 'default', 'latest', 'placeholder',
+    'stub', 'demo', 'anonymous', 'mock', 'fake', 'sample',
+    'model', 'test', 'dummy', 'example', 'generic',
   ]);
   const isPlaceholderModel = (value) => {
     const compact = value.toLowerCase()

@@ -373,6 +373,76 @@ const GENERIC_BARE_RE = new RegExp('\\b(aws\\s+secret\\s+access\\s+key|' +
 const KEY_AUTH_IS_RE = new RegExp('\\b(' + COMPOUND_NAME +
       ')\\s+is\\s+' + PROSE_VALUE + '\\S+', 'gi');
 
+// XML credential elements, judged by name STEMS (round
+// 39): the element name tokenizes on camel/snake/kebab
+// boundaries and any credential token (password, secret,
+// token, passcode, pin, otp, totp, mfa, authorization,
+// auth, creds, key, ...) or credential pair
+// (verification+code, security+answer) makes the element
+// text a credential: <passcode>, <mfaCode>,
+// <verificationCode>, <securityAnswer>, <keyMaterial>
+// redact like <Password> always did. Token judgement
+// keeps look-alikes intact: <Username>, <publicKey> (and
+// publicKeyMaterial), <Author>, <Shipping>, <Keyboard>
+// are not credentials. A non-credential wrapper recurses
+// so <Config><Password>..</Password></Config> still
+// redacts the inner element.
+const XML_CREDENTIAL_TOKENS = new Set([
+  'password', 'passwd', 'passphrase', 'passcode', 'secret',
+  'token', 'cookie', 'jwt', 'bearer', 'session',
+  'credential', 'credentials', 'creds', 'pwd', 'pass',
+  'passkey', 'otp', 'totp', 'mfa', 'authorization', 'auth',
+  'pin', 'cvv', 'key', 'signature', 'assertion', 'cipher',
+  'psk', 'samlresponse', 'encryptedassertion',
+  'encrypteddata', 'signaturevalue', 'ciphervalue',
+]);
+function xmlNameTokens(name) {
+  return name.split(':').pop()
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/).filter(Boolean)
+    .map((token) => token.toLowerCase());
+}
+function isCredentialXmlName(name) {
+  const tokens = xmlNameTokens(name);
+  if (tokens[0] === 'public' && tokens[1] === 'key') {
+    return false;
+  }
+  if (tokens.some((token) =>
+      XML_CREDENTIAL_TOKENS.has(token))) return true;
+  return tokens.some((token, at) =>
+    (['verification', 'security', 'secret', 'recovery',
+      'backup', 'confirmation', 'activation', 'reset',
+      'invite', 'device', 'pairing', 'unlock', 'sms',
+      'email', 'access', 'login'].includes(token) &&
+     ['code', 'answer', 'link'].includes(tokens[at + 1])));
+}
+function redactXmlCredentials(text) {
+  return text.replace(
+    /<((?:[A-Za-z0-9_-]+:)?[A-Za-z][A-Za-z0-9_-]*)((?:\s[^>]*)?)>(?:([\s\S]*?)<\/\1\s*>|([^<]+))/g,
+    (match, name, attrs, inner, bare) => {
+      if (isCredentialXmlName(name)) {
+        return '<' + name + '>[redacted]</' + name + '>';
+      }
+      if (inner !== undefined && inner.includes('<')) {
+        return '<' + name + attrs + '>' +
+          redactXmlCredentials(inner) + '</' + name + '>';
+      }
+      return match;
+    });
+}
+// Home paths are not repo paths and name a person/machine:
+// ~/..., ~alice/..., $HOME/..., ${HOME}/..., and the
+// percent-encoded %7E/... spelling redact wherever they
+// ride (lead message, SARIF text field), like a secret.
+function redactHomePaths(text) {
+  return text.replace(
+    /(^|[\s"'(\[{=:;])((?:~[A-Za-z0-9._-]*|\$\{HOME\}|\$HOME|%7[eE][A-Za-z0-9._-]*)(?:\/[^\s"'<>\])}]+)?(?=[\s"'<>\])},;]|$))/gi,
+    (match, before, homePath) =>
+      homePath.includes('/') || homePath.length > 1
+        ? before + '[redacted-path]' : match);
+}
+
 function sanitizeText(value, max = MAX_MESSAGE) {
   if (typeof value !== 'string') return '';
   // Bound the work before any regex runs: a 100k-char hostile
@@ -456,6 +526,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
         /(?:password|passwd|passphrase|secret|token|credentials?|cookie|session|mnemonic|wallet|api[_-]?key|auth|otp|pin|cvv|bearer|csrf|jwt)/i
           .test(folded) ? folded : candidate;
     });
+  text = redactHomePaths(redactXmlCredentials(text));
   text = text
     // Private-key blocks, including the PGP spelling
     // (-----BEGIN PGP PRIVATE KEY BLOCK----- ... -----END
@@ -585,6 +656,32 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1[redacted]')
     .replace(/(\b[A-Za-z_][\w.-]*:)(?:"[^"]*"|'[^']*'|[^\s|;]+)(\s*\|\s*(?:sudo\s+)?chpasswd\b)/gi,
       '$1[redacted]$2')
+    // Round 39 chpasswd heredoc/newline form: whitespace
+    // already collapsed, so "chpasswd <<EOF alice:<v> EOF"
+    // (and the bare "chpasswd alice:<v>") carries user:value
+    // pairs after the command; every pair value redacts.
+    .replace(/\bchpasswd\b[^;|&]*/gi, (command) =>
+      command.replace(
+        /\b([A-Za-z_][\w.-]*:)(?:"[^"]*"|'[^']*'|[^\s]+)/g,
+        (pair, user) => user.toLowerCase() === 'chpasswd:'
+          ? pair : user + '[redacted]'))
+    // smbpasswd -s <user> <value>: silent mode takes the
+    // password as the second positional argument.
+    .replace(/\bsmbpasswd\b[^;|&]*/gi, (command) => {
+      const tokens = command.split(/\s+/);
+      const flags = tokens.slice(1)
+        .filter((token) => /^-\w+$/.test(token)).join('');
+      if (!flags.includes('s')) return command;
+      const positional = [];
+      tokens.forEach((token, at) => {
+        if (at > 0 && !/^-\w+$/.test(token)) {
+          positional.push(at);
+        }
+      });
+      if (positional.length < 2) return command;
+      tokens[positional[1]] = '[redacted]';
+      return tokens.join(' ');
+    })
     // Cookie header, name=value pairs or a bare value
     // ("set-cookie: <v>", "Cookie: <v>"): the whole value goes.
     .replace(/\b((?:set-)?cookie\s*:\s*)(?:[A-Za-z0-9_-]+=[^\s;,]+|[^\s;,]+)(?:;\s*[A-Za-z0-9_-]+=[^\s;,]+)*/gi,
@@ -728,8 +825,13 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1[redacted]')
     // Round 38: sqlcmd -P <v> / -P<v> carries the password
     // as a bare argument, like zip/unzip -P and rar -hp.
-    .replace(/(\bsqlcmd\b[^\n]*?\s-P)(?:=|(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
+    .replace(/(\b(?:sqlcmd|isql|bcp|osql|sqsh)\b[^\n]*?\s-P)(?:=|(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1[redacted]')
+    // Round 39: keytool/jarsigner -storepass/-keypass (and
+    // kin spellings) carry the keystore/key password as a
+    // bare argument; :env/:file indirection names no value.
+    .replace(/(\b(?:keytool|jarsigner|signtool)\b[^\n]*?\s-{1,2}(?:store|key|truststore)[-_]?pass(?:word)?)(?:=|\s+)(?!:(?:env|file)\b)(?:"[^"]*"|'[^']*'|\S+)/gi,
+      '$1 [redacted]')
     .replace(/(\bcurl\b[^\n]*?\s(?:-u|--user)(?:\s+|=))[^\s:]+:\S+/gi,
       '$1[redacted]')
     .replace(/(\bcurl\b[^\n]*?\s-u)[^\s:]+:\S+/gi, '$1[redacted]')
@@ -743,7 +845,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // its flags ("mysql -p -u root" is prose, not a value).
     // docker/podman are login-only: run -p publishes a port;
     // helm is repo-add/registry-login only.
-    .replace(/(\b(?:mysql|mariadb|mysqldump|mongo|mongosh|docker\s+login|podman\s+login|helm\s+(?:repo\s+add|registry\s+login)|useradd|usermod)\b[^\n]*?\s-p)(?:=|(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
+    .replace(/(\b(?:mysql|mariadb|mysqldump|mongo|mongosh|docker\s+login|podman\s+login|helm\s+(?:repo\s+add|registry\s+login)|useradd|usermod|psexec(?:64)?|paexec)\b[^\n]*?\s-p)(?:=|(?=\S)|\s+(?![-\s]))(?:"[^"]*"|'[^']*'|\S+)/gi,
       '$1[redacted]')
     // redis-cli -a <pass> / -a<pass> / --pass <pass>,
     // ldapsearch/ldapmodify/... -w <pass> / -w<pass>: the
@@ -794,6 +896,12 @@ function normalizeUri(uri, root) {
   if (typeof uri !== 'string' || !uri || uri.length > 2048) return null;
   let value = uri.trim();
   if (CONTROL_OR_BIDI.test(value)) return null;
+  // Home paths (~/, ~alice/, $HOME/, ${HOME}/, %7E/) are
+  // never repo-relative leads, in any spelling.
+  const isHomePath = (candidate) =>
+    /^(?:~[^/\\]*|\$\{HOME\}|\$HOME|%7[eE][^/\\]*)(?:[/\\]|$)/i
+      .test(candidate);
+  if (isHomePath(value)) return null;
   if (/^file:\/\//i.test(value)) {
     value = value.replace(/^file:\/\//i, '');
     if (!value.startsWith('/')) {
@@ -814,6 +922,7 @@ function normalizeUri(uri, root) {
     return null;
   }
   value = value.split('\\').join('/');
+  if (isHomePath(value)) return null;
   if (root && (value.startsWith('/') || /^[a-z]:\//i.test(value))) {
     const rootPosix = path.resolve(root).split(path.sep).join('/');
     if (value === rootPosix) return null;
@@ -834,9 +943,9 @@ function cweFromRule(rule, ruleId) {
   // A negated tag (not-cwe-79) names a class the rule is
   // NOT; minting it tags the lead as that class.
   const isNegated = (value) =>
-    /(?:^|[^a-z0-9])(?:not|no|never|non)[-_ ]?cwe[-_/]?\d/i
+    /(?:^|[^a-z0-9])(?:not|no|never|non|exclude|excluded|excluding|exclusion|ignore|ignored|ignoring|skip|skipped|omit|omitted|suppress|suppressed|waive|waived|bypass|bypassed|deny|denied|block|blocked|allowlist|allowlisted|accepted|exception|exempt)[-_ ]?cwe[-_/]?\d/i
       .test(String(value || '')) ||
-    /^[!~\u2260\u00ac]/.test(String(value || '').trim());
+    /^[^\w\s]/.test(String(value || '').trim());
   const candidates = [];
   const props = isPlainObject(rule && rule.properties) ? rule.properties : {};
   if (typeof props.cwe === 'string' && !isRange(props.cwe) &&
@@ -1259,9 +1368,52 @@ const CONFIG_FILES = [
   // Round 38: flat-config eslint ignores and the YAML
   // trivyignore silence analysis the same way.
   'eslint.config.js', 'eslint.config.mjs',
-  'eslint.config.cjs', '.trivyignore.yaml',
+  'eslint.config.cjs', 'eslint.config.ts',
+  'eslint.config.mts', 'eslint.config.cts',
+  '.trivyignore.yaml',
   '.trivyignore.yml',
 ];
+// One exclusion-key vocabulary for the inline pattern and
+// the block-entry judge below, so the two cannot drift:
+// a stem (exclude/ignore/skip/accept/waive/bypass/deny/
+// block/allowlist/false-positives/known-issues/...) plus
+// an optional object suffix (paths/rules/cves/advisories/
+// dependencies/list/risks/...), snake/kebab/camel alike.
+// Round 39 stems/suffixes: ignored/allowed advisories,
+// accepted cves/vulnerabilities/risks, waived/bypassed/
+// allowlisted/denied/blocked, not_scanned, pathsToSkip,
+// excluded_dependencies, exceptions/waiver list,
+// risk_acceptances, false_positives, known_issues.
+const EXCLUSION_KEY_STEM =
+  'excludes?|excluded|exclusions?|ignores?|ignored|skip|' +
+  'suppress(?:ions?|ed)?|allowlist|allowlisted|' +
+  'allow[_-]?list|allowed|whitelist|whitelisted|' +
+  'blocklist|block[_-]?list|blocked|denylist|' +
+  'deny[_-]?list|denied|bypass|bypassed|exceptions|' +
+  'overrides|exemptions?|exempt|waivers?|waived|muted|' +
+  'silenced|omit|omitted|unscanned|' +
+  'not[_-]?(?:analy[sz]ed|scanned)|no[_-]?scan|accepted|' +
+  'acceptances?|vulnerabilities|false[_-]?positives?|' +
+  'known[_-]?issues?|risk[_-]?acceptances?';
+const EXCLUSION_KEY_SUFFIX =
+  'patterns?|paths?|dirs?|directories|files?|checks?|' +
+  'rules?|globs?|regex|ids?|frameworks?|vulns?|' +
+  'vulnerabilities|cves?|advisories|advisory|sources?|' +
+  'modules?|packages?|dependencies|dependency|list|' +
+  'risks?|issues?|positives?|acceptances?|' +
+  'from[-_]?(?:scan|analysis)';
+const EXCLUSION_KEY_SOURCE =
+  '(?:paths(?:[-_]?(?:ignore|exclude|excluded|skip|omit|' +
+  'to[-_]?(?:ignore|exclude|skip|omit)))?|' +
+  'files(?:[-_]?(?:to[-_]?(?:ignore|exclude|skip|omit)|' +
+  'ignore|exclude|excluded|skip))|' +
+  '(?:scan|source|rule)[-_]?(?:exclusions?|excluded|' +
+  'exclude|ignore|ignored)|(?:' + EXCLUSION_KEY_STEM +
+  ')(?:[-_]?(?:' + EXCLUSION_KEY_SUFFIX + '))?|' +
+  '(?:disabled|skipped)[-_]?(?:' + EXCLUSION_KEY_SUFFIX +
+  ')|allow|skips)';
+const EXCLUSION_KEY_FLAT_RE = new RegExp('^' +
+  EXCLUSION_KEY_SOURCE.replace(/\[-_\]\?/g, '') + '$');
 const CONFIG_PATTERNS = [
   { kind: 'allowlist', re: /\[\[?allowlist\]?\]?|allowlist\s*[:=]/i },
   // One-line JSON ({"exclude":["**"]}, {"skip-dirs":["src/**"]})
@@ -1288,7 +1440,10 @@ const CONFIG_PATTERNS = [
   // excluded/ignored/exclude sources/modules/packages are
   // exclusion keys too; a dotted tail after the stem
   // (sonar.issue.ignore.allfile) is the same key.
-  { kind: 'exclusion', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(?:paths(?:[-_]?(?:ignore|exclude|excluded|to[-_]?(?:ignore|exclude)))?|files(?:[-_]?(?:to[-_]?(?:ignore|exclude)|ignore|exclude|excluded))|(?:scan|source|rule)[-_]?(?:exclusions?|excluded|exclude|ignore|ignored)|(?:excludes?|excluded|exclusions?|ignores?|ignored|skip|suppress(?:ions?|ed)?|allowlist|allow[_-]?list|allowed|whitelist|blocklist|block[_-]?list|denylist|deny[_-]?list|bypass|exceptions|overrides|exemptions?|exempt|waivers?|muted|silenced|omit|omitted|unscanned|not[_-]?analy[sz]ed|no[_-]?scan|vulnerabilities)(?:[-_]?(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?|vulnerabilities|cves?|sources?|modules?|packages?|from[-_]?(?:scan|analysis)))?|(?:disabled|skipped)[-_]?(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?|vulnerabilities|cves?|sources?|modules?|packages?)|allow|skips)(?:\.[A-Za-z0-9_-]+)*["']?\s*[:=]/i },
+  { kind: 'exclusion', re: new RegExp(
+    '(?:^\\s*(?:-\\s*)?|[{,]\\s*)["\']?' +
+    '(?:[A-Za-z0-9_-]+\\.)*' + EXCLUSION_KEY_SOURCE +
+    '(?:\\.[A-Za-z0-9_-]+)*["\']?\\s*[:=]', 'i') },
   { kind: 'disabled-rule', re: /(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:[A-Za-z0-9_-]+\.)*(disable|disabled|skipped)["']?\s*[:=]\s*["']?(true|yes|1|\[)/i },
   // enabled:false/0 / active:false / severity:off|none /
   // mode:off|disabled|none / level:off / status|state:disabled
@@ -2218,8 +2373,7 @@ function auditScannerConfigs(root) {
       if (!key) return false;
       if (EXCLUSION_KEYS.has(key)) return true;
       const flat = key.replace(/[-_]/g, '');
-      return /^(?:paths(?:ignore|exclude|excluded|to(?:ignore|exclude))?|files(?:to(?:ignore|exclude)|ignore|exclude|excluded)|(?:scan|source|rule)(?:exclusions?|excluded|exclude|ignore|ignored)|(?:excludes?|excluded|exclusions?|ignores?|ignored|skip|suppress(?:ions?|ed)?|allowlist|allowed|whitelist|blocklist|denylist|bypass|exceptions|overrides|exemptions?|exempt|waivers?|muted|silenced|omit|omitted|unscanned|notanaly[sz]ed|noscan|vulnerabilities)(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?|vulnerabilities|cves?|sources?|modules?|packages?|from(?:scan|analysis))?|(?:disabled|skipped)(?:patterns?|paths?|dirs?|directories|files?|checks?|rules?|globs?|regex|ids?|frameworks?|vulns?|vulnerabilities|cves?|sources?|modules?|packages?)|allow|skips)$/
-        .test(flat);
+      return EXCLUSION_KEY_FLAT_RE.test(flat);
     };
     // Simple YAML anchors/aliases: "x: &excl [\"**\"]" +
     // "exclude: *excl" hides the broad list behind the alias.

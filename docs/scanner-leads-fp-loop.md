@@ -36,7 +36,9 @@ when the rule carries one (tags, taxonomy relationships, or the rule
 id), canonical repo-relative `file:line`, sanitized message — and
 deduplicates by **CWE + sink** (`file:line`) — a CWE range tag
 (`cwe-79-89`, `CWE-79..CWE-89`) names no single CWE and mints
-no id, never the first id of the range: two scanners flagging
+no id, never the first id of the range, and a negated or
+exclusion-prefixed tag/id (`not-cwe-79`, `exclude-cwe-79`)
+mints nothing either: two scanners flagging
 the same weakness at the same sink are one lead with two sources, not
 two hunts. Leads start `untriaged`; a suppression recorded in the
 SARIF marks the lead `scanner-suppressed`, which is noted, never
@@ -138,7 +140,8 @@ This reads `.gitleaks.toml`, `.gitleaksignore`, `.semgrep.yml/.yaml`,
 config names), `sonar-project.properties` / `sonar.properties`
 (`sonar.exclusions=…`), `.bandit` / `bandit.yaml` / `bandit.yml` /
 `bandit.toml`, `.eslintignore`, flat-config
-`eslint.config.js/.mjs/.cjs` (`ignores: ["**"]`), and
+`eslint.config.js/.mjs/.cjs/.ts/.mts/.cts`
+(`ignores: ["**"]`), and
 `.trivyignore.yaml/.yml` as text and flags every
 allowlist/exclusion/ignored-vuln/stopword/inline-suppression entry
 at file:line — including multiline YAML blocks (`paths:` /
@@ -161,10 +164,17 @@ kin — including `ignored_vulnerabilities`/`ignored_cves`/
 `silenced_rules`, `not_analyzed`, `no_scan`, `unscanned`,
 `filesToIgnore`, `pathsToExclude`, `excludeFromScan`,
 `scan_exclusions`/`source_exclusions`/`rule_exclusions`,
-and excluded/ignored/exclude `sources`/`modules`/
-`packages`) plus an optional object suffix
-(patterns/paths/dirs/files/checks/rules/globs/regex/
-vulnerabilities/cves/sources/modules/packages), in
+excluded/ignored/exclude `sources`/`modules`/`packages`,
+and `ignored_advisories`/`allowed_advisories`,
+`accepted_cves`/`accepted_vulnerabilities`/
+`accepted_risks`, `waived_cves`, `bypassed_rules`,
+`not_scanned`, `pathsToSkip`, `excluded_dependencies`,
+`allowlisted_cves`, `denied_cves`, `blocked_cves`,
+`exceptions_list`, `waiver_list`, `risk_acceptances`,
+`false_positives`, `known_issues`) plus an optional
+object suffix (patterns/paths/dirs/files/checks/rules/
+globs/regex/vulnerabilities/cves/advisories/sources/
+modules/packages/dependencies/list/risks/issues), in
 snake, kebab, or camel spelling (`exclude_patterns`,
 `excludePatterns`, `ignored-globs`, `skip_checks`,
 `sonar.exclusions`, and a dotted tail after the stem as in

@@ -96,7 +96,9 @@ Missing results are incomplete (10); unknown or duplicate case ids
 are invalid (64); a finding with severity `NONE` (or the reverse) is
 contradictory and invalid. Record `run.model` on every run: an
 ablation whose with/without runs record different models, or
-where either side's model is missing/empty, is a named gap
+where either side's model is missing/empty or a placeholder
+spelling (`unknown`, `stub`, `changeme`, `demo`, `anonymous`,
+`provider/model`, `openai/model`, numbered kin), is a named gap
 (exit 10) and earns no context however positive the delta —
 the delta may measure a model change, not the skill, and an
 unrecorded model proves nothing either way. Re-run both

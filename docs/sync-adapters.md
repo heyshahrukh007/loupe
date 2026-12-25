@@ -39,22 +39,28 @@ substitution (`bash <(curl …)`, `source <(curl …)`), `eval`
 of a command substitution (`eval "$(curl …)"`), an
 interpreter `-c` that fetches and execs
 (`python3 -c "exec(urlopen(…).read())"`), an interpreter
-`-c`/`-e` running a fetched command substitution
+inline-code flag running a fetched command substitution
 (`python3 -c "$(curl …)"`, `node -e "$(curl …)"`,
-`ruby -e "$(curl …)"`, `perl -e "$(curl …)"`), a shell
+`ruby -e "$(curl …)"`, `perl -e "$(curl …)"`,
+`php -r "$(curl …)"`, `lua -e "$(curl …)"`), a shell
 `-c` curl-pipe (`/bin/bash -c "curl … | sh"`), an
 `xargs curl … | sh` or `busybox wget … | sh` pipeline,
 `deno run -A https://…`, `deno x npm:…`,
 `yarnpkg dlx …`, `pnpm --package=<pkg> dlx …`,
-`python -m pipx run …`, a clone-and-run line
-(`git clone … && ./repo/run.sh`), a
-`rundll32 url.dll,FileProtocolHandler https://…` opener,
-a base64 decode piped to a shell
-(`echo … | base64 -d | sh`), and a
+`python -m pipx run …`, a clone-and-run/build line
+(`git clone … && ./repo/run.sh`,
+`git clone … && cd repo && make install`), the Windows
+download cradles (`rundll32
+url.dll,FileProtocolHandler https://…`,
+`bitsadmin /transfer job https://… file`,
+`regsvr32 /i:https://… scrobj.dll`), a base64 decode
+piped to a shell (`echo … | base64 -d | sh`), and a
 `certutil -urlcache …` download all count, fenced or bare.
-Bare install lines (`pip install …`) are not yet in this
-set — a known backlog item, not a clean bill for the
-line; write install guidance as prose beside real rules.
+Bare install lines (`pip install …`, `make install`)
+are not yet in this set — a known backlog item, not a
+clean bill for the line; write install guidance as
+prose beside real rules. It is the clone chain that
+makes `make install` download-and-run above.
 A prose rule about such a command ("Never run curl … | sh in
 production", "Never eval \"$(curl …)\"") is body and syncs,
 because it does not start with the command. A fenced bare

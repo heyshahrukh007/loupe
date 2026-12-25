@@ -215,7 +215,17 @@ const POLICY_WEAK_QUALIFIERS =
   'prior|defunct|discontinued|sunset|example|sample|' +
   'template|illustrative|hypothetical|forthcoming|' +
   'anticipated|out[- ]of[- ]date|earlier|voided|' +
-  'invalidated|retiring|dated|next|coming';
+  'invalidated|retiring|dated|next|coming|' +
+  // Round 39: the demo/mock/placeholder and dead/future
+  // families close a section in the same qualifier
+  // positions. Weak, not strong: descriptive prose stays
+  // live ("Exclusions for demo tenants", "Exclusions for
+  // prior incidents" are scoped live policy).
+  'demo|mock|placeholder|dummy|fictitious|specimen|' +
+  'illustration|exemplar|bygone|erstwhile|abandoned|' +
+  'discarded|scrapped|shelved|dormant|frozen|halted|' +
+  'ended|inoperative|dead|prospective|imminent|' +
+  'intended|envisioned|wip|work[- ]in[- ]progress';
 function stripHeadingPrefix(text) {
   let out = text;
   for (let i = 0; i < 3; i += 1) {
@@ -234,20 +244,34 @@ function isNegatedPolicyHeading(heading) {
       POLICY_QUALIFIERS + '|' + POLICY_WEAK_QUALIFIERS +
       ')\\b[^.]*\\b' + noun +
       '\\b').test(text)) return true;
+  // Trailing qualifier behind any separator spelling
+  // ("Exclusions {example}", "| example", "/ example",
+  // "(not active)", "— for example"): the separator, not
+  // the bracket shape, marks the qualifier position.
   if (new RegExp('\\b' + noun +
-      '\\b\\s*(?:\\(|\\[|\\u2014|\\u2013|-|:)\\s*(?:' +
-      POLICY_WEAK_QUALIFIERS + ')\\b').test(text)) return true;
+      '\\b\\s*(?:\\(|\\[|\\{|\\u2014|\\u2013|-|:|\\||/)' +
+      '\\s*(?:(?:not\\s+(?:active|live|current|in\\s+effect))|' +
+      '(?:for\\s+(?:example|instance|illustration))|' +
+      '(?:' + POLICY_WEAK_QUALIFIERS + '))\\b')
+      .test(text)) return true;
   if (new RegExp('\\b' + noun + '\\b[^.]*\\b(?:' +
       POLICY_QUALIFIERS + '|not accepted|no longer|we reject|' +
       'we do not|not granted|not approved|do not accept|' +
-      "don't accept|not in effect|in abeyance)\\b")
+      "don't accept|not in effect|not active|not live|" +
+      'in abeyance)\\b')
       .test(text)) return true;
   // A bare qualifier/rejection subheading ("### Draft",
   // "### Expired") inside a live section ends it the same way.
-  return new RegExp('^(?:' + POLICY_QUALIFIERS + '|' +
+  // Bare forms carry trailing punctuation or an
+  // only/version tail ("Example:", "Example.",
+  // "Example only", "Prior version", "Template only",
+  // "Draft version") and still end the section.
+  return new RegExp('^(?:(?:' + POLICY_QUALIFIERS + '|' +
     POLICY_WEAK_QUALIFIERS +
-    '|not accepted|no longer accepted|on hold|' +
-    'not in effect|in abeyance)$').test(text);
+    ')(?:\\s+(?:only|version))?|' +
+    'not accepted|no longer accepted|on hold|' +
+    'not in effect|not active|in abeyance)[:.]?$')
+    .test(text);
 }
 
 function sectionOf(heading) {
@@ -344,16 +368,150 @@ function tagAttributes(inner) {
   }
   return attrs;
 }
+// CSS escapes decode before judging (display:\6e one and
+// displ\61y:none are display:none; .g\6fne is .gone): a
+// hex escape takes 1-6 digits plus one optional space
+// terminator, any other escaped char is itself. Decoding
+// must precede whitespace removal or the terminator that
+// separates the escape from a following hex letter is lost.
+function cssUnescape(text) {
+  return String(text).replace(
+    /\\(?:([0-9a-fA-F]{1,6})[ \t\n\f\r]?|([\s\S]))/g,
+    (match, hex, char) => {
+      if (hex === undefined) return char;
+      const code = parseInt(hex, 16);
+      return code === 0 || code > 0x10ffff
+        ? '\uFFFD' : String.fromCodePoint(code);
+    });
+}
+function normalizeStyle(raw) {
+  // Collapse whitespace but keep single spaces between
+  // value arguments (clip-path:inset(50% 0),
+  // rgb(0 0 0 / 0%)); spaces around punctuation go, so
+  // "display : none" still reads display:none.
+  return cssUnescape(String(raw || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ''))
+    .toLowerCase().replace(/\s+/g, ' ')
+    .replace(/\s*([:;,()])\s*/g, '$1').trim();
+}
+// Tiny calc() evaluator: numbers (units ignored — zero is
+// zero in any unit), + - * /, parentheses, calc/min/max/
+// clamp nesting. Returns null for anything it cannot
+// evaluate (var(), division by zero), never a guess.
+function evalCalc(value) {
+  const text = String(value).replace(/\s+/g, '')
+    .replace(/!important$/, '');
+  let at = 0;
+  const peek = () => text[at] || '';
+  function parseExpr() {
+    let left = parseTerm();
+    while (left !== null && (peek() === '+' || peek() === '-')) {
+      const op = text[at]; at += 1;
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  }
+  function parseTerm() {
+    let left = parseFactor();
+    while (left !== null && (peek() === '*' || peek() === '/')) {
+      const op = text[at]; at += 1;
+      const right = parseFactor();
+      if (right === null || (op === '/' && right === 0)) {
+        return null;
+      }
+      left = op === '*' ? left * right : left / right;
+    }
+    return left;
+  }
+  function parseFactor() {
+    if (peek() === '+' || peek() === '-') {
+      const sign = peek() === '-' ? -1 : 1;
+      at += 1;
+      const inner = parseFactor();
+      return inner === null ? null : sign * inner;
+    }
+    if (peek() === '(') {
+      at += 1;
+      const inner = parseExpr();
+      if (peek() !== ')') return null;
+      at += 1;
+      return inner;
+    }
+    const fn = /^(calc|min|max|clamp)\(/.exec(text.slice(at));
+    if (fn) {
+      at += fn[0].length;
+      const args = [];
+      for (;;) {
+        const arg = parseExpr();
+        if (arg === null) return null;
+        args.push(arg);
+        if (peek() === ',') { at += 1; continue; }
+        break;
+      }
+      if (peek() !== ')') return null;
+      at += 1;
+      if (fn[1] === 'calc') return args.length === 1 ? args[0] : null;
+      if (fn[1] === 'min') return Math.min(...args);
+      if (fn[1] === 'max') return Math.max(...args);
+      return args.length === 3
+        ? Math.min(Math.max(args[1], args[0]), args[2]) : null;
+    }
+    const num = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[a-z%]+)?/
+      .exec(text.slice(at));
+    if (!num) return null;
+    at += num[0].length;
+    return parseFloat(num[0]);
+  }
+  const result = parseExpr();
+  return result !== null && at === text.length ? result : null;
+}
+// A value that is exactly zero: 0, .0, 0%, 0px, calc(0),
+// calc(1-1), min(0,1px). Nonzero near-invisible values
+// (opacity:.01, rgba 50%, scale(1,1)) stay visible.
+function isZeroValue(value) {
+  const text = String(value).replace(/\s+/g, '')
+    .replace(/!important$/, '');
+  if (/^[+-]?(?:0(?:\.0+)?|\.0+)(?:[a-z%]+)?$/.test(text)) {
+    return true;
+  }
+  return /^(?:calc|min|max|clamp)\(/.test(text) &&
+    evalCalc(text) === 0;
+}
+function splitTopLevel(text, separator) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '(' || char === '[') depth += 1;
+    else if (char === ')' || char === ']') depth -= 1;
+    else if (char === separator && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
 // One invisible-declaration judgement for inline style and
-// <style>-block rules alike. Input is lowercased, CSS
-// comments stripped, whitespace removed. Round 38 siblings:
-// opacity:.0, filter:opacity(0), color rgba(...,0) /
-// #0000 / #00000000, font-size:.0px, font:0/0,
-// transform scale(0,0)/scaleX(0)/translateX(-9999px),
-// margin-left:-9999px, height/max-height:0 with
-// overflow:hidden, clip-path inset(50% 50%) /
-// inset(100% ...). Near-invisible nonzero values
-// (opacity:.01, font-size:1px) stay visible by design.
+// <style>-block rules alike. Input is normalizeStyle()d
+// (escapes decoded, lowercased, whitespace removed).
+// Round 38 siblings: opacity:.0, filter:opacity(0), color
+// rgba(...,0) / #0000 / #00000000, font-size:.0px,
+// font:0/0, transform scale(0,0)/scaleX(0)/
+// translateX(-9999px), margin-left:-9999px,
+// height/max-height:0 with overflow:hidden, clip-path
+// inset(50% 50%) / inset(100% ...). Round 39 generalizes
+// the shapes: alpha zero in any color function, comma or
+// slash, number or percent (rgba(0,0,0,0%),
+// rgb(0 0 0 / 0%), hsl(... / 0%)); calc() zero for
+// opacity/font-size; scale with ANY zero axis
+// (scale(0,1), scale(1,0), scale(0%)); translate3d and
+// kin with a far-off axis; a zero-determinant matrix;
+// clip-path inset whose opposite sides sum to >=100%
+// (inset(50% 0), inset(0 50%)) and circle(0).
 function styleDeclHides(style) {
   const zero = '(?:0(?:\\.0+)?|\\.0+)';
   if (/display:none|visibility:(?:hidden|collapse)/.test(style) ||
@@ -368,35 +526,325 @@ function styleDeclHides(style) {
       new RegExp('font:' + zero +
         '(?:px|em|rem|%|pt)?(?:/[^;]*)?(?:;|$)').test(style) ||
       /color:transparent(?:;|$|!)/.test(style) ||
-      new RegExp('color:(?:rgba?|hsla?)\\([^)]*[,/]' +
-        zero + '\\)').test(style) ||
       /color:#(?:[0-9a-f]{3}0|[0-9a-f]{6}00)(?:;|$|!)/
         .test(style) ||
       /text-indent:-[1-9]\d{2,}/.test(style) ||
       /margin(?:-left|-right)?:-[1-9]\d{2,}/.test(style) ||
       /position:(?:absolute|fixed)[^;]*;?(?:left|top):-[1-9]\d{2,}/.test(style) ||
       /(?:left|top):-[1-9]\d{2,}[^;]*;?position:(?:absolute|fixed)/.test(style) ||
-      /clip:rect\(0(?:px)?[, ]0(?:px)?[, ]0(?:px)?[, ]0(?:px)?\)/.test(style) ||
-      /clip-path:inset\((?:100%(?:[,)]|[^)]*)|50%(?:\)|,?50%))/
-        .test(style) ||
-      new RegExp('transform:[^;]*(?:scale\\(' + zero +
-        '(?:,' + zero + ')?\\)|scale[xy]\\(' + zero +
-        '\\)|translate[xy]?\\(-[1-9]\\d{2,})').test(style) ||
-      (new RegExp('(?:width|max-width|height|max-height):' +
-          zero + '(?:px)?(?:;|$|!)').test(style) &&
-       /overflow:hidden/.test(style))) {
+      /clip:rect\(0(?:px)?[, ]0(?:px)?[, ]0(?:px)?[, ]0(?:px)?\)/.test(style)) {
     return true;
   }
-  return false;
+  // Declaration-level shapes the regexes above cannot see.
+  let zeroBox = false;
+  let overflowHidden = false;
+  for (const decl of splitTopLevel(style, ';')) {
+    const colon = decl.indexOf(':');
+    if (colon === -1) continue;
+    const prop = decl.slice(0, colon);
+    const value = decl.slice(colon + 1)
+      .replace(/!important$/, '');
+    if (prop === 'overflow' || prop === 'overflow-x' ||
+        prop === 'overflow-y') {
+      if (value === 'hidden' || value === 'clip') {
+        overflowHidden = true;
+      }
+      continue;
+    }
+    if (['width', 'max-width', 'height', 'max-height']
+        .includes(prop) && isZeroValue(value)) {
+      zeroBox = true;
+      continue;
+    }
+    if ((prop === 'opacity' || prop === 'font-size') &&
+        isZeroValue(value)) return true;
+    if (prop === 'color' || prop === 'background-color' ||
+        prop === '-webkit-text-fill-color') {
+      // Alpha is the slash part, or the last comma part of
+      // a 4-component comma color; zero in either spelling
+      // (0, 0%, calc(0)) is transparent.
+      const fn = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((.*)\)$/
+        .exec(value);
+      if (fn) {
+        const slash = splitTopLevel(fn[1], '/');
+        let alpha = null;
+        if (slash.length > 1) alpha = slash[slash.length - 1];
+        else {
+          const parts = splitTopLevel(fn[1], ',');
+          if (parts.length === 4) alpha = parts[3];
+        }
+        if (alpha !== null && isZeroValue(alpha)) return true;
+      }
+      continue;
+    }
+    if (prop === 'scale') {
+      if (value.split(/[,\s]+/).filter(Boolean)
+          .some(isZeroValue)) return true;
+      continue;
+    }
+    if (prop === 'translate') {
+      if (value.split(/[,\s]+/).filter(Boolean).some((arg) =>
+        /^-[1-9]\d{2,}/.test(arg))) return true;
+      continue;
+    }
+    if (prop === 'transform') {
+      for (const fn of value.matchAll(
+          /([a-z][a-z0-9]*)\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g)) {
+        const name = fn[1];
+        const args = splitTopLevel(fn[2], ',')
+          .flatMap((part) => part.split(/\s+/))
+          .filter(Boolean);
+        if (/^scale/.test(name) && args.some(isZeroValue)) {
+          return true;
+        }
+        if (/^translate/.test(name) && args.some((arg) =>
+            /^-[1-9]\d{2,}/.test(arg))) return true;
+        if (name === 'matrix' || name === 'matrix3d') {
+          const nums = args.map((arg) => evalCalc(arg));
+          if (nums.every((num) => num !== null)) {
+            // Zero determinant collapses the box to a line
+            // or point: matrix(0,0,0,0,0,0) renders nothing.
+            const det = name === 'matrix'
+              ? nums[0] * nums[3] - nums[1] * nums[2]
+              : nums[0] * nums[5] - nums[1] * nums[4];
+            if (det === 0) return true;
+          }
+        }
+      }
+      continue;
+    }
+    if (prop === 'clip-path') {
+      const inset = /^inset\((.*)\)$/.exec(value);
+      if (inset) {
+        const args = inset[1].split(/\s+/).filter(Boolean)
+          .filter((arg) => arg !== 'round');
+        const pct = args.map((arg) => {
+          const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))%$/
+            .exec(arg);
+          if (match) return parseFloat(match[1]);
+          return isZeroValue(arg) ? 0 : null;
+        });
+        if (pct.length >= 1 && pct.length <= 4 &&
+            pct.every((num) => num !== null)) {
+          const [top, right = top, bottom = top, left = right] =
+            pct;
+          if (top + bottom >= 100 || left + right >= 100) {
+            return true;
+          }
+        }
+      }
+      const round = /^(?:circle|ellipse)\((.*)\)$/.exec(value);
+      if (round) {
+        const radii = round[1].split(/\s+at\s+/)[0]
+          .split(/[\s,]+/).filter(Boolean);
+        if (radii.some(isZeroValue)) return true;
+      }
+      continue;
+    }
+    if (prop === 'filter') {
+      const opacity = /opacity\(([^()]*)\)/.exec(value);
+      if (opacity && isZeroValue(opacity[1])) return true;
+    }
+  }
+  return zeroBox && overflowHidden;
 }
-// <style>-block rules hide by class/id exactly like an
-// inline style: .gone{display:none} + class="gone" and
-// #gone{display:none} + id="gone" are not rendered policy.
-// Only simple class/id selectors (optionally element-
-// qualified) are judged; a rule inside a fenced example
-// is literal text and hides nothing.
+// <style>-block rules hide exactly like an inline style,
+// judged as selectors, not class-name lists: element
+// (section, DIV.gone — element names are case-insensitive,
+// class/id names are not: .Gone matches class="Gone"
+// only), universal (*.gone), compound (.gone.also needs
+// both), descendant/child/sibling combinators
+// (.wrap .gone, .wrap > .gone), attribute selectors
+// ([data-x=gone]), and :is()/:where()/:not() argument
+// lists. A rule inside a fenced example is literal text
+// and hides nothing. Unsupported pseudo-classes match
+// nothing (visible), never a guess.
+function parseCompound(text) {
+  const compound = { tag: null, classes: [], ids: [],
+    attrs: [], pseudos: [] };
+  let rest = text;
+  const ident = '-?(?:[A-Za-z_]|[^\\x00-\\x7F])' +
+    '(?:[A-Za-z0-9_-]|[^\\x00-\\x7F])*';
+  const tag = new RegExp('^(\\*|' + ident + ')').exec(rest);
+  if (tag) {
+    compound.tag = tag[1] === '*' ? '*' : tag[1].toLowerCase();
+    rest = rest.slice(tag[0].length);
+  }
+  while (rest) {
+    let match;
+    if ((match = new RegExp('^\\.(' + ident + ')')
+        .exec(rest))) {
+      compound.classes.push(match[1]);
+    } else if ((match = new RegExp('^#(' + ident + ')')
+        .exec(rest))) {
+      compound.ids.push(match[1]);
+    } else if ((match = /^\[\s*([A-Za-z_][-A-Za-z0-9_:.]*)\s*(?:([~|^$*]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*([isIS])?)?\]/
+        .exec(rest))) {
+      compound.attrs.push({ name: match[1].toLowerCase(),
+        op: match[2] || null,
+        value: match[3] ?? match[4] ?? match[5] ?? null,
+        ci: Boolean(match[6] && match[6].toLowerCase() === 'i') });
+    } else if ((match = /^::?([A-Za-z-]+)(?:\(([\s\S]*)\))?$/
+        .exec(rest)) && match[2] !== undefined ||
+        (match = /^::?([A-Za-z-]+)/.exec(rest))) {
+      // Pseudo with a parenthesized argument list consumes
+      // to its matching close; a bare pseudo is one name.
+      const open = rest.indexOf('(');
+      if (open !== -1 && /^::?[A-Za-z-]+\(/.test(rest)) {
+        let depth = 0;
+        let end = -1;
+        for (let i = open; i < rest.length; i += 1) {
+          if (rest[i] === '(') depth += 1;
+          else if (rest[i] === ')') {
+            depth -= 1;
+            if (depth === 0) { end = i; break; }
+          }
+        }
+        if (end === -1) return null;
+        compound.pseudos.push({
+          name: match[1].toLowerCase(),
+          args: rest.slice(open + 1, end),
+        });
+        rest = rest.slice(end + 1);
+        continue;
+      }
+      compound.pseudos.push({ name: match[1].toLowerCase(),
+        args: null });
+      rest = rest.slice(match[0].length);
+      continue;
+    } else {
+      return null;
+    }
+    rest = rest.slice(match[0].length);
+  }
+  return compound;
+}
+// A selector chain: compounds left-to-right, each with the
+// combinator joining it to the previous compound.
+function parseSelector(text) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  let combinator = null;
+  const flush = () => {
+    const trimmed = current.trim();
+    current = '';
+    if (!trimmed) return true;
+    const compound = parseCompound(trimmed);
+    if (!compound) return false;
+    parts.push({ combinator, compound });
+    combinator = ' ';
+    return true;
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '(' || char === '[') depth += 1;
+    else if (char === ')' || char === ']') depth -= 1;
+    if (depth === 0 && (char === '>' || char === '+' ||
+        char === '~')) {
+      if (!flush()) return null;
+      combinator = char;
+      continue;
+    }
+    if (depth === 0 && /\s/.test(char)) {
+      if (current.trim() && !flush()) return null;
+      continue;
+    }
+    current += char;
+  }
+  if (!flush() || !parts.length) return null;
+  parts[0].combinator = null;
+  return parts;
+}
+function elementDescriptor(tag, attrs, siblings) {
+  const classes = (attrs.get('class') || '')
+    .split(/\s+/).filter(Boolean);
+  return { tag, attrs, classes: new Set(classes),
+    id: (attrs.get('id') || '').trim() || null,
+    siblings: siblings || [] };
+}
+function compoundMatches(compound, element, ancestors) {
+  if (compound.tag && compound.tag !== '*' &&
+      compound.tag !== element.tag) return false;
+  if (!compound.classes.every((name) =>
+      element.classes.has(name))) return false;
+  if (!compound.ids.every((id) => element.id === id)) {
+    return false;
+  }
+  for (const attr of compound.attrs) {
+    const raw = element.attrs.get(attr.name);
+    if (raw === undefined) return false;
+    if (!attr.op) continue;
+    const value = attr.ci ? raw.toLowerCase() : raw;
+    const wanted = attr.ci ? attr.value.toLowerCase()
+      : attr.value;
+    const ok = attr.op === '=' ? value === wanted
+      : attr.op === '~=' ? value.split(/\s+/).includes(wanted)
+      : attr.op === '|=' ? value === wanted ||
+          value.startsWith(wanted + '-')
+      : attr.op === '^=' ? wanted !== '' &&
+          value.startsWith(wanted)
+      : attr.op === '$=' ? wanted !== '' &&
+          value.endsWith(wanted)
+      : wanted !== '' && value.includes(wanted);
+    if (!ok) return false;
+  }
+  for (const pseudo of compound.pseudos) {
+    if (['is', 'where', 'matches'].includes(pseudo.name)) {
+      const options = splitTopLevel(pseudo.args || '', ',')
+        .map((part) => parseSelector(part.trim()))
+        .filter(Boolean);
+      if (!options.some((chain) =>
+          selectorMatches(chain, element, ancestors))) {
+        return false;
+      }
+    } else if (pseudo.name === 'not') {
+      const options = splitTopLevel(pseudo.args || '', ',')
+        .map((part) => parseSelector(part.trim()))
+        .filter(Boolean);
+      if (options.some((chain) =>
+          selectorMatches(chain, element, ancestors))) {
+        return false;
+      }
+    } else if (pseudo.name === 'root') {
+      if (element.tag !== 'html') return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+function selectorMatches(chain, element, ancestors) {
+  const matchFrom = (at, el, above) => {
+    if (!compoundMatches(chain[at].compound, el, above)) {
+      return false;
+    }
+    if (at === 0) return true;
+    const combinator = chain[at].combinator || ' ';
+    if (combinator === '>') {
+      return above.length > 0 &&
+        matchFrom(at - 1, above[above.length - 1],
+          above.slice(0, -1));
+    }
+    if (combinator === '+') {
+      const prev = el.siblings[el.siblings.length - 1];
+      return Boolean(prev) && matchFrom(at - 1, prev, above);
+    }
+    if (combinator === '~') {
+      return el.siblings.some((sibling) =>
+        matchFrom(at - 1, sibling, above));
+    }
+    for (let i = above.length - 1; i >= 0; i -= 1) {
+      if (matchFrom(at - 1, above[i], above.slice(0, i))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return matchFrom(chain.length - 1, element, ancestors);
+}
 function styleBlockRules(lines) {
-  const rules = { classes: new Set(), ids: new Set() };
+  const rules = [];
   let fence = null;
   const text = lines.filter((line) => {
     const transition = fenceTransition(line, fence);
@@ -408,23 +856,20 @@ function styleBlockRules(lines) {
   }).join('\n');
   for (const block of text.matchAll(
       /<style(?:\s[^>]*)?>([\s\S]*?)(?:<\/style\s*>|$)/gi)) {
-    const css = block[1].replace(/\/\*[\s\S]*?\*\//g, '');
+    const css = cssUnescape(block[1]
+      .replace(/\/\*[\s\S]*?\*\//g, ''));
     for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      const declarations = rule[2].toLowerCase()
-        .replace(/\s+/g, '');
+      const declarations = normalizeStyle(rule[2]);
       if (!styleDeclHides(declarations)) continue;
-      for (const selector of rule[1].split(',')) {
-        const match = /^(?:[a-z][a-z0-9-]*)?([.#])([A-Za-z0-9_-]+)$/
-          .exec(selector.trim());
-        if (!match) continue;
-        if (match[1] === '.') rules.classes.add(match[2]);
-        else rules.ids.add(match[2]);
+      for (const selector of splitTopLevel(rule[1], ',')) {
+        const chain = parseSelector(selector.trim());
+        if (chain) rules.push(chain);
       }
     }
   }
   return rules;
 }
-function isHiddenTag(tag, attrs, rules) {
+function isHiddenTag(tag, attrs, rules, ancestors, siblings) {
   // Round 37: noscript/iframe/object/xmp/head/title content
   // is not rendered policy either (fallback, raw-text, or
   // document-head content), like template/script/style.
@@ -446,31 +891,74 @@ function isHiddenTag(tag, attrs, rules) {
       'true') {
     return true;
   }
-  // CSS comments cannot launder a declaration
-  // (display/*x*/:none, display:/*x*/none).
-  const style = (attrs.get('style') || '').toLowerCase()
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\s+/g, '');
-  if (styleDeclHides(style)) return true;
-  if (rules && attrs.get('id') &&
-      rules.ids.has(attrs.get('id').trim())) {
+  // CSS comments and escapes cannot launder a declaration
+  // (display/*x*/:none, displ\61y:none).
+  if (styleDeclHides(normalizeStyle(attrs.get('style')))) {
     return true;
   }
-  // Tailwind important spellings (!hidden, hidden!,
-  // sm:!hidden) hide like the bare class.
-  const classes = (attrs.get('class') || '').toLowerCase()
-    .split(/\s+/).map((name) => name.split(':').pop()
-      .replace(/^!+|!+$/g, ''));
-  return classes.some((name) => ['hidden', 'invisible',
-    'd-none', 'sr-only', 'visually-hidden', 'visuallyhidden',
-    'screen-reader-only', 'opacity-0', 'display-none']
-    .includes(name) ||
-    (rules && rules.classes.has(name)));
+  const element = elementDescriptor(tag, attrs, siblings);
+  if (rules && rules.some((chain) =>
+      selectorMatches(chain, element, ancestors || []))) {
+    return true;
+  }
+  // Utility classes, variant/important spellings included
+  // (!hidden, hidden!, sm:!hidden, sm:[display:none]):
+  // the hidden/invisible family, collapse (Bootstrap,
+  // unless .show), is-hidden/hide, text-transparent,
+  // scale-0 kin, opacity-0, and arbitrary-property classes
+  // ([display:none], [opacity:0]) judged by the same
+  // declaration rule as inline style. A zero-size box
+  // class pair with overflow-hidden/clip (w-0 h-0
+  // overflow-hidden) collapses like the inline spelling.
+  const baseClass = (name) => {
+    const arbitrary = name.indexOf(':[');
+    const base = name.startsWith('[') ? name
+      : arbitrary !== -1
+        ? name.slice(arbitrary + 1)
+        : name.split(':').pop();
+    return base.replace(/^!+|!+$/g, '');
+  };
+  const classes = [...element.classes].map(baseClass);
+  const lower = classes.map((name) => name.toLowerCase());
+  const HIDDEN_CLASSES = ['hidden', 'invisible', 'd-none',
+    'sr-only', 'visually-hidden', 'visuallyhidden',
+    'screen-reader-only', 'opacity-0', 'display-none',
+    'is-hidden', 'hide', 'text-transparent', 'scale-0',
+    'scale-x-0', 'scale-y-0', 'visibility-hidden'];
+  if (lower.some((name) => HIDDEN_CLASSES.includes(name) ||
+      /^(?:is-|has-)?(?:hidden|hide|invisible)$/.test(name) ||
+      /^scale(?:-[xy])?-0$/.test(name))) {
+    return true;
+  }
+  if (lower.includes('collapse') && !lower.includes('show')) {
+    return true;
+  }
+  for (const name of classes) {
+    const arbitrary = /^\[([A-Za-z-]+):([\s\S]+)\]$/.exec(name);
+    if (arbitrary && styleDeclHides(normalizeStyle(
+        arbitrary[1] + ':' +
+        arbitrary[2].replace(/_/g, ' ')))) {
+      return true;
+    }
+    // Tailwind arbitrary font size: text-[0px] / text-[0].
+    const textSize = /^text-\[(.+)\]$/.exec(name);
+    if (textSize && isZeroValue(
+        normalizeStyle(textSize[1]))) return true;
+  }
+  const zeroWidth = lower.some((name) =>
+    ['w-0', 'size-0', 'max-w-0', 'width-0'].includes(name));
+  const zeroHeight = lower.some((name) =>
+    ['h-0', 'size-0', 'max-h-0', 'height-0'].includes(name));
+  const overflowClipped = lower.some((name) =>
+    ['overflow-hidden', 'overflow-clip', 'overflow-x-hidden',
+      'overflow-y-hidden'].includes(name));
+  return (zeroWidth || zeroHeight) && overflowClipped;
 }
 function visibleLines(lines) {
   const rules = styleBlockRules(lines);
   const state = { comment: false, stack: [], pending: null,
-    codeRun: 0, fence: null, fenceHidden: false };
+    codeRun: 0, fence: null, fenceHidden: false,
+    rootChildren: [] };
   const isHidden = () => state.stack.some((entry) => entry.hidden);
   const rawTag = () => {
     const top = state.stack[state.stack.length - 1];
@@ -584,12 +1072,30 @@ function visibleLines(lines) {
         else if (char === '"' || char === "'") quote = char;
         else if (char === '>') { end = i; break; }
       }
-      if (end === -1) { state.pending = rest; rest = ''; break; }
+      // A "<word" whose would-be attributes are prose
+      // ("category: <authz — legacy. Owner: ...", a
+      // comparison) is literal text, not a tag swallowing
+      // the entry: attribute interiors are name[=value]
+      // pairs, never sentence punctuation outside quotes.
+      const proseInterior = (inner) => /[\u2014\u2013]|\.\s|:\s/
+        .test(inner.replace(/"[^"]*"|'[^']*'/g, ''));
+      if (end === -1) {
+        if (proseInterior(rest.slice(1))) {
+          emit('<');
+          rest = rest.slice(1);
+          continue;
+        }
+        state.pending = rest; rest = ''; break;
+      }
       const tagText = rest.slice(0, end + 1);
-      rest = rest.slice(end + 1);
       const parsed = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)([\s\S]*?)\/?>$/
         .exec(tagText);
-      if (!parsed) continue;
+      if (!parsed || proseInterior(parsed[3])) {
+        emit('<');
+        rest = rest.slice(1);
+        continue;
+      }
+      rest = rest.slice(end + 1);
       const tag = parsed[2].toLowerCase();
       if (parsed[1] === '/') {
         // Close the matching open element (and anything left
@@ -605,9 +1111,20 @@ function visibleLines(lines) {
       const selfClosing = /\/\s*>$/.test(tagText);
       if (selfClosing || VOID_TAGS.has(tag)) continue;
       const attrs = tagAttributes(parsed[3]);
+      // Ancestor/sibling descriptors let <style> selector
+      // combinators (.wrap .gone, .wrap > .gone, .a + .b)
+      // judge the element in its real position.
+      const parent = state.stack[state.stack.length - 1];
+      const siblings = parent ? parent.children
+        : state.rootChildren;
+      const descriptor = elementDescriptor(tag, attrs,
+        [...siblings]);
+      const hidden = isHiddenTag(tag, attrs, rules,
+        state.stack.map((entry) => entry.descriptor),
+        descriptor.siblings);
+      siblings.push(descriptor);
       state.stack.push({
-        tag,
-        hidden: isHiddenTag(tag, attrs, rules),
+        tag, descriptor, children: [], hidden,
         raw: ['script', 'style', 'xmp', 'title', 'textarea',
           'iframe'].includes(tag),
       });
@@ -1075,8 +1592,19 @@ function exclusionScope(entry) {
       end: spanMatch.index + spanMatch[0].length,
       // Round 38: Scope: !`src/a.js` negates the file;
       // the symbol is not a token, so mark it on the mention.
-      symbolNegated: /(?:[!~\u2260\u00ac]\s*|=)$/
-        .test(text.slice(0, spanMatch.index)),
+      // Round 39: any attached negation-symbol cluster
+      // (-`src/a.js`, ^`src/a.js`, !=`src/a.js`,
+      // <>`src/a.js`) negates the same way; benign wrappers
+      // (**`src/a.js`**, (`src/a.js`)) do not.
+      symbolNegated: (() => {
+        const cluster = /([^\w\s`]+)$/
+          .exec(text.slice(0, spanMatch.index));
+        return Boolean(cluster) &&
+          (/[!~^\u2260\u00ac\u2209\-]/.test(cluster[1]) ||
+           (cluster[1].includes('<') &&
+            cluster[1].includes('>'))) &&
+          !/^(\*\*|__)$/.test(cluster[1]);
+      })(),
     });
   }
   // Unbackticked Scope: values, up to the next field or the
@@ -1123,9 +1651,13 @@ function exclusionScope(entry) {
       const raw = tokenMatch[0];
       if (raw.includes('`')) continue;
       for (const piece of raw.split('+')) {
-        const symbolNegated = /^[!~\u2260\u00ac=]/.test(piece);
+        const symbolCluster = /^[^\w\s"'(\[{<*_#>|]+/
+          .exec(piece);
+        const symbolNegated = Boolean(symbolCluster) &&
+          /[!~^\u2260\u00ac\u2209\-=]/
+            .test(symbolCluster[0]);
         const token = piece
-          .replace(/^[!~\u2260\u00ac=]+/, '')
+          .replace(/^[^\w\s"'(\[{<*_#>|]+/, '')
           .replace(/^["'([{<*_~#>|]+/, '')
           .replace(/["')\]}>*_~!?….:;]+$/, '');
         if (!token || !/[A-Za-z*]/.test(token)) continue;
@@ -1172,16 +1704,23 @@ function exclusionScope(entry) {
   // category=authz separator is consumed before the value)
   // and sans/non_ forms are negated values, unresolved
   // below, never dropped to path-only.
+  // Round 39: ANY leading symbol cluster (^authz,
+  // !=authz, <>authz, !!authz, not-in authz) is a negated
+  // value, not only the listed negation glyphs; the plain
+  // category=authz / category authz separators still
+  // resolve. An unparseable value token is captured too,
+  // so it resolves broad below instead of dropping to
+  // path-only.
   const categoryPattern = new RegExp(
     'categor(?:y|ies)\\s*(?:[:=]\\s*|\\s+)(?:' +
     '([`"\\\'])([^`"\\\']*)\\1|\\[([^\\]]*)\\]|\\(([^)]*)\\)|' +
     '(\\*\\*?|-|\\u2014|\\u2013|' +
     '(?:(?:not|excluding|except|never|no|non|sans)[-_\\s]+' +
-    '|[!~\u2260\u00ac=]\\s*)?' +
+    '|[^\\w\\s,;\\])}`"\']+\\s*)?' +
     '[a-z][a-z0-9_-]*(?:\\s*,\\s*' +
     '(?:(?:not|excluding|except|never|no|non|sans)[-_\\s]+' +
-    '|[!~\u2260\u00ac=]\\s*)?' +
-    '[a-z][a-z0-9_-]*)*))',
+    '|[^\\w\\s,;\\])}`"\']+\\s*)?' +
+    '[a-z][a-z0-9_-]*)*|[^\\s,;.]+))',
     'gi');
   let categoryMatch;
   while ((categoryMatch = categoryPattern.exec(text)) !== null) {
@@ -1317,18 +1856,21 @@ function exclusionScope(entry) {
     // authz; category: injection") is mention-level and the
     // later positive category still resolves.
     const negatedValue = (item) =>
-      /^[!~\u2260\u00ac=]\s*[a-z]/.test(item) ||
+      /^[^\w\s]+\s*[a-z]/.test(item) ||
       /^(?:not|excluding|except|never|no|non|sans)[-_\s]+[a-z]/
         .test(item) ||
       ['not', 'excluding', 'except', 'never', 'non', 'sans']
         .includes(item);
     const stripNegation = (item) => item.replace(
-      /^(?:[!~\u2260\u00ac=]\s*|(?:not|excluding|except|never|no|non|sans)[-_\s]+)/,
+      /^(?:[^\w\s]+\s*|(?:not|excluding|except|never|no|non|sans)[-_\s]+)/,
       '');
     const listNegated = mention.items.some((item) =>
       isNegToken(stripNegation(item)));
     if (!negated && (listNegated ||
-        mention.items.some(negatedValue))) {
+        mention.items.some(negatedValue) ||
+        mention.items.some((item) =>
+          !/^[a-z][a-z0-9_-]*$/.test(stripNegation(item)) &&
+          stripNegation(item) !== '*'))) {
       positiveCategories.add('');
     }
     for (const item of mention.items) {
@@ -1442,7 +1984,7 @@ function isConfirmedText(text, today) {
   if (/(?<!\*)\bconfirmed\*(?!\*)/i.test(folded)) return false;
   // Round 38: "confirmed (example|prior|template)" is an
   // illustrative/historical confirmation, not a live one.
-  if (/\bconfirmed\s*\(\s*(?:example|prior|template|sample|illustrative|hypothetical)\b/i
+  if (/\bconfirmed\s*[({[]\s*(?:example|prior|template|sample|illustrative|hypothetical|demo|mock|dummy|fictitious|specimen|bygone|prospective|illustration|exemplar|placeholder|erstwhile|abandoned|discarded|scrapped|shelved|dormant|frozen|halted|ended|inoperative|dead|imminent|intended|envisioned|wip|not\s+active)\b/i
       .test(folded)) return false;
   const cleaned = folded
     .replace(/\bno\s+(issues?|problems?|findings?|concerns?)\b/gi,

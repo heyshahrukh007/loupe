@@ -115,10 +115,11 @@ const isTraversalPath = (file) => {
   }
   const normalized = decoded.split('\\').join('/');
   // Round 38: ~/secret.js (and $HOME/...) is a home path,
-  // not a repo-relative uri.
+  // not a repo-relative uri. Round 39: ~alice/... and
+  // ${HOME}/... (and %7E spellings, decoded above) alike.
   return normalized.startsWith('/') ||
-    normalized === '~' || normalized.startsWith('~/') ||
-    /^\$home\//i.test(normalized) ||
+    /^~[^/]*(?:\/|$)/.test(normalized) ||
+    /^\$\{?home\}?(?:\/|$)/i.test(normalized) ||
     /^[a-z][a-z0-9+.-]*:/i.test(normalized) ||
     normalized.split('/').some((segment) =>
       segment === '..' || segment === '..;');

@@ -181,6 +181,12 @@ const DEP_SIGNALS = [
   ['sveltekit', ['@sveltejs/kit'],
     ['review-frontend', 'review-api-surface', 'review-authz'],
     'SvelteKit (server routes)'],
+  ['meta-framework', ['astro', '@remix-run/node',
+    '@remix-run/serve', 'gatsby', '@angular/ssr',
+    'solid-start', '@builder.io/qwik'],
+    ['review-frontend', 'review-api-surface', 'review-authz'],
+    'Astro/Remix/Gatsby/Angular SSR/SolidStart/Qwik ' +
+    '(server routes/endpoints)'],
   ['frontend-lib', ['preact', 'solid-js', 'lit',
     'ember-source', 'htmx.org'], ['review-frontend'],
     'Preact/Solid/Lit/Ember/htmx'],

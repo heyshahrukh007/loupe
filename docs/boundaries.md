@@ -243,8 +243,22 @@ carried in every report:
   `Reflect.apply(proxyquire, ...)`, a destructured or
   aliased jest (`const { mock } = jest; mock(...)`,
   `const j = jest; j.mock(...)`), `rewiremock.proxy(...)`,
-  and a namespace import's default
-  (`import * as pq from 'proxyquire'; pq.default(...)`);
+  a namespace import called directly or through its
+  default (`import * as pq from 'proxyquire'; pq(...)`,
+  `pq.default(...)`), a container read
+  (`const a = [proxyquire]; a[0](...)`,
+  `const pq = a[0]; pq(...)`,
+  `Object.assign({}, { pq: proxyquire }).pq(...)`,
+  `Object.values({ f: proxyquire })[0](...)`), a decided
+  selection (`const pq = true ? proxyquire : verify;
+  pq(...)`), a bind/curried chain
+  (`proxyquire.bind(null)(...)`,
+  `require('proxyquire').noCallThru()
+  .noPreserveCache()(...)`), and a jest member alias or
+  invocation (`const m = jest.mock; m(...)`,
+  `let m; m = jest.mock; m(...)`,
+  `jest.mock.call(null, ...)`,
+  `Reflect.apply(jest.mock, null, [...])`);
   same-domain targets stay clean and non-literal targets
   are named gaps. AMD
   dependency arrays (`define(['./a'], …)`), worker targets

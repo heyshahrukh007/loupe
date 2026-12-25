@@ -1183,8 +1183,12 @@ function alternativeSatisfied(alternative, version) {
 // (empty, a bare operator, ^x, a single |, a dangling
 // prerelease dash, leading-zero core components, an empty
 // prerelease identifier) installs nothing the lockfile can
-// measure: invalid, never undecidable-clean. Bare tag
-// words (latest, beta) and URL/colon spellings stay
+// measure: invalid, never undecidable-clean. A bare tag
+// word (latest, beta) stays undecidable only as the whole
+// declared spec: beside a range ("^1.0.0 || garbage",
+// "^1.0.0 garbage") it is not a valid comparator set in
+// npm, so the range is invalid however well the other
+// alternative matches. URL/colon spellings stay
 // undecidable here, as before.
 function invalidDeclaredRange(rangeText) {
   const text = String(rangeText).trim();
@@ -1197,7 +1201,8 @@ function invalidDeclaredRange(rangeText) {
       partial.prerelease.split('.').some((part) =>
         /^0\d+$/.test(part)));
   };
-  for (const alternative of text.split('||')) {
+  const alternatives = text.split('||');
+  for (const alternative of alternatives) {
     const alt = alternative.trim();
     if (!alt || alt.includes('|')) return true;
     const hyphen = /^(\S+)\s+-\s+(\S+)$/.exec(alt);
@@ -1213,7 +1218,9 @@ function invalidDeclaredRange(rangeText) {
       if (/^[xX*]$/.test(rest)) return true;
       const partial = parsePartialVersion(rest);
       if (!partial) {
-        if (!op && /^[A-Za-z][A-Za-z0-9._-]*$/.test(token)) {
+        if (!op && /^[A-Za-z][A-Za-z0-9._-]*$/.test(token) &&
+            alternatives.length === 1 && tokens.length === 1 &&
+            !hyphen) {
           continue;
         }
         return true;

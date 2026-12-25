@@ -58,7 +58,7 @@ const {
   expiryWithinHorizon, unknownKeyErrors, pickFields, writeGuarded,
   QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, FORWARD_NEGATIONS,
   foldConfusables,
-  isPlaceholderText, POC_EPHEMERAL_DIRS, controlNameAt,
+  isPlaceholderText, isPocEphemeralDir, controlNameAt,
   stripBenignClauses,
   benignClauseLength,
   cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
@@ -390,8 +390,7 @@ function pocArtifactProblem(root, poc) {
     return 'poc artifact is not a canonical repository-relative ' +
       'path (path redacted)';
   }
-  if (artifact.split('/').some((part) =>
-      POC_EPHEMERAL_DIRS.has(part.toLowerCase()))) {
+  if (artifact.split('/').some(isPocEphemeralDir)) {
     return 'poc artifact is under an ephemeral tree ' +
       '(node_modules/dist/build; path redacted) — third-party ' +
       'or build output is not proof and is never hashed';
@@ -1612,7 +1611,21 @@ function scopeCovers(scope, file) {
   const tokens = foldedScope.replace(/[‘’]/g, "'")
     .replace(/[\u2014\u2013]/g, ' ')
     .split(/[\s,;]+/)
-    .map(stripToken)
+    .map((token) => {
+      // Attached symbol negation (-src/a.js, ^src/a.js,
+      // !=src/a.js, <>src/a.js) is a negated mention, not
+      // punctuation to strip into coverage: encode it as
+      // a U+E001 prefix the mention judge below reads.
+      const unwrapped = token.replace(/^[`'"([{*_#]+/, '');
+      const cluster = /^[^\w\s]+/.exec(unwrapped);
+      const symbolNegated = Boolean(cluster) &&
+        (/[!~^\u2260\u00ac\u2209\-]/.test(cluster[0]) ||
+         (cluster[0].includes('<') &&
+          cluster[0].includes('>')));
+      const stripped = stripToken(token);
+      return symbolNegated && stripped
+        ? '\uE001' + stripped : stripped;
+    })
     .filter(Boolean)
     // Slash-joined negation words ("excluded/omitted src/a.js")
     // are prose, not a path: split them so each word can negate.
@@ -1624,7 +1637,12 @@ function scopeCovers(scope, file) {
         .some((piece) => SCOPE_NEGATIONS.has(piece));
       return parts.some(isNegPart) ? parts : [token];
     });
-  const isNegation = (token) => {
+  const isNegation = (rawToken) => {
+    // A symbol-wrapped negation word (~excluded~) is still
+    // the negation word; the U+E001 marker only negates a
+    // path mention, it does not hide the word.
+    const token = rawToken && rawToken.startsWith('\uE001')
+      ? rawToken.slice(1) : rawToken;
     if (!token) return false;
     // "src/a.js n/a" and "src/a.js to-do" cover nothing: these
     // spellings carry a slash/hyphen the generic check misses.
@@ -1643,9 +1661,11 @@ function scopeCovers(scope, file) {
     // can override a broader positive prefix ("src/ not:src/a.js").
     // Built from the same negation set so the attached and
     // spaced spellings cannot drift apart.
-    const attachedMatch = ATTACHED_NEGATION_RE.exec(token);
-    const attached = Boolean(attachedMatch);
-    const clean = stripToken(attachedMatch ? attachedMatch[1] : token)
+    const symbolNegated = token.startsWith('\uE001');
+    const bareToken = symbolNegated ? token.slice(1) : token;
+    const attachedMatch = ATTACHED_NEGATION_RE.exec(bareToken);
+    const attached = Boolean(attachedMatch) || symbolNegated;
+    const clean = stripToken(attachedMatch ? attachedMatch[1] : bareToken)
       .replace(/^\.\//, '').replace(/^\/+/, '')
       .replace(/\/{2,}/g, '/').replace(/\/+$/, '')
       .replace(/\uE000/g, ' ');
@@ -1883,10 +1903,14 @@ function scopeCovers(scope, file) {
     });
     const beforeParts = stripBenignClauses(beforeTokens
       .slice(lastInclusion + 1)
-      .flatMap((token) => token.includes('/')
-        ? [token.toLowerCase()]
-        : token.toLowerCase().replace(/'/g, '')
-          .split('-').filter(Boolean)));
+      .flatMap((rawToken) => {
+        const token = rawToken.startsWith('\uE001')
+          ? rawToken.slice(1) : rawToken;
+        return token.includes('/')
+          ? [token.toLowerCase()]
+          : token.toLowerCase().replace(/'/g, '')
+            .split('-').filter(Boolean);
+      }));
     const negatedBefore = beforeParts
         .some((part) => SCOPE_NEGATIONS.has(part) ||
           part === 'n/a') ||

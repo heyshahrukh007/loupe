@@ -55,7 +55,13 @@ way — `?redirect=https://x.example/?token=…`,
 benign nested targets (`?next=/page/1`,
 `?redirect=https://x.example/page`, `?x=page%3D1`) and
 fused look-alikes (`/keyboard/1`, `/tokenizer/1`) stay
-valid. On the direct-build path the same names are
+valid. Encoding the credential name itself
+(`?x=%74oken=…`), wrapping the pair as JSON
+(`?data={"token":"…"}`, raw or percent-encoded), or
+writing it as an auth scheme (`?x=Bearer%20…`,
+`?x=Bearer+…`) refuses and redacts the same way, while
+benign JSON (`?data={"page":"1"}`) stays valid. On the
+direct-build path the same names are
 redacted instead of echoed, including inside the nested
 value, so the built comment body never carries it.
 

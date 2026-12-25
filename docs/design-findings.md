@@ -232,9 +232,15 @@ label, with ids backticked (``Findings: `D-1` ``), bracketed
 (`Findings: [D-1]`), or followed by a parenthetical note
 (`Findings: D-1 (dual-write)`), and prose acceptance in the record
 ("This accepts finding D-1"). A bare mention with no label or
-acceptance verb, a negated, hedged (perhaps/supposedly/in
-principle), revoked, conditional (once approved, unless costs
-rise, subject to approval), third-party (the vendor accepts),
+acceptance verb, a negated, hedged (perhaps/probably/likely/
+supposedly/technically/basically/in principle), temporary/
+provisional/tentative, revoked or later-rejected, superseded,
+formerly/historically/used-to, conditional (once approved,
+unless costs rise, provided costs/approval, subject to
+approval), obligatory (must accept), proposed (propose
+accepting), optional (accepting is an option), approximate
+(sort of/almost/nearly), inline-code, third-party (the
+vendor/team/board accepts, they accept),
 expected/hoped/considered, template, strikethrough, or
 few/rarely acceptance, or naming a different
 finding (`D-999`) names nothing. An `accepted-tradeoff` finding

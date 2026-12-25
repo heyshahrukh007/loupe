@@ -101,14 +101,31 @@ Rules the checker enforces or the review follows:
   `margin-left:-9999px`, `transform: scale(0,0)` /
   `scaleX(0)` / `translateX(-9999px)`, a zero
   `height`/`max-height` with `overflow:hidden`,
-  `clip-path: inset(50% 50%)` / `inset(100% ...)`, a CSS
-  comment inside the declaration (`display/*x*/:none`),
-  spaced `aria-hidden = " true "`, the `d-none` /
-  `sr-only` / `visually-hidden` classes (including the
-  Tailwind important spellings `!hidden` / `hidden!`), and
-  a `<style>`-block rule hiding by class or id
-  (`.gone{display:none}` with `class="gone"`,
-  `#gone{display:none}` with `id="gone"`).
+  `clip-path: inset(50% 50%)` / `inset(100% ...)` /
+  `inset(50% 0)` / `inset(0 50%)` / `circle(0)`, a CSS
+  comment or escape inside the declaration
+  (`display/*x*/:none`, `displ\61y:none`,
+  `display:\6e one`), alpha-zero colors in any spelling
+  (`rgba(0,0,0,0%)`, `rgb(0 0 0 / 0%)`,
+  `hsl(0 0% 0% / 0%)`), `calc(0)` opacity/font-size,
+  `transform: scale(0,1)` / `scale(1,0)` / `scale(0%)` /
+  `translate3d(-9999px,0,0)` / a zero-determinant
+  `matrix(0,0,0,0,0,0)`, spaced
+  `aria-hidden = " true "`, the `d-none` / `sr-only` /
+  `visually-hidden` / `collapse` / `is-hidden` / `hide` /
+  `text-transparent` / `scale-0` classes (including the
+  Tailwind important spellings `!hidden` / `hidden!`, the
+  arbitrary-property class `[display:none]`, and
+  `w-0 h-0 overflow-hidden`), and a `<style>`-block rule
+  judged as a selector: element (`section{display:none}`,
+  `DIV.gone` — element names are case-insensitive,
+  class/id names are not, so `.Gone` matches
+  `class="Gone"` only and a case-mismatched class stays
+  visible), universal (`*.gone`), compound
+  (`.gone.also` needs both classes), descendant/child
+  combinators (`.wrap .gone`, `.wrap > .gone`),
+  attribute selectors (`[data-x=gone]`), and
+  `:is(.gone)` / `.gone:not(.shown)`.
   An open `<details open>` or `<dialog open>`, a plain
   `<div>`, a self-closing `<details/>`, partial or
   near-invisible nonzero opacity (`opacity:.01`), and
@@ -128,19 +145,31 @@ Rules the checker enforces or the review follows:
   and prior/defunct/discontinued/sunset, example/sample/
   template/illustrative/hypothetical, forthcoming/
   anticipated/coming/next, and out-of-date/earlier/voided/
-  invalidated/retiring/dated as the heading's qualifier
+  invalidated/retiring/dated, demo/mock/placeholder/
+  dummy/fictitious/specimen/illustration/exemplar,
+  bygone/erstwhile/abandoned/discarded/scrapped/shelved/
+  dormant/frozen/halted/ended/inoperative/dead, and
+  prospective/imminent/intended/envisioned/WIP/
+  work-in-progress as the heading's qualifier
   ("Legacy exclusions", "Prior exclusions", "Example
   exclusions", "Exclusions (historical)", "Exclusions
   (defunct)", "Exclusions — discontinued", "Exclusions:
-  prior", bare "### Historical" / "### Template"), as do
+  prior", "Exclusions {example}" / "| example" /
+  "/ example" / "(not active)" / "— for example", bare
+  "### Historical" / "### Template" / "### Example:" /
+  "### Example only" / "### Prior version" /
+  "### Draft version" / "### Demo" / "### Dead"), as do
   "Exclusions not in effect" and "Exclusions in abeyance".
   Trailing descriptive prose stays live: "Exclusions for
-  legacy API", "Exclusions for prior incidents", and
+  legacy API", "Exclusions for prior incidents",
+  "Exclusions for demo tenants", and
   "Accepted risks from past incidents" are scoped live
-  policy, not dead headings, and "Active exclusions" is
-  live. A parenthetical example/prior/template qualifier
+  policy, not dead headings, and "Active exclusions" /
+  "Live exclusions" are live. A parenthetical
+  example/prior/template/demo/mock/dummy/fictitious/
+  specimen/bygone/prospective/illustration qualifier
   voids a confirmation the same way: "Status: confirmed
-  (example)" confirms nothing. A bare scope name (`Scope: admin`,
+  (example)" / "confirmed (demo)" confirms nothing. A bare scope name (`Scope: admin`,
   `Scope: Makefile`, `Scope: Dockerfile`) is a path
   restriction, never dropped to category-only, and category
   forms `category=authz`, ``category=`authz` ``,
@@ -148,7 +177,9 @@ Rules the checker enforces or the review follows:
   empty category is unresolved, not path-only). A negated
   category value (`category: not/excluding/except/non-
   authz`, symbol-negated `category: !authz` / `~authz` /
-  `≠authz`, `category: non_authz`, `category: sans authz`,
+  `≠authz` — any leading symbol cluster (`^authz`,
+  `!=authz`, `<>authz`, `!!authz`, `∉authz`) —,
+  `category: non_authz`, `category: sans authz`,
   quoted, bracketed, or a negated list item such
   as `category: [authz, not xss]`) is likewise an
   unresolved/broad restriction: it never widens to
@@ -351,7 +382,7 @@ Rules the checker enforces or the review follows:
   starting 2027", "confirmed on 2027-01-01" when that date is
   still ahead) never read as confirmed. An owner containing any placeholder token
   anywhere is no owner; the full placeholder token set is
-  absent/account/acting/admin/administrator/anon/anonymous/any/asdf/anybody/anyone/appointed/assumed/automated/automation/awaited/awaiting/away/banned/blank/blah/bot/candidate/changed/chosen/confidential/confirm/confirmed/deactivated/deceased/decided/default/defer/deferred/demo/departed/details/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/fake/fired/fixme/former/formerly/future/generic/gone/guest/handoff/handover/hiring/inactive/incoming/insert/interim/invalid/ipsum/later/leave/left/localhost/locked/lorem/maybe/missing/moved/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/notice/null/offline/ooo/open/orphaned/ownerless/pending/placeholder/postmaster/postponed/previous/probably/proposed/provisional/pto/quit/reassign/reassigned/redacted/replace/resigned/retired/revoked/root/rotating/sabbatical/sample/script/selected/service/shared/skip/skipped/somebody/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/todo/transfer/transferred/unallocated/unapproved/unassessed/unassigned/unattested/unaudited/unauthorised/unauthorized/unavailable/unblessed/unchecked/unclaimed/uncleared/unconfirmed/unconsented/undecided/undefined/undisclosed/unendorsed/unevaluated/unexamined/unfilled/unidentified/uninspected/unknown/unnamed/unowned/unpermitted/unproven/unratified/unreachable/unresolved/unreviewed/unsanctioned/untested/unvalidated/unverified/unvetted/unwaived/unwarranted/user/users/vacant/vacation/webmaster/whoever/whomever/withheld/wip/xx/xxx/xxxx/yet, plus an assign*
+  absent/account/acting/admin/administrator/anon/anonymous/any/asdf/anybody/anyone/appointed/assumed/automated/automation/awaited/awaiting/away/banned/blank/blah/bot/candidate/changed/chosen/confidential/confirm/confirmed/deactivated/deceased/decided/default/defer/deferred/demo/departed/details/determined/disabled/dummy/empty/ended/everybody/everyone/ex/example/exemplar/fake/fictitious/fired/fixme/former/formerly/future/generic/gone/guest/handoff/handover/hiring/inactive/incoming/insert/interim/invalid/ipsum/illustrative/later/leave/left/localhost/locked/lorem/maybe/missing/mock/moved/na/named/never/next/nil/no/nobody/nominee/none/noone/noreply/not/notice/null/offline/ooo/open/orphaned/ownerless/pending/placeholder/postmaster/postponed/previous/probably/proposed/provisional/pto/quit/reassign/reassigned/redacted/replace/resigned/retired/revoked/root/rotating/sabbatical/sample/script/selected/service/shared/skip/skipped/somebody/specimen/someone/suggested/superuser/suspended/system/tba/tbc/tbd/temp/temporary/tentative/tentatively/terminated/test/testing/todo/transfer/transferred/unallocated/unapproved/unassessed/unassigned/unattested/unaudited/unauthorised/unauthorized/unavailable/unblessed/unchecked/unclaimed/uncleared/unconfirmed/unconsented/undecided/undefined/undisclosed/unendorsed/unevaluated/unexamined/unfilled/unidentified/uninspected/unknown/unnamed/unowned/unpermitted/unproven/unratified/unreachable/unresolved/unreviewed/unsanctioned/untested/unvalidated/unverified/unvetted/unwaived/unwarranted/user/users/vacant/vacation/webmaster/whoever/whomever/withheld/wip/xx/xxx/xxxx/yet, plus an assign*
   form, a numeric-suffix stem
   (assumed/awaited/confidential/deferred/dummy/example/fixme/former/nobody/none/pending/placeholder/postponed/provisional/redacted/skipped/tba/tbc/tbd/todo/unapproved/unassessed/unattested/unaudited/unauthorised/unauthorized/unblessed/unchecked/uncleared/unconfirmed/unconsented/undisclosed/unendorsed/unevaluated/unexamined/unidentified/uninspected/unknown/unnamed/unpermitted/unproven/unratified/unreviewed/unsanctioned/untested/unvalidated/unvetted/unwaived/unwarranted/withheld/wip/xx/xxx/xxxx followed by digits,
   e.g. `tbd123`), `t.b.d.`/`n/a`

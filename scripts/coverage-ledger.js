@@ -115,15 +115,46 @@ function secretShapedText(value) {
       return true;
     }
   }
-  for (const match of value.matchAll(
-      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|credential|auth[_-]?code|private[_-]?key|refresh|session|jwt|bearer|authorization|cookie)[A-Za-z0-9_-]*\s*([:=])\s*(["'])?([^\s"']{4,})/gi)) {
-    const [, separator, quote, raw] = match;
+  // Credential assignments count however the key is spelled:
+  // compound keys (access_token, user_totp), short stems
+  // (pwd, otp, connect.sid), and JSON-quoted keys
+  // ("token": "...") are the same literal assignment.
+  // Short stems (sid/otp) must stand alone or in a compound,
+  // never inside an ordinary word ("consider=...").
+  const assignment = (separator, quote, raw) => {
     const text = raw.replace(/[.,;:)\]}>]+$/, '');
     if (separator === '=' || quote) {
-      if (text.length >= 8 || secretValue(text)) return true;
-    } else if (text.length >= 8 && secretValue(text)) {
-      return true;
+      return text.length >= 8 || secretValue(text);
     }
+    return text.length >= 8 && secretValue(text);
+  };
+  for (const match of value.matchAll(
+      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|pwd|totp|passcode|credential|auth[_-]?code|mfa[_-]?code|recovery[_-]?code|backup[_-]?code|private[_-]?key|refresh|session|jwt|bearer|authorization|cookie)[A-Za-z0-9_-]*["']?\s*([:=])\s*(["'])?([^\s"']{4,})/gi)) {
+    if (assignment(match[1], match[2], match[3])) return true;
+  }
+  for (const match of value.matchAll(
+      /(?:^|[^A-Za-z0-9])(?:connect\.sid|sid|otp)(?=$|[^A-Za-z0-9]|[_-][A-Za-z0-9]|[A-Z])[A-Za-z0-9_-]*["']?\s*([:=])\s*(["'])?([^\s"']{4,})/gi)) {
+    if (assignment(match[1], match[2], match[3])) return true;
+  }
+  // A bare numeric one-time code is a credential at any
+  // separator: "otp: 123456" names no surface.
+  if (/\b(?:otp|totp|passcode)\s*[:=]\s*["']?\d{4,8}\b/i
+      .test(value)) return true;
+  // Space-separated credential ("token <value>") counts
+  // only when the value is secret-shaped (letter+digit,
+  // mixed case, credential punctuation, or a long alpha
+  // run; a bare digit run only after an otp-class key):
+  // "token refresh flow" and "bearer token expiry policy"
+  // stay prose.
+  for (const match of value.matchAll(
+      /\b(api[_-]?key|secret|token|password|passwd|pwd|otp|totp|passcode|credential|session|jwt|cookie)\s+([A-Za-z0-9._~+\/=\-]{8,})/gi)) {
+    const text = match[2].replace(/[.,;:)\]}>]+$/, '');
+    const otpClass = /^(?:otp|totp|passcode|pwd)$/i.test(match[1]);
+    if (/^\d+$/.test(text)) {
+      if (otpClass) return true;
+    } else if (/^[A-Za-z]+$/.test(text)) {
+      if (text.length >= 20) return true;
+    } else if (secretValue(text)) return true;
   }
   return false;
 }

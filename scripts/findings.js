@@ -18,7 +18,8 @@ const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   QUALIFIER_NEGATIONS, isPlaceholderText, isSecretCitationPath,
-  POC_EPHEMERAL_DIRS, foldConfusables, parseJsonStrict, findDuplicateJsonKeys,
+  isPocEphemeralDir, foldConfusables, parseJsonStrict,
+  findDuplicateJsonKeys,
   cliGate,
 } = require('./lib');
 
@@ -252,7 +253,10 @@ const PLACEHOLDER_OWNER_TOKENS = new Set([
   'unvetted', 'uncleared', 'withheld', 'undisclosed',
   'confidential', // r38: replace me/add details/insert-name
   'replace', 'details', 'insert', 'fixme', 'blah', 'asdf',
-  'lorem', 'ipsum']); // blah/asdf/lorem ipsum: no owner
+  'lorem', 'ipsum', // blah/asdf/lorem ipsum: no owner
+  // Round 39: a mock/fictitious/specimen owner is no owner.
+  'mock', 'fictitious', 'specimen', 'illustrative',
+  'exemplar']);
 // Bare role/team/org owners: an owner made ONLY of role
 // words (Platform, InfoSec, SRE, Backend, Frontend, QA,
 // DevOps, IT, Ops, Operations, Support, Helpdesk, Admins,
@@ -446,6 +450,20 @@ function validOwner(owner) {
   if (/\bt\s*\.\s*b\s*\.\s*[dtc]\b/i.test(owner)) return false;
   const tokens = ownerTokens(owner);
   if (!tokens.length) return false;
+  // Template owners (your name, name here, add/enter/fill/
+  // write/insert/replace name|owner, bare name) name
+  // nobody, wherever the template sits.
+  if (tokens.length === 1 && tokens[0] === 'name') {
+    return false;
+  }
+  if (tokens.some((token, at) =>
+      (['your', 'add', 'enter', 'fill', 'write', 'insert',
+        'replace', 'change', 'edit', 'update', 'provide',
+        'type'].includes(token) &&
+       ['name', 'owner'].includes(tokens[at + 1])) ||
+      (token === 'name' && tokens[at + 1] === 'here'))) {
+    return false;
+  }
   // A bare one-character owner (x, a, j, ß) names nobody
   // accountable; initials of two or more characters (jd,
   // ab) and an initial beside a name (J Chen) are a handle
@@ -955,8 +973,7 @@ function validatePocFields(finding, label, verdict) {
           // output: it is not hashed, vanishes on reinstall,
           // and proves nothing about this repo. .loupe/poc/
           // is the private home; baseline records its hash.
-          poc.artifact.split('/').some((part) =>
-            POC_EPHEMERAL_DIRS.has(part.toLowerCase()))) {
+          poc.artifact.split('/').some(isPocEphemeralDir)) {
         errors.push(label + ': poc.artifact must be a canonical ' +
           'repository-relative path (e.g. .loupe/poc/<id>.js), never a ' +
           'secret-named file or under node_modules/dist/build ' +

@@ -106,7 +106,10 @@ function sanitizeInline(value, maxChars) {
 // token shorthand, beside refresh_token). A credential
 // nested in a benign value (?redirect=https://x/?token=...,
 // ?next=/token/..., ?x=token%3D..., ;token%3D...,
-// ?token%3D...) is invalid/redacted the same way;
+// ?token%3D...), an encoded name (?x=%74oken=...), a
+// JSON-shaped pair (?data={"token":"..."}, raw or
+// encoded), and an auth-scheme value (?x=Bearer%20...,
+// ?x=Bearer+...) are invalid/redacted the same way;
 // benign look-alikes
 // (page, author, cheap, recovery_page, code_review) and
 // benign matrix/path pairs (/review;page=1, /page/1) stay
@@ -211,16 +214,41 @@ function paramPairs(text) {
 // encodings) followed by a separator (=, :, /, %3D,
 // %253D, %3A) and a value. Fused look-alikes never match:
 // monkey/keyboard/tokenizer are not credential names.
+// Encoding the name itself (?x=%74oken=<value>), wrapping
+// the pair as JSON (?data={"token":"<value>"}, raw or
+// percent-encoded), or writing it as an auth scheme
+// (?x=Bearer%20<value>, ?x=Bearer+<value>) publishes the
+// same credential: the name may carry %XX letters (decoded
+// before the credential check), a quoted name may take a
+// quoted colon separator, and a space/+ separator counts
+// exactly like = for a credential name.
 const NESTED_CREDENTIAL =
-  /(^|[?&#;/=]|%3F|%26|%3B|%2F|%3D)([A-Za-z][A-Za-z0-9_-]*)((?:=|%3D|%253D|:|%3A)|\/)([^&#;\s]*)/gi;
+  /(^|[?&#;/={\[,"']|%3F|%26|%3B|%2F|%3D|%7B|%5B|%2C|%22|%27|%20|\+)((?:[A-Za-z]|%[0-9A-Fa-f]{2})(?:[A-Za-z0-9_-]|%[0-9A-Fa-f]{2})*)((?:(?:%22|"|%27|')?\s*(?:=|%3D|%253D|:|%3A|%20|\+)\s*(?:%22|"|%27|')?)|\/)([^&#;\s]*)/gi;
+// Auth-scheme names are credentials in nested position
+// (Bearer/Basic/Digest <value>) even though a bare
+// ?basic=1 parameter is benign.
+const isNestedCredentialName = (found) => {
+  const name = found[2];
+  if (isCredentialParamName(name)) return true;
+  // Scheme syntax only: Basic/Digest <value> (space or +
+  // separator), never a ?basic=1 parameter.
+  if (!/(?:%20|\+)/.test(found[3])) return false;
+  let decoded = String(name || '');
+  try {
+    decoded = decodeURIComponent(decoded.replace(/\+/g, ' '));
+  } catch (_) { /* keep the raw spelling */ }
+  return /^(?:bearer|basic|digest)$/i.test(decoded);
+};
+const nestedSegment = (found) => (found[3] === '/'
+  ? found[4].split('/')[0] : found[4])
+  .split(/%26|%3F|%22|"|%27|'|%7D|}|%5D|\]/i)[0];
 function nestedCredentialIn(text) {
   const value = String(text || '');
   NESTED_CREDENTIAL.lastIndex = 0;
   let found;
   while ((found = NESTED_CREDENTIAL.exec(value)) !== null) {
-    const segment = found[3] === '/'
-      ? found[4].split('/')[0] : found[4].split(/%26|%3F/i)[0];
-    if (segment && isCredentialParamName(found[2])) {
+    const segment = nestedSegment(found);
+    if (segment && isNestedCredentialName(found)) {
       return true;
     }
     // A benign outer pair (?next=/token/<value>,
@@ -241,9 +269,8 @@ function redactNestedCredential(text) {
   while ((found = NESTED_CREDENTIAL.exec(value)) !== null) {
     const headEnd = found.index + found[1].length +
       found[2].length + found[3].length;
-    const segment = found[3] === '/'
-      ? found[4].split('/')[0] : found[4].split(/%26|%3F/i)[0];
-    if (!segment || !isCredentialParamName(found[2])) {
+    const segment = nestedSegment(found);
+    if (!segment || !isNestedCredentialName(found)) {
       out += value.slice(pos, headEnd);
       pos = headEnd;
       // Rescan from the separator so it can bound a

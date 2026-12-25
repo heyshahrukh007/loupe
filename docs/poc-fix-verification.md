@@ -66,12 +66,21 @@ PoC artifacts live under `.loupe/poc/` (private, gitignored like the
 baseline — they are working exploits). Baseline create refuses an
 empty artifact and one under an ephemeral tree — any path
 segment naming `node_modules`/`dist`/`build`, `tmp`/`temp`/
-`.cache`, `vendor`/`third_party`, `generated` (including
-`src/generated/`), `out`/`target`/`bin`/`obj`, `.venv`/`venv`/
-`__pycache__`, `.nuxt`/`.output`, `bower_components`, `Pods`,
-`.gradle`, or `.terraform` — third-party, generated, or
-build output that vanishes or regenerates is not proof.
-`.loupe/poc/` stays accepted. Baseline create records the
+`.tmp`, `.cache`/`cache` and tool caches (`.pytest_cache`,
+`.mypy_cache`, `.ruff_cache`, `.nyc_output`, `htmlcov`),
+`vendor`/`third_party`, `generated` (including
+`src/generated/`), `.generated`/`__generated__`, `gen`/
+`codegen`, `out`/`output`/`target`/`bin`/`obj`, `_build`/
+`.build`/`DerivedData`, `.venv`/`venv`/`__pycache__`,
+`.tox`/`.nox`, `.nuxt`/`.output`/`.angular`,
+`storybook-static`, `.vercel`/`.netlify`/`.serverless`/
+`.aws-sam`/`cdk.out`, `site-packages`, `.swiftpm`,
+`elm-stuff`, `bower_components`, `Pods`, `.gradle`, or
+`.terraform` — third-party, generated, cached, or build
+output that vanishes or regenerates is not proof (the
+shape rule also refuses `.<tool>_cache`, `<x>-generated`,
+and kin spellings). `.loupe/poc/` and a plain `poc/` tree
+stay accepted. Baseline create records the
 artifact hash in the baseline `files` map (even under `.loupe/`,
 which the tree hash skips) so deleting or editing the PoC after
 baselining is detected and un-knows the finding. They are

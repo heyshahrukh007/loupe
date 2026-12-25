@@ -258,6 +258,27 @@ below can change exit codes or invalidate previously accepted input:
   strings lead; supply-chain invalid version ranges
   flag. Models/configs/ledgers relying on the old
   reading lose that pass on upgrade.
+- **Round-39 verdict tightenings**: security-model
+  exclusions hidden, under dead/negated headings, or
+  with negated/mixed category or scope restrictions
+  are not policy in more forms; scanner
+  broad-exclusion keys and config files in more
+  spellings are audited and trip the gate; PoC
+  artifacts under ephemeral trees are refused in
+  more forms; entry-points `next()` forms after a
+  fallthrough rejection are review-required;
+  boundaries DI aliasing is cross-domain; sync
+  download-exec forms refuse; pr-status credential
+  pairs are invalid/redacted in more nestings;
+  coverage secret shapes are invalid; hedged ADR
+  acceptance does not name or accept a finding;
+  skill-audit env/MCP strings lead; supply-chain
+  invalid version ranges flag; eval placeholder
+  models earn nothing; contract-diff breaking
+  changes, cursor own-hook recognition, and stack
+  routing tighten in sibling forms. Models/configs/
+  ledgers relying on the old reading lose that pass
+  on upgrade.
 
 ### Whole-stack hardening round 33 (review round 33)
 
@@ -373,7 +394,7 @@ below can change exit codes or invalidate previously accepted input:
   `docs/vendor-ponytail.md`. Tests:
   `tests/whole-stack-r35c.test.js`.
 - Known limitations add: entry-points heuristic growth
-  (9,912 lines) false-positive/maintainability risk.
+  (10,695 lines) false-positive/maintainability risk.
 
 ### Whole-stack hardening round 36 (review round 36)
 
@@ -450,6 +471,25 @@ below can change exit codes or invalidate previously accepted input:
   Nuxt/SvelteKit/Next stack routing.
 - Breaking/Known-limitations disclosure updated.
   Tests: whole-stack-r38a/b/b2.
+
+### Whole-stack hardening round 39 (review round 39)
+
+- Security-model style-selector engine, hidden zero
+  forms, dead/example headings, symbol negation;
+  sanitize stem-judged XML/CLI; scanner stem
+  vocabulary and eslint TS configs; placeholder
+  templates; PoC ephemeral shape rule; home-path
+  SARIF/normalizeUri.
+- Entry truthiness/container/IIFE next forms;
+  boundaries general loader-expression evaluator;
+  sync php/lua/bitsadmin/regsvr32/clone-build;
+  pr-status encoded/JSON/Bearer credentials.
+- Coverage connect.sid/pwd/otp/JSON/space secrets;
+  ADR hedge/revoke/third-party/inline-code; skill
+  exec-env/MCP/VSCode env; supply garbage ranges;
+  eval placeholder kin; fullstack JS routing.
+- Breaking/Known-limitations updated. Tests:
+  whole-stack-r39a/b/b2.
 
 ### Whole-stack hardening round 32 (review round 32)
 
@@ -1733,7 +1773,7 @@ verification, fitness entries pointing at real repo checks.
 - `cleanText` helper is duplicated across five scripts
   with divergent bounds/replacement characters
   (consolidation deferred, not behavior-neutral).
-- entry-points.js heuristic is 9,912 lines; split/ceiling
+- entry-points.js heuristic is 10,695 lines; split/ceiling
   deferred, false positives fail closed to review.
 - Install's exact child-process allowlist will refuse a
   legitimate future Ponytail hook shape until a maintainer
@@ -1765,7 +1805,8 @@ verification, fitness entries pointing at real repo checks.
   aliases earn nothing — record the underlying model.
 - A bare `**` in `.eslintignore` trips the scanner
   gate with no override — narrow the entry; scanner
-  `config-audit` does not sweep `.ini` configs, so
+  `config-audit` does not sweep generic `.ini`
+  configs (scanner-named ones are discovered), so
   broad exclusions there stay uninspected.
 - Boundaries: DI mocks in test files can surface as
   a major design finding; work around it with a
@@ -1791,6 +1832,30 @@ verification, fitness entries pointing at real repo checks.
   Near-invisible but nonzero opacity/font-size sits
   on a shape boundary and may be judged either way;
   do not rely on faint or tiny text for policy.
+- Round-39 Should backlog (shape boundaries, not
+  blockers): security-model hiding via unrecognized
+  framework utility classes or CSS `var()` values
+  (`display`/`opacity`/`visibility`) may not be
+  judged hidden, and ambiguous `Closed`/`Gone`
+  headings are not reliably dead-policy headings —
+  put policy in plain visible body text under a
+  plain heading; a mixed category list (valid beside
+  negated/unknown categories) can resolve narrower
+  than written — one category per exclusion. PoC
+  artifacts under suffixed ephemeral dirs
+  (`dist-old/`, `build2/`, kin) may escape the
+  ephemeral-tree refusal — keep PoCs in a durable
+  tree. Scanner `config-audit` does not sweep
+  `.prettierignore`, `.coveragerc`, or dependabot
+  `ignore:` entries, so broad entries there stay
+  uninspected. ASVS requirement ids are shape-checked
+  only, so a zero section/requirement (`1.0.0`) can
+  pass — verify the exact id or use `null`.
+  Contract-diff may not judge an output `format`
+  change breaking — review format changes by hand.
+  Cursor own-hook suffixes, bare sync install lines,
+  and non-JS stack routing gaps remain as documented
+  above.
 
 ## 1.1.0
 

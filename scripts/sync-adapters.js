@@ -82,7 +82,10 @@ const MAX_RULESET_BYTES = 1024 * 1024;
 // substitution, deno run -A / deno x, xargs/busybox
 // pipelines, shell -c curl-pipe, yarnpkg and
 // pnpm --package runners, python -m pipx,
-// clone-and-run, rundll32 FileProtocolHandler, and
+// clone-and-run (including clone, cd, and make install),
+// php -r / lua -e command substitution, the Windows
+// download cradles (bitsadmin /transfer, regsvr32 /i:,
+// rundll32 FileProtocolHandler), and
 // the other package runners
 // (npm/pnpm exec, bun x, pipx run, uvx, go run, deno
 // run npm:/jsr:, npm/pnpm/yarn/bun create, corepack
@@ -203,24 +206,44 @@ function isExecutableDownloadLine(line) {
       .test(text) ||
     /^(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\s+-c\s+[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b|\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\b)/i
       .test(text) ||
-    // Interpreter -c/-e running a fetched command
-    // substitution: python3 -c "$(curl ...)",
-    // node -e "$(curl ...)", ruby/perl -e "$(wget ...)".
-    /^(?:python3?|node|nodejs|ruby|perl|php)(?:\.exe)?\s+(?:-\w+\s+)*?-(?:c|e)\b[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b)/i
+    // Interpreter inline-code flag running a fetched
+    // command substitution: python3 -c "$(curl ...)",
+    // node -e "$(curl ...)", ruby/perl/lua -e "$(wget
+    // ...)", php -r "$(curl ...)" (php's inline flag is
+    // -r, not -e). The shell expands the substitution
+    // before the interpreter ever sees it, so the fetched
+    // text is the code that runs.
+    /^(?:(?:python3?|node|nodejs|ruby|perl|lua|groovy|julia|Rscript|osascript)(?:\.exe)?\s+(?:-\w+\s+)*?-(?:c|e)|php(?:\.exe)?\s+(?:-\w+\s+)*?-r)\b[^\n]*(?:\$\(\s*(?:curl|wget)\b|`\s*(?:curl|wget)\b)/i
       .test(text) ||
     // A pipeline feeding xargs a downloader piped to a
     // shell: echo <url> | xargs curl | sh (the bare
     // xargs curl | sh spelling unwraps above).
     /\|\s*xargs\b[^\n]*\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|fish)\b/i
       .test(text) ||
-    // git clone followed by running the cloned script:
-    // git clone <url> && ./repo/run.sh (also ; / cd forms).
-    /^git\s+clone\b[^\n]*(?:&&|;|\|\|)\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:\.\/|~\/|\/[\w.-]+\/|\w[\w.-]*\/)[\w./-]*(?:\.(?:sh|bash|zsh|py|js|mjs|pl|rb)|\/run[\w.-]*|\/[\w.-]+)(?:\s|$)/i
+    // git clone followed by running/building the cloned
+    // code: git clone <url> && ./repo/run.sh, and the
+    // clone, cd, make install chain (also ; forms, and
+    // ./configure / npm install / cargo build spellings
+    // of building what was just cloned). A bare install
+    // line with no clone before it stays the documented
+    // backlog below; it is the clone chain that makes
+    // this download-and-run.
+    /^git\s+clone\b[^\n]*(?:&&|;|\|\|)\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:(?:\.\/|~\/|\/[\w.-]+\/|\w[\w.-]*\/)[\w./-]*(?:\.(?:sh|bash|zsh|py|js|mjs|pl|rb)|\/run[\w.-]*|\/[\w.-]+)|make\b|cmake\b|\.\/configure\b|(?:npm|yarn|yarnpkg|pnpm|bun)\s+(?:install|ci|run|exec|dlx)\b|pip3?\s+install\b|python3?\s+(?:setup\.py|[^\s]*\.py)\b|cargo\s+(?:build|run|install)\b|go\s+(?:build|run|install)\b|(?:sh|bash|zsh)\s+\S+)(?:\s|$)/i
       .test(text) ||
     // rundll32 url.dll,FileProtocolHandler <url> opens
     // (and may run) the remote target.
     /^rundll32(?:\.exe)?\b[^\n]*\bFileProtocolHandler\b[^\n]*https?:\/\//i
       .test(text) ||
+    // Windows download cradles beside certutil/rundll32:
+    // bitsadmin /transfer <job> <url> <file> downloads
+    // the remote file, and regsvr32 /i:<url> scrobj.dll
+    // fetches and runs a remote scriptlet (flags may sit
+    // before /i:). mshta <url> runs the remote HTA.
+    /^bitsadmin(?:\.exe)?\b[^\n]*\/transfer\b[^\n]*https?:\/\//i
+      .test(text) ||
+    /^regsvr32(?:\.exe)?\b[^\n]*\/i:\s*https?:\/\//i
+      .test(text) ||
+    /^mshta(?:\.exe)?\s+https?:\/\//i.test(text) ||
     // Process substitution feeds the download straight to
     // a shell/interpreter: bash <(curl ...), bash < <(curl
     // ...), source <(curl ...), . <(wget ...).
