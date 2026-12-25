@@ -332,6 +332,77 @@ describe('live-host System Design report contract', () => {
     }
   });
 
+  it('blocks ready on each unresolved readiness category', () => {
+    const root = fixture();
+    try {
+      const readyReport = () => {
+        const report = validGreenfieldReport();
+        report.design.readiness = 'ready';
+        return report;
+      };
+      assert.deepEqual(validateReport(readyReport(), { repoRoot: root }), []);
+      const cases = [
+        ['deferred decision', (report) => {
+          report.design.decisions[0].status = 'deferred';
+        }, /cannot be ready/],
+        ['accepted high finding', (report) => {
+          report.findings.push({
+            ...validReport().findings[0], severity: 'high', status: 'accepted',
+            acceptanceRationale: 'Risk accepted for the first release.',
+            owner: 'architect',
+            sources: [{ path: 'requirements/BRIEF.md', line: 1 }],
+          });
+        }, /cannot be ready/],
+        ['non-blocking question', (report) => {
+          report.design.openQuestions.push({
+            id: 'Q-001', question: 'Which analytics provider?',
+            whyItMatters: 'Affects event schema naming.', blocking: false,
+            owner: 'architect', duePoint: 'before implementation',
+          });
+        }, /cannot be ready/],
+        ['non-blocking unknown', (report) => {
+          report.unknowns.push({
+            topic: 'analytics', reason: 'Provider not selected.', blocking: false,
+          });
+        }, /cannot be ready/],
+        ['non-must partial requirement', (report) => {
+          report.design.requirements[0].priority = 'should';
+          report.design.requirements[0].status = 'partial';
+        }, /cannot be ready/],
+        ['must partial requirement', (report) => {
+          report.design.requirements[0].status = 'partial';
+        }, /readiness must be not-ready/],
+        ['uninspected constraints', (report) => {
+          report.inspectedFiles = ['requirements/BRIEF.md'];
+          report.uninspectedFiles = ['requirements/CONSTRAINTS.md'];
+        }, /cannot be ready.*constraints/],
+      ];
+      for (const [label, mutate, pattern] of cases) {
+        const report = readyReport();
+        mutate(report);
+        assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+          pattern.test(item)), label);
+      }
+      // An omitted constraints document blocks ready even when the
+      // canonical constraints were inspected.
+      const extra = path.join(root, 'docs', 'CONSTRAINTS-extra.md');
+      fs.mkdirSync(path.dirname(extra), { recursive: true });
+      fs.writeFileSync(extra, '# Extra constraints\nData must stay in one region.\n');
+      assert.ok(validateReport(readyReport(), { repoRoot: root }).some((item) =>
+        /cannot be ready.*constraints/.test(item)), 'omitted constraints');
+      fs.rmSync(extra);
+      // Missing constraints (no constraints document in the repo at all,
+      // no conversation brief) blocks ready.
+      fs.rmSync(path.join(root, 'requirements', 'CONSTRAINTS.md'));
+      const missing = readyReport();
+      missing.inspectedFiles = ['requirements/BRIEF.md'];
+      assert.ok(validateReport(missing, { repoRoot: root }).some((item) =>
+        /cannot be ready.*constraints/.test(item)), 'missing constraints');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('accepts a relationships rationale for independent multi-component designs', () => {
     const root = fixture();
     try {
@@ -514,6 +585,73 @@ describe('live-host System Design report contract', () => {
     }
   });
 
+  it('fails closed when a forbidden scope exceeds the walk entry cap', () => {
+    const root = fixture();
+    try {
+      const forbidden = path.join(root, 'forbidden');
+      fs.mkdirSync(forbidden);
+      // Dangling symlinks add no file identities, so only the breadth
+      // entry cap can bound this walk.
+      for (let index = 0; index < 50001; index += 1) {
+        fs.symlinkSync('missing-target', path.join(forbidden, 'link-' + index));
+      }
+      const errors = validateReport(validReport(), {
+        repoRoot: root, mustNotInspect: ['forbidden'],
+      });
+      assert.ok(errors.some((item) => /forbidden scope too large to verify/.test(item)),
+        errors.join('; '));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when an outside forbidden tree exceeds the collect depth cap', () => {
+    const root = fixture();
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-outside-'));
+    try {
+      const deep = path.join(outside, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h');
+      fs.mkdirSync(deep, { recursive: true });
+      fs.writeFileSync(path.join(deep, 'file.txt'), 'material\n');
+      fs.symlinkSync(outside, path.join(root, 'outside-link'), 'dir');
+      const errors = validateReport(validReport(), {
+        repoRoot: root, mustNotInspect: ['outside-link'],
+      });
+      assert.ok(errors.some((item) => /forbidden scope too large to verify/.test(item)),
+        errors.join('; '));
+
+      const shallow = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-outside-shallow-'));
+      try {
+        fs.writeFileSync(path.join(shallow, 'file.txt'), 'material\n');
+        fs.symlinkSync(shallow, path.join(root, 'shallow-link'), 'dir');
+        assert.deepEqual(validateReport(validReport(), {
+          repoRoot: root, mustNotInspect: ['shallow-link'],
+        }), []);
+      } finally {
+        fs.rmSync(shallow, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts singular module/service anchor directories in deep greenfield', () => {
+    const root = fixture();
+    try {
+      for (const rel of ['module/payments.md', 'service/orders.md']) {
+        const file = path.join(root, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '# Document\nDesign contents here.\n');
+      }
+      const report = validGreenfieldReport();
+      report.depth = 'deep';
+      report.inspectedFiles.push('module/payments.md', 'service/orders.md');
+      assert.deepEqual(validateReport(report, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('requires supporting observations and explicit assumed/unknown explanations', () => {
     const root = fixture();
     try {
@@ -545,6 +683,192 @@ describe('live-host System Design report contract', () => {
       const errors = validateReport(report, { repoRoot: root });
       assert.ok(errors.some((item) => /unknowns\[0\] must include a topic and a reason/.test(item)));
       assert.ok(errors.some((item) => /diagrams\[0\] must include type and Mermaid source/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects credential material in config trees, suffix position and synonyms', () => {
+    const root = fixture();
+    try {
+      const credentialPaths = [
+        '.git/config', '.config/gh/hosts.yml', 'docker/config.json',
+        'kube/config', 'prod.kubeconfig', 'prod.npmrc', 'x.netrc',
+        'prod.tfstate', 'prod.tfvars', 'prod.tfvars.json', 'creds.json',
+        'db-pass.txt', 'passcode.md',
+        'mycreds.json', 'prodcreds.json', 'appcreds.txt', 'dbcreds.json',
+        'backupcreds.json',
+        'adminpass.txt', 'loginpass.txt', 'rootpass.txt', 'masterpass.txt',
+        'apppass.txt', 'servicepass.txt', 'userpass.txt',
+        'db-pass/prod.md', 'user-pass/prod.md', 'adminpass/prod.md',
+        'hosts.yml', 'hosts.yaml', 'gh-hosts.yml', 'config/gh/hosts.yml',
+        'gh/hosts.yml', 'hosts.yml.txt', 'hosts.yaml.txt',
+        'mycred.json', 'prodcred.json', 'appcred.json', 'dbcred.json',
+        'backupcred.json', 'awscred.json', 'architecture/mycred.md',
+        'mycred/prod.md', 'credfile/mycredfile.json',
+        'otp.json', 'totp.yaml', 'backup-code.txt', 'recovery-code.json',
+        'myotp.json',
+      ];
+      for (const rel of credentialPaths) {
+        const file = path.join(root, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'material\n');
+        for (const mode of ['existing', 'compare']) {
+          const report = validReport();
+          report.mode = mode;
+          report.inspectedFiles = [rel];
+          report.findings[0].sources = [{ path: rel, line: 1 }];
+          const errors = validateReport(report, { repoRoot: root });
+          assert.ok(errors.some((item) => /credential-like/.test(item)),
+            mode + ' should reject ' + rel + ': ' + errors.join('; '));
+        }
+      }
+      // Topic design documents and docker/kube design docs stay in scope.
+      for (const rel of ['docs/token-rotation-design.md',
+          'docs/cred-rotation-design.md', 'docker/architecture.md',
+          'kube/design.md', 'accreditation.md', 'credibility.md',
+          'credence.md', 'compass.md', 'docs/pass-through-design.md',
+          'docs/passcode-rotation-design.md',
+          'docs/db-pass-rotation-design.md', 'hosts.md',
+          'architecture/otp-design.md', 'docs/otp-rotation-design.md',
+          'docs/totp-enrollment-design.md', 'src/auth/otp.js']) {
+        const file = path.join(root, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '# Design\nTopic discussion only.\n');
+        const report = validReport();
+        report.inspectedFiles = [rel];
+        report.findings[0].sources = [{ path: rel, line: 1 }];
+        assert.deepEqual(validateReport(report, { repoRoot: root }), [],
+          rel + ' should remain inspectable');
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects design documents under build/output trees in greenfield and proposed modes', () => {
+    const root = fixture();
+    try {
+      for (const tree of ['dist', 'build', 'coverage', 'tmp', 'old', 'e2e', 'out', 'target']) {
+        const rel = tree + '/design/payments.md';
+        const file = path.join(root, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '# Payments\nGenerated design copy.\n');
+        for (const depth of ['focused', 'deep']) {
+          const greenfield = validGreenfieldReport();
+          greenfield.depth = depth;
+          greenfield.inspectedFiles.push(rel);
+          assert.ok(validateReport(greenfield, { repoRoot: root }).some((item) =>
+            /greenfield inspected file is out of scope/.test(item)),
+            'greenfield ' + depth + ' should reject ' + rel);
+        }
+        const proposed = validReport();
+        proposed.mode = 'proposed';
+        proposed.depth = 'deep';
+        proposed.inspectedFiles = [rel];
+        proposed.findings[0].sources = [{ path: rel, line: 1 }];
+        assert.ok(validateReport(proposed, { repoRoot: root }).some((item) =>
+          /out of scope/.test(item)), 'proposed deep should reject ' + rel);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not treat a brief under an output tree as an omitted brief', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-output-brief-'));
+    try {
+      const file = path.join(root, 'dist/design/PRODUCT_BRIEF.md');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '# Product brief\nGenerated copy of the brief.\n');
+      const report = validGreenfieldReport();
+      report.design.readiness = 'ready';
+      report.design.conversationBrief =
+        'Build a multi-tenant project workspace for small product teams.';
+      report.design.requirements[0].source = { kind: 'conversation', reference: 'chat goal' };
+      report.inspectedFiles = [];
+      assert.deepEqual(validateReport(report, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('requires substantive evidence references for validated assumptions and resolved findings', () => {
+    const root = fixture();
+    try {
+      for (const evidence of ['test', 'a.b', 'tested', 'see test', 'see a/b.c',
+          'tests passed', 'test passed', 'test suite passed', 'test: abc',
+          'the tests passed', 'all tests passed', '0 tests passed',
+          '0 passing', '42 tests failed', 'npm test failed',
+          'jest --ci failed', 'make sure to test this',
+          'go to store and test it', 'npm is great test later']) {
+        const report = validGreenfieldReport();
+        report.design.assumptions.push({
+          id: 'ASM-001', statement: 'Region is sufficient.', impact: 'Latency may rise.',
+          validation: 'Load test.', owner: 'architect', duePoint: 'before launch',
+          validated: true, validationEvidence: evidence,
+        });
+        assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+          /validationEvidence must cite/.test(item)), evidence);
+      }
+      for (const evidence of ['tests/load.test.js passed',
+          'https://example.com/reports/load', 'npm test (42 passing)',
+          'load.test.js', 'pytest -q', 'jest --ci', 'vitest run', 'go test',
+          '42 tests passed', 'report.docx', 'report.xlsx', 'screenshot.png',
+          'https://localhost:8080/health', 'http://localhost/health',
+          './gradlew test', 'python -m pytest', 'PR #123',
+          'commit abc1234def', 'unit tests passed',
+          'checkout-flow tests passed',
+          'npm test (42 passing, 0 failed)']) {
+        const report = validGreenfieldReport();
+        report.design.assumptions.push({
+          id: 'ASM-001', statement: 'Region is sufficient.', impact: 'Latency may rise.',
+          validation: 'Load test.', owner: 'architect', duePoint: 'before launch',
+          validated: true, validationEvidence: evidence,
+        });
+        assert.deepEqual(validateReport(report, { repoRoot: root }), [], evidence);
+      }
+      const resolved = validReport();
+      resolved.findings[0].status = 'resolved';
+      resolved.findings[0].resolution = 'test';
+      assert.ok(validateReport(resolved, { repoRoot: root }).some((item) =>
+        /resolution must cite/.test(item)));
+      resolved.findings[0].resolution = 'Fixed in src/routes/orders.js; npm test passes.';
+      assert.deepEqual(validateReport(resolved, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects duplicate finding IDs and duplicate requirement references', () => {
+    const root = fixture();
+    try {
+      const duplicateFinding = validReport();
+      duplicateFinding.findings.push({ ...duplicateFinding.findings[0] });
+      assert.ok(validateReport(duplicateFinding, { repoRoot: root }).some((item) =>
+        /id duplicates another finding id/.test(item)));
+
+      const duplicatePlan = validGreenfieldReport();
+      duplicatePlan.design.validationPlan[0].requirementIds = ['FR-001', 'FR-001'];
+      assert.ok(validateReport(duplicatePlan, { repoRoot: root }).some((item) =>
+        /validationPlan\[0\]\.requirementIds contains duplicate/.test(item)));
+
+      const duplicateSlice = validGreenfieldReport();
+      duplicateSlice.design.implementationSlices[0].requirementIds = ['FR-001', 'FR-001'];
+      assert.ok(validateReport(duplicateSlice, { repoRoot: root }).some((item) =>
+        /implementationSlices\[0\]\.requirementIds contains duplicate/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects decision-only requirement coverage', () => {
+    const root = fixture();
+    try {
+      const report = validGreenfieldReport();
+      report.design.requirements[0].coveredBy = ['ADR-001'];
+      assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+        /coveredBy must link an addressed requirement to architecture elements/.test(item)));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

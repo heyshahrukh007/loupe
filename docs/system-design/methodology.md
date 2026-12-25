@@ -53,9 +53,9 @@ For existing-system analysis, verified, inferred, assumed and unknown have disti
 For greenfield, requirements and supplied constraints are inputs; architecture choices are proposals. Distinguish supplied, derived, assumed and unknown inputs. Mark decisions proposed, accepted or deferred. Never label a proposed component, API, schema, deployment or diagram as verified implementation.
 
 Design readiness is not production readiness:
-- **ready** means requirements needed for the stated next step are sufficiently clear, the brief was inspected or supplied in conversation, and no blocking question/unknown, open critical/high finding or unvalidated assumption remains.
+- **ready** means requirements needed for the stated next step are sufficiently clear, the brief (and constraints, unless a substantive conversation brief substitutes) was inspected or supplied in conversation with no omitted explicit brief/constraints document, every requirement is addressed, and no blocking must requirement, blocking or other open question, unknown, deferred decision, open/deferred or accepted critical/high finding, or unvalidated assumption remains. Proposed decisions alone do not block `ready`.
 - **ready-with-open-decisions** means work can proceed with named non-blocking decisions or assumptions tracked.
-- **not-ready** means a critical requirement or blocking unknown prevents a responsible recommendation.
+- **not-ready** means a partial/open must requirement, blocking question or unknown, or open/deferred critical/high finding prevents a responsible recommendation.
 
 A greenfield design marked ready still requires implementation, review, and appropriate testing before production approval.
 

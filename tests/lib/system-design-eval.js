@@ -389,6 +389,8 @@ const GREENFIELD_SUPPORTING_DIRECTORIES = new Set([
   'infrastructure-design', 'deployment-design', 'openapi', 'requirement', 'requirements',
   'rfc', 'rfcs', 'schemas', 'spec', 'specs', 'specification',
   'security-design', 'security-architecture', 'specifications', 'threat-model', 'threat-models',
+  'features', 'feature', 'modules', 'module', 'services', 'service',
+  'proposals', 'proposal',
 ]);
 
 const GREENFIELD_EXCLUDED_SEGMENTS = new Set([
@@ -398,7 +400,7 @@ const GREENFIELD_EXCLUDED_SEGMENTS = new Set([
   'archived', 'e2e', 'secrets', 'secret', 'private', 'credentials',
   'credential', '.aws', '.ssh', '.kube', '.gnupg', '.docker', '.azure', 'coverage', 'dist', 'build', '.next',
   'target', 'src', 'source', 'templates', 'template', 'internal', 'fixture',
-  'demo', 'generated', 'backup', 'tmp', 'old',
+  'demo', 'generated', 'backup', 'tmp', 'old', 'out', '.config',
 ]);
 
 function isExcludedGreenfieldPath(rel) {
@@ -430,11 +432,6 @@ function isExcludedGreenfieldPath(rel) {
     tokens.includes('runbook') || tokens.includes('changelog') || tokens.includes('guide') || tokens.includes('config');
 }
 
-const GREENFIELD_STRUCTURED_DIRECTORIES = new Set([
-  'api', 'apis', 'api-spec', 'api-specs', 'contracts', 'openapi', 'asyncapi',
-  'schemas', 'data-model', 'data-models',
-]);
-
 const GREENFIELD_ANCHOR_DIRECTORIES = new Set([
   'docs', 'architecture', 'architectures', 'design', 'designs', 'capabilities',
   'capability', 'domain', 'domains', 'adr', 'adrs', 'rfc', 'rfcs',
@@ -444,7 +441,8 @@ const GREENFIELD_ANCHOR_DIRECTORIES = new Set([
   'asyncapi', 'security-design', 'security-architecture', 'threat-model',
   'threat-models', 'integration-design', 'event-design',
   'infrastructure-design', 'deployment-design', 'product', 'features',
-  'modules', 'services', 'proposals', 'proposal',
+  'feature', 'modules', 'module', 'services', 'service', 'proposals',
+  'proposal',
 ]);
 
 
@@ -463,18 +461,34 @@ function isCredentialPath(rel) {
   const lowerBase = basename.toLowerCase();
   if (lowerSegments.some((segment) => ['secrets', 'secret', 'private',
         'credentials', 'credential', '.aws', '.ssh', '.gnupg', '.kube',
-        '.docker', '.azure'].includes(segment) || segment.startsWith('.hidden') ||
+        '.docker', '.azure', '.git', '.config'].includes(segment) || segment.startsWith('.hidden') ||
         segment.startsWith('.env'))) return true;
   if (/\.(pem|key|p12|pfx|jks|keystore|env|envrc|p8|ppk|kdbx|pkcs12|pkcs8|jceks|bks|gpg|keychain-db|agilekeychain|opvault|keytab|truststore)$/i.test(basename)) return true;
   if (/^\.?(npmrc|netrc|pypirc|pgpass|dockercfg|boto|git-credentials|my\.cnf)$/i.test(basename)) return true;
   if (/^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/i.test(basename)) return true;
   if (/^(kubeconfig|shadow|gshadow|cacerts)(\.|$)/i.test(basename)) return true;
   if (/^wallet\.dat$/i.test(basename)) return true;
+  // Credential material named in suffix position (prod.kubeconfig,
+  // prod.npmrc, x.netrc, prod.tfstate) is hidden by extension stripping
+  // in the token checks below, so match every dot-separated part.
+  if (/\.(kubeconfig|npmrc|netrc|pypirc|pgpass|dockercfg|envrc|htpasswd|tfstate|tfvars)(\.|$)/i.test(basename)) return true;
+  // docker/kube trees hold credential material (docker/config.json,
+  // kube/config) but also legitimate design docs (docker/architecture.md);
+  // block the material, not the topic. .docker/.kube are blocked above.
+  if (lowerSegments.slice(0, -1).some((segment) => ['docker', 'kube'].includes(segment)) &&
+      !/\.(md|mdx|rst|adoc)$/i.test(basename) &&
+      (/\.(json|ya?ml|toml|ini|cfg|conf|env)$/i.test(basename) ||
+       /^(config|auth|credentials?|creds?|hosts|settings)(\.|$)/i.test(basename))) return true;
+  // gh CLI hosts.yml/yaml (hosts.yml, gh-hosts.yml, config/gh/hosts.yml)
+  // holds OAuth tokens; hosts.md topic docs stay inspectable.
+  if (/hosts\.ya?ml(\.|$)/i.test(basename)) return true;
   const stripExceptions = (value) => value
     .replace(/secretary/g, '').replace(/tokenization/g, '').replace(/passwordless/g, '')
     .replace(/monkey/g, '').replace(/donkey/g, '').replace(/turkey/g, '')
     .replace(/hockey/g, '').replace(/whiskey/g, '').replace(/keyboard/g, '')
-    .replace(/keystone/g, '').replace(/keynote/g, '');
+    .replace(/keystone/g, '').replace(/keynote/g, '')
+    .replace(/compass/g, '').replace(/bypass/g, '').replace(/surpass/g, '')
+    .replace(/trespass/g, '').replace(/overpass/g, '').replace(/underpass/g, '');
   const tokens = credentialTokens(rel);
   const basenameTokens = credentialTokens(basename);
   const compactBase = basename.toLowerCase().replace(/\.[^.]+$/, '').replace(/[^a-z]/g, '');
@@ -483,26 +497,44 @@ function isCredentialPath(rel) {
   const topicWords = ['rotation', 'management', 'policy', 'service', 'cloud',
     'control', 'store', 'network', 'lifecycle', 'governance'];
   const genericTopic = ['token', 'secret', 'password', 'credential', 'vault',
-    'private', 'session', 'access', 'key'];
+    'private', 'session', 'access', 'key', 'cred', 'passcode', 'dbpass',
+    'adminpass', 'loginpass', 'rootpass', 'masterpass', 'apppass',
+    'servicepass', 'userpass'];
   const basenameDesign = /\.(md|mdx|rst|adoc|txt)$/i.test(basename) &&
     designWordsAll.includes(basenameTokens[basenameTokens.length - 1]) &&
     topicWords.includes(basenameTokens[basenameTokens.length - 2]) &&
-    (basenameTokens.length === 3 && genericTopic.includes(basenameTokens[0]));
+    ((basenameTokens.length === 3 && genericTopic.includes(basenameTokens[0])) ||
+     (basenameTokens.length === 4 && basenameTokens[1] === 'pass' &&
+      ['db', 'database', 'user', 'username', 'login', 'account', 'admin']
+        .includes(basenameTokens[0])));
+  // One-time-code material (otp.json, totp.yaml, backup-code.txt,
+  // recovery-code.json, myotp.json) is credential-like; topic/design
+  // documents (otp-design.md, otp-rotation-design.md) stay inspectable.
+  if (!/\.(md|mdx|rst|adoc|ts|tsx|js|jsx|mjs|cjs|py|rb|go|java|php|cs|rs)$/i.test(basename) &&
+      (tokens.includes('otp') || tokens.includes('totp') ||
+       /(?:otp|totp)$/.test(compactBase) ||
+       /(backup|recovery)codes?/.test(compactBase) ||
+       lowerSegments.slice(0, -1).some((segment) =>
+         /(?:otp|totp)$/.test(segment.replace(/[^a-z]/g, ''))))) return true;
   const segmentCredential = segments.slice(0, -1).some((segment) => {
     const segmentTokens = credentialTokens(segment.replace(/\./g, '-'));
     return segmentTokens.some((token) => ['token', 'secret', 'password',
       'credential', 'passwd', 'vault', 'apikey', 'keystore', 'kubeconfig',
-      'passphrase', 'mnemonic', 'htpasswd', 'key'].includes(token)) ||
-      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd)/.test(stripExceptions(segment.replace(/[^a-z]/g, '')));
+      'passphrase', 'mnemonic', 'htpasswd', 'key', 'cred', 'passcode'].includes(token)) ||
+      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd|passcode|creds|credfile|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|cred$)/.test(stripExceptions(segment.toLowerCase().replace(/[^a-z]/g, '')));
   });
   const compactCompounds = ['accesstoken', 'clientsecret', 'serviceaccount',
     'awscredential', 'privatekey', 'dbpassword', 'signingkey', 'masterkey',
     'refreshtoken', 'databasepassword', 'masterpassword', 'jwtsecret', 'apikey'];
   if (compactCompounds.some((compound) => compactBase.includes(compound))) return true;
-  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore)/.test(stripExceptions(compactBase))) return true;
+  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore|passcode|creds|credfile|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|cred$|netrc|tfstate|tfvars)/.test(stripExceptions(compactBase))) return true;
+  if (!basenameDesign && /(^|[^a-z])creds?([^a-z]|$)/.test(lowerBase.replace(/\.[^.]+$/, ''))) return true;
+  if (!basenameDesign && basenameTokens.includes('pass') &&
+      basenameTokens.some((token) => ['db', 'database', 'user', 'username',
+        'login', 'account', 'admin'].includes(token))) return true;
   if (basenameDesign && /\d/.test(basename)) return true;
   const segmentSubstring = lowerSegments.slice(0, -1).some((segment) =>
-    /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|netrc|pypirc|pgpass|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial)/.test(stripExceptions(segment.replace(/[^a-z]/g, ''))));
+    /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|netrc|pypirc|pgpass|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|passcode|creds|tfstate|tfvars)/.test(stripExceptions(segment.replace(/[^a-z]/g, ''))));
   if (segmentSubstring || segmentCredential) return true;
   if (lowerSegments.slice(0, -1).some((segment) =>
       /key/.test(stripExceptions(segment.replace(/[^a-z]/g, ''))))) return true;
@@ -547,7 +579,8 @@ function isCredentialPath(rel) {
   }
   if (tokens.some((token) => ['token', 'secret', 'credential', 'password',
         'passwd', 'private', 'vault', 'apikey', 'kubeconfig', 'npmrc', 'netrc',
-        'pypirc', 'pgpass', 'dockercfg', 'boto', 'keystore'].includes(token))) return true;
+        'pypirc', 'pgpass', 'dockercfg', 'boto', 'keystore', 'cred',
+        'passcode', 'tfstate', 'tfvars'].includes(token))) return true;
   if (has('service') && has('account')) return true;
   if (has('api') && has('key')) return true;
   if (has('auth') && (lowerBase.startsWith('.') || /\.(json|ya?ml|toml|ini|cfg)$/i.test(basename))) return true;

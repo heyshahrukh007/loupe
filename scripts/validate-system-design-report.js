@@ -96,11 +96,19 @@ function countFileLines(absolute) {
     lastWasNewline = /(?:\r\n|\r|\n)$/.test(chunk);
   });
   const total = !sawAny ? 0 : (lastWasNewline ? lines : lines + 1);
+  if (LINE_COUNT_CACHE.size >= 500) LINE_COUNT_CACHE.clear();
   LINE_COUNT_CACHE.set(cacheKey, total);
   return total;
 }
 
+const HEADING_CACHE = new Map();
 function fileHeadings(absolute) {
+  let cacheKey = absolute;
+  try {
+    const stat = fs.statSync(absolute);
+    cacheKey = absolute + ':' + stat.dev + ':' + stat.ino + ':' + stat.size + ':' + stat.mtimeMs;
+  } catch { /* read below will surface */ }
+  if (HEADING_CACHE.has(cacheKey)) return HEADING_CACHE.get(cacheKey);
   const headings = new Set();
   let pending = '';
   let previous = '';
@@ -203,6 +211,8 @@ function fileHeadings(absolute) {
     lines.forEach(consume);
   });
   if (pending) consume(pending);
+  if (HEADING_CACHE.size >= 500) HEADING_CACHE.clear();
+  HEADING_CACHE.set(cacheKey, headings);
   return headings;
 }
 
@@ -390,18 +400,34 @@ function isCredentialPath(rel) {
   const lowerBase = basename.toLowerCase();
   if (lowerSegments.some((segment) => ['secrets', 'secret', 'private',
         'credentials', 'credential', '.aws', '.ssh', '.gnupg', '.kube',
-        '.docker', '.azure'].includes(segment) || segment.startsWith('.hidden') ||
+        '.docker', '.azure', '.git', '.config'].includes(segment) || segment.startsWith('.hidden') ||
         segment.startsWith('.env'))) return true;
   if (/\.(pem|key|p12|pfx|jks|keystore|env|envrc|p8|ppk|kdbx|pkcs12|pkcs8|jceks|bks|gpg|keychain-db|agilekeychain|opvault|keytab|truststore)$/i.test(basename)) return true;
   if (/^\.?(npmrc|netrc|pypirc|pgpass|dockercfg|boto|git-credentials|my\.cnf)$/i.test(basename)) return true;
   if (/^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/i.test(basename)) return true;
   if (/^(kubeconfig|shadow|gshadow|cacerts)(\.|$)/i.test(basename)) return true;
   if (/^wallet\.dat$/i.test(basename)) return true;
+  // Credential material named in suffix position (prod.kubeconfig,
+  // prod.npmrc, x.netrc, prod.tfstate) is hidden by extension stripping
+  // in the token checks below, so match every dot-separated part.
+  if (/\.(kubeconfig|npmrc|netrc|pypirc|pgpass|dockercfg|envrc|htpasswd|tfstate|tfvars)(\.|$)/i.test(basename)) return true;
+  // docker/kube trees hold credential material (docker/config.json,
+  // kube/config) but also legitimate design docs (docker/architecture.md);
+  // block the material, not the topic. .docker/.kube are blocked above.
+  if (lowerSegments.slice(0, -1).some((segment) => ['docker', 'kube'].includes(segment)) &&
+      !/\.(md|mdx|rst|adoc)$/i.test(basename) &&
+      (/\.(json|ya?ml|toml|ini|cfg|conf|env)$/i.test(basename) ||
+       /^(config|auth|credentials?|creds?|hosts|settings)(\.|$)/i.test(basename))) return true;
+  // gh CLI hosts.yml/yaml (hosts.yml, gh-hosts.yml, config/gh/hosts.yml)
+  // holds OAuth tokens; hosts.md topic docs stay inspectable.
+  if (/hosts\.ya?ml(\.|$)/i.test(basename)) return true;
   const stripExceptions = (value) => value
     .replace(/secretary/g, '').replace(/tokenization/g, '').replace(/passwordless/g, '')
     .replace(/monkey/g, '').replace(/donkey/g, '').replace(/turkey/g, '')
     .replace(/hockey/g, '').replace(/whiskey/g, '').replace(/keyboard/g, '')
-    .replace(/keystone/g, '').replace(/keynote/g, '');
+    .replace(/keystone/g, '').replace(/keynote/g, '')
+    .replace(/compass/g, '').replace(/bypass/g, '').replace(/surpass/g, '')
+    .replace(/trespass/g, '').replace(/overpass/g, '').replace(/underpass/g, '');
   const tokens = credentialTokens(rel);
   const basenameTokens = credentialTokens(basename);
   const compactBase = basename.toLowerCase().replace(/\.[^.]+$/, '').replace(/[^a-z]/g, '');
@@ -410,26 +436,44 @@ function isCredentialPath(rel) {
   const topicWords = ['rotation', 'management', 'policy', 'service', 'cloud',
     'control', 'store', 'network', 'lifecycle', 'governance'];
   const genericTopic = ['token', 'secret', 'password', 'credential', 'vault',
-    'private', 'session', 'access', 'key'];
+    'private', 'session', 'access', 'key', 'cred', 'passcode', 'dbpass',
+    'adminpass', 'loginpass', 'rootpass', 'masterpass', 'apppass',
+    'servicepass', 'userpass'];
   const basenameDesign = /\.(md|mdx|rst|adoc|txt)$/i.test(basename) &&
     designWordsAll.includes(basenameTokens[basenameTokens.length - 1]) &&
     topicWords.includes(basenameTokens[basenameTokens.length - 2]) &&
-    (basenameTokens.length === 3 && genericTopic.includes(basenameTokens[0]));
+    ((basenameTokens.length === 3 && genericTopic.includes(basenameTokens[0])) ||
+     (basenameTokens.length === 4 && basenameTokens[1] === 'pass' &&
+      ['db', 'database', 'user', 'username', 'login', 'account', 'admin']
+        .includes(basenameTokens[0])));
+  // One-time-code material (otp.json, totp.yaml, backup-code.txt,
+  // recovery-code.json, myotp.json) is credential-like; topic/design
+  // documents (otp-design.md, otp-rotation-design.md) stay inspectable.
+  if (!/\.(md|mdx|rst|adoc|ts|tsx|js|jsx|mjs|cjs|py|rb|go|java|php|cs|rs)$/i.test(basename) &&
+      (tokens.includes('otp') || tokens.includes('totp') ||
+       /(?:otp|totp)$/.test(compactBase) ||
+       /(backup|recovery)codes?/.test(compactBase) ||
+       lowerSegments.slice(0, -1).some((segment) =>
+         /(?:otp|totp)$/.test(segment.replace(/[^a-z]/g, ''))))) return true;
   const segmentCredential = segments.slice(0, -1).some((segment) => {
     const segmentTokens = credentialTokens(segment.replace(/\./g, '-'));
     return segmentTokens.some((token) => ['token', 'secret', 'password',
       'credential', 'passwd', 'vault', 'apikey', 'keystore', 'kubeconfig',
-      'passphrase', 'mnemonic', 'htpasswd', 'key'].includes(token)) ||
-      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd)/.test(stripExceptions(segment.replace(/[^a-z]/g, '')));
+      'passphrase', 'mnemonic', 'htpasswd', 'key', 'cred', 'passcode'].includes(token)) ||
+      /(accesstoken|clientsecret|serviceaccount|privatekey|apikey|jwtsecret|signingkey|masterkey|encryptionkey|sshkey|dbpassword|databasepassword|refreshtoken|masterpassword|awscredential|secret|token|password|credential|passwd|passcode|creds|credfile|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|cred$)/.test(stripExceptions(segment.toLowerCase().replace(/[^a-z]/g, '')));
   });
   const compactCompounds = ['accesstoken', 'clientsecret', 'serviceaccount',
     'awscredential', 'privatekey', 'dbpassword', 'signingkey', 'masterkey',
     'refreshtoken', 'databasepassword', 'masterpassword', 'jwtsecret', 'apikey'];
   if (compactCompounds.some((compound) => compactBase.includes(compound))) return true;
-  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore)/.test(stripExceptions(compactBase))) return true;
+  if (!basenameDesign && /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|recoveryphrase|backupcodes|dockerconfig|certstore|passcode|creds|credfile|(?:admin|login|root|master|app|service|user|database|account|username|db)pass|pass$|cred$|netrc|tfstate|tfvars)/.test(stripExceptions(compactBase))) return true;
+  if (!basenameDesign && /(^|[^a-z])creds?([^a-z]|$)/.test(lowerBase.replace(/\.[^.]+$/, ''))) return true;
+  if (!basenameDesign && basenameTokens.includes('pass') &&
+      basenameTokens.some((token) => ['db', 'database', 'user', 'username',
+        'login', 'account', 'admin'].includes(token))) return true;
   if (basenameDesign && /\d/.test(basename)) return true;
   const segmentSubstring = lowerSegments.slice(0, -1).some((segment) =>
-    /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|netrc|pypirc|pgpass|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial)/.test(stripExceptions(segment.replace(/[^a-z]/g, ''))));
+    /(secret|token|password|credential|passwd|passphrase|seedphrase|mnemonic|keystore|vault|private|kubeconfig|envrc|npmrc|netrc|pypirc|pgpass|encryptionkey|sshkey|connectionstring|keyfile|adminsdk|boto|dockercfg|shadow|dotenv|keyring|keychain|keytab|truststore|accesskey|authkey|sessionkey|passkey|keypair|keymaterial|passcode|creds|tfstate|tfvars)/.test(stripExceptions(segment.replace(/[^a-z]/g, ''))));
   if (segmentSubstring || segmentCredential) return true;
   if (lowerSegments.slice(0, -1).some((segment) =>
       /key/.test(stripExceptions(segment.replace(/[^a-z]/g, ''))))) return true;
@@ -474,7 +518,8 @@ function isCredentialPath(rel) {
   }
   if (tokens.some((token) => ['token', 'secret', 'credential', 'password',
         'passwd', 'private', 'vault', 'apikey', 'kubeconfig', 'npmrc', 'netrc',
-        'pypirc', 'pgpass', 'dockercfg', 'boto', 'keystore'].includes(token))) return true;
+        'pypirc', 'pgpass', 'dockercfg', 'boto', 'keystore', 'cred',
+        'passcode', 'tfstate', 'tfvars'].includes(token))) return true;
   if (has('service') && has('account')) return true;
   if (has('api') && has('key')) return true;
   if (has('auth') && (lowerBase.startsWith('.') || /\.(json|ya?ml|toml|ini|cfg)$/i.test(basename))) return true;
@@ -497,7 +542,8 @@ function validateSourceLocation(resolved, source, label, errors, allowNode, mode
         segments.some((segment) => ['src', 'source', 'config', 'data',
           'node_modules', 'vendor', 'fixtures', 'test', 'tests', 'examples',
           'archive', 'generated', 'internal', 'demo', 'fixture', 'deploy',
-          'terraform', 'workers', 'integrations'].includes(segment) ||
+          'terraform', 'workers', 'integrations', 'dist', 'build', 'coverage',
+          'tmp', 'old', 'e2e', 'out', 'target'].includes(segment) ||
           segment.startsWith('.')))) {
       errors.push(label + '.path is out of scope for ' + mode + ' mode: ' + resolved.normalized);
       return;
@@ -563,6 +609,55 @@ function validateSourceLocation(resolved, source, label, errors, allowNode, mode
       ? ' needs line, heading, page, or node evidence location'
       : ' needs line, heading, or page'));
   }
+}
+
+// A bare "test", "a.b" or "tests passed" is not evidence. Require a
+// substantive, positive reference form: a URL with a host (localhost
+// counts), a file path/name with a real extension, a named test command
+// in command position, a numbered or named positive test result, or a
+// PR/commit reference. Failed and zero-pass results are not positive
+// evidence. Existence and truth are not verified here.
+function isEvidenceReference(value) {
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  if (text.length < 7) return false;
+  const cleaned = text
+    .replace(/\b0\s+(?:tests?\s+)?(?:failed|failures?)\b/gi, '')
+    .replace(/\bno\s+(?:test\s+)?failures?\b/gi, '');
+  if (/\b0\s+(?:tests?\s+)?(?:passed|passing)\b/i.test(cleaned) ||
+      /\b\d+\s+tests?\s+(?:failed|failing)\b/i.test(cleaned) ||
+      /\btests?\s+(?:suite\s+)?(?:are\s+)?(?:failed|failing)\b/i.test(cleaned) ||
+      /\b(?:npm|pnpm|yarn|node|go|cargo|dotnet|bazel|mvn|gradle|make|gradlew|mvnw|pytest|jest|vitest|mocha|ava|rspec|phpunit|ctest)\b[^\n;]{0,60}?\b(?:failed|failing)\b/i.test(cleaned)) {
+    return false;
+  }
+  const ext = 'md|mdx|rst|adoc|txt|pdf|csv|tsv|log|html?|xml|jsonl?|ya?ml|toml|ini' +
+    '|docx|xlsx|pptx|png|jpe?g|gif|svg|webp|js|jsx|ts|tsx|mjs|cjs|py|rb|go|java|rs|sh|sql|ipynb';
+  // Commands count only in command position (start, after a separator or
+  // shell prompt, or after ran/run/via/with/using), with the test
+  // subcommand adjacent to the tool: prose such as "make sure to test
+  // this", "go to store and test it" or "npm is great test later" is not
+  // a test command, and neither is a command reported as failed.
+  const commandPosition = '(?:^|[;:(\'"`$\\n]|\\s[-\\u2013\\u2014]\\s|' +
+    '\\b(?:ran|run|running|via|with|using|executed|execute)\\s+)\\s*';
+  const command = new RegExp(commandPosition + '(?:' +
+    '(?:npm|pnpm|yarn)\\s+(?:run\\s+)?test[\\w:-]*' +
+    '|node\\s+--test\\b' +
+    '|(?:go|cargo|dotnet|bazel)\\s+test\\b' +
+    '|(?:mvn|gradle|make)\\s+(?:test|check|verify)\\b' +
+    '|(?:\\./)?(?:gradlew|mvnw)\\s+(?:test|check|verify)\\b' +
+    '|python3?\\s+-m\\s+(?:pytest|unittest)\\b' +
+    '|(?:pytest|jest|vitest|mocha|ava|rspec|phpunit|ctest)\\s+' +
+      '(?:--?[\\w][\\w-]*|run|passed|passing|green|\\S+/\\S*|\\S+\\.\\w+)' +
+    ')\\b', 'i');
+  return /https?:\/\/(?:localhost(?::\d+)?|[^\s/]+\.[^\s/]+)/i.test(cleaned) ||
+    new RegExp('(?:^|[\\s(\'"`])[\\w.-]+(?:/[\\w.-]+)+\\.(?:' + ext + ')\\b', 'i').test(cleaned) ||
+    new RegExp('(?:^|[\\s(\'"`])[\\w-]{2,}(?:\\.[\\w-]+)*\\.(?:' + ext + ')\\b', 'i').test(cleaned) ||
+    command.test(cleaned) ||
+    /\b[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|green|ok)\b/i.test(cleaned) ||
+    /\b(?:unit|integration|e2e|smoke|regression|contract|load|performance|security|acceptance|functional|api|ui)\s+tests?\s+(?:passed|passing|green)\b/i.test(cleaned) ||
+    /\b[\w]*[-_][\w-]*\s+(?:test\s+suite|tests?)\s+(?:passed|passing|green)\b/i.test(cleaned) ||
+    /\b(?:pr|pull\s+request)\s*#\d+\b/i.test(cleaned) ||
+    /\bcommit\s+[0-9a-f]{7,40}\b/i.test(cleaned);
 }
 
 function nonEmptyStringArray(value) {
@@ -832,8 +927,7 @@ function validateGreenfieldDesign(design, context, errors) {
       errors.push(label + '.validated must be a boolean');
     }
     if (item.validated === true &&
-        (typeof item.validationEvidence !== 'string' ||
-         !/(https?:\/\/|\.[a-z]{1,5}\b|\btest)/i.test(item.validationEvidence))) {
+        !isEvidenceReference(item.validationEvidence)) {
       errors.push(label + '.validationEvidence must cite a file, test, or URL when validated is true');
     }
   });
@@ -860,8 +954,13 @@ function validateGreenfieldDesign(design, context, errors) {
     }
     if (!Array.isArray(item.requirementIds) || item.requirementIds.length === 0) {
       errors.push(label + '.requirementIds must be a non-empty array');
-    } else for (const id of item.requirementIds) {
-      if (!requirementIds.has(id)) errors.push(label + ' references unknown requirement id: ' + id);
+    } else {
+      if (new Set(item.requirementIds).size !== item.requirementIds.length) {
+        errors.push(label + '.requirementIds contains duplicate references');
+      }
+      for (const id of item.requirementIds) {
+        if (!requirementIds.has(id)) errors.push(label + ' references unknown requirement id: ' + id);
+      }
     }
   });
   collectIds(design.implementationSlices, 'design.implementationSlices', implementationSliceIds);
@@ -877,8 +976,13 @@ function validateGreenfieldDesign(design, context, errors) {
     }
     if (!Array.isArray(item.requirementIds) || item.requirementIds.length === 0) {
       errors.push(label + '.requirementIds must be a non-empty array');
-    } else for (const id of item.requirementIds) {
-      if (!requirementIds.has(id)) errors.push(label + ' references unknown requirement id: ' + id);
+    } else {
+      if (new Set(item.requirementIds).size !== item.requirementIds.length) {
+        errors.push(label + '.requirementIds contains duplicate references');
+      }
+      for (const id of item.requirementIds) {
+        if (!requirementIds.has(id)) errors.push(label + ' references unknown requirement id: ' + id);
+      }
     }
     if (!Array.isArray(item.dependsOn)) {
       errors.push(label + '.dependsOn must be an array');
@@ -959,7 +1063,8 @@ function validateGreenfieldDesign(design, context, errors) {
         'asyncapi', 'security-design', 'security-architecture', 'threat-model',
         'threat-models', 'integration-design', 'event-design',
         'infrastructure-design', 'deployment-design', 'product', 'features',
-        'modules', 'services', 'proposals', 'proposal', 'features', 'feature'].includes(segment.toLowerCase().replace(/_/g, '-')));
+        'feature', 'modules', 'module', 'services', 'service', 'proposals',
+        'proposal'].includes(segment.toLowerCase().replace(/_/g, '-')));
   };
   const nonEmptyInspected = (rel) => {
     try {
@@ -980,15 +1085,19 @@ function validateGreenfieldDesign(design, context, errors) {
   const explicitInspected = inspectedPaths.some((rel) =>
     explicitBrief(rel) && anchoredBriefPath(rel) && nonEmptyInspected(rel));
   const repoCandidates = [];
+  let scannedEntries = 0;
   const scanRepo = (dir, prefix, depth) => {
-    if (depth > 12 || repoCandidates.length > 50000) return;
+    if (depth > 12 || repoCandidates.length > 50000 || scannedEntries > 50000) return;
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
-      if (['node_modules', '.git', 'vendor', 'examples', 'example', 'archive',
+      scannedEntries += 1;
+      if (scannedEntries > 50000) return;
+      if (['node_modules', '.git', '.config', 'vendor', 'examples', 'example', 'archive',
           'archived', 'src', 'source', 'fixtures', 'test', 'tests', 'internal',
           'demo', 'generated', 'secrets', 'secret', 'private', 'credentials',
-          'credential', '.aws', '.ssh', '.gnupg', '.kube', '.docker', '.azure'].includes(entry.name.toLowerCase()) || entry.name.startsWith('.hidden')) continue;
+          'credential', '.aws', '.ssh', '.gnupg', '.kube', '.docker', '.azure',
+          'dist', 'build', 'coverage', 'tmp', 'old', 'e2e', 'out', 'target'].includes(entry.name.toLowerCase()) || entry.name.startsWith('.hidden')) continue;
       const rel = prefix ? prefix + '/' + entry.name : entry.name;
       if (entry.isDirectory()) scanRepo(path.join(dir, entry.name), rel, depth + 1);
       else if (entry.isFile() || entry.isSymbolicLink()) repoCandidates.push(rel);
@@ -1081,7 +1190,8 @@ function validateGreenfieldDesign(design, context, errors) {
           'credentials', 'credential', 'node_modules', 'vendor', 'fixtures', '__tests__',
           'test', 'tests', 'examples', 'example', 'samples', 'archive', 'generated',
           'internal', 'demo', 'fixture', 'data', 'integrations', 'deploy', 'terraform',
-          'workers', 'config', '.aws', '.ssh', '.gnupg', '.kube'].includes(segment) ||
+          'workers', 'config', '.aws', '.ssh', '.gnupg', '.kube', 'dist', 'build',
+          'coverage', 'tmp', 'old', 'e2e', 'out', 'target'].includes(segment) ||
           segment.startsWith('.env') || segment.startsWith('.secret')) ||
         (!designDoc && tokens.some((token) => ['token', 'secret', 'credential', 'password', 'private',
           'apikey', 'access', 'session', 'cookie', 'vault', 'internal', 'demo', 'fixture',
@@ -1130,7 +1240,7 @@ function validateGreenfieldDesign(design, context, errors) {
     errors.push('design.readiness must be not-ready while a must requirement, blocking question, open critical/high finding, or blocking unknown remains');
   } else if (!blockingRequirement && !blockingQuestion && !openSevereFinding &&
       !blockingUnknown && unresolved && design.readiness === 'ready') {
-    errors.push('design.readiness cannot be ready while requirements, deferred decisions, questions, unvalidated assumptions, unknowns, accepted critical/high findings, or an uninspected brief remain open');
+    errors.push('design.readiness cannot be ready while requirements, deferred decisions, questions, unvalidated assumptions, unknowns, accepted critical/high findings, an uninspected or omitted brief, or missing, uninspected, or omitted constraints remain open');
   }
 }
 function validateReport(report, options = {}) {
@@ -1210,7 +1320,20 @@ function validateReport(report, options = {}) {
       }
       const forbiddenIdentities = new Set();
       const visitedDirectories = new Set();
-      const collectIdentities = (absolute) => {
+      let forbiddenWalkCapped = false;
+      let forbiddenWalkEntries = 0;
+      const capForbiddenWalk = () => {
+        if (!forbiddenWalkCapped) {
+          forbiddenWalkCapped = true;
+          errors.push('must-not-inspect: forbidden scope too large to verify: ' + forbidden);
+        }
+      };
+      const collectIdentities = (absolute, depth = 0) => {
+        if (depth > 32 || forbiddenIdentities.size > 50000 ||
+            visitedDirectories.size > 50000 || forbiddenWalkEntries > 50000) {
+          capForbiddenWalk();
+          return;
+        }
         let stat;
         try { stat = fs.lstatSync(absolute); } catch (error) {
           if (error.code !== 'ENOENT') {
@@ -1226,15 +1349,25 @@ function validateReport(report, options = {}) {
               if (stat.isFile()) forbiddenIdentities.add(stat.dev + ':' + stat.ino);
               else if (stat.isDirectory()) {
                 const collectOutside = (dir, depth) => {
-                  if (depth > 6 || forbiddenIdentities.size > 50000) return;
+                  // Fail closed: an outside tree past the depth/entry caps
+                  // cannot be fully identity-checked, so report it instead
+                  // of silently collecting a partial identity set.
+                  if (depth > 6 || forbiddenIdentities.size > 50000 ||
+                      forbiddenWalkEntries > 50000) {
+                    capForbiddenWalk();
+                    return;
+                  }
                   let names;
-                  try { names = fs.readdirSync(dir); } catch { return; }
+                  try { names = fs.readdirSync(dir); } catch { capForbiddenWalk(); return; }
                   for (const name of names) {
+                    forbiddenWalkEntries += 1;
+                    if (forbiddenWalkEntries > 50000) { capForbiddenWalk(); return; }
                     const child = path.join(dir, name);
                     let childStat;
                     try { childStat = fs.statSync(child); } catch { continue; }
                     if (childStat.isFile()) forbiddenIdentities.add(childStat.dev + ':' + childStat.ino);
                     else if (childStat.isDirectory()) collectOutside(child, depth + 1);
+                    if (forbiddenWalkCapped) return;
                   }
                 };
                 collectOutside(real, 0);
@@ -1254,7 +1387,12 @@ function validateReport(report, options = {}) {
           errors.push('must-not-inspect: cannot read forbidden directory ' + absolute);
           return;
         }
-        for (const name of names) collectIdentities(path.join(absolute, name));
+        for (const name of names) {
+          forbiddenWalkEntries += 1;
+          if (forbiddenWalkEntries > 50000) { capForbiddenWalk(); return; }
+          collectIdentities(path.join(absolute, name), depth + 1);
+          if (forbiddenWalkCapped) return;
+        }
       };
       collectIdentities(forbiddenAbsolute);
       forbiddenScopes.push({ forbidden, forbiddenCanonical, forbiddenIdentities });
@@ -1300,7 +1438,8 @@ function validateReport(report, options = {}) {
              segments.some((segment) => ['src', 'source', 'config', 'data',
                'node_modules', 'vendor', 'fixtures', 'test', 'tests', 'examples',
                'archive', 'generated', 'internal', 'demo', 'fixture', 'deploy',
-               'terraform', 'workers', 'integrations'].includes(segment) ||
+               'terraform', 'workers', 'integrations', 'dist', 'build', 'coverage',
+               'tmp', 'old', 'e2e', 'out', 'target'].includes(segment) ||
                segment.startsWith('.')) ||
              tokens.some((token) => ['runbook', 'guide', 'changelog', 'config'].includes(token)) ||
              (/\.(json|ya?ml)$/i.test(rel) &&
@@ -1319,7 +1458,7 @@ function validateReport(report, options = {}) {
     validateGreenfieldDesign(report.design, {
       repoRoot, inspected, inspectedCanonical, inspectedIdentities,
       uninspected, uninspectedCanonical, uninspectedIdentities,
-      isForbiddenSource, inspectedCount: inspected.size,
+      isForbiddenSource,
       findings: report.findings, unknowns: report.unknowns, depth: report.depth,
     }, errors);
   }
@@ -1347,11 +1486,19 @@ function validateReport(report, options = {}) {
     if (match) errors.push('out-of-scope path was inspected: ' + match + ' (blocked by ' + scope.forbidden + ')');
   }
 
+  const findingIds = new Set();
   report.findings.forEach((finding, index) => {
     const label = 'findings[' + index + ']';
     if (!finding || typeof finding !== 'object' || Array.isArray(finding)) {
       errors.push(label + ' must be an object');
       return;
+    }
+    if (typeof finding.id === 'string' && finding.id.trim()) {
+      const findingKey = finding.id.trim().toLowerCase();
+      if (findingIds.has(findingKey)) {
+        errors.push(label + '.id duplicates another finding id: ' + finding.id);
+      }
+      findingIds.add(findingKey);
     }
     for (const field of ['id', 'category', 'title', 'observation', 'impact', 'qualityAttribute', 'recommendation', 'tradeoffs', 'validation', 'status']) {
       if (typeof finding[field] !== 'string' || !finding[field].trim()) errors.push(label + '.' + field + ' is required');
@@ -1368,8 +1515,7 @@ function validateReport(report, options = {}) {
     }
 
     if (['resolved', 'closed', 'fixed'].includes(finding.status) &&
-        (typeof finding.resolution !== 'string' ||
-         !/(https?:\/\/|\.[a-z]{1,5}\b|\btest)/i.test(finding.resolution))) {
+        !isEvidenceReference(finding.resolution)) {
       errors.push(label + '.resolution must cite a file, test, or URL for resolved/closed/fixed findings');
     }
     if (finding.status === 'accepted' &&
