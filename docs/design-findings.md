@@ -244,9 +244,18 @@ stopgap, as a temporary fix/workaround/experiment/trial,
 in the meantime/meanwhile, until we revisit/reviewed,
 not permanently/finally, semi-permanently,
 experimentally, in theory, ostensibly, half-heartedly,
-by default/in practice/de facto (de-facto acceptance is
-no deliberate decision), for now, pending/subject to
-review (a does-not-name error, not placeholder-only),
+by default/in practice/de facto and their hyphenated/
+joined spellings (by-default/in-practice/de-facto/
+defacto), in effect, for (all) practical purposes, as
+things/it/matters stand(s), in reality (de-facto
+acceptance is no deliberate decision), frequency/
+generality hedges (generally speaking, in general, as a
+(general) rule, typically/normally/ordinarily/usually/
+commonly/often, in most cases, for the most part),
+qualified durations (semi indefinitely, indefinitely-/
+permanently-/forever-ish), for now, pending/subject to
+review and indefinitely beside pending in either order
+(a does-not-name error, not placeholder-only),
 for the moment, at present, reluctantly/under protest,
 until further notice,
 pending confirmation, short-term, for the time being, at
@@ -262,8 +271,10 @@ few/rarely acceptance, or naming a different
 finding (`D-999`) names nothing. Unqualified acceptance
 still names: plain, unconditionally, without
 reservations or caveats/strings attached, on a permanent
-basis, and indefinitely (an unbounded duration, like
-permanent, is not a hedge). An `accepted-tradeoff` finding
+basis, indefinitely/forever/in perpetuity (unbounded
+durations, like permanent, are not hedges), and once
+and for all (a permanent acceptance, not a once-approved
+condition). An `accepted-tradeoff` finding
 must link an ADR that exists and is `accepted` and names it —
 checked on baseline create/check — because an acceptance without
 a decision record is just suppression.

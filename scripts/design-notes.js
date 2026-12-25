@@ -808,6 +808,11 @@ function parseFitness(root, text, options = {}) {
       // --run-fitness they stay referenced.
       if (entry.status !== 'drift' && options.runFitness) {
         entry.status = 'not-executed';
+        entry.notExecutedReason = 'only command: node <script> ' +
+          'checks execute under --run-fitness — ' +
+          'npm/script:/reference: checks are shape-validated only';
+        entry.notExecutedAdvice =
+          'rewrite as command: node <script> to execute it';
       }
       continue;
     }
@@ -818,6 +823,10 @@ function parseFitness(root, text, options = {}) {
         'node --eval/-e; inline code is not a fitness check ' +
         'script — name a repo script instead');
       entry.status = 'not-executed';
+      entry.notExecutedReason = 'the check was refused ' +
+        '(see the error above)';
+      entry.notExecutedAdvice =
+        'fix the check as the error describes';
       continue;
     }
     const npmMatch = /^npm\s+(?:run\s+([A-Za-z0-9:_-]+)|test)$/.exec(command);
@@ -840,6 +849,13 @@ function parseFitness(root, text, options = {}) {
       // silent pass. Without --run-fitness they are referenced.
       entry.status = entry.status === 'drift' ? 'drift'
         : options.runFitness ? 'not-executed' : 'referenced';
+      if (entry.status === 'not-executed') {
+        entry.notExecutedReason = 'only command: node <script> ' +
+          'checks execute under --run-fitness — ' +
+          'npm/script:/reference: checks are shape-validated only';
+        entry.notExecutedAdvice =
+          'rewrite as command: node <script> to execute it';
+      }
     } else if (nodeMatch) {
       const state = repoPathState(root, nodeMatch[1]);
       if (state === 'invalid' || state === 'symlink') {
@@ -863,6 +879,10 @@ function parseFitness(root, text, options = {}) {
               /^[A-Za-z]:[\\/]/.test(value);
           })) {
         entry.status = 'not-executed';
+        entry.notExecutedReason = 'the check was refused ' +
+          '(see the error above)';
+        entry.notExecutedAdvice =
+          'fix the check as the error describes';
         errors.push(label + ': ' + id + ' command args escape ' +
           'the repository (--root=/etc, --out=../../ class); ' +
           'refusing the check');
@@ -871,6 +891,10 @@ function parseFitness(root, text, options = {}) {
           ? nodeMatch[2].trim().split(/\s+/) : [];
         if (args.some((arg) => !/^[A-Za-z0-9._\-/:=]+$/.test(arg))) {
           entry.status = 'not-executed';
+          entry.notExecutedReason = 'the check was refused ' +
+            '(see the error above)';
+          entry.notExecutedAdvice =
+            'fix the check as the error describes';
           errors.push(label + ': ' + id + ' command args are not in ' +
             'the safe set; refusing to execute');
         } else {
@@ -907,7 +931,25 @@ function parseFitness(root, text, options = {}) {
       // existence/shape cannot be validated like node/npm checks,
       // so it is a named gap (not-executed, exit 10) with or
       // without --run-fitness — never a referenced clean pass.
+      // The gap wording is mode-accurate: plain validate must
+      // not blame a --run-fitness flag that is not in use.
       entry.status = 'not-executed';
+      if (options.runFitness) {
+        entry.notExecutedReason = 'only command: node <script> ' +
+          'checks execute under --run-fitness, and this command ' +
+          'shape is neither executed nor shape-validated';
+        entry.notExecutedAdvice =
+          'rewrite as command: node <script> to execute it';
+      } else {
+        entry.notExecutedReason = 'plain validate mode does ' +
+          'not execute checks, and this command shape cannot ' +
+          'be shape-validated like command: node <script>, ' +
+          'npm, script:, or reference: checks';
+        entry.notExecutedAdvice = 'rewrite it as a shape ' +
+          'validate can check (command: node <script>, ' +
+          'npm run <name>/npm test, script: <path>, or ' +
+          'reference: <path>)';
+      }
     }
   }
   if (entries.length === 0 && errors.length === 0) {
@@ -1040,11 +1082,19 @@ function validateNotes(root, options = {}) {
         !e.weakProtection)
     : [];
   for (const entry of notExecuted) {
+    // Mode-accurate reason recorded where the entry became
+    // not-executed; the fallback likewise never names
+    // --run-fitness in a plain validate run.
+    const reason = entry.notExecutedReason ||
+      (options.runFitness
+        ? 'only command: node <script> checks execute under ' +
+          '--run-fitness'
+        : 'plain validate mode does not execute checks');
+    const advice = entry.notExecutedAdvice ||
+      'rewrite as command: node <script> to execute it';
     gaps.push('fitness ' + entry.id + ' check was not executed (' +
-      entry.check + '); only command: node <script> checks execute ' +
-      'under --run-fitness — npm/script:/reference: checks are ' +
-      'shape-validated only and gap (exit 10) here rather than ' +
-      'passing; rewrite as command: node <script> to execute it');
+      entry.check + '); ' + reason + ' and gap (exit 10) here ' +
+      'rather than passing; ' + advice);
   }
   return {
     ok: errors.length === 0 && gaps.length === 0 && findings.length === 0,

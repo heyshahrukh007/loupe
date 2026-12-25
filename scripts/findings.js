@@ -19,7 +19,8 @@ const {
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   QUALIFIER_NEGATIONS, isPlaceholderText, PLACEHOLDER_FILLER,
   isSecretCitationPath,
-  isPocEphemeralDir, foldConfusables, parseJsonStrict,
+  isPocEphemeralDir, isPocEphemeralArtifact,
+  foldConfusables, parseJsonStrict,
   findDuplicateJsonKeys,
   cliGate,
 } = require('./lib');
@@ -406,6 +407,37 @@ const ROLE_OWNER_TOKENS = new Set([
   'directorate', 'directorates', 'desk', 'desks',
   'hotline', 'hotlines', 'taskforce', 'taskforces',
   'help',
+  // Round 43 bare role owners: a control/third-party
+  // owner, leadership, GRC, fullstack, deployment, and
+  // the watcher family (auditor/assessor/observer/
+  // watcher/monitor/guardian/custodian/steward/
+  // champion/sponsor and kin) or a bare accountability
+  // adjective (accountable/responsible/designated/
+  // nominated/assigned/tasked/entrusted) names nobody
+  // accountable, alone or combined with other role/
+  // filler words. A named person beside them stays
+  // valid (Alice Chen, Alice Auditor).
+  'control', 'controls', 'third', 'party', 'parties',
+  'leadership', 'grc', 'fullstack', 'stack',
+  'deployment', 'deployments', 'auditor', 'auditors',
+  'assessor', 'assessors', 'observer', 'observers',
+  'watcher', 'watchers', 'monitor', 'monitors',
+  'guardian', 'guardians', 'custodian', 'custodians',
+  'steward', 'stewards', 'champion', 'champions',
+  'sponsor', 'sponsors', 'accountable', 'responsible',
+  'designated', 'nominated', 'assigned', 'tasked',
+  'entrusted', 'examiner', 'examiners', 'inspector',
+  'inspectors', 'evaluator', 'evaluators', 'overseer',
+  'overseers', 'supervisor', 'supervisors',
+  'coordinator', 'coordinators', 'facilitator',
+  'facilitators', 'liaison', 'liaisons', 'delegate',
+  'delegates', 'representative', 'representatives',
+  'spokesperson', 'advocate', 'advocates',
+  'evangelist', 'evangelists', 'patron', 'patrons',
+  'trustee', 'trustees', 'fiduciary', 'caretaker',
+  'caretakers', 'keeper', 'keepers', 'warden',
+  'wardens', 'sentinel', 'sentinels', 'lookout',
+  'lookouts',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -536,7 +568,12 @@ function validOwner(owner) {
   // valid.
   if (tokens.every((token) =>
       PLACEHOLDER_FILLER.has(token) ||
-      OWNER_FILLER_TOKENS.has(token))) {
+      OWNER_FILLER_TOKENS.has(token) ||
+      // Role words count toward all-filler (control
+      // owner, third party), except a bare two-letter
+      // handle (ab, jd) which is a resolvable owner.
+      (ROLE_OWNER_TOKENS.has(token) &&
+        (tokens.length > 1 || token.length >= 3)))) {
     return false;
   }
   // Keyboard mash, a repeated-character token, or an
@@ -1072,7 +1109,8 @@ function validatePocFields(finding, label, verdict) {
           // output: it is not hashed, vanishes on reinstall,
           // and proves nothing about this repo. .loupe/poc/
           // is the private home; baseline records its hash.
-          poc.artifact.split('/').some(isPocEphemeralDir)) {
+          poc.artifact.split('/').some(isPocEphemeralDir) ||
+          isPocEphemeralArtifact(poc.artifact)) {
         errors.push(label + ': poc.artifact must be a canonical ' +
           'repository-relative path (e.g. .loupe/poc/<id>.js), never a ' +
           'secret-named file or under node_modules/dist/build ' +
@@ -1285,8 +1323,15 @@ function validateFinding(finding, index, options = {}) {
   }
   if (verdict === 'refuted' || finding.verdictReason !== undefined) {
     requireString(errors, finding, 'verdictReason', label);
+    // A bare assent verdictReason ("trust me") is not
+    // schema-invalid: it is closure-pending evidence the
+    // baseline judges (no control citation, no closure).
+    // As an outcomeReason it is placeholder filler and
+    // suppresses nothing (round 43).
     if (typeof finding.verdictReason === 'string' &&
         finding.verdictReason.trim() &&
+        !/^trust\s+(?:me|us)[.!]?$/i
+          .test(finding.verdictReason.trim()) &&
         isPlaceholderText(finding.verdictReason)) {
       errors.push(label + ': verdictReason is a placeholder ' +
         '(value redacted); a refutation needs ' +

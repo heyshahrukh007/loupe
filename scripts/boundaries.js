@@ -1309,7 +1309,11 @@ function parseSpecifiers(text, relative = '') {
     // literal placeholder followed by + is the tell.
     if (['require', 'dynamic-import', 'import-scripts', 'worker',
       'url', 'amd', 'fork', 'spawn-node', 'exec-target',
-      'fs-read', 'test-mock'].includes(kind)) {
+      'fs-read', 'test-mock', 'jiti', 'jitiFactory',
+      'jitiInstance', 'importx', 'tsImport', 'tsx',
+      'proxyquire', 'rewire', 'mockRequire', 'rewiremock',
+      'importFresh', 'decache', 'clearModule',
+      'requireUncached', 'freshRequire'].includes(kind)) {
       const placeholderAt = masked.indexOf(
         '\u0001' + index + '\u0002', at);
       if (placeholderAt !== -1 && /^\s*\+/.test(masked.slice(
@@ -1582,6 +1586,11 @@ function parseSpecifiers(text, relative = '') {
       ['tsx/cjs/api', 'tsx'],
     ]);
     const bareLoaders = new Map([
+      // require itself is a loader like any other: its
+      // aliases, container reads, .bind/.call/.apply
+      // forms, and createRequire results name the same
+      // specifier, and a non-literal one is a gap.
+      ['require', 'require'],
       ['proxyquire', 'proxyquire'], ['rewire', 'rewire'],
       ['mockRequire', 'mockRequire'],
       ['proxyquireStrict', 'proxyquire'],
@@ -1604,6 +1613,10 @@ function parseSpecifiers(text, relative = '') {
     // namespace import's default
     // (import * as pq from 'proxyquire'; pq.default(path)).
     const objectMemberLoaders = new Map();
+    // Arguments bound by .bind on a loader alias:
+    // const load = jiti.bind(null, spec); load() loads
+    // spec exactly like jiti(spec).
+    const boundLoaderArgs = new Map();
     // Bare functions destructured from a loader object:
     // const { replace } = require('testdouble');
     // const { registerMock } = require('mockery');
@@ -1993,6 +2006,20 @@ function parseSpecifiers(text, relative = '') {
           return { type: 'mockery' };
         }
         return null;
+      }
+      // createRequire(base) returns a require loader:
+      // const r = createRequire(__filename); r(spec),
+      // module.createRequire(__filename)(spec), and
+      // require('node:module').createRequire(base)(spec)
+      // all load spec like require(spec).
+      if (/^(?:[A-Za-z_$][\w$]*(?:\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*)*\s*(?:\?\.|\.)\s*)?createRequire\s*(?:\?\.)?\s*\([\s\S]*\)$/
+            .test(text) ||
+          /^require\s*(?:\?\.)?\s*\(\s*\u0001\d+\u0002\s*\)\s*(?:\?\.|\.)\s*createRequire\s*(?:\?\.)?\s*\([\s\S]*\)$/
+            .test(text)) {
+        return { type: 'loader', kind: 'require' };
+      }
+      if (/^module\s*(?:\?\.|\.)\s*require$/.test(text)) {
+        return { type: 'loader', kind: 'require' };
       }
       // Member of a known object: jest.mock, j.doMock,
       // td.replace, mockery.registerMock, o.pq, a[0]
@@ -2409,6 +2436,7 @@ function parseSpecifiers(text, relative = '') {
       const names = new Set([
         ...bareLoaders.keys(), ...bareMemberLoaders.keys(),
         ...jestObjects, ...replaceObjects, ...mockeryObjects,
+        'createRequire',
       ]);
       for (const access of [...objectMemberLoaders.keys(),
           ...objectMemberMembers.keys(),
@@ -2690,6 +2718,20 @@ function parseSpecifiers(text, relative = '') {
             !relevant.test(rhs)) continue;
         registerKindBinding(match[1], exprKind(rhs));
         registerContainerBinding(match[1], rhs);
+        const bindRhs =
+          /^([\s\S]+?)\s*(?:\?\.|\.)\s*bind\s*(?:\?\.)?\s*\(/.exec(rhs);
+        if (bindRhs) {
+          const bindCall = boundaryCallArgs(
+            rhs, bindRhs[0].length - 1);
+          const baseKind = exprKind(bindRhs[1]);
+          if (bindCall && baseKind &&
+              (baseKind.type === 'loader' ||
+                baseKind.type === 'member') &&
+              bindCall.args.length > 1) {
+            boundLoaderArgs.set(match[1],
+              bindCall.args.slice(1));
+          }
+        }
       }
       const memberAssignmentScan =
         /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(\u0001\d+\u0002|\d+)\s*\])\s*=(?![=>])\s*/g;
@@ -2817,16 +2859,35 @@ function parseSpecifiers(text, relative = '') {
         .exec(String(arg || ''));
       return found ? found[1] : null;
     };
-    const loaderCallArgs = (at, args, options) => {
+    const loaderCallArgs = (at, args, options = {}) => {
+      // The gap/edge kind names the loader that named
+      // the specifier (jiti/importx/tsImport/require/
+      // proxyquire/...), not a blanket test-mock label;
+      // only jest/td/mockery member forms are test-mock.
+      const label = options.label || 'test-mock';
       const first = (args[0] || '').trim();
       if (!first) return;
       const index = literalIndex(first);
       if (index !== null) {
-        add(index, 'test-mock', at, false);
+        add(index, label, at, false);
+      } else if (first.startsWith('[') && first.endsWith(']')) {
+        // AMD dependency array: require(['./a'], cb) names
+        // each literal entry; non-literal entries are gaps.
+        const inner = first.slice(1, -1);
+        let found = false;
+        for (const ph of inner.matchAll(/\u0001(\d+)\u0002/g)) {
+          found = true;
+          add(ph[1], label, at, false);
+        }
+        const residue = inner.replace(/\u0001\d+\u0002/g, '')
+          .replace(/[\s,]/g, '');
+        if (residue || (!found && inner.trim())) {
+          pushDynamic(label, lineAt(at));
+        }
       } else if (options.objectForm && args.length > 1) {
         return; // td.replace(obj, 'method'): no module named
       } else {
-        pushDynamic('test-mock', lineAt(at));
+        pushDynamic(label, lineAt(at));
       }
       if (options.stubKeys && args[1]) {
         // Stub-map keys at the top level of the object
@@ -2844,7 +2905,7 @@ function parseSpecifiers(text, relative = '') {
           let key;
           while ((key = keyPattern.exec(stubs)) !== null) {
             if (topLevelAt.has(key.index)) {
-              add(key[1], 'test-mock', at, false);
+              add(key[1], label, at, false);
             }
           }
         }
@@ -2877,7 +2938,8 @@ function parseSpecifiers(text, relative = '') {
               (strings[Number(member[2])] || {}).value ===
                 'tsImport')) {
             loaderCall(match.index,
-              restAt + member[0].length - 1, {});
+              restAt + member[0].length - 1,
+              { label: 'tsImport' });
           }
           continue;
         }
@@ -2887,7 +2949,7 @@ function parseSpecifiers(text, relative = '') {
         if (direct && kind !== 'td' && kind !== 'mockery') {
           loaderCall(match.index,
             restAt + direct[0].length - 1,
-            { stubKeys: kind === 'proxyquire' });
+            { stubKeys: kind === 'proxyquire', label: kind });
           continue;
         }
         const member =
@@ -2904,7 +2966,10 @@ function parseSpecifiers(text, relative = '') {
           loaderCall(match.index, openParen,
             { stubKeys: kind === 'proxyquire' &&
                 method === 'load',
-              objectForm: method === 'replace' });
+              objectForm: method === 'replace',
+              label: method === 'replace' ||
+                  method.startsWith('register')
+                ? 'test-mock' : kind });
         } else if (['noCallThru', 'callThru',
             'preserveCache', 'noPreserveCache', 'default']
             .includes(method)) {
@@ -2916,7 +2981,8 @@ function parseSpecifiers(text, relative = '') {
               kind !== 'mockery') {
             loaderCall(match.index,
               chainedAt + chained[0].length - 1,
-              { stubKeys: kind === 'proxyquire' });
+              { stubKeys: kind === 'proxyquire',
+                label: kind });
           }
         }
       }
@@ -2950,7 +3016,7 @@ function parseSpecifiers(text, relative = '') {
             .value !== accessMemberName(access)) continue;
         loaderCall(match.index,
           match.index + match[0].length - 1,
-          { stubKeys: kind === 'proxyquire' });
+          { stubKeys: kind === 'proxyquire', label: kind });
       }
     }
     // Member-held member functions and objects:
@@ -3040,9 +3106,11 @@ function parseSpecifiers(text, relative = '') {
         loaderCallArgs(at,
           splitArgs(list.slice(1, -1)),
           { stubKeys: kind === 'proxyquire',
-            objectForm: Boolean(options.objectForm) });
+            objectForm: Boolean(options.objectForm),
+            label: options.label || kind || 'test-mock' });
       } else if (list) {
-        pushDynamic('test-mock', lineAt(at));
+        pushDynamic(options.label || kind || 'test-mock',
+          lineAt(at));
       }
     };
     const balancedCloseAt = (open) => {
@@ -3063,10 +3131,17 @@ function parseSpecifiers(text, relative = '') {
         (!method || method === 'load')),
       objectForm: Boolean(kind && kind.type === 'member' &&
         kind.member === 'replace') || method === 'replace',
+      label: kind && kind.type === 'loader'
+        ? kind.kind : 'test-mock',
     });
     const walkRelevant = relevantNames();
     const walkLoaderCall = (start, primaryEnd) => {
       let calleeEnd = primaryEnd;
+      // Arguments bound by .bind along the walk:
+      // require.bind(null, spec)() loads spec, and
+      // jiti.bind(null, spec, base)() likewise; the
+      // bound arguments precede the invocation's own.
+      let boundArgs = [];
       for (let step = 0; step < 32; step += 1) {
         const rest = masked.slice(calleeEnd);
         const invoke = /^\s*(?:\?\.)?\s*\(/.exec(rest);
@@ -3092,7 +3167,7 @@ function parseSpecifiers(text, relative = '') {
               calleeEnd = close + 1;
               continue;
             }
-            if (kind.kind === 'jiti') {
+            if (kind.kind === 'jiti' && !boundArgs.length) {
               // jiti(base)(specifier) / jiti(base).import
               // (specifier) is the factory spelling;
               // jiti(specifier) loads directly.
@@ -3105,7 +3180,12 @@ function parseSpecifiers(text, relative = '') {
                 continue;
               }
             }
-            loaderCall(start, open, kindOptions(kind));
+            const bound = boundLoaderArgs.get(
+              callee.trim()) || [];
+            loaderCallArgs(start,
+              [...boundArgs, ...bound,
+                ...splitArgs(callArgs(open))],
+              kindOptions(kind));
             return;
           }
           // An IIFE step: (() => proxyquire)()(path) —
@@ -3148,7 +3228,16 @@ function parseSpecifiers(text, relative = '') {
           }
           const args = splitArgs(callArgs(open));
           if (member === 'call') {
-            loaderCallArgs(start, args.slice(1),
+            loaderCallArgs(start,
+              [...boundArgs, ...args.slice(1)],
+              kindOptions(kind));
+          } else if (boundArgs.length) {
+            const list = (args[1] || '').trim();
+            const listed = list.startsWith('[') &&
+                list.endsWith(']')
+              ? splitArgs(list.slice(1, -1)) : [];
+            loaderCallArgs(start,
+              [...boundArgs, ...listed],
               kindOptions(kind));
           } else {
             applyArgs(start, args,
@@ -3167,7 +3256,9 @@ function parseSpecifiers(text, relative = '') {
           if (member === 'proxy' &&
               !(kind.type === 'loader' &&
                 kind.kind === 'rewiremock')) return;
-          loaderCall(start, open, kindOptions(kind, member));
+          loaderCallArgs(start,
+            [...boundArgs, ...splitArgs(callArgs(open))],
+            kindOptions(kind, member));
           return;
         }
         if (['at', 'pop', 'shift', 'bind', 'noCallThru',
@@ -3175,6 +3266,13 @@ function parseSpecifiers(text, relative = '') {
             .includes(member)) {
           const close = balancedCloseAt(open);
           if (close === -1) return;
+          if (member === 'bind') {
+            const bindArgs = splitArgs(callArgs(open));
+            if (bindArgs.length > 1) {
+              boundArgs = [...boundArgs,
+                ...bindArgs.slice(1)];
+            }
+          }
           calleeEnd = close + 1;
           continue;
         }
@@ -3187,7 +3285,9 @@ function parseSpecifiers(text, relative = '') {
         }
         if (kind && (kind.type === 'loader' ||
             kind.type === 'member')) {
-          loaderCall(start, open, kindOptions(kind));
+          loaderCallArgs(start,
+            [...boundArgs, ...splitArgs(callArgs(open))],
+            kindOptions(kind));
         }
         return;
       }
@@ -3264,6 +3364,7 @@ function parseSpecifiers(text, relative = '') {
       const nameCandidates = [
         ...bareLoaders.keys(), ...bareMemberLoaders.keys(),
         ...jestObjects, ...replaceObjects, ...mockeryObjects,
+        'createRequire',
       ];
       for (const name of nameCandidates) {
         const scan = new RegExp(
@@ -3296,14 +3397,29 @@ function parseSpecifiers(text, relative = '') {
         const kind = exprKind(args[0] || '');
         if (kind && (kind.type === 'loader' ||
             kind.type === 'member')) {
-          applyArgs(match.index, args.slice(1),
-            kind.type === 'loader' ? kind.kind : '',
-            kindOptions(kind));
+          const bound = boundLoaderArgs.get(
+            (args[0] || '').trim()) || [];
+          if (bound.length) {
+            const list = (args[2] || '').trim();
+            const listed = list.startsWith('[') &&
+                list.endsWith(']')
+              ? splitArgs(list.slice(1, -1)) : [];
+            loaderCallArgs(match.index,
+              [...bound, ...listed], kindOptions(kind));
+          } else {
+            applyArgs(match.index, args.slice(1),
+              kind.type === 'loader' ? kind.kind : '',
+              kindOptions(kind));
+          }
         }
       }
     }
     for (const [name, kind] of bareLoaders) {
-      if (kind === 'jiti' || kind === 'jitiFactory') {
+      if (kind === 'jiti' || kind === 'jitiFactory' ||
+          kind === 'require') {
+        // require and its aliases are judged by the
+        // walk above (literal, dynamic, bind, call,
+        // container forms alike).
         continue;
       }
       const bare = new RegExp(
@@ -3316,7 +3432,7 @@ function parseSpecifiers(text, relative = '') {
             masked.slice(0, match.index))) continue;
         loaderCall(match.index,
           match.index + match[0].length - 1,
-          { stubKeys: kind === 'proxyquire' });
+          { stubKeys: kind === 'proxyquire', label: kind });
       }
       // proxyquire.load(path, stubs) and the curried
       // proxyquire.noCallThru()(path, stubs) spellings;
@@ -5254,7 +5370,7 @@ function checkBoundaries(root, options = {}) {
         '(#subpath) maps, and package "exports" maps, are not resolved ' +
         '(monorepo aliases may read as external; a # specifier with no ' +
         'matching imports entry is an unresolved gap, never external).',
-      'Non-literal dynamic specifiers and unresolved specifiers are ' +
+      'Loader specifiers are edges through bind/container/alias forms (require.bind(null, spec)(), [require][0](spec), const o = { r: require }; o.r(spec), createRequire results, jiti/importx/tsImport .bind forms); a non-literal specifier through a require alias or call/apply/Reflect.apply form is a named gap naming that loader. Non-literal dynamic specifiers and unresolved specifiers are ' +
         'named gaps; their edges are not checked. Unresolved ' +
         '@/ and ~/ alias specifiers are gaps, never external ' +
         '(tsconfig/jsconfig paths resolution still applies; ' +

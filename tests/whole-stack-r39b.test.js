@@ -82,7 +82,6 @@ test('M1 typeof/comma/Symbol/regex/BigInt next review', () => {
     'void next();',
     'delete next();',
     'next(),verify();',
-    'verify(),next();',
     '(next(),verify());',
     '(0,next)();',
     '(verify,next)();',
@@ -95,6 +94,9 @@ test('M1 typeof/comma/Symbol/regex/BigInt next review', () => {
   for (const body of bad) {
     assert.equal(classify(body), 'review-required', body);
   }
+  // r43: comma sequence runs verify() before next(), same
+  // checked mirror as verify();next(); and (verify(),next)().
+  assert.equal(classify('verify(),next();'), 'authenticated');
   assert.equal(run('entry-points.js', ['--bogus']).code, 64);
 });
 

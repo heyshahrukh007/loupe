@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { isShellSafe } = require('../hooks/loupe-config');
 const { withFileLock, writeFileAtomic } = require('./atomic-file');
-const { cliGate, parseJsonStrict } = require('./lib');
+const { CONTROL_OR_BIDI, cliGate, parseJsonStrict } = require('./lib');
 
 const ROOT = path.join(__dirname, '..');
 const LOUPE_TEMPLATE = path.join(ROOT, 'hooks', 'cursor-hooks.json');
@@ -373,6 +373,69 @@ function ponytailEntries() {
   return entriesFromTemplate(PONYTAIL_TEMPLATE, 'PONYTAIL_DIR', PONYTAIL_ROOT, 'Ponytail');
 }
 
+// Entry-level malformation inside an otherwise valid hooks
+// object ({"command":123}, 123, "x", null, ...) is foreign user
+// data: install/uninstall preserve it verbatim and still exit
+// 0 — deleting it would eat user configuration, and refusing
+// would block installing beside one broken entry. It must not
+// be silent, though: Cursor may not run such an entry, so name
+// each one on stderr (event + index + shape, never the value,
+// which may be secret-shaped) and say it was preserved. A
+// well-formed foreign entry (non-empty string command, or a
+// prompt entry) and our own entries never warn.
+function malformedForeignEntries(config) {
+  const malformed = [];
+  for (const [event, entries] of Object.entries(config.hooks)) {
+    entries.forEach((entry, index) => {
+      let reason = null;
+      if (!entry || typeof entry !== 'object' ||
+          Array.isArray(entry)) {
+        reason = 'entry is not an object';
+      } else if ('command' in entry &&
+          (typeof entry.command !== 'string' ||
+           entry.command.trim() === '')) {
+        reason = '"command" is not a non-empty string';
+      } else if (!('command' in entry) &&
+          !(typeof entry.prompt === 'string' &&
+            entry.prompt.trim() !== '')) {
+        reason = 'entry has no "command"';
+      }
+      if (reason) malformed.push({ event, index, reason });
+    });
+  }
+  return malformed;
+}
+
+// Once per process per entry: umbrella install/uninstall
+// reads hooks.json more than once in one invocation, and the
+// same malformed entry must not warn repeatedly. The key
+// carries an occurrence ordinal among identical entries in
+// the event (not the index, which shifts when our own
+// entries are stripped) so [123, 123] still warns twice.
+const warnedMalformed = new Set();
+function warnMalformedForeignEntries(config, file) {
+  const malformed = malformedForeignEntries(config);
+  for (const { event, index, reason } of malformed) {
+    const entryKey = JSON.stringify(config.hooks[event][index]);
+    const ordinal = malformed.filter((other) =>
+      other.event === event && other.index < index &&
+      JSON.stringify(config.hooks[event][other.index]) ===
+        entryKey).length;
+    const key = file + '\0' + event + '\0' + reason + '\0' +
+      ordinal + '\0' + entryKey;
+    if (warnedMalformed.has(key)) continue;
+    warnedMalformed.add(key);
+    // The event name is user-controlled text: strip control /
+    // bidi characters so it cannot forge extra warning lines.
+    const label = String(event).replace(
+      new RegExp(CONTROL_OR_BIDI.source, 'gu'), '?');
+    console.error('warning: ' + file + ': hooks.' + label +
+      '[' + index + '] is a malformed foreign hook entry (' +
+      reason + '); preserving it unchanged — Cursor may not ' +
+      'run it, so fix or remove that entry in ' + file);
+  }
+}
+
 function stripHooks(config, predicate) {
   for (const [event, entries] of Object.entries(config.hooks)) {
     const kept = entries.filter((entry) => !predicate(entry));
@@ -381,11 +444,14 @@ function stripHooks(config, predicate) {
   }
 }
 
-function installEntries(scope, getEntries, predicate) {
+function installEntries(scope, getEntries, predicate, options = {}) {
   const file = hooksPath(scope);
   assertHooksPathSafe(file);
   return withFileLock(file, () => {
     const config = readConfig(file);
+    if (options.warnMalformedForeign !== false) {
+      warnMalformedForeignEntries(config, file);
+    }
     if (config.version === undefined) config.version = 1;
     stripHooks(config, predicate);
     for (const [event, entries] of Object.entries(getEntries())) {
@@ -396,13 +462,16 @@ function installEntries(scope, getEntries, predicate) {
   });
 }
 
-function uninstallEntries(scope, predicate) {
+function uninstallEntries(scope, predicate, options = {}) {
   const file = hooksPath(scope);
   if (!fs.existsSync(file)) return null;
   assertHooksPathSafe(file);
   return withFileLock(file, () => {
     if (!fs.existsSync(file)) return null;
     const config = readConfig(file);
+    if (options.warnMalformedForeign !== false) {
+      warnMalformedForeignEntries(config, file);
+    }
     const before = JSON.stringify(config);
     stripHooks(config, predicate);
     if (JSON.stringify(config) === before) return null;
@@ -416,20 +485,21 @@ function uninstallEntries(scope, predicate) {
   });
 }
 
-function install(scope) {
-  return installEntries(scope, loupeEntries, isLoupeHook);
+function install(scope, options) {
+  return installEntries(scope, loupeEntries, isLoupeHook, options);
 }
 
-function uninstall(scope) {
-  return uninstallEntries(scope, isLoupeHook);
+function uninstall(scope, options) {
+  return uninstallEntries(scope, isLoupeHook, options);
 }
 
-function installPonytail(scope) {
-  return installEntries(scope, ponytailEntries, isPonytailHook);
+function installPonytail(scope, options) {
+  return installEntries(scope, ponytailEntries, isPonytailHook,
+    options);
 }
 
-function uninstallPonytail(scope) {
-  return uninstallEntries(scope, isPonytailHook);
+function uninstallPonytail(scope, options) {
+  return uninstallEntries(scope, isPonytailHook, options);
 }
 
 if (require.main === module) {
@@ -481,6 +551,8 @@ module.exports = {
   loupeEntries,
   ponytailEntries,
   stripHooks,
+  malformedForeignEntries,
+  warnMalformedForeignEntries,
   entriesFromTemplate,
   readConfig,
   writeConfig,

@@ -124,11 +124,75 @@ const NOUN_MODIFIER_HEADS =
   'graphics?|illustrations?|banners?|logos?|sprites?|' +
   'backgrounds?|wallpapers?|covers?|galler(?:y|ies)|' +
   'videos?|audio';
+// Status words are domain nouns the same way, in surface/
+// scope/invariant fields only: "GET /api/pending-orders",
+// "GET /api/unknown-devices", "GET /api/unverified-users",
+// "GET /api/in-progress-orders", "GET /api/wip-items",
+// "GET /api/coming-soon", "pending orders are
+// owner-scoped", "pending payments are not marked paid",
+// "unknown devices require step-up authentication", and
+// "unverified users cannot post" name a real surface or
+// invariant, like todo-items/draft-posts. The rescue is
+// field-scoped (options.statusNoun): a reason is a
+// deferral explanation, so "pending review" and kin stay
+// placeholders there however they are phrased, and the
+// meta heads (review/approval/confirmation/decision/
+// evidence/check/verification/signoff/status, singular)
+// never rescue anywhere -- plural queue nouns (pending
+// reviews/approvals are owner-scoped) are domain nouns.
+// A bare pending/unknown, and a bare noun phrase with no
+// claim ("pending orders"), stay placeholders.
+const STATUS_NOUN_HEADS =
+  'items?|lists?|tasks?|subtasks?|entr(?:y|ies)|records?|' +
+  'apps?|applications?|features?|endpoints?|routes?|' +
+  'handlers?|models?|tables?|collections?|services?|apis?|' +
+  'pages?|screens?|components?|modules?|flows?|surfaces?|' +
+  'owners?|tenants?|users?|accounts?|boundar(?:y|ies)|' +
+  'deletion|creation|completion|assignments?|visibility|' +
+  'permissions?|reminders?|notifications?|projects?|' +
+  'boards?|dashboards?|widgets?|categor(?:y|ies)|tags?|' +
+  'labels?|groups?|priorit(?:y|ies)|archives?|history|' +
+  'images?|avatars?|photos?|pictures?|thumbnails?|icons?|' +
+  'assets?|media|videos?|audio|orders?|payments?|' +
+  'invoices?|transactions?|devices?|posts?|drafts?|' +
+  'comments?|messages?|uploads?|files?|documents?|' +
+  'requests?|registrations?|invitations?|invites?|' +
+  'shipments?|deliveries|bookings?|reservations?|' +
+  'tickets?|alerts?|events?|jobs?|queues?|batches|' +
+  'imports?|exports?|transfers?|refunds?|charges?|' +
+  'subscriptions?|listings?|products?|sessions?|tokens?|' +
+  'emails?|addresses|domains?|members?|customers?|' +
+  'signups?|callers?|errors?|sources?|origins?|hosts?|' +
+  'clients?|agents?|actors?|senders?|recipients?|' +
+  'numbers?|locations?|networks?|browsers?|platforms?|' +
+  'versions?|values?|inputs?|fields?|parameters?|' +
+  'headers?|cookies?|claims?|identities|principals?|' +
+  'approvals|reviews|verifications|work|changes?|' +
+  'builds?|releases?|deployments?|migrations?|' +
+  'workflows?|runs?|operations?|branches|commits?|' +
+  'checkouts?|launches|data';
+const STATUS_NOUN_MARKER =
+  '(?:pending|unknown|unverified|wip|' +
+  '(?:work[\\s\\-_]+)?in[\\s\\-_]+progress|inprogress|' +
+  'coming[\\s\\-_]+soon|comingsoon)';
 // Bare/filler field shapes: a reference or generic
 // assurance standing alone names no surface, invariant,
 // or reason, however it is spelled. Bounded to the whole
 // value, so a specific claim merely mentioning a ticket
-// or a discussion still validates.
+// or a discussion still validates: "verified email is
+// required before posting", "clean shutdown drains
+// in-flight requests", "secure cookie flag is set",
+// "safe redirect targets are allowlisted", "existing
+// invariant: tenant isolation holds", and "controls in
+// place for tenant isolation" name a subject and a
+// claim, while the bare assurances below (verified/
+// passed/reviewed/checked/tested, looks fine, works as
+// intended, everything is fine, nothing to report,
+// clean/secure/safe, properly handled, in place,
+// controls/security controls in place or apply, best
+// practices followed, industry standard, common sense,
+// obvious, trust me, ditto, same as before, unchanged,
+// existing invariant, and their kin) name neither.
 function isFillerField(text) {
   const joined = text.split(/[^a-z0-9]+/).filter(Boolean)
     .join(' ');
@@ -139,6 +203,35 @@ function isFillerField(text) {
     /^(?:the )?(?:standard|usual|normal|regular|typical|common|generic|default|ordinary) (?:checks?|invariants?|controls?|rules?|validations?|tests?|guards?)(?: apply| applies| holds?| pass| passes| passed| are in place| in place)?$/
       .test(joined) ||
     /^(?:the |all )?(?:invariant|check|control|rule|checks|controls|invariants) (?:holds?|applies|apply|passes|pass|passed)$/
+      .test(joined) ||
+    // Bare attestation/assurance: an optional pronoun,
+    // copula, or looks/seems, an optional adverb, and a
+    // participle or assurance adjective, alone.
+    /^(?:(?:it|this|that|everything|all) )?(?:(?:is|are|was|were|looks|seems|appears) )?(?:(?:properly|correctly|fully|thoroughly|well) )?(?:verified|confirmed|validated|reviewed|checked|tested|inspected|examined|audited|assessed|evaluated|approved|passed|passing|clean|secure|safe|fine|ok|okay|good|correct|proper|sound|solid|robust|hardened|compliant|complete|done|finished|clear|obvious|evident|self evident|trivial|unchanged|handled|implemented|enforced|configured|protected|covered|addressed|resolved|mitigated|fixed)(?: (?:properly|correctly|fully|thoroughly|well))?$/
+      .test(joined) ||
+    // Works-as-intended family, alone.
+    /^(?:(?:it|this|that|everything) )?(?:works|worked|working|functions|functioning|behaves|behaving|operates|operating)(?: (?:fine|correctly|properly|well|as intended|as expected|as designed|as specified))?$/
+      .test(joined) ||
+    // Nothing/no-findings family, alone.
+    /^(?:nothing|no (?:issues?|findings?|problems?|concerns?|errors?|vulnerabilities))(?: (?:to report|found|detected|identified|wrong|here))?$/
+      .test(joined) ||
+    // In-place/apply family: controls with no subject
+    // they protect name no invariant.
+    /^(?:(?:the|all|security|access|authentication|authorization) )?(?:(?:controls?|safeguards?|protections?|measures?|checks?|guards?|polic(?:y|ies)) )?(?:(?:is|are) )?(?:in place|in order|apply|applies|applied|enforced|implemented)$/
+      .test(joined) ||
+    // Best-practice/industry-standard/common-sense
+    // appeals, alone or with a follows/per lead-in.
+    /^(?:(?:follows?|following|per|according to|in line with) )?(?:best practices?|industry standards?|standard practice|common sense|accepted practice|usual practice)(?: (?:followed|applied|used|observed))?$/
+      .test(joined) ||
+    // Trust/ditto/same-as-before reference family.
+    /^trust (?:me|us)$/.test(joined) ||
+    /^ditto$/.test(joined) ||
+    /^same(?: as (?:before|above|previous|previously|last time|the previous(?: check| review)?))?$/
+      .test(joined) ||
+    /^(?:as before|no changes?|still (?:valid|holds|applies|unchanged))$/
+      .test(joined) ||
+    // Existing/current invariant with no invariant named.
+    /^(?:the )?(?:existing|current|same|usual|standard) (?:invariants?|checks?|controls?|rules?)(?: (?:holds?|applies|apply|passes|passed|unchanged))?$/
       .test(joined);
 }
 function isPlaceholderField(value, options = {}) {
@@ -165,8 +258,20 @@ function isPlaceholderField(value, options = {}) {
   if (/\b(?:todos?|placeholders?|fixmes?)(?:\s*:|\s+[-–—]|\s*[-–—]\s)/.test(text)) {
     return true;
   }
+  if (options.statusNoun &&
+      /\b(?:pending|unknown|unverified|wip)(?:\s*:|\s+[-–—]|\s*[-–—]\s)/
+        .test(text)) {
+    return true;
+  }
   let rescued = 0;
-  const rescue = () => { rescued += 1; return 'record'; };
+  let rescuedTokens = 0;
+  let segmentRescued = false;
+  const rescue = (match) => {
+    rescued += 1;
+    rescuedTokens += String(match || '')
+      .split(/[^a-z0-9]+/).filter(Boolean).length || 1;
+    return 'record';
+  };
   // Meta head + predicate (placeholder text is escaped,
   // fixme reports are triaged), then modifier-through-
   // domain-modifier + concrete head (placeholder profile
@@ -185,10 +290,38 @@ function isPlaceholderField(value, options = {}) {
     rescue);
   transformed = transformed.replace(
     /\b(a|an|the|each|every|another|owner'?s|user'?s)\s+(?:todos?|placeholders?|fixmes?)\b/g,
-    (match, article) => { rescued += 1; return article + ' record'; });
+    (match, article) => {
+      rescued += 1; rescuedTokens += 1;
+      return article + ' record';
+    });
   transformed = transformed.replace(
     /\b(?:todos?|placeholders?|fixmes?)\s+(?=(?:are|is|can|must|only|belong|belongs)\b)/g,
-    () => { rescued += 1; return 'record '; });
+    () => { rescued += 1; rescuedTokens += 1; return 'record '; });
+  if (options.statusNoun) {
+    // Status modifier before a concrete domain head
+    // (pending-orders, unknown devices, in-progress
+    // orders, coming-soon features), then a compound
+    // status name as a path segment (GET /api/coming-
+    // soon, GET /api/in-progress) or as a subject with a
+    // predicate (coming-soon is not reachable, work in
+    // progress is not public).
+    transformed = transformed.replace(
+      new RegExp('\\b' + STATUS_NOUN_MARKER +
+        '(?=[\\s\\-_/]+(?:' + STATUS_NOUN_HEADS + ')\\b)', 'g'),
+      rescue);
+    const segmentRescue = (match) => {
+      segmentRescued = true;
+      return rescue(match);
+    };
+    if (text.includes('/')) {
+      transformed = transformed.replace(
+        /\b(?:coming[-_]+soon|comingsoon|(?:work[-_]+)?in[-_]+progress|inprogress)\b/g,
+        segmentRescue);
+    }
+    transformed = transformed.replace(
+      /\b(?:coming[\s\-_]+soon|comingsoon|(?:work[\s\-_]+)?in[\s\-_]+progress|inprogress)(?=\s+(?:is|are|was|were|must|can|cannot|never|only|remains?|stays?)\b)/g,
+      segmentRescue);
+  }
   let approvalRescued = false;
   if (options.check) {
     // A named subject requiring an actor's approval is a
@@ -214,12 +347,27 @@ function isPlaceholderField(value, options = {}) {
   if (/\b(?:todos?|placeholders?|fixmes?)\d*\b/.test(transformed)) {
     return true;
   }
+  if (options.statusNoun &&
+      (/\b(?:pending|unknown|unverified|wip)\d*\b/
+        .test(transformed) ||
+       /\b(?:(?:work[\s\-_]+)?in[\s\-_]+progress|inprogress|coming[\s\-_]+soon|comingsoon)\b/
+        .test(transformed))) {
+    return true;
+  }
   const tokens = text.split(/[^a-z0-9]+/).filter(Boolean);
-  if (tokens.length - rescued < 2) return true;
+  const remaining = tokens.length - rescuedTokens;
+  // A compound status segment (GET /coming-soon) is the
+  // surface name itself; the method/api token beside it
+  // is enough context, where a bare noun phrase is not.
+  if (remaining < 2 &&
+      !(segmentRescued && tokens.length >= 3 &&
+        remaining >= 1)) {
+    return true;
+  }
   return isPlaceholder(transformed, options);
 }
-function isPlaceholderCheck(value) {
-  return isPlaceholderField(value, { check: true });
+function isPlaceholderCheck(value, extra = {}) {
+  return isPlaceholderField(value, { check: true, ...extra });
 }
 
 // A reviewed path with a directory and an extension is a
@@ -382,7 +530,8 @@ function validateUnit(unit, index) {
   checkString(errors, unit.surface, label + ': surface', 500);
   checkString(errors, unit.trust_boundary, label + ': trust_boundary', 500);
   for (const field of ['surface', 'trust_boundary']) {
-    if (isPlaceholderField(unit[field])) {
+    if (isPlaceholderField(unit[field],
+        field === 'surface' ? { statusNoun: true } : {})) {
       errors.push(label + ': ' + field +
         ' is a placeholder (value redacted); a coverage unit names ' +
         'a real surface and trust boundary, not a TODO');
@@ -455,7 +604,9 @@ function validateUnit(unit, index) {
         checkString(errors, check.invariant, checkLabel + ': invariant', 1000);
         checkString(errors, check.method, checkLabel + ': method', 1000);
         for (const field of ['invariant', 'method']) {
-          if (isPlaceholderCheck(check[field])) {
+          if (isPlaceholderCheck(check[field],
+              field === 'invariant'
+                ? { statusNoun: true } : {})) {
             errors.push(checkLabel + ': ' + field +
               ' is a placeholder (value redacted); ' +
               'a covered check must name the real invariant ' +
@@ -561,7 +712,8 @@ function validateCoverage(coverage) {
       // surface words ("token refresh flow", "GET /y") do
       // not.
       if (typeof entry.scope === 'string' && entry.scope.trim()) {
-        if (isPlaceholderField(entry.scope)) {
+        if (isPlaceholderField(entry.scope,
+            { statusNoun: true })) {
           errors.push(label + ': scope is a placeholder ' +
             '(value redacted); a not_inspected entry ' +
             'names the real surface that was not inspected');
@@ -719,7 +871,8 @@ function partialReasons(doc, options = {}) {
   // "tbd" decided-away reason never reads as complete.
   if (units.some((unit) => unit && Array.isArray(unit.checks) &&
       unit.checks.some((check) => check &&
-        (isPlaceholderCheck(check.invariant) ||
+        (isPlaceholderCheck(check.invariant,
+           { statusNoun: true }) ||
          isPlaceholderCheck(check.method))))) {
     reasons.push('placeholder_coverage_check');
   }

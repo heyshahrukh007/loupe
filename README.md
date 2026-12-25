@@ -51,7 +51,12 @@ If install exits **64** naming your `hooks.json`, that file is
 malformed input: it must be strict JSON (JSONC comments/trailing
 commas are not supported) containing a `hooks` object whose
 entries are arrays. Fix the file as the error describes and
-re-run; nothing was changed.
+re-run; nothing was changed. A malformed entry *inside* an
+otherwise valid hooks array (for example `{"command": 123}`,
+`123`, `"x"`, or `null`) is different: install warns on stderr
+naming each such foreign entry (`hooks.<event>[<index>]`),
+preserves it unchanged, and still exits **0** — Cursor may not
+run that entry, so fix or remove it in `hooks.json`.
 
 ## Commands
 

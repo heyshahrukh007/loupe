@@ -277,7 +277,26 @@ carried in every report:
   targets are named gaps,
   `Reflect.apply(jest.mock, null, [...])`);
   same-domain targets stay clean and non-literal targets
-  are named gaps. AMD
+  are named gaps. `require` itself is a loader through
+  the same spellings: a bound specifier
+  (`require.bind(null, spec)()`,
+  `jiti.bind(null, spec)()`,
+  `importx.bind(null, spec, parent)()`,
+  `tsImport.bind(null, spec, base)()`, a
+  `createRequire(base)` result bound the same way, and
+  a bound alias `const load = jiti.bind(null, spec);
+  load()`), a container read (`[require][0](spec)`,
+  `const o = { r: require }; o.r(spec)`), and an alias
+  (`const r = require; r(spec)`,
+  `const r = createRequire(__filename); r(spec)`)
+  cross a domain→infrastructure rule exactly like
+  `require(spec)`; a non-literal specifier through any
+  of them (`r(name)`, `require.call(null, name)`,
+  `require.apply(null, [name])`,
+  `Reflect.apply(require, null, [name])`) is a named
+  gap (exit 10), and the gap names the loader
+  (`non-literal require/jiti/importx/tsImport
+  specifier`), never a blanket test-mock label. AMD
   dependency arrays (`define(['./a'], …)`), worker targets
   (`new Worker(new URL('./w.js', import.meta.url))`), worker
   `importScripts('../infra/x.js')` literal arguments (every

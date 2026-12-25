@@ -225,6 +225,13 @@ block is metadata and is ignored (an `info.version` bump alone
 is not a contract change — `info` beside a `components.schemas`
 container without the `openapi`/`swagger` marker is ignored the
 same way, while `info` beside any other shape stays an
-unclassified surface), and `paths`, the `openapi`/`swagger`
-version key, and every other top-level surface stay breaking
-until classified, exactly like the unknown surfaces above.
+unclassified surface). Additive `tags`/`externalDocs`
+documentation metadata in that same context is compatible:
+adding the well-formed block, or adding tag entries to an
+existing list, does not change the client contract.
+Removing or changing existing `tags`/`externalDocs`, adding a
+malformed block, and `tags`/`externalDocs` beside any other
+shape stay breaking until classified, as do `paths`,
+`servers`, `security`, the `openapi`/`swagger` version key,
+and every other top-level surface, exactly like the unknown
+surfaces above.

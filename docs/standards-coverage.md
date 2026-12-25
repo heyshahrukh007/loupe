@@ -177,12 +177,39 @@ a bare "requires owner approval" defers); marker
 spellings (`TODO: check ...`, hyphenated `place-holder`,
 `to-do: check`, `fix-me`), bare meta phrases
 ("placeholder text", "fixme comments"), and
-marker-beside-noun forms stay placeholders. Bare/filler
+marker-beside-noun forms stay placeholders. Status words
+are domain nouns the same way in surface/scope/invariant
+fields only ("pending orders are owner-scoped", "pending
+payments are not marked paid", "unknown devices require
+step-up authentication", "unverified users cannot post",
+`GET /api/pending-orders`, `GET /api/unknown-devices`,
+`GET /api/unverified-users`, `GET /api/in-progress-orders`,
+`GET /api/wip-items`, `GET /api/coming-soon` validate
+like todo-items/draft-posts); a bare pending/unknown, a
+bare noun phrase ("pending orders"), and the meta heads
+("pending review" -- singular review/approval/
+confirmation/decision/evidence/check/verification/
+signoff/status never rescue) stay placeholders, and a
+reason field never rescues them: a deferral reason
+("pending review", "pending orders are owner-scoped" as
+a reason) explains no decision. Bare/filler
 invariants name no check either: a reference with no
-claim ("see ticket", "as discussed") or a generic
+claim ("see ticket", "as discussed"), a generic
 assurance with no specific subject ("standard checks
-apply", "usual invariant holds") is placeholder
-evidence.
+apply", "usual invariant holds"), or a bare attestation
+standing alone ("verified", "looks fine", "works as
+intended", "passed"/"reviewed"/"checked"/"tested",
+"everything is fine", "nothing to report", "clean"/
+"secure"/"safe", "properly handled", "in place",
+"controls in place", "security controls apply", "best
+practices followed", "industry standard", "common
+sense", "obvious", "trust me", "ditto", "same as
+before", "unchanged", "existing invariant", and kin)
+is placeholder evidence; a specific claim naming a
+subject ("verified email is required before posting",
+"clean shutdown drains in-flight requests", "secure
+cookie flag is set", "existing invariant: tenant
+isolation holds") still validates.
 Secret-shaped values in any ledger text — including
 `PHPSESSID=`/`passphrase=` assignments and a `Basic <value>`
 credential (prose like "Basic authentication flow" stays

@@ -56,7 +56,19 @@ read (`export async function GET` in
 in `src/routes/api/ping/+server.js`) is out of scope
 like `app.get('/health')`, while a data-export name
 token (`/export`, an `exportData` handler) stays a
-sensitive read, and a recognisable body mutation (`db.delete()`) makes a
+sensitive read. A `search`/`query`/`read`/`request`
+path segment is sensitive in every framework
+(`GET /search`, `app/api/search/route.ts`,
+`routes/api/search/+server.js`), and a download
+content type (`text/csv`, `application/octet-stream`,
+spreadsheet/PDF/ZIP, `Content-Disposition: attachment`)
+makes a file-route `GET` a sensitive read like
+`/export`. Export-list file handlers
+(`export { handler as GET }`, `const GET = handler;
+export { GET }`, an `export { GET }` re-export from a handler module)
+inventory like the declaration spellings, judged at
+the handler definition where it is visible; a plain
+defined catalog read stays out of scope. A recognisable body mutation (`db.delete()`) makes a
 neutral-named tool — or a `GET` route — state-changing.
 Django `views.py` view functions taking `request` inventory
 even without a decorator (routing lives in `urls.py`);
@@ -212,15 +224,54 @@ if (!ok) next()`,
 for the rejected request too. The checked mirrors
 (`if (req.user) next()`, `req.user && next()`,
 `!req.user || next()`, `false ? next() : verify()`)
-still classify. Gate-body analysis is budgeted
-(step, recursion-depth, and logical/ternary-chain
-caps): deeply nested if/try statements, long
-`&&`/ternary/concatenation chains, deep bracket
-nesting (2000 parentheses around a call), and long
-template-interpolation runs that exceed the budget
-fail closed to `review-required` with a named
-analysis gap, never `authenticated` and never a
-crash.
+still classify. An invoked selection that may pick
+`next` likewise never gates (`(x ??= next)()`,
+`(x ||= next)()`, `(x &&= next)()`,
+`(a ? next : verify)()`, `(a || next)()`,
+`(a && next)()`, `(a ?? next)()`, destructuring
+assignment `let x; [x] = [next]; x();` /
+`({ x } = { x: next }); x();`), while a selection
+decided by auth presence stays checked
+(`(req.user ? next : verify)()`). Class inheritance,
+private methods, and prototype assignment carry the
+member they name (`class B extends A {} new B().m()`,
+`class A { #m() { next(); } go() { this.#m(); } }`,
+`A.prototype.m = () => next(); new A().m();`).
+Denied-path aliases include optional subfields,
+concatenated computed keys, and reflective reads
+(`if (!req.user?.id) next();`,
+`if (!req["us" + "er"]) next();`,
+`const u = Reflect.get(req, "user"); if (!u) next();`).
+Copying containers keep their elements
+(`[[next]].flat()[0]()`,
+`[next].filter(() => true)[0]()`,
+`[next].map(x => x)[0]()`, `[next].splice(0)[0]()`),
+effect-free word operators check nothing beside
+`next()` (`"x" in y; next();`, `x instanceof y;
+next();`), and indirect code execution runs the code
+it names (`(0, eval)("next()")`, `eval?.("next()")`,
+`Function?.("next()")()`,
+`Reflect.construct(Function, ["next()"])()`,
+`Function.call(null, "next()")()`,
+`eval.call(null, "next()")`,
+`(() => {}).constructor("next()")()`,
+`next.constructor("next()")()`, async/generator
+constructor chains,
+`require("vm").runInThisContext("next()")`).
+`(verify(), next)()` is the checked mirror of
+`verify(); next();`; `(send(), next)()` and
+`(next(), verify)()` still proceed. Gate-body
+analysis is budgeted (step, recursion-depth,
+logical/ternary-chain, literal-length, and
+member-chain caps): deeply nested if/try statements,
+long `&&`/ternary/concatenation chains, deep bracket
+nesting (2000 parentheses around a call), long
+template-interpolation runs, a string/template/regex
+literal of thousands of characters beside `next()`,
+and an `x.y.y.y…` member chain of thousands of reads
+that exceed the budget fail closed to
+`review-required` with a named analysis gap, never
+`authenticated` and never a crash.
 Framework session auth in the handler — NextAuth
 `auth()`/`getServerSession()`, Clerk `auth()`, Supabase
 `auth.getUser()` — classifies `authenticated` only

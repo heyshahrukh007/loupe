@@ -891,6 +891,45 @@ function ablation(root, withFile, withoutFile) {
     'elite', 'ultimate', 'superior', 'enhanced', 'next',
     'gen', 'online', 'offline', 'purpose', 'multi',
     'modal',
+    // Sibling descriptor families, bare or beside
+    // model/class/tier: size (big/huge/tiny/medium/mid/
+    // lite/light/heavy and kin), strength and
+    // comparatives/superlatives (strong/weak/smartest/
+    // fastest/cheapest and kin), class/tier words
+    // (cutting-edge/sota/frontier-class/reasoning-class),
+    // role words (generalist/specialist/coder/coding),
+    // price/access words (free/paid/budget), deployment
+    // words (edge/on-device/on-prem/mobile), and
+    // quantifier/ordinal/age words (every/first/second/
+    // old-model/previous-model) describe a model without
+    // naming one. All-token matching keeps a descriptor
+    // beside a real name earning (gpt-5-mini, gemini-pro,
+    // claude, model-x, xyz).
+    'big', 'huge', 'tiny', 'medium', 'mid', 'lite',
+    'light', 'heavy', 'enormous', 'giant', 'massive',
+    'colossal', 'compact', 'slim', 'full', 'size',
+    'sized', 'midsize', 'strong', 'weak', 'smartest',
+    'smarter', 'stronger', 'strongest', 'weaker',
+    'weakest', 'brighter', 'brightest', 'cleverer',
+    'cleverest', 'faster', 'fastest', 'slower',
+    'slowest', 'cheaper', 'cheapest', 'better', 'worse',
+    'worst', 'bigger', 'biggest', 'smaller', 'smallest',
+    'larger', 'largest', 'greater', 'greatest', 'higher',
+    'highest', 'lower', 'lowest', 'most', 'more', 'less',
+    'least', 'cutting', 'edge', 'sota', 'class', 'tier',
+    'grade', 'generalist', 'specialist', 'specialized',
+    'specialised', 'coder', 'coding', 'code', 'thinking',
+    'reasoner', 'free', 'paid', 'budget', 'affordable',
+    'expensive', 'gratis', 'on', 'device', 'devices',
+    'prem', 'premise', 'premises', 'mobile', 'embedded',
+    'desktop', 'every', 'all', 'both', 'either',
+    'neither', 'first', 'second', 'third', 'fourth',
+    'fifth', 'sixth', 'seventh', 'eighth', 'ninth',
+    'tenth', 'last', 'previous', 'prior', 'earlier',
+    'former', 'old', 'older', 'oldest', 'legacy',
+    'original', 'lightweight', 'heavyweight', 'modern',
+    'efficient', 'economical', 'outdated', 'client',
+    'side', 'serverless', 'browser',
   ]);
   // Adjectives that only describe a model generically:
   // ai/my/a/this/our/each/one/local/custom/other/main/
@@ -951,7 +990,19 @@ function ablation(root, withFile, withoutFile) {
       (/^([a-z]+)\d+$/.test(token) &&
         token.replace(/\d+$/, '') !== 'gpt' &&
         (PLACEHOLDER_MODEL_TOKENS.has(token.replace(/\d+$/, '')) ||
-         GENERIC_MODEL_ADJECTIVES.has(token.replace(/\d+$/, ''))));
+         GENERIC_MODEL_ADJECTIVES.has(token.replace(/\d+$/, '')))) ||
+      // Joined descriptor spellings (bigmodel, oldmodel,
+      // frontierclass, reasoningclass, toptier,
+      // cuttingedge, ondevice): a descriptor stem fused
+      // to model/class/tier/edge/device names no model
+      // either, however it is spelled.
+      ['model', 'class', 'tier', 'edge', 'device'].some(
+        (suffix) => token.length > suffix.length &&
+          token.endsWith(suffix) &&
+          (PLACEHOLDER_MODEL_TOKENS.has(
+            token.slice(0, -suffix.length)) ||
+           GENERIC_MODEL_ADJECTIVES.has(
+            token.slice(0, -suffix.length))));
     if (tokens.every(placeholderToken)) return true;
     // A trailing number over an all-placeholder name
     // (ai-1, ai-model-1, model-version-1, version-1) is a

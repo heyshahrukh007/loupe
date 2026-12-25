@@ -75,7 +75,12 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   reference protection of a plain invariant stays referenced. An
   unknown command shape (`curl ... | sh`, `make ...`) cannot be
   shape/existence-validated, so it is a named gap (`not-executed`,
-  exit 10) with or without `--run-fitness`, never referenced-clean.
+  exit 10) with or without `--run-fitness`, never referenced-clean;
+  the gap wording is mode-accurate — plain validate says it does
+  not execute checks and cannot shape-validate that command
+  shape (it does not blame a `--run-fitness` flag that is not in
+  use), while a `--run-fitness` gap says only
+  `command: node <script>` checks execute there.
   Duplicate registry fields (a second `Mode:` downgrading blocking
   to tracked) and duplicate ADR numbers are invalid; fenced or
   HTML-commented bullets/statuses do not count, and a required
@@ -491,7 +496,18 @@ member entry -- `packages/foo/../../outside`,
 `outside/foo`, `packages/foo2`, `PACKAGES/foo` -- is
 still an unmeasured-contents gap, worded by its
 canonical target as a non-member in-tree link, never
-claimed as an in-tree member),
+claimed as an in-tree member; a scheme-prefixed
+spelling of the same in-tree path -- resolved
+`file:packages/foo`, `link:packages/foo`,
+`workspace:packages/foo`, or `portal:packages/foo` --
+canonicalises to the bare path, so a proven member
+keeps the in-tree-member gap wording with no
+non-registry flag and no duplicate beside the member
+entry, a non-member scheme-prefixed target keeps the
+non-member gap wording, and a scheme prefix over a
+traversal/absolute/URL/version-range target
+(`file:../outside`, `link:/abs/path`, `workspace:*`)
+still flags),
 root `prepack`, nested
 `.pnpm/` store install scripts, `resolutions` `npm:` alias
 redirects (with or without a version), `bunfig.toml` registry

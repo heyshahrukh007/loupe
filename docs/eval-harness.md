@@ -113,7 +113,19 @@ family (`api-model`, `that-model`, `another-model`,
 `intelligent-model`, `capable-model`, `flagship-model`,
 `premium-model`, `pro-model`, `plus-model`, `ultra-model`,
 `max-model`, `mini-model`, `nano-model`, `micro-model`
-and kin), numbered or attached-number
+and kin, plus the sibling descriptor families bare or
+beside `model`/`class`/`tier` -- size (`big`/`huge`/
+`tiny`/`medium`/`mid`/`lite`/`light`/`heavy`), strength
+and comparatives/superlatives (`strong`/`weak`/
+`smartest`/`fastest`/`cheapest`), class/tier words
+(`cutting-edge`/`sota`/`frontier-class`/
+`reasoning-class`), role words (`generalist`/
+`specialist`/`coder`/`coding`), price/access words
+(`free`/`paid`/`budget`), deployment words (`edge`/
+`on-device`/`on-prem`/`mobile`), quantifier/ordinal/age
+words (`every`/`first`/`second`/`old-model`/
+`previous-model`), and joined spellings like
+`bigmodel`/`frontierclass`/`ondevice`), numbered or attached-number
 kin like `ai-1`/`ai2`/`model-version-1`, withheld/
 undisclosed kin, `to-be-determined`/`not-available`/
 `fill-in-model` filler, or a bare version like
@@ -123,8 +135,9 @@ a named gap — a specific name (`gpt-5`, `claude`, `llama`,
 (exit 10) and earns no context however positive the delta —
 the delta may measure a model change, not the skill, and an
 unrecorded model proves nothing either way. A descriptor
-beside a real name (`gpt-5-mini`) and codename-shaped
-names (`xyz`, `abc123`, `model-x`) still record a model;
+beside a real name (`gpt-5-mini`, `gemini-pro`, `claude`)
+and codename-shaped names (`xyz`, `abc123`, `model-x`)
+still record a model;
 matching is all-token, never substring. Re-run both
 sides on one recorded model.
 

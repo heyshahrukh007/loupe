@@ -26,6 +26,7 @@ const {
   CONTROL_OR_BIDI, validCalendarDate, skipDirs, relPosix,
   inside, expiryWithinHorizon, cliGate, assertNotBackdated,
   QUALIFIER_NEGATIONS, QUALIFIER_PHRASES, SCOPE_STATE_PHRASES,
+  ILLUSTRATIVE_QUALIFIERS,
   FORWARD_NEGATIONS,
   REVOKED_QUALIFIERS,
   foldConfusables, hasNegationGlyph, isSecretCitationPath,
@@ -233,7 +234,22 @@ const POLICY_WEAK_QUALIFIERS =
   // prose stays live ("Exclusions for test tenants",
   // "Exclusions for archived records").
   'prototype|fictional|simulated|fake|test|sandbox|' +
-  'trial|toy|null|extinct|eol|eg|ie';
+  'trial|toy|null|extinct|eol|eg|ie|' +
+  // Round 43: the illustrative/uncertain family
+  // (counterfeit/synthetic/artificial/forged/spoofed/
+  // mocked/stub/fixture/seed/beta/alpha/pilot/poc/
+  // experimental/throwaway/disposable/ephemeral/
+  // stopgap/sham/bogus/workaround and kin, shared
+  // ILLUSTRATIVE_QUALIFIERS in lib.js) and the
+  // uncertain family (unknown/unsure/dubious/
+  // questionable/suspect/suspicious/unauthorized/
+  // unvalidated) close a heading in qualifier
+  // position; scoped prose ("Exclusions for demo
+  // tenants", "Exclusions for beta tenants") and
+  // "Active exclusions" stay live.
+  ILLUSTRATIVE_QUALIFIERS.join('|') +
+  '|unknown|unsure|dubious|questionable|suspect|' +
+  'suspicious|unauthorized|unauthorised|unvalidated';
 function stripHeadingPrefix(text) {
   let out = text;
   for (let i = 0; i < 3; i += 1) {
@@ -244,12 +260,26 @@ function stripHeadingPrefix(text) {
   }
   return out;
 }
+// Deleted text is not policy (round 43): strikethrough
+// (~~confirmed~~, ~~Exclusions~~), <s>/<del>/<strike>
+// element text, and combining-struck words confirm,
+// open, and close nothing. Judging strips deleted spans
+// first, so a deleted qualifier beside live policy
+// ("Exclusions ~~demo~~", "confirmed ~~pending~~")
+// also does not void the live text.
+function stripDeletedText(text) {
+  return String(text)
+    .replace(/<(s|del|strike)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi,
+      ' ')
+    .replace(/~~[\s\S]*?~~/g, ' ');
+}
 function isNegatedPolicyHeading(heading) {
   // Confusable folding first: a qualifier spelled with a
   // Cyrillic/fullwidth lookalike or a zero-width joiner
   // ("Pr\u043etotype exclusions", fullwidth, proto\u200btype)
   // judges as the word it reads as.
-  const text = stripHeadingPrefix(foldConfusables(heading)
+  const text = stripHeadingPrefix(foldConfusables(
+    stripDeletedText(heading))
     .toLowerCase()
     // Round 41: quoted qualifiers ('demo' / "demo") and
     // the e.g./i.e. abbreviations judge as the qualifier
@@ -320,7 +350,8 @@ function isNegatedPolicyHeading(heading) {
 
 function sectionOf(heading) {
   if (isNegatedPolicyHeading(heading)) return null;
-  const text = foldConfusables(heading).toLowerCase();
+  const text = foldConfusables(stripDeletedText(heading))
+    .toLowerCase();
   if (/invariant/.test(text)) return 'invariants';
   if (/exclusion/.test(text)) return 'exclusions';
   if (/accepted\s+risks?/.test(text)) return 'acceptedRisks';
@@ -362,7 +393,7 @@ function parseEntryFields(text) {
     ambiguousOwner: ownerFields.length > 1,
     ambiguousStatus: statusFields.length > 1,
     owner: ownerFields.length > 1 ? null
-      : (owner ? owner[1].trim() : null),
+      : (owner ? stripDeletedText(owner[1]).trim() : null),
   };
 }
 
@@ -1008,7 +1039,10 @@ function isHiddenTag(tag, attrs, rules, ancestors, siblings) {
   // and an SVG <desc> are not rendered either.
   if (['template', 'script', 'style', 'noscript', 'iframe',
     'object', 'xmp', 'head', 'title', 'textarea', 'noframes',
-    'datalist', 'canvas', 'video', 'audio', 'desc']
+    'datalist', 'canvas', 'video', 'audio', 'desc',
+    // Round 43: deleted text (<s>/<del>/<strike>) is
+    // not policy, like a comment.
+    's', 'del', 'strike']
     .includes(tag)) {
     return true;
   }
@@ -1089,6 +1123,51 @@ function isHiddenTag(tag, attrs, rules, ancestors, siblings) {
        !segments.includes('un'));
   });
   if (camelHidden) return true;
+  // Round 43 utility spellings, by segment shape: a
+  // hidden/hide/invisible segment anywhere in the class
+  // name hides (text-hide, text-hidden, a11y-hidden,
+  // accessibility-hidden, aria-hidden-class,
+  // clip-hidden, hide-text, hidden-x, hidden-xx,
+  // is-sr-only, sr-only-focusable), as do the
+  // display-none responsive family (d-md-none,
+  // d-lg-none), opacity-0 with a responsive suffix
+  // (opacity-0-md), offscreen/off-screen, and
+  // collapsed. Negated forms (not-hidden, unhidden,
+  // no-hide) and overflow-hidden alone stay visible.
+  const segmentHidden = classes.some((name) => {
+    const segments = name
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    if (!segments.length) return false;
+    if (['not', 'un', 'no', 'non'].includes(segments[0])) {
+      return false;
+    }
+    if (segments.join('-') === 'overflow-hidden' ||
+        /^overflow-[xy]-hidden$/.test(segments.join('-'))) {
+      return false;
+    }
+    if (segments.some((segment) =>
+        ['hidden', 'hide', 'invisible', 'collapsed',
+          'offscreen'].includes(segment))) return true;
+    if (segments.includes('sr') &&
+        segments.includes('only')) return true;
+    if (segments[0] === 'd' &&
+        segments[segments.length - 1] === 'none') {
+      return true;
+    }
+    if (segments[0] === 'opacity' && segments[1] === '0') {
+      return true;
+    }
+    if (segments[0] === 'off' && segments[1] === 'screen') {
+      return true;
+    }
+    if (segments[0] === 'display' &&
+        segments[segments.length - 1] === 'none') {
+      return true;
+    }
+    return false;
+  });
+  if (segmentHidden) return true;
   if (lower.includes('collapse') && !lower.includes('show')) {
     return true;
   }
@@ -1265,7 +1344,8 @@ function visibleLines(lines) {
       // below). The vocabulary is the shared qualifier
       // set plus the illustrative/policy families.
       const qualifierTag = QUALIFIER_NEGATIONS.has(tag) ||
-        /^(?:prototype|mock|demo|fake|test|sandbox|trial|fictional|simulated|example|sample|placeholder|hypothetical|illustrative|dummy|specimen|exemplar|toy|pretend|sham|bogus|fabricated|imaginary|nonexistent|prior|historical|legacy|outdated|future|upcoming|old|past|draft|pending|proposed|inactive|revoked|void|withdrawn|suspended|lapsed|expired|unverified|tentative|conditional|partial|stale|deprecated|cancelled|canceled|rejected|denied|disputed|uncertain|unresolved|open)$/
+        ILLUSTRATIVE_QUALIFIERS.includes(tag) ||
+        /^(?:prototype|mock|demo|fake|test|sandbox|trial|fictional|simulated|example|sample|placeholder|hypothetical|illustrative|dummy|specimen|exemplar|toy|pretend|fabricated|imaginary|nonexistent|prior|historical|legacy|outdated|future|upcoming|old|past|draft|pending|proposed|inactive|revoked|void|withdrawn|suspended|lapsed|expired|unverified|tentative|conditional|partial|stale|deprecated|cancelled|canceled|rejected|denied|disputed|uncertain|unresolved|open)$/
           .test(tag);
       if (qualifierTag && parsed[1] === '/') {
         emit(tagText);
@@ -1834,7 +1914,18 @@ function exclusionScope(entry) {
         // `src/a.js`", "! `src/a.js`", "!! / \u2260\u2260 /
         // ^^ / -- `src/a.js`", round 41) negates the same
         // way; a spaced plus/star is list punctuation.
-        return /(?:[\u2260\u2209\u2717\u00d7!~^\u00ac\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289\u2716\u274c\u26d4\u2300\u2296\u229d\u233d\u2349\u235c\u2572\u29b8\u29bb\u29bc\u29f5\u29f6\u29f7\u2a38\u2012\u2015\u2e3a\u2e3b\ufe58\ufe63\u{1f5d9}\u{1f6ab}]+|[^\w\s`][\u0337\u0338\u20d2\u20e0\u20e5\u20e6\u20eb]|!=|<>|--)\s+$/u
+        // Round 43: any negation glyph by shape family
+        // (hasNegationGlyph, lib.js), spaced as its own
+        // token -- including a letter/digit base carrying
+        // a combining stroke/solidus overlay (x\u0336
+        // `src/a.js`) -- negates the mention.
+        const spaced = /(\S+)\s+$/.exec(before);
+        if (spaced && !spaced[1].includes('/') &&
+            (hasNegationGlyph(spaced[1]) ||
+             ['!=', '<>', '--'].includes(spaced[1]))) {
+          return true;
+        }
+        return /(?:[\u2260\u2209\u2717\u00d7!~^\u00ac\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2013\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289\u2716\u274c\u26d4\u2300\u2296\u229d\u233d\u2349\u235c\u2572\u29b8\u29bb\u29bc\u29f5\u29f6\u29f7\u2a38\u2012\u2015\u2e3a\u2e3b\ufe58\ufe63\u{1f5d9}\u{1f6ab}]+|[^\w\s`][\u0334-\u0338\u20d2\u20d3\u20e0\u20e5\u20e6\u20eb]|!=|<>|--)\s+$/u
           .test(before);
       })(),
     });
@@ -1890,6 +1981,35 @@ function exclusionScope(entry) {
       const raw = tokenMatch[0];
       if (raw.includes('`')) continue;
       for (const piece of raw.split('+')) {
+        // A bare negation glyph token (src/ \u274e src/a.js,
+        // src/ x\u0336 src/a.js) negates the next bare
+        // token, like the spaced sign before a backticked
+        // path; a glyph/overlay cluster attached to a bare
+        // path (\u274esrc/a.js, x\u0336src/a.js) negates
+        // that path. Judged by shape family, not a list.
+        if (!piece.includes('/') &&
+            hasNegationGlyph(piece) &&
+            (/^[^A-Za-z0-9]+$/.test(piece) ||
+             /^[A-Za-z0-9][\u0334-\u0338\u20d2\u20d3\u20e0\u20e5\u20e6\u20eb]+$/
+               .test(piece))) {
+          pendingSymbolNegation = true;
+          continue;
+        }
+        const overlayAt = piece.search(
+          /[\u0334-\u0338\u20d2\u20d3\u20e0\u20e5\u20e6\u20eb]/);
+        if (overlayAt !== -1 && overlayAt <= 2 &&
+            piece.includes('/')) {
+          const rest = piece.slice(overlayAt + 1);
+          if (rest) {
+            bareTokens.push({ token: rest,
+              lower: rest.toLowerCase(),
+              symbolNegated: true,
+              index: tokenMatch.index,
+              rawLength: raw.length });
+            pendingSymbolNegation = false;
+            continue;
+          }
+        }
         const symbolCluster = /^[^\w\s"'(\[{<>#>|]+/
           .exec(piece);
         const symbolNegated = raw.startsWith('+') ||
@@ -2141,7 +2261,15 @@ function exclusionScope(entry) {
   // an exclusion covering src/ wholesale, even with a
   // category, suppresses a tree, not a named surface, so it
   // is reported broad/unresolved and suppresses nothing.
-  const broad = paths.some((scopePath) =>
+  // An empty Scope: value (the path was deleted, hidden,
+  // or commented out: "Scope: <s>`src/a.js`</s> category:
+  // authz" arrives here with nothing between the fields)
+  // is an unresolved restriction, never a category-only
+  // exclusion widened by the removal.
+  const emptyScopeField =
+    /\bscope\s*[:=]\s*(?=categor(?:y|ies)\b|owner\b|review[-\s]by\b|status\b|$)/i
+      .test(text) && !paths.length;
+  const broad = emptyScopeField || paths.some((scopePath) =>
     ['.', '', '*', '**', '/', '**/*'].includes(scopePath) ||
     !isSupportedGlob(scopePath) ||
     isWholeTreePattern(scopePath)) ||
@@ -2227,7 +2355,10 @@ function isConfirmedText(text, today) {
   // fullwidth spellings judge as the words they read as, so a
   // lookalike qualifier cannot evaporate and a lookalike
   // "confirmed" cannot sneak past the qualifier window.
-  const folded = foldConfusables(String(text));
+  // Deleted confirmation text (~~confirmed~~,
+  // <s>confirmed</s>, combining-struck letters via the
+  // preserved stroke overlays) confirms nothing.
+  const folded = foldConfusables(stripDeletedText(text));
   // "confirmed*" is a footnoted/qualified confirmation, not a
   // plain one (markdown bold **confirmed** still confirms).
   if (/(?<!\*)\bconfirmed\*(?!\*)/i.test(folded)) return false;
@@ -2255,11 +2386,14 @@ function isConfirmedText(text, today) {
     'shams?|bogus|fabricated|imaginary|nonexistent|' +
     'bygone|prospective|erstwhile|imminent|intended|' +
     'envisioned|wip|null|extinct|eol|' +
+    ILLUSTRATIVE_QUALIFIERS.join('|') + '|' +
+    'unknown|unsure|dubious|questionable|suspect|' +
+    'suspicious|unauthorized|unauthorised|unvalidated|' +
     'not\\s+(?:active|real|live)';
   const SEPARATOR = '(?:[^\\w]|_)*';
   if (new RegExp('(?<![A-Za-z0-9])confirmed(?![A-Za-z0-9])' +
         SEPARATOR +
-        '(?:(?:for|as)\\s+)?(?<![A-Za-z0-9])(?:' +
+        '(?:(?:for|as|in|on|under)\\s+(?:the\\s+|a\\s+|an\\s+)?)?(?<![A-Za-z0-9])(?:' +
         ILLUSTRATIVE + ')(?![A-Za-z0-9])|' +
         '(?<![A-Za-z0-9])(?:' + ILLUSTRATIVE + ')' +
         '(?![A-Za-z0-9])' + SEPARATOR +

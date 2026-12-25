@@ -99,8 +99,16 @@ generated, cached, or build output that vanishes or
 regenerates is not proof (the shape rule also refuses
 `.<tool>_cache`, `<x>-generated`, `<x>-build`,
 `<x>-output`/`output-<x>`, `<x>-tmp`, and kin
-spellings). `.loupe/poc/` and a plain `poc/` tree
-stay accepted. Baseline create records the
+spellings), served trees `www`/`wwwroot`/`htdocs`/`html`/
+`webroot`/`docroot`, hyphen-suffix siblings of an
+ephemeral stem (`dist-prod`/`out-dir` and kin),
+`caches`/`scratch`/`env`/`packages`/`.npm`, and artifact
+suffixes `.bak`/`~`/`.orig`/`.swp` (backup/editor),
+`.min.js`/`.bundle.js`/`.js.map` (minified/bundled/
+mapped), `.zip`/`.tar.gz` (archive), and
+`.exe`/`.dll`/`.so`/`.class`/`.pyc` (compiled binary) —
+none of those is proof. `.loupe/poc/` and a plain `poc/`
+tree stay accepted. Baseline create records the
 artifact hash in the baseline `files` map (even under `.loupe/`,
 which the tree hash skips) so deleting or editing the PoC after
 baselining is detected and un-knows the finding. They are

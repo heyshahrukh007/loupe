@@ -647,6 +647,55 @@ below can change exit codes or invalidate previously accepted input:
   `hooks.json` exits 64 (was 1). Tests:
   `tests/whole-stack-r42c.test.js`.
 
+### Whole-stack hardening round 43 (review round 43)
+
+- Negation glyph shape family completed; deleted/
+  strikethrough text is not policy (confirmation,
+  headings, scope); illustrative/uncertain qualifier
+  kin break confirmation and close headings;
+  confusable pending spellings fold; one credential
+  name-shape rule across assignment/JSON/XML;
+  CLI flags redact every occurrence plus login kin;
+  filler dismissal reasons and role owners suppress
+  nothing. Shoulds: UNC/credential-tree broad,
+  served PoC trees and artifact suffixes, hidden
+  class shapes, bare scanner keys, descriptor
+  preservation, escaped brace literals.
+- Entry logical-assignment/destructuring/selection
+  calls, class inheritance/private/prototype methods,
+  denied-path alias kin, flat/filter/map/splice
+  containers, indirect Function/eval/vm forms
+  review-required; long literals/chains fail closed
+  with named budget gap fast; effect-free in/
+  instanceof credit no auth; /search sensitive in
+  every framework spelling, csv/export-list GETs
+  inventoried. Boundaries require as first-class
+  loader (bind/container/call forms), dynamic
+  require specifiers gap exit 10, loader-named gaps.
+- Design de-facto/frequency/qualified-duration
+  hedges name nothing, once-and-for-all names;
+  eval descriptor model families earn nothing;
+  coverage attestation filler invalid, pending/
+  unknown/unverified domain nouns rescue in
+  surface/scope/invariant (never reason); supply
+  scheme-prefixed member links canonicalise.
+  Tests: whole-stack-r43a/b/b2.
+- Group C: contract-diff additive OpenAPI `tags`/
+  `externalDocs` documentation metadata beside an OpenAPI
+  document or `components.schemas` container is compatible
+  (adding the well-formed block or a tag entry; a loosening,
+  not a breaking change — removing/changing existing
+  metadata, malformed metadata, and `paths`/`servers`/
+  `security`/version-key surfaces stay breaking); install
+  and Cursor hook updates warn on stderr naming each
+  malformed foreign entry inside a valid hooks array
+  (`{"command":123}`, `123`, `"x"`, `null`), preserve it
+  unchanged, and still exit 0; fitness not-executed gap
+  wording is mode-accurate (plain validate no longer
+  mentions `--run-fitness` for an unvalidatable command
+  shape such as `command: make perf`). Tests:
+  `tests/whole-stack-r43c.test.js`.
+
 ### Whole-stack hardening round 32 (review round 32)
 
 - Group A: fake-subject placeholder rescues reject,
@@ -1929,8 +1978,11 @@ verification, fitness entries pointing at real repo checks.
 - `cleanText` helper is duplicated across five scripts
   with divergent bounds/replacement characters
   (consolidation deferred, not behavior-neutral).
-- entry-points.js heuristic is 13,560 lines; split/ceiling
-  deferred, false positives fail closed to review.
+- entry-points.js heuristic is 14,651 lines; split/ceiling
+  deferred, false positives fail closed to review. It was
+  recounted at 14,651 lines after round-43
+  code landed; recount again before release rather than
+  trusting the figure.
 - Install's exact child-process allowlist will refuse a
   legitimate future Ponytail hook shape until a maintainer
   reviews and allowlists it (deliberate fail-closed
@@ -2007,8 +2059,6 @@ verification, fitness entries pointing at real repo checks.
   uninspected. ASVS requirement ids are shape-checked
   only, so a zero section/requirement (`1.0.0`) can
   pass — verify the exact id or use `null`.
-  Contract-diff may not judge an output `format`
-  change breaking — review format changes by hand.
   Cursor own-hook suffixes, bare sync install lines,
   and non-JS stack routing gaps remain as documented
   above.
@@ -2049,11 +2099,7 @@ verification, fitness entries pointing at real repo checks.
   expect a review note. npm workspace links are
   a named gap, not measured contents: the
   in-tree member's own dependencies still need
-  their own lockfile scan. `entry-points.js`
-  was recounted at 13,560 lines after round-42
-  code landed, matching the figure above;
-  recount again before release rather than
-  trusting either number. Node support remains CI-tested on
+  their own lockfile scan. Node support remains CI-tested on
   Node 22 only, and the 24-skill uninstall list
   is manual (`npx skills remove`, see INSTALL).
 
@@ -2068,6 +2114,20 @@ verification, fitness entries pointing at real repo checks.
   OpenAPI differ, so use oasdiff for OpenAPI
   documents and review `info` changes by hand if
   they matter.
+- Round-43 Should backlog (not blockers): Go
+  `http.HandleFunc` handlers are not inventoried as
+  entry points — server-language files beside clean JS
+  are named gaps (exit 10), never a clean pass, so trace
+  those handlers by hand until a dedicated Go inventory
+  lands; coverage `partialReasons` are flat
+  machine-readable codes with no per-unit detail, so a
+  consumer that needs which unit or check made a run
+  partial must inspect the ledger itself; contract-diff
+  removal/change of existing OpenAPI `tags`/
+  `externalDocs` metadata stays breaking-until-classified
+  (only additive metadata is compatible), so review such
+  edits by hand or with oasdiff. (pr-status paste forms
+  remain as documented in the round-42 backlog above.)
 
 ## 1.1.0
 

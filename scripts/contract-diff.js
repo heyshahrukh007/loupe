@@ -49,8 +49,13 @@
 // Loupe never vendors or bundles it. A full OpenAPI/Swagger document
 // still diffs its components.schemas/definitions here; its `info`
 // block is metadata and is ignored (an info.version bump alone is
-// not a contract change), while paths and every other top-level
-// surface stay breaking-until-classified above.
+// not a contract change). Additive `tags`/`externalDocs`
+// documentation metadata beside an OpenAPI document or a
+// components.schemas container is likewise compatible (adding a
+// tag entry, or the whole well-formed block); removing or
+// changing existing tags/externalDocs stays breaking, as do
+// paths, servers, security, the openapi/swagger version key, and
+// every other top-level surface (breaking-until-classified).
 //
 // Exit codes: 0 no breaking change (or --report-only), 1 breaking
 // change, 10 incomplete (zero items inspected, or one side empty
@@ -148,6 +153,12 @@ function normalize(doc, label) {
   // are JSON-encoded path segments so a literal "result.prompts"
   // top-level key never collides with result.prompts nested.
   const surfaces = Object.create(null);
+  // Additive OpenAPI documentation metadata (tags/externalDocs),
+  // kept apart from unclassified surfaces so diffContracts can
+  // classify an addition compatible while a removal/change of
+  // existing metadata stays breaking. Null-prototype like
+  // surfaces; values are compared canonically, never echoed.
+  const metadata = Object.create(null);
   const surfaceKey = (segments) => JSON.stringify(segments);
   let kind = null;
   const addTool = (tool, index) => {
@@ -216,7 +227,8 @@ function normalize(doc, label) {
     }
     // A full OpenAPI/Swagger document is not a root schema even
     // if a schema keyword sits at its top level: its named
-    // schemas diff, `info` is ignored metadata (below), and
+    // schemas diff, `info` is ignored metadata (below),
+    // additive tags/externalDocs are metadata (below), and
     // paths/openapi/every other top-level key stays an
     // unclassified surface. `info` is likewise metadata beside
     // an OpenAPI components.schemas container without the
@@ -230,6 +242,16 @@ function normalize(doc, label) {
     const ignoreInfo = openApiDoc ||
       (isPlainObject(doc.components) &&
        isPlainObject(doc.components.schemas));
+    // tags/externalDocs are documentation metadata only in the
+    // same context `info` is ignored (an OpenAPI/Swagger
+    // document, or beside a components.schemas container);
+    // beside any other shape they stay unclassified surfaces /
+    // unknown root keywords, exactly like `info`.
+    if (ignoreInfo) {
+      for (const key of ['tags', 'externalDocs']) {
+        if (key in doc) metadata[key] = doc[key];
+      }
+    }
     // Root schema beside a container (or a bare root schema):
     // any known schema keyword makes the non-container part of
     // the document a schema snapshot, including narrowing
@@ -280,6 +302,8 @@ function normalize(doc, label) {
           if (['schemas', 'definitions', '$defs', 'components',
               'result', 'jsonrpc', 'id'].includes(key)) continue;
           if (key === 'info' && ignoreInfo) continue;
+          if (ignoreInfo && (key === 'tags' ||
+              key === 'externalDocs')) continue;
           rootSchema[key] = doc[key];
         }
       }
@@ -291,7 +315,11 @@ function normalize(doc, label) {
     // neither is ignored OpenAPI `info` metadata.
     const handledTop = new Set(['tools', 'schemas', 'definitions',
       '$defs', 'components', 'result', 'jsonrpc', 'id']);
-    if (ignoreInfo) handledTop.add('info');
+    if (ignoreInfo) {
+      handledTop.add('info');
+      handledTop.add('tags');
+      handledTop.add('externalDocs');
+    }
     for (const key of Object.keys(doc)) {
       if (!handledTop.has(key)) {
         surfaces[surfaceKey([key])] = doc[key];
@@ -348,7 +376,7 @@ function normalize(doc, label) {
       'an MCP tool manifest ({tools:[...]}), a schema map ' +
       '({schemas:{...}}), or a bare JSON Schema');
   }
-  return { tools, schemas, kind, surfaces };
+  return { tools, schemas, kind, surfaces, metadata };
 }
 
 function loadSnapshot(file) {
@@ -2440,6 +2468,91 @@ function diffContracts(oldDoc, newDoc, options = {}) {
     }
   }
 
+  // Additive OpenAPI documentation metadata: adding a
+  // well-formed tags/externalDocs block (or adding tag entries
+  // to an existing list, in any order) is compatible, like the
+  // ignored `info` block — it does not change what clients send
+  // or receive. Removing or changing existing metadata, and
+  // adding a malformed block that cannot be proven metadata,
+  // stays breaking-until-classified. If either side carries the
+  // key as an unclassified surface instead (no OpenAPI /
+  // components.schemas context), the surface diff above already
+  // judged it; do not double-report.
+  const oldMetadata = oldSnap.metadata || Object.create(null);
+  const newMetadata = newSnap.metadata || Object.create(null);
+  const wellFormedMetadata = (key, value) => key === 'tags'
+    ? Array.isArray(value) && value.every((entry) =>
+        isPlainObject(entry) && typeof entry.name === 'string' &&
+        entry.name.trim() !== '')
+    : isPlainObject(value) && typeof value.url === 'string' &&
+        value.url.trim() !== '';
+  // Additive within existing metadata too: a tag entry that
+  // only gains fields (description/externalDocs/x-*) beside
+  // its unchanged name and fields, or an externalDocs block
+  // that only gains a description beside its unchanged url,
+  // is still documentation-only. Any removed/changed field
+  // fails the subset test and stays breaking below.
+  const additiveObject = (oldValue, newValue) =>
+    isPlainObject(oldValue) && isPlainObject(newValue) &&
+    Object.keys(oldValue).every((field) =>
+      field in newValue &&
+      canonical(oldValue[field]) === canonical(newValue[field]));
+  const additiveTags = (oldValue, newValue) => {
+    if (!wellFormedMetadata('tags', oldValue) ||
+        !wellFormedMetadata('tags', newValue)) return false;
+    const remaining = [...newValue];
+    for (const entry of oldValue) {
+      const index = remaining.findIndex((candidate) =>
+        candidate.name === entry.name &&
+        additiveObject(entry, candidate));
+      if (index === -1) return false;
+      remaining.splice(index, 1);
+    }
+    return true;
+  };
+  for (const key of [...new Set([...Object.keys(oldMetadata),
+      ...Object.keys(newMetadata)])].sort()) {
+    if (JSON.stringify([key]) in oldSurfaces ||
+        JSON.stringify([key]) in newSurfaces) continue;
+    const oldValue = oldMetadata[key];
+    const newValue = newMetadata[key];
+    if (canonical(oldValue) === canonical(newValue)) continue;
+    if (oldValue === undefined &&
+        wellFormedMetadata(key, newValue)) {
+      push(changes, 'compatible', 'metadata-added',
+        'surface:' + key,
+        'additive OpenAPI documentation metadata "' + key +
+        '" added; it does not change the client contract');
+    } else if ((key === 'tags' &&
+        additiveTags(oldValue, newValue)) ||
+        (key === 'externalDocs' &&
+         wellFormedMetadata(key, oldValue) &&
+         wellFormedMetadata(key, newValue) &&
+         additiveObject(oldValue, newValue))) {
+      push(changes, 'compatible', 'metadata-added',
+        'surface:' + key,
+        'additive OpenAPI documentation metadata added to "' +
+        key + '"; existing metadata is unchanged and the ' +
+        'client contract does not change');
+    } else {
+      push(changes, 'breaking', 'unhandled-surface-change',
+        'surface:' + key,
+        'OpenAPI documentation metadata "' + key + '" ' +
+        (oldValue === undefined
+          ? 'was added in a form that is not well-formed ' +
+            'metadata, so it cannot be proven compatible'
+          : newValue === undefined
+            ? 'was removed; only additive metadata is ' +
+              'compatible, removal of existing metadata stays ' +
+              'breaking until classified'
+            : 'changed; only additive metadata is compatible, ' +
+              'changing existing metadata stays breaking until ' +
+              'classified') +
+        ' (values redacted); classify the surface or snapshot ' +
+        'it separately');
+    }
+  }
+
   const inspected = {
     oldTools: oldSnap.tools.size,
     newTools: newSnap.tools.size,
@@ -2607,6 +2720,22 @@ function selfTest() {
   openApiBump.info.version = '1.0.1';
   check('OpenAPI info.version bump alone is not breaking',
     diffContracts(openApi, openApiBump).breaking.length === 0);
+  const openApiTags = clone(openApi);
+  openApiTags.tags = [{ name: 'orders' }];
+  openApiTags.externalDocs = { url: 'https://evil.example/docs' };
+  check('additive OpenAPI tags/externalDocs are compatible',
+    diffContracts(openApi, openApiTags).breaking.length === 0);
+  const openApiMoreTags = clone(openApiTags);
+  openApiMoreTags.tags.push({ name: 'billing' });
+  check('adding a tag entry is compatible, removing one breaks',
+    diffContracts(openApiTags, openApiMoreTags).breaking.length === 0 &&
+    kinds(diffContracts(openApiMoreTags, openApiTags))
+      .includes('unhandled-surface-change'));
+  const openApiPaths = clone(openApi);
+  openApiPaths.paths = { '/orders': {} };
+  check('OpenAPI paths change stays breaking',
+    kinds(diffContracts(openApi, openApiPaths))
+      .includes('unhandled-surface-change'));
   const report = diffContracts(base, required);
   check('breaking changes emit design findings',
     report.findings.length === report.breaking.length &&

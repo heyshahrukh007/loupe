@@ -1482,7 +1482,9 @@ function main() {
   ensureVendor();
 
   console.log('Removing Loupe session hooks (if any) so Ponytail owns always-on…');
-  uninstallLoupeHooks(scope);
+  // Malformed foreign entries warn once, from the Ponytail
+  // install step below, not again from this pre-step.
+  uninstallLoupeHooks(scope, { warnMalformedForeign: false });
 
   console.log('Installing Ponytail Cursor hooks…');
   console.log('Setting Loupe-managed Ponytail defaultMode=full…');

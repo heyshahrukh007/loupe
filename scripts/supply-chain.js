@@ -119,10 +119,34 @@ function escapingLocalRange(range) {
 // lockfile (a gap), never a non-registry flag. A link
 // resolved outside the tree (../outside, an absolute path,
 // a URL) installs unmeasured outside code and still flags.
-function inTreeLinkTarget(resolved) {
-  if (!resolved || typeof resolved !== 'string') return false;
+// A scheme-prefixed spelling of the same in-tree path
+// (file:packages/foo, link:packages/foo,
+// workspace:packages/foo, portal:packages/foo) is the
+// same workspace link, canonicalised to the bare path for
+// dedupe and gap wording -- never a non-registry flag or
+// a duplicate beside the member entry. A scheme prefix
+// over a non-member in-tree path keeps the non-member gap
+// wording, and over a traversal/absolute/URL/version-
+// range target (file:../outside, file:/abs/path,
+// workspace:*) still flags like any outside-tree link.
+function linkTargetPath(resolved) {
+  if (!resolved || typeof resolved !== 'string') return null;
   const target = resolved.trim();
+  const scheme = /^(?:file|link|portal|workspace):/i
+    .exec(target);
+  if (scheme) return target.slice(scheme[0].length).trim();
+  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return null;
+  return target;
+}
+function inTreeLinkTarget(resolved) {
+  const target = linkTargetPath(resolved);
+  if (!target) return false;
+  // A second scheme inside the prefix (file:https://...)
+  // is a URL, not an in-tree path.
   if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return false;
+  // A version range or glob (workspace:*, workspace:^1)
+  // names no path at all; it flags, never a workspace gap.
+  if (/[*^~<>=|]/.test(target)) return false;
   // A percent-encoded separator/dot ("%2e%2e/outside",
   // "packages%2f..%2foutside") is not the in-tree path it
   // spells once a downstream decoder runs; it flags like
@@ -133,12 +157,16 @@ function inTreeLinkTarget(resolved) {
 // Canonical spelling of an in-tree link target, so the
 // member dedupe sees one package however the link is
 // written: "packages/foo/", "packages//foo",
-// "packages/./foo", "packages\\foo" and "./packages/foo"
-// are the member at "packages/foo", not a second version
+// "packages/./foo", "packages\\foo", "./packages/foo" and
+// the scheme-prefixed "file:packages/foo" /
+// "link:./packages/foo" / "workspace:packages/foo" are
+// the member at "packages/foo", not a second version
 // of it. Returns null when the target escapes the tree.
 function canonicalLinkTarget(resolved) {
+  const target = linkTargetPath(resolved);
+  if (target === null) return null;
   const parts = [];
-  for (const segment of String(resolved).trim()
+  for (const segment of target
       .replace(/\\/g, '/').split('/')) {
     if (!segment || segment === '.') continue;
     if (segment === '..') {

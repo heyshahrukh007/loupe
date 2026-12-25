@@ -416,6 +416,30 @@ function xmlNameTokens(name) {
     .split(/[^A-Za-z0-9]+/).filter(Boolean)
     .map((token) => token.toLowerCase());
 }
+const SERVICE_CONNECTION_STEMS = ['database', 'connection', 'conn',
+    'redis', 'rediss', 'mongodb', 'mongo', 'mysql',
+    'mariadb', 'postgres', 'postgresql', 'amqp', 'amqps',
+    'jdbc', 'db', 'smtp', 'ftp', 'sftp', 'ldap', 'ldaps',
+    'kafka', 'nats', 'mqtt', 'grpc', 'ws', 'wss', 'tcp',
+    'udp', 'ssh', 'telnet', 'pop3', 'imap', 'sqlite',
+    'oracle', 'mssql', 'sqlserver', 'cassandra',
+    'elasticsearch', 'memcached', 'rabbitmq', 'zookeeper',
+    'etcd', 'consul', 'vault', 'cache', 'queue', 'broker',
+    'storage', 'search', 'index',
+    // Round 43 service stems: signed/presigned/webhook
+    // URLs and the solr/dynamodb/firestore/supabase/
+    // firebase/s3/gcs/azure/gcp/aws/opensearch/algolia/
+    // sentry/datadog/grafana/prometheus/influxdb/
+    // clickhouse/snowflake/bigquery/redshift/cosmosdb
+    // connection URLs carry the credential like mongoUrl.
+    'signed', 'presigned', 'webhook', 'solr',
+    'dynamodb', 'dynamo', 'firestore', 'supabase',
+    'firebase', 's3', 'gcs', 'azure', 'gcp', 'aws',
+    'opensearch', 'algolia', 'sentry', 'datadog',
+    'grafana', 'prometheus', 'influxdb', 'clickhouse',
+    'snowflake', 'bigquery', 'redshift', 'cosmosdb',
+    'appwrite', 'pocketbase', 'contentful', 'strapi',
+    'bucket', 'blob', 'cloud'];
 function isCredentialXmlName(name) {
   const tokens = xmlNameTokens(name);
   const compact = tokens.join('');
@@ -434,8 +458,22 @@ function isCredentialXmlName(name) {
   if (['policy', 'type', 'consent', 'count', 'counts',
       'expiry', 'expires', 'length', 'lifetime', 'rotation',
       'version', 'domain', 'issuer', 'name', 'min', 'max',
-      'days', 'hours', 'minutes', 'seconds']
+      'days', 'hours', 'minutes', 'seconds',
+      // Round 43 descriptor suffixes: tokenFormat,
+      // passwordStrength, cookieSecure, tokenAlgorithm,
+      // secretAlgorithm, privateKeyFormat describe.
+      'format', 'strength', 'secure', 'algorithm']
       .includes(tokens[tokens.length - 1])) return false;
+  if (tokens[tokens.length - 2] === 'http' &&
+      tokens[tokens.length - 1] === 'only') return false;
+  // Benign URL names describe where, not a credential:
+  // login/service/api/base/site/home/upload/callback/
+  // redirect Url/Uri element text stays readable.
+  if (tokens.length === 2 &&
+      ['login', 'service', 'api', 'base', 'site', 'home',
+        'upload', 'callback', 'redirect']
+        .includes(tokens[0]) &&
+      ['url', 'uri'].includes(tokens[1])) return false;
   if (tokens.some((token) =>
       XML_CREDENTIAL_TOKENS.has(token))) return true;
   // Private material by pair: <privateValue>,
@@ -444,7 +482,8 @@ function isCredentialXmlName(name) {
   if (tokens[0] === 'private' &&
       ['value', 'data', 'key', 'text', 'string', 'content',
        'raw', 'material', 'body', 'payload', 'bytes',
-       'details', 'info'].includes(tokens[1])) return true;
+       'details', 'info', 'auth', 'code']
+        .includes(tokens[1])) return true;
   if (/^private(?:value|data|key|text|string|content|raw|material)$/
       .test(compact)) return true;
   // Code elements by prefix family: <oneTimeCode>,
@@ -478,16 +517,7 @@ function isCredentialXmlName(name) {
   // element text, like the assignment spelling. The
   // run-on lowercase spellings (<mongouri>,
   // <databaseurl>) judge by the same stems.
-  const SERVICE = ['database', 'connection', 'conn',
-    'redis', 'rediss', 'mongodb', 'mongo', 'mysql',
-    'mariadb', 'postgres', 'postgresql', 'amqp', 'amqps',
-    'jdbc', 'db', 'smtp', 'ftp', 'sftp', 'ldap', 'ldaps',
-    'kafka', 'nats', 'mqtt', 'grpc', 'ws', 'wss', 'tcp',
-    'udp', 'ssh', 'telnet', 'pop3', 'imap', 'sqlite',
-    'oracle', 'mssql', 'sqlserver', 'cassandra',
-    'elasticsearch', 'memcached', 'rabbitmq', 'zookeeper',
-    'etcd', 'consul', 'vault', 'cache', 'queue', 'broker',
-    'storage', 'search', 'index'];
+  const SERVICE = SERVICE_CONNECTION_STEMS;
   const CONNECTION_SUFFIX = ['url', 'uri', 'string', 'str',
     'conn', 'connection', 'dsn', 'endpoint'];
   if (tokens.some((token, at) => SERVICE.includes(token) &&
@@ -612,6 +642,260 @@ function redactCliPositional(text) {
       }
       return tokens.join(' ');
     });
+}
+
+// One credential name-shape rule across assignment,
+// JSON, and XML (round 43): the name tokenizes on
+// camel/snake/kebab boundaries and judges by token
+// family -- a credential token (password/secret/token/
+// auth/authorization/session/cookie/key/dsn/...), a
+// private+value/auth/code pair, a code pair, a
+// service+url/uri/string/conn pair (mongoConnection
+// String, signedUrl, webhookUrl, s3Url, sentryDsn),
+// or a compound tail (auth/code/key/url/uri/link) --
+// so *ConnectionString, sentryDsn, authorization,
+// privateAuth/privateCode, keyMaterial, sessionValue,
+// authValue, and basicAuth redact in assignment and
+// JSON spelling exactly as their XML element text
+// does, and vice versa. Descriptor names
+// (tokenFormat, passwordStrength, cookieSecure,
+// cookieHttpOnly, tokenAlgorithm, secretAlgorithm,
+// privateKeyFormat, policy/type/name/... suffixes)
+// describe, they do not carry: the descriptor stash in
+// sanitizeText preserves their benign values in every
+// shape, and a credential-shaped blob under a
+// descriptor name still redacts via the keyword
+// patterns. Benign URL names (login/service/api/base/
+// site/home/upload/callback/redirect Url) likewise
+// preserve benign URL values via the stash.
+const DESCRIPTOR_SUFFIX_TOKENS = new Set([
+  'policy', 'type', 'consent', 'count', 'counts',
+  'expiry', 'expires', 'length', 'lifetime', 'rotation',
+  'version', 'domain', 'issuer', 'name', 'min', 'max',
+  'days', 'hours', 'minutes', 'seconds', 'format',
+  'strength', 'secure', 'algorithm',
+]);
+function isCredentialNameShape(name) {
+  const tokens = xmlNameTokens(name);
+  if (!tokens.length) return false;
+  const compact = tokens.join('');
+  if (DESCRIPTOR_SUFFIX_TOKENS.has(tokens[tokens.length - 1])) {
+    return false;
+  }
+  if (tokens[tokens.length - 2] === 'http' &&
+      tokens[tokens.length - 1] === 'only') return false;
+  if (tokens[0] === 'public' && tokens.includes('key') &&
+      !tokens.includes('private')) return false;
+  if (tokens.some((token) =>
+      XML_CREDENTIAL_TOKENS.has(token))) return true;
+  if (compact.endsWith('connectionstring') ||
+      compact.endsWith('connectionstr') ||
+      compact.endsWith('dsn')) return true;
+  if (tokens[0] === 'private' &&
+      ['value', 'data', 'key', 'text', 'string', 'content',
+        'raw', 'material', 'body', 'payload', 'bytes',
+        'details', 'info', 'auth', 'code']
+        .includes(tokens[1])) return true;
+  const CONNECTION_SUFFIX = ['url', 'uri', 'string', 'str',
+    'conn', 'connection', 'dsn', 'endpoint'];
+  if (tokens.some((token, at) =>
+      SERVICE_CONNECTION_STEMS.includes(token) &&
+      CONNECTION_SUFFIX.includes(tokens[at + 1]))) {
+    return true;
+  }
+  if (tokens.length >= 2 &&
+      ['auth', 'code', 'key', 'url', 'uri', 'link']
+        .includes(tokens[tokens.length - 1])) return true;
+  return false;
+}
+// Assignment/JSON spelling of the name-shape rule:
+// name=value, name: value, "name": "value", 'name':
+// 'value' redact the value, preserving the name and
+// separator shape. Bare-space spelling for the shapes
+// the keyword patterns did not already cover
+// (authorization <v>, sentryDsn <v>,
+// mongoConnectionString <v>, signedUrl <v>,
+// privateAuth <v>, basicAuth <v>) redacts a
+// non-prose value the same way.
+function redactCredentialNameShapes(text) {
+  let out = text.replace(
+    /(?<![A-Za-z0-9_-])(["']?)([A-Za-z][A-Za-z0-9_-]*)\1(\s*(?:::=|:=|=>|==|:|=)\s*)("[^"]*"|'[^']*'|[^\s,;}\]:=][^\s,;}\]]*)/g,
+    (match, quote, name, separator, value) => {
+      if (!isCredentialNameShape(name)) return match;
+      const bare = value.replace(/^["']|["']$/g, '');
+      if (bare === '[redacted]') return match;
+      // Authorization scheme words are handled by the
+      // header patterns below, which redact the token
+      // after the scheme, not the scheme itself.
+      if (/^authori[sz]ation$/i.test(name) &&
+          /^(?:Basic|Bearer|Digest|Token|ApiKey|APIKey|X-Api-Key|Custom|HOBA|Mutual|Negotiate|NTLM|OAuth|Signature)$/i
+            .test(bare)) return match;
+      const redacted = value.startsWith('"')
+        ? '"[redacted]"' : value.startsWith("'")
+          ? "'[redacted]'" : '[redacted]';
+      return quote + name + quote + separator + redacted;
+    });
+  out = out.replace(
+    /(?<![A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*)\s+(?!(?:policy|rotation|required|handling|management|flow|page|reviewed|documented|expiry|generation|verification|renewal|configuration|parsing|attributes|timeout|format|length|creation|usage|scheme|header|headers|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\b)("[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
+    (match, name, value) => {
+      const tokens = xmlNameTokens(name);
+      const compact = tokens.join('');
+      const newShape = /^authori[sz]ation$/i.test(name) ||
+        compact.endsWith('dsn') ||
+        compact.endsWith('connectionstring') ||
+        (tokens[0] === 'private' &&
+          ['auth', 'code'].includes(tokens[1])) ||
+        compact === 'basicauth' ||
+        tokens.some((token, at) =>
+          SERVICE_CONNECTION_STEMS.includes(token) &&
+          ['url', 'uri', 'string', 'str', 'conn',
+            'connection', 'dsn', 'endpoint']
+            .includes(tokens[at + 1]));
+      if (!newShape || !isCredentialNameShape(name)) {
+        return match;
+      }
+      const bare = value.replace(/^["']|["']$/g, '');
+      if (bare === '[redacted]' ||
+          /^(?:Basic|Bearer|Digest|Token|ApiKey)$/i
+            .test(bare)) return match;
+      return name + ' [redacted]';
+    });
+  return out;
+}
+
+// CLI credential flags redact every occurrence in the
+// command segment (round 43): the regex chain below
+// matches from the command head to the first flag, so
+// a second flag (keytool -storepass <v> -keypass <v>,
+// mysql -p<v> -p<v>, docker login -p <v> -p <v>) used
+// to leak. This pass finds each command segment (up
+// to ; | & or newline) and redacts every listed flag
+// occurrence inside it, attached, spaced, or = form.
+// Short flags accept attached values; long flags only
+// spaced/= (so --password-stdin is not eaten). A
+// spaced flag followed by another flag is the prompt
+// form and stays readable; mysql -p 3306 is a port.
+// keytool :env/:file indirection and plink -pwfile
+// stay readable. New kin: oc/cf/ibmcloud/crane login
+// -p, poetry/flit publish -p, hatch publish -a,
+// cqlsh -p, doctl auth init -t (the words auth/init
+// are the command, not a credential), bw login
+// <user> <password>.
+const CLI_FLAG_SPECS = [
+  { head: /\b(?:keytool|jarsigner)\b/i,
+    flags: ['-storepass', '-keypass', '-keystorepass',
+      '-truststorepass', '--storepass', '--keypass'] },
+  { head: /\b(?:signtool|certutil)\b/i,
+    flags: ['-p', '/p', '-password', '/password'] },
+  { head: /\b(?:mysql|mariadb|mysqldump|mariadb-dump|mysqladmin|mongo|mongosh|mongodump|mongorestore)\b/i,
+    flags: ['-p', '--password'], portGuard: true },
+  { head: /\b(?:docker|podman|nerdctl|buildah|skopeo|img)\b[^;|&\n]*\blogin\b/i,
+    flags: ['-p', '--password', '--password-stdin'] },
+  { head: /\b(?:az|oc|cf|ibmcloud|crane|oras)\b[^;|&\n]*\blogin\b/i,
+    flags: ['-p', '--password', '-t', '--token',
+      '--apikey', '--api-key', '--access-token'] },
+  { head: /\bdoctl\b[^;|&\n]*\bauth\s+init\b/i,
+    flags: ['-t', '--access-token', '--token'] },
+  { head: /\b(?:poetry|flit|pdm|uv)\b[^;|&\n]*\bpublish\b/i,
+    flags: ['-p', '--password', '-t', '--token'] },
+  { head: /\bhatch\b[^;|&\n]*\bpublish\b/i,
+    flags: ['-a', '--auth', '-p', '--password'] },
+  { head: /\btwine\b[^;|&\n]*\b(?:upload|publish)\b/i,
+    flags: ['-p', '--password'] },
+  { head: /\bcqlsh\b/i,
+    flags: ['-p', '--password'] },
+  { head: /\b(?:zip|unzip|7z|7za|rar|unrar)\b/i,
+    flags: ['-p'] },
+  { head: /\b(?:sqlcmd|osql|isql|bcp)\b/i,
+    flags: ['-P', '-p'] },
+  { head: /\bschtasks\b/i,
+    flags: ['/rp', '/p', '-rp'] },
+  { head: /\bcurl\b/i,
+    flags: ['-U', '--proxy-user', '-u', '--user'] },
+  { head: /\bopenssl\b[^;|&\n]*\benc\b/i,
+    flags: ['-pass', '-k', '-K'] },
+  { head: /\bnuget\b[^;|&\n]*\bpush\b/i,
+    flags: ['-ApiKey', '--api-key'] },
+  { head: /\bncftp(?:get|put|ls)?\b/i,
+    flags: ['-p'] },
+  { head: /\bmemcached\b/i,
+    flags: ['-Y'] },
+  { head: /\b(?:age|rage)\b/i,
+    flags: ['-p', '--passphrase'] },
+  { head: /\bredis-cli\b/i,
+    flags: ['-a', '--pass', '--password'] },
+  { head: /\bldap(?:search|modify|add|delete|whoami)\b/i,
+    flags: ['-w'] },
+  { head: /\bsshpass\b/i,
+    flags: ['-p'] },
+  { head: /\b(?:plink|pscp|psftp)\b/i,
+    flags: ['-pw'] },
+  { head: /\bhelm\b[^;|&\n]*(?:\brepo\s+add\b|\bregistry\s+login\b)/i,
+    flags: ['--password', '-p'] },
+  { head: /\b(?:useradd|usermod)\b/i,
+    flags: ['-p', '--password'] },
+  { head: /\b(?:psexec|paexec)\b/i,
+    flags: ['-p'] },
+];
+function redactCliFlagOccurrences(text) {
+  let out = text;
+  // bw login <user> <password>: the second positional
+  // is the password; bw unlock <password> likewise.
+  out = out.replace(
+    /\b(bw\s+login\s+\S+\s+)("[^"]*"|'[^']*'|\S+)/gi,
+    (match, head, value) => value.startsWith('-')
+      ? match : head + '[redacted]');
+  out = out.replace(
+    /\b(bw\s+unlock\s+)("[^"]*"|'[^']*'|\S+)/gi,
+    (match, head, value) => value.startsWith('-')
+      ? match : head + '[redacted]');
+  for (const spec of CLI_FLAG_SPECS) {
+    if (!spec.head.test(out)) continue;
+    out = out.replace(/[^;|&\n]+/g, (segment) => {
+      if (!spec.head.test(segment)) return segment;
+      let result = segment;
+      for (const flag of spec.flags) {
+        const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g,
+          '\\$&');
+        const long = flag.startsWith('--') ||
+          flag.length > 2;
+        // Attached form (short flags only): -p<v>, -pw<v>.
+        if (!long) {
+          result = result.replace(
+            new RegExp('(?<=\\s)(' + escaped +
+              ')(?!\\s|=|-|$)(\\S+)', 'g'),
+            (match, name, value) => {
+              if (flag === '-pw' &&
+                  /^file\b/i.test(value)) return match;
+              if (spec.portGuard && flag === '-p' &&
+                  /^\d+$/.test(value) &&
+                  value.length <= 5 && false) return match;
+              return name + '[redacted]';
+            });
+        }
+        // Spaced / = form: -p <v>, --password=<v>,
+        // -storepass <v>. A following flag is the
+        // prompt form; :env/:file indirection and a
+        // spaced numeric port (mysql -p 3306) stay.
+        result = result.replace(
+          new RegExp('(?<=\\s)(' + escaped +
+            ')(\\s+|=)("[^"]*"|\'[^\']*\'|\\S+)', 'g'),
+          (match, name, separator, value) => {
+            const bare = value.replace(/^["']|["']$/g, '');
+            if (bare.startsWith('-') || bare === '[redacted]') {
+              return match;
+            }
+            if (/^:(?:env|file)\b/i.test(bare)) return match;
+            if (spec.portGuard && separator.trim() === '' &&
+                /^\d{1,5}$/.test(bare)) return match;
+            if (flag === '--password-stdin') return match;
+            return name + separator + '[redacted]';
+          });
+      }
+      return result;
+    });
+  }
+  return out;
 }
 
 function sanitizeText(value, max = MAX_MESSAGE) {
@@ -744,13 +1028,41 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       !/[A-Z]{4,}\d/.test(bare);
   };
   text = text.replace(
-    /\b[A-Za-z][A-Za-z0-9_-]*?(?:Policy|Type|Consent|Counts?|Length|Expiry|Expires|Lifetime|Rotation|Version|Domain|Issuer|Name|Min|Max|Days|Hours|Minutes|Seconds|ResetUrl|ResetURL|ResetUri|_policy|_type|_consent|_counts?|_length|_expiry|_expires|_lifetime|_rotation|_version|_domain|_issuer|_name|_min|_max|_days|_hours|_minutes|_seconds|_reset_url|_reset_uri)["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
+    /\b[A-Za-z][A-Za-z0-9_-]*?(?:Policy|Type|Consent|Counts?|Length|Expiry|Expires|Lifetime|Rotation|Version|Domain|Issuer|Name|Min|Max|Days|Hours|Minutes|Seconds|Format|Strength|Secure|HttpOnly|ResetUrl|ResetURL|ResetUri|_policy|_type|_consent|_counts?|_length|_expiry|_expires|_lifetime|_rotation|_version|_domain|_issuer|_name|_min|_max|_days|_hours|_minutes|_seconds|_format|_strength|_secure|_http_only|_reset_url|_reset_uri)["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
     (match, value) => descriptorValue(value)
       ? stashProtected(match) : match);
   text = text.replace(
     /\b(?:passwords?|tokens?|secrets?|cookies?|sessions?|credentials?|auth|keys?)\s+(?:policy|type|consent|counts?|length|expiry|expires|lifetime|rotation|version|domain|issuer|name)\s+(?:is\s+|[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
     (match, value) => descriptorValue(value)
       ? stashProtected(match) : match);
+  // Algorithm descriptors carry an algorithm name
+  // (tokenAlgorithm=RS256, secretAlgorithm=HS256), not
+  // a credential; a blob under the same name redacts.
+  text = text.replace(
+    /\b[A-Za-z][A-Za-z0-9_-]*?(?:Algorithm|_algorithm)["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
+    (match, value) => /^(?:RS|HS|ES|PS|SHA|MD|AES|EdDSA|ECDSA|RSA|HMAC|PBKDF2|bcrypt|argon2|scrypt)[A-Za-z0-9-]{0,12}$/i
+      .test(value.replace(/^["']|["']$/g, ''))
+      ? stashProtected(match) : match);
+  // Benign URL descriptor names preserve benign URL
+  // values in every shape (loginUrl=https://..., JSON
+  // "loginUrl": "https://...", callback_url=https://);
+  // a credential-shaped blob under the same name is
+  // not stashed and redacts below (round 31 pins
+  // callback_url=<blob> redacting).
+  text = text.replace(
+    /(["']?)\b((?:login|service|api|base|site|home|upload|callback|redirect)(?:Url|Uri|_url|_uri))\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+    (match, quote, name, separator, value) =>
+      descriptorValue(value) ? stashProtected(match) : match);
+  text = redactCredentialNameShapes(text);
+  text = redactCliFlagOccurrences(text);
+  // Command phrases whose "auth" is a subcommand word,
+  // not a credential name: doctl auth init, crane/gh/
+  // glab auth login keep their words (the flag value
+  // above already redacted).
+  text = text.replace(
+    /\b(doctl|crane|gh|glab)(\s+auth\s+(?:init|login))\b/gi,
+    (match, command, phrase) =>
+      command + stashProtected(phrase));
   text = redactCliPositional(text);
   text = text
     // Private-key blocks, including the PGP spelling
@@ -876,7 +1188,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       // Round 41: <passwordPolicy>/<tokenType>/
       // <cookieConsent> describe, they do not carry.
       (match, name) =>
-        /(?:policy|type|consent|counts?|expiry|expires|length|lifetime|rotation|version|domain|issuer|name|min|max|days|hours|minutes|seconds)$/i
+        /(?:policy|type|consent|counts?|expiry|expires|length|lifetime|rotation|version|domain|issuer|name|min|max|days|hours|minutes|seconds|format|strength|secure|algorithm|httponly)$/i
           .test(name.replace(/[-_]/g, ''))
           ? match : '<' + name + '>[redacted]</' + name + '>')
     // Round 38 chpasswd pipe/heredoc (echo alice:<v> |
@@ -1721,7 +2033,13 @@ const EXCLUSION_KEY_SOURCE =
   EXCLUSION_KEY_STEM +
   ')(?:[-_]?(?:' + EXCLUSION_KEY_SUFFIX + '))?|' +
   '(?:disabled|skipped)[-_]?(?:' + EXCLUSION_KEY_SUFFIX +
-  ')|allow|skips|off|none|all|everything|any|files|folders|directories|dirs)';
+  ')|allow|skips|off|none|all|everything|any|files|folders|directories|dirs|' +
+  // Round 43 bare scope keys: path/dir/directory/glob/
+  // pattern(s)/match(es)/filter(s)/scope(s)/except/
+  // exception/allow_files blocks are exclusions like
+  // paths when they carry a broad entry.
+  'path|dir|directory|globs?|patterns?|match(?:es)?|' +
+  'filters?|scopes?|except|exception|allow[-_]?files)';
 const EXCLUSION_KEY_FLAT_RE = new RegExp('^' +
   EXCLUSION_KEY_SOURCE.replace(/\[-_\]\?/g, '') + '$');
 const CONFIG_PATTERNS = [
@@ -2125,6 +2443,15 @@ function isBroadPattern(token, depth = 0) {
       .test(value) &&
       (value.startsWith('/') || value.startsWith('file:') ||
        /^[A-Za-z]:/.test(value))) return true;
+  // Round 43: a UNC / extended-length tree wholesale
+  // (\\\\server\\share\\**, \\\\?\\C:\\**,
+  // \\\\.\\C:\\**, \\\\?\\UNC\\server\\share\\**)
+  // suppresses everything under that share/root, like
+  // the absolute spelling above. A named file under a
+  // share stays narrow.
+  if (/^\\\\/.test(value) &&
+      /[\\/](?:\*\*|\*|\.\*|\.\+)(?:[\\/].*)?$/
+        .test(value)) return true;
   // src/{a,b}/** suppresses whole subtrees of a tree in one
   // brace entry; ../** and ../.* escape the root. Both broad.
   const braceTree = /^([A-Za-z0-9_-]+)\/\{[^}]+\}\/(?:\*\*|\*|\.\*)$/
@@ -2167,6 +2494,19 @@ function isBroadPattern(token, depth = 0) {
     // case-insensitive filesystems and in several glob engines).
     const isTree = (segment) => segment !== undefined &&
       TREE_NAMES.includes(segment.toLowerCase());
+    // Round 43: a credential tree wholesale (**/.ssh/**,
+    // **/.aws/**, **/secrets/**) is broad like a source
+    // tree; the sensitive segment with wildcards around
+    // it suppresses every credential file under it.
+    const SENSITIVE_TREES = ['.ssh', '.aws', '.gnupg',
+      '.kube', '.docker', '.azure', '.gcloud', 'secrets',
+      'credentials', '.credentials'];
+    const sensitiveAt = segments.findIndex((segment) =>
+      SENSITIVE_TREES.includes(segment.toLowerCase()));
+    if (sensitiveAt !== -1 &&
+        segments.slice(0, sensitiveAt).every(wild) &&
+        segments.slice(sensitiveAt + 1).every(wild) &&
+        segments.some(wild)) return true;
     if (isTree(segments[treeAt]) &&
         segments.slice(treeAt + 1).every(wild)) return true;
     const starAt = segments.indexOf('**');
@@ -2704,6 +3044,12 @@ function auditScannerConfigs(root) {
       // files/folders blocks are exclusions like paths.
       'off', 'none', 'all', 'everything', 'any', 'files',
       'folders', 'directories', 'dirs',
+      // Round 43 bare scope keys (see EXCLUSION_KEY_SOURCE).
+      'path', 'dir', 'directory', 'glob', 'globs',
+      'pattern', 'patterns', 'match', 'matches',
+      'filter', 'filters', 'scope', 'scopes', 'except',
+      'exception', 'allow_files', 'allow-files',
+      'allowfiles',
     ]);
     const isIgnoreFile = /(?:ignore)$/.test(relative);
     // Round 37: block entries under any generic exclusion

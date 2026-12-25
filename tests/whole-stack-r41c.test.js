@@ -86,7 +86,7 @@ describe('r41c quality/docs', () => {
     assert.match(changelog, /placeholder-noun prose/);
     assert.match(changelog, /auth\.protect\(\)/);
     assert.match(changelog,
-      /recounted at 13,560 lines after round-42\s+code landed/);
+      /recounted at 14,651 lines after round-43\s+code landed/);
     assert.match(changelog, /recount again before release/);
   });
 });

@@ -17,7 +17,7 @@ If you cloned without submodules:
 What it does:
 
 1. Removes Loupe session hooks if present so the two rule systems do not compete.
-2. Merges the pinned Ponytail hook template into Cursor hooks.json using a local lock and atomic replacement.
+2. Merges the pinned Ponytail hook template into Cursor hooks.json using a local lock and atomic replacement. A malformed foreign entry inside an otherwise valid hooks array (for example `{"command": 123}`, `123`, `"x"`, or `null`) is named in a stderr warning (`hooks.<event>[<index>]`), preserved unchanged, and does not fail the install (exit 0); fix or remove that entry in hooks.json, since Cursor may not run it. A hooks.json that is not strict JSON, or whose `hooks` value / `hooks.<event>` entries are not an object / arrays, is invalid input and install exits 64 with nothing changed.
 3. Sets the shared Ponytail defaultMode to full and records the previous value plus active user/project install scopes for a safe uninstall.
 4. Runs npx skills add for the local Loupe checkout.
 

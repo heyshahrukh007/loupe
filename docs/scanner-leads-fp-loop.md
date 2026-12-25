@@ -68,6 +68,29 @@ location `uriBaseId` that does not resolve through
 instead of coercing to line 1. A `file://host/…`
 URI is never silently stripped into a repo lead, and a
 query/fragment (`src/a.js?x=1`) is not a canonical file.
+Sanitization judges a credential name by one name-shape
+rule across assignment, JSON, and XML spellings: a
+credential token, a private+value/auth/code pair, a
+service+url/string pair (`mongoConnectionString`,
+`signedUrl`, `webhookUrl`, `s3Url`, `sentryDsn`), or a
+compound auth/code/key/url tail (`privateAuth`,
+`basicAuth`, `authorization`) redacts in every shape,
+while benign descriptor values stay readable in every
+shape (`tokenFormat=jwt`, `passwordStrength=strong`,
+`cookieSecure=true`, `cookieHttpOnly=true`,
+`tokenAlgorithm=RS256`, `privateKeyFormat=pem`,
+`loginUrl=https://…` and the service/api/base/site/home/
+upload/callback/redirect URL names; a credential-shaped
+blob under a descriptor name still redacts). CLI
+credential flags redact every occurrence in the command
+segment, not just the first (`keytool -storepass <v>
+-keypass <v>`, `mysql -p<v> -p<v>`, `docker`/`az` login
+`-p <v> -p <v>`), including `oc`/`cf`/`ibmcloud`/`crane`
+login `-p`, `poetry`/`flit` publish `-p`, `hatch`
+publish `-a`, `bw login <user> <password>`, `cqlsh -p`,
+and `doctl auth init -t <v>` (the words `auth init` are
+the command, not a credential); `mysql -p 3306` stays a
+readable port.
 Dropped, malformed, or truncated evidence (non-SARIF input, empty
 `runs`, wrong version, unresolvable rule/location, cap truncation
 — including lead-cap truncation past 10,000 deduped leads — and a
@@ -159,7 +182,10 @@ they silence a rule wholesale), including broad lists under
 `overrides` / `disabled_rules` / `suppress` keys, and the
 bare scope/disable keys `off` / `none` / `all` /
 `everything` / `any` / `files` / `folders` /
-`directories` / `dirs` (broad only when the value is
+`directories` / `dirs` and the bare scope keys `path` /
+`dir` / `directory` / `glob` / `pattern(s)` / `match(es)` /
+`filter(s)` / `scope(s)` / `except` / `exception` /
+`allow_files` (broad only when the value is
 broad: `files: ["**"]` flags, a narrow file list does
 not). The key
 vocabulary is generic: an exclusion stem
@@ -244,7 +270,13 @@ to judge. Rules that follow from this:
   scripts, tests, hooks, server, backend, source, code,
   internal, pkg, web, api, client, frontend — so `scripts/**`,
   `web/**`, `server/**`, `api/**` are broad), the same list
-  boundaries uses for broad allowlist entries. Configs outside the audited file list are a named
+  boundaries uses for broad allowlist entries. A UNC /
+  extended-length tree wholesale (`\\server\share\**`,
+  `\\?\C:\**`) and a credential tree wholesale
+  (`**/.ssh/**`, `**/.aws/**`, `**/secrets/**`) are broad
+  the same way; a named file under a share stays narrow.
+  Escaped braces in a pattern (`\{a,b\}`) are literal,
+  not a brace expansion. Configs outside the audited file list are a named
   `not_inspected` gap, so `config-audit` exits **10** (incomplete)
   even when nothing broad is found — it never reports clean for
   configs it did not look at. Outcome/control expiries and
