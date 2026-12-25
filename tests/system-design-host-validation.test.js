@@ -549,4 +549,161 @@ describe('live-host System Design report contract', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('rejects credential material in config trees, suffix position and synonyms', () => {
+    const root = fixture();
+    try {
+      const credentialPaths = [
+        '.git/config', '.config/gh/hosts.yml', 'docker/config.json',
+        'kube/config', 'prod.kubeconfig', 'prod.npmrc', 'x.netrc',
+        'prod.tfstate', 'prod.tfvars', 'prod.tfvars.json', 'creds.json',
+        'db-pass.txt', 'passcode.md',
+      ];
+      for (const rel of credentialPaths) {
+        const file = path.join(root, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'material\n');
+        for (const mode of ['existing', 'compare']) {
+          const report = validReport();
+          report.mode = mode;
+          report.inspectedFiles = [rel];
+          report.findings[0].sources = [{ path: rel, line: 1 }];
+          const errors = validateReport(report, { repoRoot: root });
+          assert.ok(errors.some((item) => /credential-like/.test(item)),
+            mode + ' should reject ' + rel + ': ' + errors.join('; '));
+        }
+      }
+      // Topic design documents and docker/kube design docs stay in scope.
+      for (const rel of ['docs/token-rotation-design.md',
+          'docs/cred-rotation-design.md', 'docker/architecture.md',
+          'kube/design.md']) {
+        const file = path.join(root, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '# Design\nTopic discussion only.\n');
+        const report = validReport();
+        report.inspectedFiles = [rel];
+        report.findings[0].sources = [{ path: rel, line: 1 }];
+        assert.deepEqual(validateReport(report, { repoRoot: root }), [],
+          rel + ' should remain inspectable');
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects design documents under build/output trees in greenfield and proposed modes', () => {
+    const root = fixture();
+    try {
+      for (const tree of ['dist', 'build', 'coverage', 'tmp', 'old', 'e2e', 'out', 'target']) {
+        const rel = tree + '/design/payments.md';
+        const file = path.join(root, rel);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, '# Payments\nGenerated design copy.\n');
+        for (const depth of ['focused', 'deep']) {
+          const greenfield = validGreenfieldReport();
+          greenfield.depth = depth;
+          greenfield.inspectedFiles.push(rel);
+          assert.ok(validateReport(greenfield, { repoRoot: root }).some((item) =>
+            /greenfield inspected file is out of scope/.test(item)),
+            'greenfield ' + depth + ' should reject ' + rel);
+        }
+        const proposed = validReport();
+        proposed.mode = 'proposed';
+        proposed.depth = 'deep';
+        proposed.inspectedFiles = [rel];
+        proposed.findings[0].sources = [{ path: rel, line: 1 }];
+        assert.ok(validateReport(proposed, { repoRoot: root }).some((item) =>
+          /out of scope/.test(item)), 'proposed deep should reject ' + rel);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not treat a brief under an output tree as an omitted brief', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-output-brief-'));
+    try {
+      const file = path.join(root, 'dist/design/PRODUCT_BRIEF.md');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '# Product brief\nGenerated copy of the brief.\n');
+      const report = validGreenfieldReport();
+      report.design.readiness = 'ready';
+      report.design.conversationBrief =
+        'Build a multi-tenant project workspace for small product teams.';
+      report.design.requirements[0].source = { kind: 'conversation', reference: 'chat goal' };
+      report.inspectedFiles = [];
+      assert.deepEqual(validateReport(report, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('requires substantive evidence references for validated assumptions and resolved findings', () => {
+    const root = fixture();
+    try {
+      for (const evidence of ['test', 'a.b', 'tested', 'see test']) {
+        const report = validGreenfieldReport();
+        report.design.assumptions.push({
+          id: 'ASM-001', statement: 'Region is sufficient.', impact: 'Latency may rise.',
+          validation: 'Load test.', owner: 'architect', duePoint: 'before launch',
+          validated: true, validationEvidence: evidence,
+        });
+        assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+          /validationEvidence must cite/.test(item)), evidence);
+      }
+      for (const evidence of ['tests/load.test.js passed',
+          'https://example.com/reports/load', 'npm test (42 passing)']) {
+        const report = validGreenfieldReport();
+        report.design.assumptions.push({
+          id: 'ASM-001', statement: 'Region is sufficient.', impact: 'Latency may rise.',
+          validation: 'Load test.', owner: 'architect', duePoint: 'before launch',
+          validated: true, validationEvidence: evidence,
+        });
+        assert.deepEqual(validateReport(report, { repoRoot: root }), [], evidence);
+      }
+      const resolved = validReport();
+      resolved.findings[0].status = 'resolved';
+      resolved.findings[0].resolution = 'test';
+      assert.ok(validateReport(resolved, { repoRoot: root }).some((item) =>
+        /resolution must cite/.test(item)));
+      resolved.findings[0].resolution = 'Fixed in src/routes/orders.js; npm test passes.';
+      assert.deepEqual(validateReport(resolved, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects duplicate finding IDs and duplicate requirement references', () => {
+    const root = fixture();
+    try {
+      const duplicateFinding = validReport();
+      duplicateFinding.findings.push({ ...duplicateFinding.findings[0] });
+      assert.ok(validateReport(duplicateFinding, { repoRoot: root }).some((item) =>
+        /id duplicates another finding id/.test(item)));
+
+      const duplicatePlan = validGreenfieldReport();
+      duplicatePlan.design.validationPlan[0].requirementIds = ['FR-001', 'FR-001'];
+      assert.ok(validateReport(duplicatePlan, { repoRoot: root }).some((item) =>
+        /validationPlan\[0\]\.requirementIds contains duplicate/.test(item)));
+
+      const duplicateSlice = validGreenfieldReport();
+      duplicateSlice.design.implementationSlices[0].requirementIds = ['FR-001', 'FR-001'];
+      assert.ok(validateReport(duplicateSlice, { repoRoot: root }).some((item) =>
+        /implementationSlices\[0\]\.requirementIds contains duplicate/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects decision-only requirement coverage', () => {
+    const root = fixture();
+    try {
+      const report = validGreenfieldReport();
+      report.design.requirements[0].coveredBy = ['ADR-001'];
+      assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+        /coveredBy must link an addressed requirement to architecture elements/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

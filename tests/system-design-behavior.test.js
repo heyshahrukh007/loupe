@@ -440,6 +440,36 @@ describe('System Design behavioral evaluation', () => {
     }
   });
 
+  it('aligns deep greenfield supporting directories and excludes output/credential trees', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-align-'));
+    try {
+      fs.cpSync(fixture('greenfield-brief'), temporary, { recursive: true });
+      const included = [
+        'features/payments.md', 'feature/reporting.md', 'modules/billing.md',
+        'services/orders.md', 'proposals/search.md',
+      ];
+      const excluded = [
+        'out/design/payments.md', 'dist/design/payments.md',
+        'docker/config.json', 'creds.json', 'prod.tfstate', 'passcode.md',
+      ];
+      for (const rel of [...included, ...excluded]) {
+        const absolute = path.join(temporary, rel);
+        fs.mkdirSync(path.dirname(absolute), { recursive: true });
+        fs.writeFileSync(absolute, '# Document\nDesign or material contents here.\n');
+      }
+      const deep = evaluate(temporary, '/loupe-design greenfield deep');
+      for (const rel of included) {
+        assert.ok(deep.inspectedFiles.includes(rel), rel + ' should be inspected at deep depth');
+      }
+      for (const rel of excluded) {
+        assert.equal(deep.inspectedFiles.includes(rel), false, rel + ' should remain out of scope');
+        assert.equal(deep.reads.includes(rel), false, rel + ' should not be read');
+      }
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
   it('does not expand focused greenfield scope through brief content into source code', () => {
     const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-scope-'));
     try {

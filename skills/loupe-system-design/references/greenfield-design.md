@@ -51,7 +51,7 @@ For each option compare:
 
 Usually show at least two options. If one option is the only viable choice, explain the constraint that rules out alternatives. Do not prescribe microservices, Kafka, Redis, Kubernetes, event sourcing, a cache or a vector database by default.
 
-State the selected option in `recommendedArchitecture.chosenOptionId` and explain why it is the best fit for the supplied requirements and constraints. The recommendation must include a summary, component inventory (stable ID, name, responsibility), relationships between components (stable ID, endpoints, interaction, purpose), and data ownership (stable ID, owning component, data). When relationships or data ownership genuinely do not apply, explain why explicitly. Every addressed requirement must link through `coveredBy` to at least one real component, relationship or decision ID. Do not present an illustrative cost or capacity as a measured estimate.
+State the selected option in `recommendedArchitecture.chosenOptionId` and explain why it is the best fit for the supplied requirements and constraints. The recommendation must include a summary, component inventory (stable ID, name, responsibility), relationships between components (stable ID, endpoints, interaction, purpose), and data ownership (stable ID, owning component, data). When relationships or data ownership genuinely do not apply, explain why explicitly. Every addressed requirement must link through `coveredBy` to at least one real architecture element ID — a component, relationship or data-ownership ID (a decision ID alone is not coverage). Do not present an illustrative cost or capacity as a measured estimate.
 
 ## 5. Produce the architecture design
 
