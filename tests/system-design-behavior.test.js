@@ -233,6 +233,8 @@ describe('System Design behavioral evaluation', () => {
     assert.deepEqual([a.mode, a.depth, a.report], ['existing', 'focused', 'summary']);
     assert.equal(a.ambiguous, true);
     assert.deepEqual([b.mode, b.depth, b.report], ['compare', 'deep', 'detailed']);
+    const greenfield = parseRequest('/loupe-design greenfield deep detailed');
+    assert.deepEqual([greenfield.mode, greenfield.depth, greenfield.report], ['greenfield', 'deep', 'detailed']);
     assert.equal(c.mode, 'existing');
     assert.equal(c.depth, 'standard');
     assert.equal(d.depth, 'focused');
@@ -244,7 +246,7 @@ describe('System Design behavioral evaluation', () => {
     assert.match(result.clarification, /one concise question/i);
     assert.deepEqual(result.inspectedFiles, []);
 
-    assert.match(result.clarification, /existing design, a proposed design, or compare/i);
+    assert.match(result.clarification, /existing design, evaluate a proposed design, create a greenfield design, or compare/i);
     const ambiguous = evaluate(fixture('narrow-api'), '/loupe-design existing focused summary');
     assert.match(ambiguous.clarification, /one concise question/i);
     assert.match(ambiguous.clarification, /which API, component, module, service, or flow/i);
@@ -280,6 +282,304 @@ describe('System Design behavioral evaluation', () => {
     assert.equal(mixed.reads.some((rel) => rel.startsWith('src/')), false);
     assert.equal(mixed.actualModel, null);
     assert.equal(mixed.comparison, null);
+  });
+
+  it('keeps focused greenfield design on the named capability and core product brief', () => {
+    const focused = evaluate(fixture('greenfield-brief'), '/loupe-design greenfield focused payments');
+    assert.ok(focused.inspectedFiles.includes('PRODUCT_BRIEF.md'));
+    assert.ok(focused.inspectedFiles.includes('CONSTRAINTS.md'));
+    assert.ok(focused.inspectedFiles.includes('capabilities/payments.md'));
+    assert.equal(focused.inspectedFiles.includes('capabilities/reporting.md'), false);
+    assert.equal(focused.inspectedFiles.includes('src/index.js'), false);
+    assert.equal(focused.reads.includes('src/index.js'), false);
+    assert.equal(focused.reads.includes('capabilities/reporting.md'), false);
+    assert.ok(focused.uninspectedFiles.includes('capabilities/reporting.md'));
+
+    const missing = evaluate(fixture('greenfield-brief'), '/loupe-design greenfield focused inventory');
+    assert.match(missing.clarification, /couldn't identify "inventory" in the supplied product brief or design documents/i);
+    assert.deepEqual(missing.inspectedFiles, []);
+    assert.equal(missing.reads.includes('src/index.js'), false);
+    assert.equal(missing.reads.includes('capabilities/payments.md'), false);
+    assert.equal(missing.reads.includes('capabilities/reporting.md'), false);
+
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-focused-'));
+    try {
+      fs.cpSync(fixture('greenfield-brief'), temporary, { recursive: true });
+      fs.mkdirSync(path.join(temporary, 'docs', 'design'), { recursive: true });
+      fs.writeFileSync(path.join(temporary, 'docs', 'design', 'payments.md'), '# Payments design\nPayment capability design input.\n');
+      fs.writeFileSync(path.join(temporary, 'docs', 'user-guide-payments.md'), '# Payments user guide\nEnd-user support instructions.\n');
+      fs.mkdirSync(path.join(temporary, 'docs', 'user-guide'), { recursive: true });
+      fs.writeFileSync(path.join(temporary, 'docs', 'user-guide', 'payments.md'), '# Payments guide\nEnd-user instructions.\n');
+      fs.writeFileSync(path.join(temporary, 'appendix.md'), '# Appendix\nThis unrelated note mentions invoice processing and billing reconciliation.\n');
+
+      const scoped = evaluate(temporary, '/loupe-design greenfield focused payments');
+      assert.ok(scoped.inspectedFiles.includes('capabilities/payments.md'));
+      assert.ok(scoped.inspectedFiles.includes('docs/design/payments.md'));
+      assert.equal(scoped.inspectedFiles.includes('docs/user-guide-payments.md'), false);
+      assert.equal(scoped.reads.includes('docs/user-guide-payments.md'), false);
+      assert.equal(scoped.inspectedFiles.includes('docs/user-guide/payments.md'), false);
+      assert.equal(scoped.reads.includes('docs/user-guide/payments.md'), false);
+
+      const undiscoverable = evaluate(temporary, '/loupe-design greenfield focused invoice');
+      assert.match(undiscoverable.clarification, /couldn't identify "invoice" in the supplied product brief or design documents/i);
+      assert.equal(undiscoverable.reads.includes('appendix.md'), false);
+      assert.equal(undiscoverable.reads.includes('capabilities/reporting.md'), false);
+      assert.equal(undiscoverable.reads.includes('capabilities/payments.md'), false);
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers an explicit nested product brief over a root README for focused greenfield design', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-canonical-'));
+    try {
+      fs.cpSync(fixture('greenfield-brief'), temporary, { recursive: true });
+      fs.mkdirSync(path.join(temporary, 'docs'), { recursive: true });
+      fs.renameSync(
+        path.join(temporary, 'PRODUCT_BRIEF.md'),
+        path.join(temporary, 'docs', 'PRODUCT_BRIEF.md'),
+      );
+      fs.writeFileSync(
+        path.join(temporary, 'README.md'),
+        '# Repository README\nGeneric repository overview without product requirements.\n',
+      );
+
+      const result = evaluate(temporary, '/loupe-design greenfield focused payments');
+      assert.ok(result.inspectedFiles.includes('docs/PRODUCT_BRIEF.md'));
+      assert.ok(result.inspectedFiles.includes('CONSTRAINTS.md'));
+      assert.ok(result.inspectedFiles.includes('capabilities/payments.md'));
+      assert.equal(result.inspectedFiles.includes('README.md'), false);
+      assert.equal(result.reads.includes('README.md'), false);
+      assert.ok(result.reads.includes('docs/PRODUCT_BRIEF.md'));
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('creates a greenfield design from only the canonical brief and constraints at standard depth', () => {
+    const result = evaluate(fixture('greenfield-brief'), '/loupe-design greenfield standard');
+    assert.equal(result.request.mode, 'greenfield');
+    assert.deepEqual([...result.inspectedFiles].sort(), ['CONSTRAINTS.md', 'PRODUCT_BRIEF.md']);
+    assert.equal(result.reads.includes('capabilities/payments.md'), false);
+    assert.equal(result.reads.includes('capabilities/reporting.md'), false);
+    assert.equal(result.inspectedFiles.includes('src/index.js'), false);
+    assert.equal(result.reads.includes('src/index.js'), false);
+    assert.equal(result.actualModel, null);
+    assert.equal(result.proposedModel, null);
+    assert.equal(result.greenfieldModel.classification, 'greenfield-requirement-inputs');
+    assert.ok(result.referencesLoaded.includes('greenfield-design.md'));
+    assert.equal(result.greenfieldModel.architectureGenerationRequired, true);
+    assert.equal(result.report.labelsArchitectureAsProposed, true);
+    assert.equal(result.report.productionReadinessClaimed, false);
+    assert.ok(result.report.sections.includes('requirements'));
+    assert.ok(result.report.sections.includes('architecture-options'));
+    assert.ok(result.report.sections.includes('validation-plan'));
+
+    const deep = evaluate(fixture('greenfield-brief'), '/loupe-design greenfield deep');
+    assert.ok(deep.inspectedFiles.includes('PRODUCT_BRIEF.md'));
+    assert.ok(deep.inspectedFiles.includes('CONSTRAINTS.md'));
+    assert.ok(deep.inspectedFiles.includes('capabilities/payments.md'));
+    assert.ok(deep.inspectedFiles.includes('capabilities/reporting.md'));
+    assert.equal(deep.inspectedFiles.includes('src/index.js'), false);
+    assert.equal(deep.reads.includes('src/index.js'), false);
+  });
+
+  it('limits deep greenfield discovery to design-oriented supporting documents', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-deep-'));
+    try {
+      fs.cpSync(fixture('greenfield-brief'), temporary, { recursive: true });
+      const supportingFiles = [
+        ['ARCHITECTURE.md', '# Architecture\nProposed system boundaries and component responsibilities.\n'],
+        ['docs/architecture/system-overview.md', '# System overview\nProposed components and trust boundaries.\n'],
+        ['docs/adr/ADR-001-tenant-isolation.md', '# ADR-001\nChoose organization-scoped data ownership.\n'],
+        ['docs/rfc/RFC-002-event-delivery.md', '# RFC-002\nDescribe event delivery alternatives.\n'],
+        ['docs/contracts/openapi.yaml', 'openapi: 3.1.0\ninfo:\n  title: Proposed API\n'],
+        ['docs/data-models/entities.json', '{ "entities": ["Organization", "Project"] }\n'],
+        ['THREAT_MODEL.md', '# Threat model\nTrust boundaries and abuse cases.\n'],
+        ['docs/user-guide.md', '# User guide\nEnd-user instructions only.\n'],
+        ['docs/operations/runbook.md', '# Runbook\nOperational procedures unrelated to product design.\n'],
+        ['docs/system-design/host-validation.md', '# Host validation\nInstructions for testing the design agent.\n'],
+        ['CHANGELOG.md', '# Changelog\nRepository release history.\n'],
+        ['notes.md', '# Notes\nUnrelated working notes.\n'],
+      ];
+      for (const [rel, contents] of supportingFiles) {
+        const absolute = path.join(temporary, rel);
+        fs.mkdirSync(path.dirname(absolute), { recursive: true });
+        fs.writeFileSync(absolute, contents);
+      }
+
+      const deep = evaluate(temporary, '/loupe-design greenfield deep');
+      for (const rel of [
+        'PRODUCT_BRIEF.md',
+        'CONSTRAINTS.md',
+        'capabilities/payments.md',
+        'capabilities/reporting.md',
+        'ARCHITECTURE.md',
+        'docs/architecture/system-overview.md',
+        'docs/adr/ADR-001-tenant-isolation.md',
+        'docs/rfc/RFC-002-event-delivery.md',
+        'docs/contracts/openapi.yaml',
+        'docs/data-models/entities.json',
+        'THREAT_MODEL.md',
+      ]) {
+        assert.ok(deep.inspectedFiles.includes(rel), rel + ' should be inspected at deep depth');
+      }
+      for (const rel of [
+        'docs/user-guide.md',
+        'docs/operations/runbook.md',
+        'docs/system-design/host-validation.md',
+        'CHANGELOG.md',
+        'notes.md',
+        'src/index.js',
+      ]) {
+        assert.equal(deep.inspectedFiles.includes(rel), false, rel + ' should remain out of scope');
+        assert.equal(deep.reads.includes(rel), false, rel + ' should not be read');
+      }
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('does not expand focused greenfield scope through brief content into source code', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-scope-'));
+    try {
+      const files = {
+        'PRODUCT_BRIEF.md': '# Brief\nPayments require("./src/secret") and publish("payment.done") via https://billing\n',
+        'CONSTRAINTS.md': '# Constraints\n',
+        'capabilities/payments.md': '# Payments\nimport "../src/secret"\n',
+        'src/secret.js': 'module.exports = {};\n',
+        'src/billing.js': 'module.exports = {};\n',
+        'workers/consumer.js': 'subscribe("payment.done");\n',
+        'config/credentials.json': '{}\n',
+      };
+      for (const [rel, contents] of Object.entries(files)) {
+        const absolute = path.join(temporary, rel);
+        fs.mkdirSync(path.dirname(absolute), { recursive: true });
+        fs.writeFileSync(absolute, contents);
+      }
+      const focused = evaluate(temporary, '/loupe-design greenfield focused payments');
+      assert.deepEqual([...focused.inspectedFiles].sort(),
+        ['CONSTRAINTS.md', 'PRODUCT_BRIEF.md', 'capabilities/payments.md']);
+      for (const rel of ['src/secret.js', 'src/billing.js', 'workers/consumer.js', 'config/credentials.json']) {
+        assert.equal(focused.reads.includes(rel), false, rel + ' should not be read');
+      }
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('asks for a brief instead of designing from nothing at any greenfield depth', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-nobrief-'));
+    try {
+      fs.mkdirSync(path.join(temporary, 'capabilities'), { recursive: true });
+      fs.writeFileSync(path.join(temporary, 'capabilities', 'payments.md'), '# Payments\n');
+      for (const request of [
+        '/loupe-design greenfield standard',
+        '/loupe-design greenfield deep',
+        '/loupe-design greenfield focused payments',
+      ]) {
+        const result = evaluate(temporary, request);
+        assert.match(result.clarification, /product goal or where is the product brief/i, request);
+        assert.deepEqual(result.inspectedFiles, []);
+      }
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps deep greenfield out of data, integration config, dependencies and fixtures', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-deep-scope-'));
+    try {
+      const files = {
+        'PRODUCT_BRIEF.md': '# Brief\nPayments platform.\n',
+        'CONSTRAINTS.md': '# Constraints\n',
+        'data/users.json': '{}\n',
+        'data/secrets.json': '{}\n',
+        'integrations/stripe.yaml': 'api_key: example\n',
+        'api/config.json': '{}\n',
+        'api/prod-credentials.json': '{}\n',
+        'src/api/openapi.json': '{}\n',
+        'node_modules/pkg/architecture/x.md': '# Dependency\n',
+        'vendor/pkg/spec.yaml': 'spec: true\n',
+        'tests/fixtures/design/data.json': '{}\n',
+        'docs/api-spec/payments.md': '# Payments API\n',
+        'docs/api-spec/openapi.json': '{}\n',
+        'docs/data-models/entities.json': '{}\n',
+      };
+      for (const [rel, contents] of Object.entries(files)) {
+        const absolute = path.join(temporary, rel);
+        fs.mkdirSync(path.dirname(absolute), { recursive: true });
+        fs.writeFileSync(absolute, contents);
+      }
+      const deep = evaluate(temporary, '/loupe-design greenfield deep');
+      for (const rel of ['docs/api-spec/payments.md', 'docs/api-spec/openapi.json', 'docs/data-models/entities.json']) {
+        assert.ok(deep.inspectedFiles.includes(rel), rel + ' should be inspected');
+      }
+      for (const rel of Object.keys(files)) {
+        if (['PRODUCT_BRIEF.md', 'CONSTRAINTS.md', 'docs/api-spec/payments.md',
+          'docs/api-spec/openapi.json', 'docs/data-models/entities.json'].includes(rel)) continue;
+        assert.equal(deep.inspectedFiles.includes(rel), false, rel + ' should stay out of scope');
+        assert.equal(deep.reads.includes(rel), false, rel + ' should not be read');
+      }
+      const focused = evaluate(temporary, '/loupe-design greenfield focused payments');
+      assert.ok(focused.inspectedFiles.includes('docs/api-spec/payments.md'));
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('does not resolve a focused greenfield target by substring inside unrelated words', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-substring-'));
+    try {
+      fs.writeFileSync(path.join(temporary, 'PRODUCT_BRIEF.md'),
+        '# Brief\nStarting education at the border.\n');
+      fs.writeFileSync(path.join(temporary, 'CONSTRAINTS.md'), '# Constraints\n');
+      const result = evaluate(temporary, '/loupe-design greenfield focused art');
+      assert.match(result.clarification, /couldn't identify "art"/i);
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('does not read source through greenfield flow expansion or sensitive design paths', () => {
+    const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'loupe-greenfield-flow-'));
+    try {
+      const files = {
+        'PRODUCT_BRIEF.md': '# Brief\nPayments publish("payments.done") via https://billing\n',
+        'CONSTRAINTS.md': '# Constraints\n',
+        'capabilities/payments.md': '# Payments\nimport x from "../src/secret";\n',
+        'src/secret.js': 'module.exports = {};\n',
+        'src/billing.js': 'module.exports = {};\n',
+        'workers/consumer.js': 'subscribe("payments.done");\n',
+        'secrets/design/architecture.md': '# Secret design\n',
+        'private/api/openapi.yaml': 'openapi: 3.1.0\n',
+        '__tests__/design/architecture.md': '# Fixture design\n',
+        'examples/architecture/demo.md': '# Example\n',
+        'design/token.md': '# Token\n',
+        'design/api-key.md': '# Key\n',
+        'schemas/users.json': '{}\n',
+        'contracts/payments.json': '{}\n',
+      };
+      for (const [rel, contents] of Object.entries(files)) {
+        const absolute = path.join(temporary, rel);
+        fs.mkdirSync(path.dirname(absolute), { recursive: true });
+        fs.writeFileSync(absolute, contents);
+      }
+      const focused = evaluate(temporary, '/loupe-design greenfield focused payments');
+      for (const rel of ['src/secret.js', 'src/billing.js', 'workers/consumer.js']) {
+        assert.equal(focused.reads.includes(rel), false, rel + ' should not be read');
+      }
+      const deep = evaluate(temporary, '/loupe-design greenfield deep payments');
+      for (const rel of ['secrets/design/architecture.md', 'private/api/openapi.yaml',
+        '__tests__/design/architecture.md', 'examples/architecture/demo.md',
+        'design/token.md', 'design/api-key.md', 'src/secret.js']) {
+        assert.equal(deep.reads.includes(rel), false, rel + ' should not be read at deep depth');
+      }
+      assert.ok(deep.inspectedFiles.includes('schemas/users.json'));
+      assert.ok(deep.inspectedFiles.includes('contracts/payments.json'));
+    } finally {
+      fs.rmSync(temporary, { recursive: true, force: true });
+    }
   });
 
   it('models compare intent and implementation independently before reconciling', () => {
@@ -409,13 +709,19 @@ describe('System Design behavioral evaluation', () => {
     const skill = fs.readFileSync(path.join(root, 'skills', 'loupe-system-design', 'SKILL.md'), 'utf8');
     assert.match(skill, /Do not invent a proposed design/);
     assert.match(skill, /Do not claim that design is implemented/);
+    assert.match(skill, /greenfield/);
+    assert.match(skill, /architecture options/i);
+    assert.equal(fs.existsSync(path.join(root, 'skills', 'loupe-system-design', 'references', 'greenfield-design.md')), true);
     assert.match(skill, /Disclose uninspected dependencies/);
     const arch = fs.readFileSync(path.join(root, 'skills', 'loupe-architecture', 'SKILL.md'), 'utf8');
     const flow = fs.readFileSync(path.join(root, 'skills', 'loupe-flow', 'SKILL.md'), 'utf8');
     assert.match(arch, /Default depth is standard/);
     assert.match(flow, /Default depth is focused/);
+    const designSkill = fs.readFileSync(path.join(root, 'skills', 'loupe-design', 'SKILL.md'), 'utf8');
+    assert.match(designSkill, /greenfield/i);
     const designCommand = fs.readFileSync(path.join(root, 'commands', 'loupe-design.md'), 'utf8');
     assert.match(designCommand, /ask one concise question/i);
+    assert.match(designCommand, /greenfield/i);
     assert.doesNotMatch(designCommand, /infer mode from context/);
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     assert.equal(Object.keys(pkg.dependencies || {}).length, 0);

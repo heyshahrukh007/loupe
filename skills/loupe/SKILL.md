@@ -25,6 +25,7 @@ Loupe installs **Ponytail (full)** for always-on lean coding, then adds **securi
 - `/loupe-design existing` — reconstruct and evaluate current implementation.
 - `/loupe-design proposed` — evaluate a proposed architecture.
 - `/loupe-design compare` — compare design intent with implementation.
+- `/loupe-design greenfield` — design a new system from a product brief and constraints, without implementation evidence.
 - Depth `focused|standard|deep` is independent of mode. Default depth is standard. `/loupe-flow` defaults to focused.
 
 System Design is read-only by default and does not replace security or Ponytail quality reviews.

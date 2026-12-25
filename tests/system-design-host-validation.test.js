@@ -12,6 +12,8 @@ function fixture() {
     ['src/services/orders.js', 'module.exports = {};\n'],
     ['src/db/orders.js', 'module.exports = {};\n'],
     ['src/routes/reports.js', 'module.exports = {};\n'],
+    ['requirements/BRIEF.md', '# Product brief\nThe system manages organizations and projects for small teams.\n'],
+    ['requirements/CONSTRAINTS.md', '# Constraints\nSingle region deployment for the first release.\n'],
   ]) {
     const file = path.join(root, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -49,7 +51,373 @@ function validReport() {
   };
 }
 
+function validGreenfieldReport() {
+  return {
+    schemaVersion: 1,
+    mode: 'greenfield',
+    depth: 'standard',
+    scope: 'multi-tenant project workspace',
+    inspectedFiles: ['requirements/BRIEF.md', 'requirements/CONSTRAINTS.md'],
+    uninspectedFiles: [],
+    findings: [],
+    unknowns: [],
+    diagrams: [],
+    design: {
+      readiness: 'ready-with-open-decisions',
+      readinessRationale: 'A coherent blueprint exists; one architecture decision remains proposed.',
+      recommendedArchitecture: {
+        chosenOptionId: 'OPT-1',
+        summary: 'A web client uses an application API and project domain module backed by a relational datastore.',
+        components: [
+          { id: 'CMP-WEB', name: 'Web client', responsibility: 'Present project and task workflows to organization members.' },
+          { id: 'CMP-PROJECTS', name: 'Project domain', responsibility: 'Enforce project and task business rules and organization ownership.' },
+          { id: 'CMP-DB', name: 'Relational datastore', responsibility: 'Persist organization, project and task state.' },
+        ],
+        relationships: [
+          { id: 'REL-WEB-API', from: 'CMP-WEB', to: 'CMP-PROJECTS', interaction: 'HTTPS API request', purpose: 'Submit and retrieve project workflows.' },
+          { id: 'REL-PROJECTS-DB', from: 'CMP-PROJECTS', to: 'CMP-DB', interaction: 'SQL transaction', purpose: 'Persist organization-scoped project data.' },
+        ],
+        dataOwnership: [
+          { id: 'DATA-PROJECTS', ownerComponentId: 'CMP-PROJECTS', data: 'Projects, tasks and project membership references.' },
+        ],
+      },
+      requirements: [{
+        id: 'FR-001',
+        statement: 'Organization members can create projects.',
+        priority: 'must',
+        status: 'addressed',
+        coverage: 'Project capability and organization membership boundary are designed.',
+        coveredBy: ['CMP-PROJECTS', 'REL-PROJECTS-DB'],
+        validation: 'Contract and authorization tests cover project creation.',
+        source: { kind: 'file', path: 'requirements/BRIEF.md', heading: 'Product brief' },
+      }],
+      options: [
+        { id: 'OPT-1', name: 'Modular monolith', summary: 'One deployable with explicit domain modules.', tradeoffs: 'Simpler operations; requires module boundaries.' },
+        { id: 'OPT-2', name: 'Independent services', summary: 'Multiple independently deployed services.', tradeoffs: 'Independent scaling; higher distributed-system overhead.' },
+      ],
+      decisions: [{
+        id: 'ADR-001',
+        title: 'Start with a modular monolith',
+        choice: 'One deployable with explicit modules.',
+        rationale: 'The brief does not establish independent deployment needs.',
+        alternativesConsidered: ['Independent services'],
+        requirementIds: ['FR-001'],
+        status: 'proposed',
+      }],
+      assumptions: [],
+      openQuestions: [],
+      validationPlan: [{
+        id: 'VAL-001',
+        area: 'authorization',
+        method: 'Test cross-organization project access attempts.',
+        successCriteria: 'A user cannot access another organization\'s project without membership.', requirementIds: ['FR-001'],
+      }],
+      implementationSlices: [{
+        id: 'SLICE-001',
+        name: 'Organization and project foundation',
+        outcome: 'Users can create an organization and a project inside it.',
+        acceptanceCriteria: ['Project is scoped to its organization.', 'Unauthorized cross-tenant access is rejected.'], requirementIds: ['FR-001'],
+        dependsOn: [],
+      }],
+    },
+  };
+}
+
 describe('live-host System Design report contract', () => {
+  it('accepts a greenfield design with traceable requirements, options, decisions and validation', () => {
+    const root = fixture();
+    try {
+      const errors = validateReport(validGreenfieldReport(), { repoRoot: root, mode: 'greenfield', depth: 'standard' });
+      assert.deepEqual(errors, []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a greenfield report without a concrete architecture or selected option', () => {
+    const root = fixture();
+    try {
+      const missingArchitecture = validGreenfieldReport();
+      delete missingArchitecture.design.recommendedArchitecture;
+      assert.ok(validateReport(missingArchitecture, { repoRoot: root }).some((item) =>
+        /recommendedArchitecture object/.test(item)));
+
+      const noSelection = validGreenfieldReport();
+      noSelection.design.recommendedArchitecture.chosenOptionId = 'OPT-MISSING';
+      assert.ok(validateReport(noSelection, { repoRoot: root }).some((item) =>
+        /chosenOptionId must reference an existing option/.test(item)));
+
+      const brokenLink = validGreenfieldReport();
+      brokenLink.design.recommendedArchitecture.relationships[0].to = 'CMP-DOES-NOT-EXIST';
+      assert.ok(validateReport(brokenLink, { repoRoot: root }).some((item) =>
+        /references unknown component/.test(item)));
+
+      const missingRelationships = validGreenfieldReport();
+      missingRelationships.design.recommendedArchitecture.relationships = [];
+      delete missingRelationships.design.recommendedArchitecture.relationshipsRationale;
+      assert.ok(validateReport(missingRelationships, { repoRoot: root }).some((item) =>
+        /relationships must describe interactions between components/.test(item)));
+
+      const missingDataOwnership = validGreenfieldReport();
+      missingDataOwnership.design.recommendedArchitecture.dataOwnership = [];
+      delete missingDataOwnership.design.recommendedArchitecture.dataOwnershipRationale;
+      assert.ok(validateReport(missingDataOwnership, { repoRoot: root }).some((item) =>
+        /dataOwnershipRationale is required/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects duplicate IDs across architecture element types', () => {
+    const root = fixture();
+    try {
+      const duplicateRelationship = validGreenfieldReport();
+      duplicateRelationship.design.recommendedArchitecture.relationships[0].id = 'CMP-WEB';
+      assert.ok(validateReport(duplicateRelationship, { repoRoot: root }).some((item) =>
+        /id "CMP-WEB" duplicates design\.recommendedArchitecture\.components/.test(item)));
+
+      const duplicateDataOwnership = validGreenfieldReport();
+      duplicateDataOwnership.design.recommendedArchitecture.dataOwnership[0].id = 'REL-WEB-API';
+      assert.ok(validateReport(duplicateDataOwnership, { repoRoot: root }).some((item) =>
+        /id "REL-WEB-API" duplicates design\.recommendedArchitecture\.relationships/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects unknown, self-referencing and cyclic implementation-slice dependencies', () => {
+    const root = fixture();
+    try {
+      const unknown = validGreenfieldReport();
+      unknown.design.implementationSlices[0].dependsOn = ['SLICE-999'];
+      assert.ok(validateReport(unknown, { repoRoot: root }).some((item) =>
+        /dependsOn references unknown implementation slice: SLICE-999/.test(item)));
+
+      const self = validGreenfieldReport();
+      self.design.implementationSlices[0].dependsOn = ['SLICE-001'];
+      assert.ok(validateReport(self, { repoRoot: root }).some((item) =>
+        /cannot depend on itself/.test(item)));
+
+      const cycle = validGreenfieldReport();
+      cycle.design.implementationSlices[0].dependsOn = ['SLICE-002'];
+      cycle.design.implementationSlices.push({
+        id: 'SLICE-002',
+        name: 'Project reporting',
+        outcome: 'Members can view a scoped project summary.',
+        acceptanceCriteria: ['Summary contains only data from the selected organization.'], requirementIds: ['FR-001'],
+        dependsOn: ['SLICE-001'],
+      });
+      assert.ok(validateReport(cycle, { repoRoot: root }).some((item) =>
+        /implementationSlices dependencies contain a cycle/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('requires addressed requirements to link to real architecture elements', () => {
+    const root = fixture();
+    try {
+      const report = validGreenfieldReport();
+      report.design.requirements[0].coveredBy = ['CMP-NOT-DEFINED'];
+      assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+        /coveredBy references unknown architecture element/.test(item)));
+
+      const noCoverage = validGreenfieldReport();
+      noCoverage.design.requirements[0].coveredBy = [];
+      assert.ok(validateReport(noCoverage, { repoRoot: root }).some((item) =>
+        /coveredBy must link an addressed requirement/.test(item)));
+
+      const dataOwnershipCoverage = validGreenfieldReport();
+      dataOwnershipCoverage.design.requirements[0].coveredBy = ['DATA-PROJECTS'];
+      assert.deepEqual(validateReport(dataOwnershipCoverage, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects unsupported greenfield readiness and incomplete design alternatives', () => {
+    const root = fixture();
+    try {
+      const report = validGreenfieldReport();
+      report.design.openQuestions.push({
+        id: 'Q-001',
+        question: 'What is the required data residency region?',
+        whyItMatters: 'This may constrain hosting and storage choices.',
+        blocking: true,
+      });
+      assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+        /readiness must be not-ready/.test(item)));
+
+      const incomplete = validGreenfieldReport();
+      incomplete.design.options = [incomplete.design.options[0]];
+      incomplete.design.readiness = 'ready';
+      incomplete.design.decisions[0].status = 'accepted';
+      assert.ok(validateReport(incomplete, { repoRoot: root }).some((item) =>
+        /at least two architecture options or an optionsRationale/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects fabricated requirement-source headings, pages and coerced lines', () => {
+    const root = fixture();
+    try {
+      for (const source of [
+        { kind: 'file', path: 'requirements/BRIEF.md', heading: 'Fabricated heading' },
+        { kind: 'file', path: 'requirements/BRIEF.md', heading: { evil: 1 } },
+        { kind: 'file', path: 'requirements/BRIEF.md', page: -999 },
+        { kind: 'file', path: 'requirements/BRIEF.md', page: 1 },
+        { kind: 'file', path: 'requirements/BRIEF.md', line: '2' },
+        { kind: 'file', path: 'requirements/BRIEF.md', line: true },
+      ]) {
+        const report = validGreenfieldReport();
+        report.design.requirements[0].source = source;
+        assert.notDeepEqual(validateReport(report, { repoRoot: root }), [],
+          JSON.stringify(source) + ' should be rejected');
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('gates ready on findings, assumptions, unknowns and inspected inputs', () => {
+    const root = fixture();
+    try {
+      const readyReport = () => {
+        const report = validGreenfieldReport();
+        report.design.readiness = 'ready';
+        return report;
+      };
+      assert.deepEqual(validateReport(readyReport(), { repoRoot: root }), [],
+        'proposed decisions alone should not block ready');
+
+      const critical = readyReport();
+      critical.findings.push({
+        ...validReport().findings[0],
+        severity: 'critical',
+        sources: [{ path: 'requirements/BRIEF.md', line: 1 }],
+      });
+      assert.ok(validateReport(critical, { repoRoot: root }).some((item) =>
+        /readiness must be not-ready/.test(item)));
+
+      const assumption = readyReport();
+      assumption.design.assumptions.push({
+        id: 'ASM-001', statement: 'No auth needed.', impact: 'Tenant isolation may fail.',
+        validation: 'Threat-model review.', owner: 'architect', duePoint: 'before implementation',
+      });
+      assert.ok(validateReport(assumption, { repoRoot: root }).some((item) =>
+        /cannot be ready/.test(item)));
+
+      const unknown = readyReport();
+      unknown.unknowns.push({ topic: 'residency', reason: 'Region is unknown.', blocking: true });
+      assert.ok(validateReport(unknown, { repoRoot: root }).some((item) =>
+        /readiness must be not-ready/.test(item)));
+
+      const noInputs = readyReport();
+      noInputs.inspectedFiles = [];
+      noInputs.uninspectedFiles = ['requirements/BRIEF.md'];
+      noInputs.design.requirements[0].source = { kind: 'conversation', reference: 'chat goal' };
+      assert.ok(validateReport(noInputs, { repoRoot: root }).some((item) =>
+        /inspected product brief or a substantive conversationBrief/.test(item)));
+
+      const conversation = readyReport();
+      conversation.inspectedFiles = [];
+      conversation.uninspectedFiles = ['requirements/BRIEF.md'];
+      conversation.design.conversationBrief = 'Build a multi-tenant project workspace for small product teams.';
+      conversation.design.requirements[0].source = { kind: 'conversation', reference: 'chat goal' };
+      assert.ok(validateReport(conversation, { repoRoot: root }).some((item) =>
+        /cannot be ready/.test(item)), 'uninspected brief should block ready');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a relationships rationale for independent multi-component designs', () => {
+    const root = fixture();
+    try {
+      const report = validGreenfieldReport();
+      report.design.recommendedArchitecture.relationships = [];
+      report.design.recommendedArchitecture.relationshipsRationale =
+        'Components are independent offline tools with no runtime interaction.';
+      report.design.requirements[0].coveredBy = ['CMP-PROJECTS'];
+      assert.deepEqual(validateReport(report, { repoRoot: root }), []);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects symlink and hardlink aliases across inspected and uninspected lists', () => {
+    const root = fixture();
+    try {
+      fs.symlinkSync(path.join(root, 'requirements', 'BRIEF.md'),
+        path.join(root, 'requirements', 'BRIEF-alias.md'));
+      fs.linkSync(path.join(root, 'src', 'routes', 'orders.js'),
+        path.join(root, 'notes-orders.md'));
+      const report = validGreenfieldReport();
+      report.uninspectedFiles = ['requirements/BRIEF-alias.md'];
+      assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+        /both inspected and uninspected/.test(item)));
+
+      const hardlink = validReport();
+      hardlink.inspectedFiles = ['notes-orders.md'];
+      hardlink.findings[0].sources = [{ path: 'notes-orders.md', line: 1 }];
+      assert.ok(validateReport(hardlink, {
+        repoRoot: root, mustNotInspect: ['src/routes'],
+      }).some((item) => /out-of-scope path was inspected/.test(item)));
+      assert.deepEqual(validateReport(hardlink, {
+        repoRoot: root, mustInspect: ['src/routes/orders.js'],
+      }), [], 'must-inspect should accept the same file via hardlink');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects ready without a brief and fabricated heading/page/node locations', () => {
+    const root = fixture();
+    try {
+      fs.writeFileSync(path.join(root, 'notes.md'), '# Notes\n```\n# Fenced fabrication\n```\n<!-- # Comment fabrication -->\n');
+      fs.writeFileSync(path.join(root, 'brief.pdf'), '%PDF-1.4\n/Type /Page\n');
+      const noBrief = validGreenfieldReport();
+      noBrief.inspectedFiles = ['notes.md'];
+      noBrief.uninspectedFiles = ['requirements/BRIEF.md'];
+      noBrief.design.readiness = 'ready';
+      noBrief.design.requirements[0].source = { kind: 'conversation', reference: 'chat' };
+      assert.ok(validateReport(noBrief, { repoRoot: root }).some((item) =>
+        /inspected product brief/.test(item)));
+
+      for (const heading of ['Fenced fabrication', 'Comment fabrication']) {
+        const report = validReport();
+        report.inspectedFiles = ['notes.md'];
+        report.findings[0].sources = [{ path: 'notes.md', heading }];
+        assert.ok(validateReport(report, { repoRoot: root }).some((item) =>
+          /heading does not exist/.test(item)), heading);
+      }
+      const page = validReport();
+      page.inspectedFiles = ['brief.pdf'];
+      page.findings[0].sources = [{ path: 'brief.pdf', page: 9999 }];
+      assert.ok(validateReport(page, { repoRoot: root }).some((item) =>
+        /exceeds PDF page count/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('applies must-not-inspect to non-verified finding sources', () => {
+    const root = fixture();
+    try {
+      const report = validReport();
+      report.findings[0].classification = 'inferred';
+      report.findings[0].supportingObservations = ['Route exists.'];
+      report.findings[0].sources = [{ path: 'src/routes/reports.js', line: 1 }];
+      report.uninspectedFiles = ['src/routes/reports.js'];
+      assert.ok(validateReport(report, {
+        repoRoot: root, mustNotInspect: ['src/routes'],
+      }).some((item) => /must-not-inspect scope/.test(item)));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('counts physical lines without treating a trailing newline as an extra citation line', () => {
     assert.equal(countPhysicalLines('content'), 1);
     assert.equal(countPhysicalLines('content\n'), 1);
@@ -175,7 +543,7 @@ describe('live-host System Design report contract', () => {
       report.unknowns = [{ topic: 'deployment' }];
       report.diagrams = [{ type: 'component', mermaid: ' ' }];
       const errors = validateReport(report, { repoRoot: root });
-      assert.ok(errors.some((item) => /unknowns\[0\] must include a reason/.test(item)));
+      assert.ok(errors.some((item) => /unknowns\[0\] must include a topic and a reason/.test(item)));
       assert.ok(errors.some((item) => /diagrams\[0\] must include type and Mermaid source/.test(item)));
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

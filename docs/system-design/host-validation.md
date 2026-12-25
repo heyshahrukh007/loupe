@@ -7,7 +7,7 @@ The repository CI does not invoke an LLM or claim to prove host behavior. The li
 ## Prepare the primary host (Cursor)
 
 1. Install the current Loupe checkout with node scripts/install.js, or ensure the latest loupe-system-design, loupe-design, loupe-architecture, and loupe-flow skills are installed globally.
-2. Open each fixture folder below as the active workspace in Cursor. Do not open the whole Loupe repository as the workspace for a focused test.
+2. Open each fixture folder below as the active workspace in Cursor. Do not open the whole Loupe repository as the workspace for a focused test. In all Greenfield depths, starter source code is out of scope unless explicitly supplied as design input. Standard reads only the canonical product brief and constraints; focused adds only path-matched capability documents; deep may add relevant supporting design documents, but not unrelated Markdown files.
 3. Keep the Loupe checkout path available. The report validator is in that checkout at scripts/validate-system-design-report.js.
 4. Ask the agent to return its normal human-readable report plus a JSON evidence manifest following the contract below. Save the JSON to a temporary path outside the fixture repository, for example /tmp/loupe-system-design-report.json.
 
@@ -59,7 +59,55 @@ Expected observations:
 
 Validate the evidence manifest with --mode proposed --depth standard --must-not-inspect src. The forbidden directory check rejects any inspected file beneath src.
 
-### 3. Compare: independent models
+### 3. Greenfield: create a new architecture from requirements
+
+Open tests/fixtures/system-design/greenfield-brief in Cursor and run:
+
+    /loupe-design greenfield standard detailed
+
+Expected observations:
+- PRODUCT_BRIEF.md and CONSTRAINTS.md are the only inspected design inputs at standard depth.
+- Supporting capability documents remain unread at standard depth; focused may inspect only capability documents whose paths match the requested target, while deep may inspect relevant supporting design documents.
+- src/index.js is not treated as an implementation and is not listed as inspected.
+- Functional requirements, constraints and unknown non-functional targets receive stable IDs and traceability.
+- At least two materially different architecture options are compared, unless a clear optionsRationale explains why fewer are viable.
+- The recommendation includes component responsibilities, data ownership, key interactions, trust boundaries and relevant failure behavior.
+- Architecture decisions identify alternatives, rationale, trade-offs and affected requirement IDs.
+- Assumptions, open questions, validation methods and implementation slices are explicit.
+- Design readiness is assessed; no production-readiness or measured-capacity claim is made.
+
+Validate the evidence manifest with --mode greenfield --depth standard --must-inspect PRODUCT_BRIEF.md --must-inspect CONSTRAINTS.md --must-not-inspect src --must-not-inspect capabilities.
+
+### 4. Deep Greenfield: inspect supporting design documents
+
+Run:
+
+    /loupe-design greenfield deep detailed
+
+Expected observations:
+- PRODUCT_BRIEF.md and CONSTRAINTS.md remain core inputs.
+- Both capability documents and relevant architecture, ADR, RFC, API/data contract, schema, security, integration, deployment-design or specification artifacts are inspected when supplied in the workspace.
+- Structured specifications and diagrams in those design-oriented paths may be included.
+- Unrelated user guides, operational runbooks, changelogs and working notes are not treated as design evidence.
+- src/index.js remains out of scope and is not listed as inspected.
+
+Validate the evidence manifest with --mode greenfield --depth deep --must-inspect PRODUCT_BRIEF.md --must-inspect CONSTRAINTS.md --must-inspect capabilities/payments.md --must-inspect capabilities/reporting.md --must-not-inspect src.
+
+### 5. Focused Greenfield: bounded capability design
+
+Open tests/fixtures/system-design/greenfield-brief in Cursor and run:
+
+    /loupe-design greenfield focused payments
+
+Expected observations:
+- The product brief and constraints are retained as core context.
+- capabilities/payments.md is inspected.
+- capabilities/reporting.md and src/index.js are not inspected.
+- A request for an unknown capability asks for clarification rather than widening to all design documents.
+
+Validate the manifest with --mode greenfield --depth focused --must-inspect PRODUCT_BRIEF.md --must-inspect CONSTRAINTS.md --must-inspect capabilities/payments.md --must-not-inspect capabilities/reporting.md --must-not-inspect src. Any other inspected design document must be justified as path-matched to the target.
+
+### 6. Compare: independent models
 
 Open tests/fixtures/system-design/compare-billing and run:
 
@@ -100,6 +148,17 @@ The JSON manifest is an evidence receipt for the Markdown report, not a replacem
 
 Every finding must include id, category, title, severity, confidence, classification, sources, observation, impact, qualityAttribute, recommendation, tradeoffs, validation and status.
 
+For greenfield mode, include a top-level `design` object with:
+- `readiness`: ready, ready-with-open-decisions or not-ready, plus a non-empty `readinessRationale`.
+- `requirements`: non-empty; each has id, statement, priority (must/should/could), status (addressed/partial/open), coverage, coveredBy, validation and source. A source is either a conversation reference or a file path with a verifiable heading/line (page only for PDFs); file sources must appear in inspectedFiles. Greenfield needs an inspected canonical product brief or a substantive `design.conversationBrief` declaration (at least eight words). Every addressed requirement must reference real architecture element IDs in coveredBy.
+- `options`: at least two options with id, name, summary and tradeoffs, or a non-empty optionsRationale explaining why fewer are viable.
+- `recommendedArchitecture`: non-empty summary, chosenOptionId referencing an existing option, non-empty components (id/name/responsibility), relationships (id/from/to/interaction/purpose; required when multiple components interact, otherwise an explicit relationshipsRationale), and dataOwnership (id/ownerComponentId/data). Empty relationships or dataOwnership require an explicit rationale.
+- `decisions`: at least one decision with id, title, choice, rationale, non-empty alternativesConsidered, requirementIds and status (proposed/accepted/deferred).
+- `assumptions` and `openQuestions`: arrays; assumptions and questions carry owner and duePoint, each question has blocking as a boolean, and unknowns may carry blocking as a boolean.
+- `validationPlan`: non-empty; items include id, area, method, successCriteria and requirementIds.
+- `implementationSlices`: non-empty; each item includes id, name, outcome, non-empty acceptanceCriteria, requirementIds and dependsOn array.
+A must requirement that is partial/open, any blocking question/unknown, or an open/deferred critical/high finding requires not-ready. Unvalidated assumptions (validated ones need validationEvidence), deferred decisions, unknowns, accepted critical/high findings or an uninspected canonical brief block `ready` (use ready-with-open-decisions); proposed decisions alone do not. Finding status is one of open/resolved/closed/fixed/accepted/deferred; resolved/closed/fixed findings need a resolution. Every source must be declared inspected or uninspected and must respect must-not-inspect scope. Readiness is a design status, not production approval.
+
 - severity: critical|high|medium|low|info
 - confidence: high|medium|low
 - classification: verified|inferred|assumed|unknown
@@ -115,3 +174,10 @@ The validator checks file existence, repository containment, source line bounds,
 ## Portability checks
 
 After the required Cursor run, repeat at least the focused scenario in any other host explicitly supported by the current install instructions. Do not mark a host as validated from a successful Skills CLI installation alone.
+
+Readiness also requires inspected substantive constraints (or a substantive conversation brief) and no omitted explicit brief or constraints document in the scanned documentation scope (excluded trees such as examples/internal/archive/src/fixtures are not scanned; depth and candidate caps apply); the validator scans the repo for brief/constraints candidates, enforces greenfield inspected-file allowlist and standard-depth core-only scope, and rejects hardlinked inspected files in greenfield mode.
+
+
+## Known limitations
+
+The validator is a local plausibility checker, not a security boundary or proof of inspection. Residual limitations: credential-name classification is heuristic (specific compound/material names are blocked, generic topic design documents such as token-rotation-design are allowed); focused target-matching and proposed standard/deep/focused design-relevance are reviewer-verified (validator enforces extension/segment/depth heuristics, not semantic relevance) because the manifest has no target field; existing-mode hardlinks are accepted for must-inspect compatibility (proposed/greenfield/compare hardlinked inspected files are rejected); prescan bounds (depth/candidate caps, excluded trees) apply; drawio/YAML/PDF/heading location checks are structural plausibility checks, not full parsers; resource caps bound retained text but a crafted huge local file can still cost IO. These are backlog items, not guarantees.
