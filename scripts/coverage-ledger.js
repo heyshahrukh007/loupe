@@ -170,7 +170,17 @@ const STATUS_NOUN_HEADS =
   'approvals|reviews|verifications|work|changes?|' +
   'builds?|releases?|deployments?|migrations?|' +
   'workflows?|runs?|operations?|branches|commits?|' +
-  'checkouts?|launches|data';
+  'checkouts?|launches|data|' +
+  // Money nouns are domain heads the same way:
+  // "pending balance cannot be spent", "pending
+  // withdrawal requires owner approval", pending
+  // deposits/payouts/funds/settlements name the money
+  // state under review, not a deferral. A bare noun
+  // phrase ("pending balance") is still no claim.
+  'balances?|withdrawals?|deposits?|payouts?|' +
+  'settlements?|funds?|credits?|debits?|holds?|' +
+  'loans?|amounts?|earnings|proceeds|wallets?|' +
+  'ledgers?';
 const STATUS_NOUN_MARKER =
   '(?:pending|unknown|unverified|wip|' +
   '(?:work[\\s\\-_]+)?in[\\s\\-_]+progress|inprogress|' +
@@ -192,11 +202,33 @@ const STATUS_NOUN_MARKER =
 // controls/security controls in place or apply, best
 // practices followed, industry standard, common sense,
 // obvious, trust me, ditto, same as before, unchanged,
-// existing invariant, and their kin) name neither.
+// existing invariant, and their kin) name neither. The
+// attestation families generalise the same way: an
+// adverb/participle assurance (manually verified,
+// carefully checked, properly secured, adequately/
+// appropriately handled, double-checked, signed off),
+// a generic subject with a handled/works/exist/in-place
+// predicate (security/auth is handled, access control/
+// permissions/validation works, defenses in place,
+// safeguards exist), a first-person attestation (we
+// checked/reviewed/verified), a generic check outcome
+// (audit passed, scan clean, tests pass), a requirement
+// appeal (meets requirements), a nothing/no-findings
+// assurance (nothing suspicious, no vulns), a flawless
+// claim (issue-free, risk-free, bulletproof, rock
+// solid, good to go, lgtm), and a reference with no
+// claim (see previous, identical, example/sample
+// invariant) name no subject or invariant either. A
+// specific subject claim still validates: "security
+// headers are set on every response", "auth tokens
+// expire after one hour", "access control denies
+// cross-tenant reads", "permissions are owner-scoped",
+// "validation rejects oversized payloads", "password
+// policy meets requirements for length and rotation".
 function isFillerField(text) {
   const joined = text.split(/[^a-z0-9]+/).filter(Boolean)
     .join(' ');
-  return /^(?:see|refer to|check|consult) (?:the |a )?(?:ticket|issue|discussion|doc|document|link|notes?|thread|record|above|below|elsewhere)$/
+  return /^(?:see|refer to|check|consult) (?:the |a )?(?:ticket|issue|discussion|doc|document|link|notes?|thread|record|above|below|elsewhere|previous|prior|earlier|preceding|(?:previous|prior|earlier|last) (?:check|review|invariant|entry|result|one))$/
       .test(joined) ||
     /^as (?:discussed|agreed|noted|mentioned|above|below|expected|usual|before|planned)$/
       .test(joined) ||
@@ -207,17 +239,41 @@ function isFillerField(text) {
     // Bare attestation/assurance: an optional pronoun,
     // copula, or looks/seems, an optional adverb, and a
     // participle or assurance adjective, alone.
-    /^(?:(?:it|this|that|everything|all) )?(?:(?:is|are|was|were|looks|seems|appears) )?(?:(?:properly|correctly|fully|thoroughly|well) )?(?:verified|confirmed|validated|reviewed|checked|tested|inspected|examined|audited|assessed|evaluated|approved|passed|passing|clean|secure|safe|fine|ok|okay|good|correct|proper|sound|solid|robust|hardened|compliant|complete|done|finished|clear|obvious|evident|self evident|trivial|unchanged|handled|implemented|enforced|configured|protected|covered|addressed|resolved|mitigated|fixed)(?: (?:properly|correctly|fully|thoroughly|well))?$/
+    /^(?:(?:it|this|that|everything|all) )?(?:(?:is|are|was|were|looks|seems|appears) )?(?:(?:properly|correctly|fully|thoroughly|well|manually|carefully|adequately|appropriately|duly|formally|independently|rigorously|closely|double) )?(?:verified|confirmed|validated|reviewed|checked|tested|inspected|examined|audited|assessed|evaluated|approved|passed|passing|clean|secure|secured|safe|fine|ok|okay|good|correct|proper|sound|solid|rock solid|robust|hardened|compliant|complete|done|finished|clear|obvious|evident|self evident|trivial|unchanged|handled|implemented|enforced|configured|protected|covered|addressed|resolved|mitigated|fixed|signed off|bulletproof|bullet proof|flawless|faultless|identical)(?: (?:properly|correctly|fully|thoroughly|well|manually|carefully|adequately|appropriately))?$/
+      .test(joined) ||
+    // First-person attestation, alone.
+    /^(?:we|i|the team) (?:double )?(?:checked|reviewed|verified|tested|audited|inspected|examined|confirmed|validated|signed off)(?: (?:it|this|that|everything|all))?$/
+      .test(joined) ||
+    // Requirement appeal with no requirement named.
+    /^(?:(?:it|this|that) )?(?:meets?|met|satisf(?:y|ies|ied)|compl(?:y|ies|ied)(?: with)?|conforms? to) (?:the |all )?(?:requirements?|standards?|criteria|policy|policies|specifications?|specs?|guidelines?|rules?)$/
+      .test(joined) ||
+    // Generic check outcome, alone.
+    /^(?:the )?(?:audit|scan|tests?|checks?|review|inspection|suite|ci)(?: (?:is|are|was|were))? (?:passed|passes|pass|clean|complete|completed|successful|succeeded|green|ok|fine|done)$/
+      .test(joined) ||
+    // Flawless / ready claim, alone.
+    /^(?:issue|risk|bug|error|flaw|vulnerability|vuln) free$/
+      .test(joined) ||
+    /^(?:good|ready) to (?:go|ship|merge|deploy)$/
+      .test(joined) ||
+    /^(?:lgtm|looks good(?: to me)?)$/.test(joined) ||
+    /^identical(?: to (?:before|above|previous|previously|last time))?$/
       .test(joined) ||
     // Works-as-intended family, alone.
     /^(?:(?:it|this|that|everything) )?(?:works|worked|working|functions|functioning|behaves|behaving|operates|operating)(?: (?:fine|correctly|properly|well|as intended|as expected|as designed|as specified))?$/
       .test(joined) ||
     // Nothing/no-findings family, alone.
-    /^(?:nothing|no (?:issues?|findings?|problems?|concerns?|errors?|vulnerabilities))(?: (?:to report|found|detected|identified|wrong|here))?$/
+    /^(?:nothing(?: (?:suspicious|concerning|alarming|unusual|amiss|wrong|to report|found|detected|identified|here))?|no (?:issues?|findings?|problems?|concerns?|errors?|vulnerabilities|vulns?|flaws?|defects?|holes?|risks?)(?: (?:to report|found|detected|identified|wrong|here))?)$/
       .test(joined) ||
     // In-place/apply family: controls with no subject
     // they protect name no invariant.
     /^(?:(?:the|all|security|access|authentication|authorization) )?(?:(?:controls?|safeguards?|protections?|measures?|checks?|guards?|polic(?:y|ies)) )?(?:(?:is|are) )?(?:in place|in order|apply|applies|applied|enforced|implemented)$/
+      .test(joined) ||
+    // Generic-subject handled/works/exist family: a
+    // security/auth/access-control/permissions/
+    // validation/defenses/safeguards subject with only
+    // a handled/works/exist/in-place predicate names no
+    // invariant it protects.
+    /^(?:the )?(?:security|auth|authentication|authorization|access control|permissions?|validation|defenses?|defences?|safeguards?|controls?|protections?|measures?|guards?|checks?|polic(?:y|ies))(?: (?:is|are))? (?:handled|enforced|implemented|configured|in place|in order|applied|covered|addressed|works?|exists?|apply|applies|holds?|pass|passes|passed)$/
       .test(joined) ||
     // Best-practice/industry-standard/common-sense
     // appeals, alone or with a follows/per lead-in.
@@ -230,8 +286,9 @@ function isFillerField(text) {
       .test(joined) ||
     /^(?:as before|no changes?|still (?:valid|holds|applies|unchanged))$/
       .test(joined) ||
-    // Existing/current invariant with no invariant named.
-    /^(?:the )?(?:existing|current|same|usual|standard) (?:invariants?|checks?|controls?|rules?)(?: (?:holds?|applies|apply|passes|passed|unchanged))?$/
+    // Existing/current/example invariant with no
+    // invariant named.
+    /^(?:the )?(?:existing|current|same|usual|standard|example|sample|demo|illustrative|template) (?:invariants?|checks?|controls?|rules?)(?: (?:holds?|applies|apply|passes|passed|unchanged))?$/
       .test(joined);
 }
 function isPlaceholderField(value, options = {}) {

@@ -267,9 +267,26 @@ function stripHeadingPrefix(text) {
 // first, so a deleted qualifier beside live policy
 // ("Exclusions ~~demo~~", "confirmed ~~pending~~")
 // also does not void the live text.
+// Round 44 deleted shapes, same judgement in every
+// rendering: a line-through style or class on any
+// element (<span style="text-decoration:
+// line-through">confirmed</span>, <span
+// class="line-through">, strikeout/strikethrough
+// class kin), Pandoc bracketed spans
+// ([confirmed]{.strikeout} and kin), and
+// entity-encoded tildes (&#126;&#126;confirmed
+// &#126;&#126;, hex and &tilde; spellings) are
+// deleted text exactly like ~~confirmed~~.
 function stripDeletedText(text) {
   return String(text)
+    .replace(/&#0*126;|&#x0*7e;|&tilde;/gi, '~')
     .replace(/<(s|del|strike)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi,
+      ' ')
+    .replace(
+      /<([a-z][a-z0-9-]*)\b[^>]*(?:style\s*=\s*["'][^"']*line-through|class\s*=\s*["'][^"']*(?:line-through|strikeout|strikethrough))[^>]*>[\s\S]*?<\/\1\s*>/gi,
+      ' ')
+    .replace(
+      /\[[^\]]*\]\{[^}]*\.(?:strikeout|strikethrough|del|deleted|s)(?![a-z0-9_-])[^}]*\}/gi,
       ' ')
     .replace(/~~[\s\S]*?~~/g, ' ');
 }
@@ -653,7 +670,12 @@ function splitValueArgs(text) {
 function styleDeclHides(style) {
   const zero = '(?:0(?:\\.0+)?|\\.0+)';
   if (/display:none|visibility:(?:hidden|collapse)/.test(style) ||
-      /content-visibility:hidden/.test(style)) {
+      /content-visibility:hidden/.test(style) ||
+      // Deleted rendering (round 44): a line-through
+      // declaration strikes the text it styles, inline
+      // or in a <style> rule, like <s> element text.
+      /text-decoration(?:-line)?:[^;]*line-through/
+        .test(style)) {
     return true;
   }
   if (new RegExp('opacity:' + zero + '(?:%|;|$|!)').test(style) ||
@@ -1148,7 +1170,28 @@ function isHiddenTag(tag, attrs, rules, ancestors, siblings) {
     }
     if (segments.some((segment) =>
         ['hidden', 'hide', 'invisible', 'collapsed',
-          'offscreen'].includes(segment))) return true;
+          'collapsing', 'offscreen', 'clipped',
+          'strikeout', 'strikethrough'].includes(segment))) {
+      return true;
+    }
+    // Round 44 hidden utility shapes: a11y-only /
+    // accessibility-only (screen-reader-only kin),
+    // transparent text, opacity-00, font-size-0,
+    // clip, visibility-collapse, and a line-through
+    // class (deleted text) hide like sr-only.
+    if (segments.includes('only') &&
+        segments.some((segment) =>
+          ['sr', 'a11y', 'accessibility', 'visually',
+            'screen', 'reader'].includes(segment))) {
+      return true;
+    }
+    if (segments.join('-') === 'transparent' ||
+        segments.join('-') === 'clip' ||
+        segments.join('-') === 'line-through' ||
+        segments.join('-') === 'visibility-collapse' ||
+        segments.join('-') === 'font-size-0') return true;
+    if (segments[0] === 'opacity' &&
+        /^0+$/.test(segments[1] || '')) return true;
     if (segments.includes('sr') &&
         segments.includes('only')) return true;
     if (segments[0] === 'd' &&
@@ -1183,14 +1226,19 @@ function isHiddenTag(tag, attrs, rules, ancestors, siblings) {
     if (textSize && isZeroValue(
         normalizeStyle(textSize[1]))) return true;
   }
+  // Round 44: a far-off arbitrary position
+  // (left-[-9999px] and kin) renders off-screen, and
+  // a zero-size box class alone (w-0, h-0, size-0)
+  // collapses its content like the overflow-clipped
+  // pair always did.
+  if (lower.some((name) =>
+      /^-?(?:left|top|right|bottom|indent|ml|mr|mt|mb|translate-x|translate-y)-\[-\d{3,}(?:px|rem|em)?\]$/
+        .test(name))) return true;
   const zeroWidth = lower.some((name) =>
     ['w-0', 'size-0', 'max-w-0', 'width-0'].includes(name));
   const zeroHeight = lower.some((name) =>
     ['h-0', 'size-0', 'max-h-0', 'height-0'].includes(name));
-  const overflowClipped = lower.some((name) =>
-    ['overflow-hidden', 'overflow-clip', 'overflow-x-hidden',
-      'overflow-y-hidden'].includes(name));
-  return (zeroWidth || zeroHeight) && overflowClipped;
+  return zeroWidth || zeroHeight;
 }
 function visibleLines(lines) {
   const rules = styleBlockRules(lines);
@@ -1459,7 +1507,16 @@ function parseModel(relative, text) {
       return;
     }
     if (index > 0 && setext.has(index - 1)) return; // underline
-    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    const rawHeadingLine = /^(#{1,6})\s+(.*)$/
+      .exec(rawLines[index] || '');
+    // A heading whose whole text is deleted/hidden
+    // markup (## <span class="line-through">
+    // Exclusions</span>) renders as a bare marker in
+    // the visible line; judge the raw heading so it
+    // closes any live section instead of leaving the
+    // entries below it in the previous one.
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line) ||
+      (/^#{1,6}$/.test(line.trim()) ? rawHeadingLine : null);
     if (heading) {
       const rawHeading = /^(#{1,6})\s+(.*)$/
         .exec(rawLines[index] || '');
@@ -1839,7 +1896,13 @@ function exclusionScope(entry) {
   const NEGATED_GLYPHS = ['\u220c', '\u2262', '\u21ae',
     '\u2249', '\u2204', '\u2284', '\u2285', '\u226d',
     '\u2224', '\u2226', '\u2288', '\u2289'];
-  let rawText = String(entry.text || '')
+  // Deleted scope text (~~`src/a.js`~~, Pandoc
+  // [`src/a.js`]{.strikeout}, entity-tilde and
+  // line-through spellings, round 44) is removed
+  // before mention judging; the empty Scope: field
+  // left behind is unresolved below, never widened
+  // to category-only.
+  let rawText = stripDeletedText(String(entry.text || ''))
     .replace(/\u2260/g, '\uE002').replace(/\u2209/g, '\uE003');
   NEGATED_GLYPHS.forEach((glyph, at) => {
     rawText = rawText.split(glyph)

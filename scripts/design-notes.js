@@ -27,8 +27,12 @@
 // Exit codes: 0 valid, 1 blocking fitness drift (missing/failed
 // check, stale ADR/invariant, accepted ADR with no confirmation
 // check), 10 incomplete (required note missing, zero notes
-// inspected, tracked fitness drift), 64 invalid usage/input. Zero
-// dependencies, symlinks never followed.
+// inspected, tracked fitness drift), 64 invalid usage/input.
+// --allow-partial downgrades a missing-required-note gap to
+// exit 0 only when at least one note was inspected: with zero
+// notes inspected it still exits 10, because a partial pass
+// over nothing inspected nothing. Zero dependencies, symlinks
+// never followed.
 
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -696,7 +700,13 @@ function parseFitness(root, text, options = {}) {
     ids.add(id);
     const fields = {};
     for (const line of bullets(section.body)) {
-      const field = /^([A-Za-z]+):\s*(.+)$/.exec(line);
+      // Bold labels (- **Protects:** ..., - **Mode**: ...)
+      // and checkbox bullets (- [ ] Protects: ...) are the
+      // same field spelled the way markdown registries are
+      // commonly written; accept them instead of reporting a
+      // misleading missing-Mode error for a complete entry.
+      const field = /^(?:\[[ xX]\]\s+)?(?:\*\*)?([A-Za-z]+)(?:\*\*)?:(?:\*\*)?\s*(.+)$/
+        .exec(line);
       if (!field) continue;
       const key = field[1].toLowerCase();
       if (key in fields) {
@@ -829,30 +839,57 @@ function parseFitness(root, text, options = {}) {
         'fix the check as the error describes';
       continue;
     }
-    const npmMatch = /^npm\s+(?:run\s+([A-Za-z0-9:_-]+)|test)$/.exec(command);
+    // Package-manager script checks shape-validate against
+    // package.json scripts, whichever manager spells them:
+    // npm run <name>/npm test, pnpm run <name>/pnpm <name>/
+    // pnpm test, yarn run <name>/yarn <name>/yarn test, and
+    // bun run <name> (bun test is bun's own test runner, not
+    // the package.json test script, so it stays an unknown
+    // shape below). A bare pnpm/yarn subcommand that is the
+    // manager's own verb (install, add, dlx, ...) is not a
+    // script name and likewise stays unknown, never drift
+    // against a same-named script it would not run.
+    const RESERVED_PM = new Set(['install', 'add', 'remove', 'rm',
+      'dlx', 'exec', 'create', 'init', 'publish', 'pack', 'audit',
+      'outdated', 'update', 'upgrade', 'link', 'unlink', 'why',
+      'list', 'info', 'config', 'cache', 'version', 'workspace',
+      'workspaces', 'set', 'plugin', 'node', 'store', 'fetch',
+      'prune', 'rebuild', 'root', 'bin', 'env', 'setup', 'deploy',
+      'import', 'patch', 'run', 'test']);
+    const pmRun = /^(npm|pnpm|yarn|bun)\s+run\s+([A-Za-z0-9:_-]+)$/
+      .exec(command);
+    const pmBare = /^(npm|pnpm|yarn)\s+([A-Za-z0-9:_-]+)$/
+      .exec(command);
+    const npmMatch = pmRun || (pmBare &&
+      (pmBare[2] === 'test' ||
+        (pmBare[1] !== 'npm' && !RESERVED_PM.has(pmBare[2])))
+      ? pmBare : null);
     const nodeMatch = /^node\s+(\S+\.(?:js|mjs|cjs))((?:\s+\S+)*)$/
       .exec(command);
     if (npmMatch) {
       const scripts = packageScripts(root);
-      const scriptName = npmMatch[1] || 'test';
+      const manager = npmMatch[1];
+      const scriptName = npmMatch[2];
       if (!scripts || typeof scripts[scriptName] !== 'string') {
         drift('fitness-missing-check',
-          id + ' check "npm ' + (npmMatch[1] ? 'run ' + scriptName : 'test') +
+          id + ' check "' + command +
             '" exists in package.json scripts',
-          'Fitness ' + id + ' check names a missing npm script: ' +
-            scriptName,
+          'Fitness ' + id + ' check names a missing ' + manager +
+            ' script: ' + scriptName,
           'Restore the script, repoint the entry, or retire it.');
       }
-      // npm commands are never executed by --run-fitness (only
-      // node <script> runs, no shell): under --run-fitness they are
-      // not-executed and the run is incomplete (exit 10), never a
-      // silent pass. Without --run-fitness they are referenced.
+      // Package-manager commands are never executed by
+      // --run-fitness (only node <script> runs, no shell):
+      // under --run-fitness they are not-executed and the run
+      // is incomplete (exit 10), never a silent pass. Without
+      // --run-fitness they are referenced.
       entry.status = entry.status === 'drift' ? 'drift'
         : options.runFitness ? 'not-executed' : 'referenced';
       if (entry.status === 'not-executed') {
         entry.notExecutedReason = 'only command: node <script> ' +
           'checks execute under --run-fitness — ' +
-          'npm/script:/reference: checks are shape-validated only';
+          manager + '/script:/reference: checks are ' +
+          'shape-validated only';
         entry.notExecutedAdvice =
           'rewrite as command: node <script> to execute it';
       }
@@ -927,10 +964,14 @@ function parseFitness(root, text, options = {}) {
         }
       }
     } else {
-      // Unknown command shape (curl ... | sh, make ...): its
-      // existence/shape cannot be validated like node/npm checks,
-      // so it is a named gap (not-executed, exit 10) with or
-      // without --run-fitness — never a referenced clean pass.
+      // Unknown command shape (curl ... | sh, make ...,
+      // node check.ts — only .js/.mjs/.cjs node scripts are
+      // an executable/shape-validated form, so a TypeScript
+      // check gaps here until it is compiled or wrapped):
+      // its existence/shape cannot be validated like
+      // node/package-manager checks, so it is a named gap
+      // (not-executed, exit 10) with or without
+      // --run-fitness — never a referenced clean pass.
       // The gap wording is mode-accurate: plain validate must
       // not blame a --run-fitness flag that is not in use.
       entry.status = 'not-executed';
@@ -944,11 +985,13 @@ function parseFitness(root, text, options = {}) {
         entry.notExecutedReason = 'plain validate mode does ' +
           'not execute checks, and this command shape cannot ' +
           'be shape-validated like command: node <script>, ' +
-          'npm, script:, or reference: checks';
+          'npm, script:, or reference: checks' +
+          ' (pnpm/yarn/bun script checks likewise; ' +
+          'node <check>.ts is not a validated form)';
         entry.notExecutedAdvice = 'rewrite it as a shape ' +
           'validate can check (command: node <script>, ' +
-          'npm run <name>/npm test, script: <path>, or ' +
-          'reference: <path>)';
+          'npm run <name>/npm test, pnpm/yarn/bun script ' +
+          'forms, script: <path>, or reference: <path>)';
       }
     }
   }
@@ -1348,7 +1391,8 @@ function main(argv) {
     console.error('design-notes: --run-fitness executes only ' +
       'command: node <script> checks named by this repo\'s fitness ' +
       'registry (npm/script:/reference: checks are shape-validated ' +
-      'only and gap, exit 10 — they never execute). Re-run with ' +
+      'only and gap, exit 10 — they never execute; ' +
+      'pnpm/yarn/bun script checks likewise). Re-run with ' +
       '--i-trust-this-repo only if you trust this repo\'s code.');
     return 64;
   }
@@ -1357,7 +1401,8 @@ function main(argv) {
       'only command: node <script> fitness checks from ' +
       path.resolve(root) + ' (trusted-repo mode, scrubbed ' +
       'environment); npm/script:/reference: checks are ' +
-      'shape-validated only and gap (exit 10), never executed');
+      'shape-validated only and gap (exit 10), never executed ' +
+      '(pnpm/yarn/bun script checks likewise)');
   }
   try {
     if (fs.lstatSync(path.resolve(root)).isSymbolicLink()) {

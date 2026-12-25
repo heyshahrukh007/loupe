@@ -100,13 +100,21 @@ regenerates is not proof (the shape rule also refuses
 `.<tool>_cache`, `<x>-generated`, `<x>-build`,
 `<x>-output`/`output-<x>`, `<x>-tmp`, and kin
 spellings), served trees `www`/`wwwroot`/`htdocs`/`html`/
-`webroot`/`docroot`, hyphen-suffix siblings of an
+`webroot`/`docroot` and the served/application trees
+`served`/`serve`/`server`/`web`/`website`/`content`/
+`templates`/`views`/`pages`/`api`/`handlers`/
+`controllers`/`middleware`/`plugins`/`extensions`/
+`themes`, hyphen-suffix siblings of an
 ephemeral stem (`dist-prod`/`out-dir` and kin),
 `caches`/`scratch`/`env`/`packages`/`.npm`, and artifact
 suffixes `.bak`/`~`/`.orig`/`.swp` (backup/editor),
 `.min.js`/`.bundle.js`/`.js.map` (minified/bundled/
-mapped), `.zip`/`.tar.gz` (archive), and
-`.exe`/`.dll`/`.so`/`.class`/`.pyc` (compiled binary) —
+mapped), `.zip`/`.tar.gz` (archive),
+`.exe`/`.dll`/`.so`/`.class`/`.pyc` (compiled binary),
+and package/installer/image/native/database/document
+suffixes `.whl`/`.egg`/`.gem`/`.nupkg`/`.vsix`/`.crx`/
+`.xpi`/`.apk`/`.ipa`/`.dmg`/`.pkg`/`.msi`/`.deb`/`.rpm`/
+`.iso`/`.img`/`.pyd`/`.core`/`.db`/`.sqlite`/`.pdf` —
 none of those is proof. `.loupe/poc/` and a plain `poc/`
 tree stay accepted. Baseline create records the
 artifact hash in the baseline `files` map (even under `.loupe/`,

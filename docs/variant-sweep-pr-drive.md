@@ -238,7 +238,13 @@ node <loupe>/scripts/pr-ledger.js check .loupe/pr-ledger.json \
   the repository
   toplevel (a subdirectory root would hide files outside it;
   exit 64), skip-worktree / assume-unchanged files are named
-  gaps because `git diff` cannot see their modifications, scope
+  gaps because `git diff` cannot see their modifications —
+  including inside a submodule, where gitignored content
+  and hidden-index (skip-worktree / assume-unchanged)
+  files are invisible to the submodule's own status
+  exactly as at the top level, so the submodule is named
+  in `dirtySubmodules` and convergence is a gap
+  (exit 10), recursively for nested submodules — scope
   violation filenames are bidi-sanitized in output, and git is
   invoked with dangerous repo config (`core.fsmonitor`,
   `core.hooksPath`, external diff/pager, `ext::` transport)

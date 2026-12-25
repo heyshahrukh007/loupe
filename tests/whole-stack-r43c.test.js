@@ -430,9 +430,9 @@ describe('r43c docs and changelog disclosure', () => {
       changelog.indexOf('- Round-42 Should backlog'));
     assert.doesNotMatch(round41, /recounted at 13,560/);
     assert.match(changelog,
-      /entry-points\.js heuristic is 14,651 lines/);
+      /entry-points\.js heuristic is 15,628 lines/);
     assert.match(changelog,
-      /recounted at 14,651 lines after round-43\s+code landed/);
+      /recounted at 15,628 lines after round-44\s+code landed/);
     // Stale round-39 format limitation is gone.
     assert.doesNotMatch(changelog,
       /may not judge an output `format`\s+change breaking/);

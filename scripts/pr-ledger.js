@@ -1263,32 +1263,60 @@ function ignoredFiles(root) {
 // over uninspected content. Name dirty, uninitialized, or
 // unreadable submodules as a gap. The submodule status runs
 // with the same filter neutralization as every other git call.
+// The same invisible-content rules apply inside the
+// submodule as in the superproject: gitignored content and
+// skip-worktree/assume-unchanged (hidden-index) files inside
+// a submodule are invisible to its status exactly as they
+// are at the top level, so a clean-looking submodule
+// carrying either is named too, recursively for nested
+// submodules (a cycle or excessive nesting is
+// uninspectable and named, never clean).
 function dirtySubmodules(root) {
-  const entries = gitFiles(root, ['ls-files', '-s', '-z']);
-  const paths = new Set();
-  for (const entry of entries) {
-    const match = /^160000 [0-9a-f]+ \d+\t(.+)$/.exec(entry);
-    if (match) paths.add(match[1]);
-  }
-  const dirty = [];
-  for (const relative of [...paths].sort()) {
-    const subRoot = path.join(root, relative);
-    try {
-      if (!fs.statSync(subRoot).isDirectory()) {
-        dirty.push(relative);
-        continue;
-      }
-      const status = gitText(subRoot,
-        ['status', '--porcelain=v1', '-z',
-          '--untracked-files=normal']);
-      if (status.split('\0').filter(Boolean).length) {
-        dirty.push(relative);
-      }
-    } catch (_) {
-      dirty.push(relative);
+  const seen = new Set();
+  const inspect = (repoRoot, depth) => {
+    const entries = gitFiles(repoRoot,
+      ['ls-files', '-s', '-z']);
+    const paths = new Set();
+    for (const entry of entries) {
+      const match = /^160000 [0-9a-f]+ \d+\t(.+)$/
+        .exec(entry);
+      if (match) paths.add(match[1]);
     }
+    const dirty = [];
+    for (const relative of [...paths].sort()) {
+      const subRoot = path.join(repoRoot, relative);
+      try {
+        if (!fs.statSync(subRoot).isDirectory()) {
+          dirty.push(relative);
+          continue;
+        }
+        const real = fs.realpathSync(subRoot);
+        if (seen.has(real) || depth >= 8) {
+          dirty.push(relative);
+          continue;
+        }
+        seen.add(real);
+        const status = gitText(subRoot,
+          ['status', '--porcelain=v1', '-z',
+            '--untracked-files=normal']);
+        if (status.split('\0').filter(Boolean).length ||
+            hiddenIndexFiles(subRoot).length ||
+            ignoredFiles(subRoot).length ||
+            inspect(subRoot, depth + 1).length) {
+          dirty.push(relative);
+        }
+      } catch (_) {
+        dirty.push(relative);
+      }
+    }
+    return dirty;
+  };
+  try {
+    seen.add(fs.realpathSync(root));
+  } catch (_) {
+    // The inspect below reports the unreadable root.
   }
-  return dirty;
+  return inspect(root, 0);
 }
 
 function scopeState(root, base) {

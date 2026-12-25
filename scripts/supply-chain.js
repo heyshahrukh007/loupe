@@ -129,14 +129,42 @@ function escapingLocalRange(range) {
 // wording, and over a traversal/absolute/URL/version-
 // range target (file:../outside, file:/abs/path,
 // workspace:*) still flags like any outside-tree link.
+// A query/fragment/version suffix on the path
+// (file:packages/foo?x=1, file:packages/foo#frag,
+// workspace:packages/foo@1.0.0 or @^1.0.0) is the same
+// link spelled with a suffix, canonicalised to the bare
+// path the same way -- a proven member keeps the member
+// gap, never a flag or duplicate, and a non-member
+// suffix target keeps the non-member gap. The suffix
+// never launders the path itself: a traversal/absolute/
+// URL target still flags, suffix or not, and a
+// non-version @ suffix (packages/foo@bar) is part of
+// the path it spells.
+function stripLinkSuffix(target) {
+  const path = target.split(/[?#]/)[0];
+  const slash = path.lastIndexOf('/');
+  const segment = path.slice(slash + 1);
+  const at = segment.lastIndexOf('@');
+  if (at > 0) {
+    const suffix = segment.slice(at + 1);
+    if (/^(?:\*|latest|v?\d[\w.+-]*|[\^~><=|].*)$/
+        .test(suffix)) {
+      return path.slice(0, slash + 1 + at);
+    }
+  }
+  return path;
+}
 function linkTargetPath(resolved) {
   if (!resolved || typeof resolved !== 'string') return null;
   const target = resolved.trim();
   const scheme = /^(?:file|link|portal|workspace):/i
     .exec(target);
-  if (scheme) return target.slice(scheme[0].length).trim();
+  if (scheme) {
+    return stripLinkSuffix(
+      target.slice(scheme[0].length).trim());
+  }
   if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return null;
-  return target;
+  return stripLinkSuffix(target);
 }
 function inTreeLinkTarget(resolved) {
   const target = linkTargetPath(resolved);
@@ -157,11 +185,14 @@ function inTreeLinkTarget(resolved) {
 // Canonical spelling of an in-tree link target, so the
 // member dedupe sees one package however the link is
 // written: "packages/foo/", "packages//foo",
-// "packages/./foo", "packages\\foo", "./packages/foo" and
+// "packages/./foo", "packages\\foo", "./packages/foo",
 // the scheme-prefixed "file:packages/foo" /
-// "link:./packages/foo" / "workspace:packages/foo" are
-// the member at "packages/foo", not a second version
-// of it. Returns null when the target escapes the tree.
+// "link:./packages/foo" / "workspace:packages/foo", and
+// the suffixed "file:packages/foo?x=1" /
+// "packages/foo#frag" / "workspace:packages/foo@1.0.0"
+// are the member at "packages/foo", not a second
+// version of it. Returns null when the target escapes
+// the tree.
 function canonicalLinkTarget(resolved) {
   const target = linkTargetPath(resolved);
   if (target === null) return null;

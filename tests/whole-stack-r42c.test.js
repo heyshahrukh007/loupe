@@ -440,6 +440,6 @@ describe('r42c docs and changelog disclosure', () => {
     assert.match(changelog, /`#12` and `owner\/repo#12`/);
     assert.match(changelog, /ignores the whole `info` block/);
     // entry-points figure recounted at 87c3683: unchanged.
-    assert.match(changelog, /entry-points\.js heuristic is 14,651/);
+    assert.match(changelog, /entry-points\.js heuristic is 15,628/);
   });
 });

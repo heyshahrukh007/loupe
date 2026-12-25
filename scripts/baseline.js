@@ -1606,8 +1606,13 @@ function scopeCovers(scope, file) {
   // cover nothing (token punctuation stripping must not erase it).
   if (/\b(?:covered|included|coverage)\?/i.test(scope)) return false;
   const stripToken = (token) => {
+    // Braces are not wrappers (round 44): a brace
+    // group with no comma alternative ({src/a.js})
+    // is a literal brace-spelled path and covers
+    // nothing, so { and } survive stripping and the
+    // mention never equals the file.
     let out = token
-      .replace(/^[`'"\u201c\u201d\u2018\u2019([{<*_~#>|\u2014\u2013+!~^\u00ac\u2717\u00d7\u2212\u2260\u2209\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289\u2716\u274c\u26d4\u2300\u2296\u229d\u233d\u2349\u235c\u2572\u29b8\u29bb\u29bc\u29f5\u29f6\u29f7\u2a38\u2012\u2015\u2e3a\u2e3b\ufe58\ufe63\u2208\u220b\u2261\u2282\u2283\u2248\u2223\u2225\u2194\u2203\u224d\u2286\u2287\u0334-\u0338\u20d2\u20d3\u20e0\u20e5\u20e6\u20eb=\u{1f5d9}\u{1f6ab}-]+/u, '');
+      .replace(/^[`'"\u201c\u201d\u2018\u2019([<*_~#>|\u2014\u2013+!~^\u00ac\u2717\u00d7\u2212\u2260\u2209\u220c\u2262\u21ae\u2298\u2205\u2718\u2715\u2573\u2a2f\u2010\u2216\u2249\u2204\u2284\u2285\u226d\u2224\u2226\u2288\u2289\u2716\u274c\u26d4\u2300\u2296\u229d\u233d\u2349\u235c\u2572\u29b8\u29bb\u29bc\u29f5\u29f6\u29f7\u2a38\u2012\u2015\u2e3a\u2e3b\ufe58\ufe63\u2208\u220b\u2261\u2282\u2283\u2248\u2223\u2225\u2194\u2203\u224d\u2286\u2287\u0334-\u0338\u20d2\u20d3\u20e0\u20e5\u20e6\u20eb=\u{1f5d9}\u{1f6ab}-]+/u, '');
     // Round 43: a leading negation glyph by shape family
     // (cross/ban/stop/circled-times and kin, lib.js
     // hasNegationGlyph) strips like the listed glyphs,
@@ -1617,7 +1622,7 @@ function scopeCovers(scope, file) {
       out = out.slice(glyphCluster[0].length);
     }
     return out
-      .replace(/[`'"\u201c\u201d\u2018\u2019)\]}>*_~!?\u2026.:;]+$/, '');
+      .replace(/[`'"\u201c\u201d\u2018\u2019)\]>*_~!?\u2026.:;]+$/, '');
   };
   // Space paths ("src/my file.js covered") tokenize into
   // fragments that never equal the file, so an accepted-risk

@@ -413,6 +413,37 @@ const ILLUSTRATIVE_QUALIFIERS = [
   'pre-release', 'exploratory', 'incubating',
   'notional', 'speculative', 'conjectural',
   'unauthenticated',
+  // Round 44 qualifier-adjective morphology: the
+  // alleged/apparent/ostensible/nominal/purported/
+  // supposed/presumed/reported/reputed/seeming/
+  // theoretical family (a claim that is only said to
+  // be so), the virtual/quasi/titular/unofficial/
+  // informal/illegitimate/indeterminate/lookalike/
+  // make-believe/rehearsal/iffy/sketchy family (a
+  // claim that is not really so), and the pretend/
+  // simulation/temporary/unverified/disputed/
+  // deleted/killed heading family, each with its
+  // -ly/-s/-ing/-ed siblings, qualify a confirmation
+  // or heading in either order like the families
+  // above.
+  'alleged', 'allegedly', 'allegation', 'allegations',
+  'apparent', 'apparently', 'ostensible', 'ostensibly',
+  'nominal', 'nominally', 'purported', 'purportedly',
+  'supposed', 'supposedly', 'presumed', 'presumably',
+  'presumptive', 'presumptively', 'reported',
+  'reportedly', 'reputed', 'reputedly', 'seeming',
+  'seemingly', 'theoretical', 'theoretically',
+  'virtual', 'virtually', 'quasi', 'titular',
+  'unofficial', 'unofficially', 'informal',
+  'informally', 'illegitimate', 'illegitimately',
+  'indeterminate', 'indeterminately', 'lookalike',
+  'lookalikes', 'look-alike', 'look-alikes',
+  'make-believe', 'makebelieve', 'rehearsal',
+  'rehearsals', 'iffy', 'sketchy', 'pretend',
+  'pretended', 'pretending', 'pretends', 'simulation',
+  'simulations', 'temporary', 'temporarily',
+  'unverified', 'disputed', 'disputing', 'deleted',
+  'killed',
 ];
 // Scope-state phrases, generated (round 34): every
 // in/under permutation of every state noun binds alike
@@ -819,14 +850,23 @@ const NEGATION_OVERLAYS = new Set([
 // erase/delete signs (\u2326, \u2327, \u232b, \u237b,
 // \u2421), and the dash/minus family (\u2010-\u2015,
 // \u2212, \u2796, \u2e3a, \u2e3b, \ufe58, \ufe63).
+// Round 44 saltire/solidus/delete kin, by the same
+// shape families: squared/circled saltire and
+// circled X (\u26dd, \u2b59, \u2bbe), the delete
+// symbol (\u2425, kin of \u2421), and the solidus
+// operators (big solidus/reverse-solidus
+// \u29f8/\u29f9 completing \u29f5-\u29f9, triple
+// solidus \u2afb and double solidus \u2afd) negate
+// attached, spaced, or bare like the crosses above.
 const NEGATION_GLYPH_RE = new RegExp(
   '[!~^\\u00ac\\u00d7\\u2010\\u2011\\u2012\\u2013\\u2014' +
   '\\u2015\\u2212\\u2216\\u2205\\u2296\\u2297\\u2298\\u229d' +
   '\\u229f\\u22a0\\u2300\\u2326\\u2327\\u232b\\u233d\\u2349' +
   '\\u235c\\u237b\\u2421\\u2572\\u2573\\u2612\\u2613\\u26d2' +
   '\\u26d4\\u2715\\u2716\\u2717\\u2718\\u274c\\u274e\\u2796' +
-  '\\u292b\\u292c\\u29b0-\\u29bc\\u29c4\\u29c5\\u29f5\\u29f6' +
-  '\\u29f7\\u2a02\\u2a09\\u2a2f\\u2a30\\u2a31\\u2a38\\u2e3a' +
+  '\\u292b\\u292c\\u29b0-\\u29bc\\u29c4\\u29c5\\u29f5-\\u29f9' +
+  '\\u26dd\\u2b59\\u2bbe\\u2425\\u2afb\\u2afd' +
+  '\\u2a02\\u2a09\\u2a2f\\u2a30\\u2a31\\u2a38\\u2e3a' +
   '\\u2e3b\\ufe58\\ufe63\\u{1f5d9}\\u{1f5f4}-\\u{1f5f7}' +
   '\\u{1f6ab}\\u{1f6ad}\\u{1f6af}\\u{1f6b1}\\u{1f6b3}' +
   '\\u{1f6b7}\\u{1f6c7}\\u{1f6d1}]|' +
@@ -854,10 +894,44 @@ const CONFUSABLES = {
   '\u0458': 'j', '\u0455': 's', '\u04bb': 'h', '\u043a': 'k',
   '\u043c': 'm', '\u0442': 't', '\u0432': 'b', '\u043d': 'h',
   '\u0454': 'e', '\u0451': 'e',
+  // Round 44 complete Cyrillic lookalikes: \u043f
+  // prints as n (u\u043fnknown), \u0438 as i
+  // (pend\u0438ng), and the remaining lowercase
+  // letters fold to the Latin shape they imitate
+  // (\u0431 b, \u0433 r, \u0434 d, \u0436 x,
+  // \u0437 e, \u0439 i, \u043b n, \u0444 o,
+  // \u0446 u, \u0447 y, \u0448 w, \u0449 w,
+  // \u044a b, \u044b b, \u044c b, \u044d e,
+  // \u044e o, \u044f r) so no Cyrillic spelling of
+  // a qualifier tokenizes as an unknown word.
+  '\u0431': 'b', '\u0433': 'r', '\u0434': 'd',
+  '\u0436': 'x', '\u0437': 'e', '\u0438': 'i',
+  '\u0439': 'i', '\u043b': 'n', '\u043f': 'n',
+  '\u0444': 'o', '\u0446': 'u', '\u0447': 'y',
+  '\u0448': 'w', '\u0449': 'w', '\u044a': 'b',
+  '\u044b': 'b', '\u044c': 'b', '\u044d': 'e',
+  '\u044e': 'o', '\u044f': 'r', '\u0450': 'e',
+  '\u0452': 'h', '\u0453': 'r', '\u0457': 'i',
+  '\u045a': 'h', '\u045b': 'h', '\u045c': 'k',
+  '\u045d': 'u', '\u045e': 'y', '\u045f': 'x',
+  '\u04a9': 'h', '\u04bb': 'h', '\u04bd': 'h',
+  '\u04bf': 'h', '\u04c8': 'h', '\u04ca': 'h',
+  '\u04cc': 'h', '\u04ce': 'h', '\u04d5': 'a',
+  '\u04e9': 'o', '\u04f9': 'e',
   '\u0410': 'A', '\u0412': 'B', '\u0415': 'E', '\u041a': 'K',
   '\u041c': 'M', '\u041d': 'H', '\u041e': 'O', '\u0420': 'P',
   '\u0421': 'C', '\u0422': 'T', '\u0425': 'X', '\u0406': 'I',
   '\u0408': 'J', '\u0405': 'S',
+  '\u0411': 'B', '\u0413': 'R', '\u0414': 'D',
+  '\u0416': 'X', '\u0417': 'E', '\u0418': 'I',
+  '\u0419': 'I', '\u041b': 'N', '\u041f': 'N',
+  '\u0424': 'O', '\u0426': 'U', '\u0427': 'Y',
+  '\u0428': 'W', '\u0429': 'W', '\u042a': 'B',
+  '\u042b': 'B', '\u042c': 'B', '\u042d': 'E',
+  '\u042e': 'O', '\u042f': 'R', '\u0400': 'E',
+  '\u0402': 'H', '\u0403': 'R', '\u0407': 'I',
+  '\u040a': 'H', '\u040b': 'H', '\u040c': 'K',
+  '\u040d': 'U', '\u040e': 'Y', '\u040f': 'X',
   '\u03b1': 'a', '\u03b2': 'b', '\u03b5': 'e', '\u03b7': 'n',
   '\u03b9': 'i', '\u03ba': 'k', '\u03bc': 'u', '\u03bd': 'v',
   '\u03bf': 'o', '\u03c1': 'p', '\u03c4': 't', '\u03c5': 'u',
@@ -916,14 +990,40 @@ const CONFUSABLES = {
   '\u13a2': 'T', '\u13d9': 'V', '\u13d4': 'W',
   '\u13ed': 'X', '\u13ef': 'Y', '\u13c3': 'Z',
   '\u13c0': 'G', '\u13c1': 'N',
+  // Round 44 complete Cherokee lookalikes: \u13a6
+  // prints as G (the pending spelling
+  // \u13e2\u13ac\u13c1\u13a0\u13a5\u13c1\u13a6),
+  // and the remaining syllabary glyphs that imitate
+  // Latin capitals fold likewise, so no Cherokee
+  // spelling of a qualifier evaporates.
+  '\u13a1': 'R', '\u13a3': 'O', '\u13a4': 'U',
+  '\u13a6': 'G', '\u13a7': 'G', '\u13a8': 'G',
+  '\u13a9': 'Y', '\u13ab': 'G', '\u13ad': 'H',
+  '\u13ae': 'H', '\u13af': 'H', '\u13b0': 'H',
+  '\u13b1': 'H', '\u13b2': 'R', '\u13b3': 'W',
+  '\u13b4': 'S', '\u13b5': 'S', '\u13b6': 'S',
+  '\u13b8': 'M', '\u13b9': 'M', '\u13ba': 'M',
+  '\u13bc': 'H', '\u13bd': 'H', '\u13bf': 'O',
+  '\u13c2': 'H', '\u13c4': 'W', '\u13c5': 'W',
+  '\u13c7': 'Q', '\u13c8': 'Q', '\u13c9': 'Q',
+  '\u13ca': 'Q', '\u13cb': 'Q', '\u13cc': 'S',
+  '\u13ce': 'S', '\u13cf': 'S', '\u13d0': 'S',
+  '\u13d1': 'S', '\u13d3': 'R', '\u13d5': 'W',
+  '\u13d6': 'W', '\u13d7': 'W', '\u13d8': 'W',
+  '\u13db': 'V', '\u13dc': 'V', '\u13dd': 'V',
+  '\u13e0': 'C', '\u13e1': 'C', '\u13e3': 'P',
+  '\u13e4': 'P', '\u13e5': 'P', '\u13e6': 'P',
+  '\u13e7': 'P', '\u13e8': 'P', '\u13e9': 'Y',
+  '\u13ea': 'Y', '\u13eb': 'Y', '\u13ec': 'Y',
+  '\u13ee': 'X', '\u13f0': 'Y', '\u13f1': 'Y',
+  '\u13f2': 'Y', '\u13f3': 'Y', '\u13f5': 'B',
 };
 const CONFUSABLE_RE = new RegExp(
-  '[\\u0430-\\u044f\\u0451\\u0454-\\u0458\\u04bb' +
-  '\\u0410-\\u042f\\u0401\\u0404-\\u0408' +
+  '[\\u0400-\\u04ff' +
   '\\u03b1-\\u03c9\\u0391-\\u03a9\\u0131' +
   '\\u018f-\\u01c0\\u01dd\\u01eb\\u0250-\\u02a1' +
   '\\u1d00-\\u1d22\\ua730\\ua731' +
-  '\\u0500\\u0501\\u13a0-\\u13f5' +
+  '\\u0500\\u0501\\u13a0-\\u13fd\\uab70-\\uabbf' +
   // Enclosed-letter families (round 43), judged by
   // range: parenthesized (\u249c-\u24b5, \u{1f110}-
   // \u{1f129}), circled (\u24b6-\u24e9), squared /
@@ -967,8 +1067,17 @@ function foldConfusables(value) {
   // Map before NFKC too: NFKC decomposes some lookalikes
   // (ǫ -> o + ogonek) before the map could claim them.
   const map = (text) => text.replace(CONFUSABLE_RE,
-    (char) => CONFUSABLES[char] ||
-      enclosedLetterFold(char) || char);
+    (char) => {
+      // Cherokee small letters (U+AB70-ABBF) are the
+      // lowercase forms of the syllabary capitals
+      // (U+13A0-13EF) and fold through the same map.
+      const cp = char.codePointAt(0);
+      const capital = cp >= 0xAB70 && cp <= 0xABBF
+        ? String.fromCodePoint(cp - 0xAB70 + 0x13A0)
+        : char;
+      return CONFUSABLES[capital] ||
+        enclosedLetterFold(char) || char;
+    });
   // Combining negation overlays survive accent stripping
   // (round 42): NFD decomposes a precomposed negated sign
   // to base + U+0338, and a hand-spelled base + overlay
@@ -1057,7 +1166,12 @@ const PLACEHOLDER_EXACT = new Set([
   'user', 'zxcv', 'letmein', 'changeme', 'default',
   'temp', 'temporary', 'soon', 'because', 'stuff', 'ok',
   'yes', 'approved', 'accepted', 'known', 'legacy',
-  'business']);
+  'business',
+  // Round 44 bare dismissal verbs: reviewed/tested/
+  // verified/validated standing alone name no
+  // evidence (a substantive clause beside them, or
+  // "reviewed and verified", is judged below).
+  'reviewed', 'tested', 'verified', 'validated']);
 // Round 42 filler vocabulary, by family: nobody-in-
 // particular people, deferral/time, dismissal ("not an
 // issue", "by design", "low risk", "ship it"), environment-
@@ -1202,6 +1316,42 @@ const PLACEHOLDER_FILLER = new Set([
   'customary', 'tech', 'technical', 'debt',
   'hardening', 'cleanup', 'refactor', 'refactoring',
   'hygiene', 'maintenance',
+  // Round 44 filler families: not-a-vulnerability /
+  // scanner-or-tool noise (sast/dependabot/codeql/
+  // semgrep and kin) / compensating control /
+  // clearly safe / tracked in jira / preexisting /
+  // internal use only / approved by security, ciso,
+  // board or committee / waiver / exception granted
+  // / functioning or operating as intended / per
+  // spec / compliant / audit or pentest passed /
+  // defense in depth / waf / firewall / rate
+  // limiting / monitoring in place / confirmed safe
+  // / no security impact / no attack path /
+  // business, product, customer or legacy
+  // requirement / product decision / beta, preview
+  // or experimental feature / feature flagged / off
+  // by default / documented behavior / no action
+  // needed / invalid or bogus finding dismiss by
+  // assertion, reference, assent, or scope exactly
+  // like the families above. One substantive token
+  // (gateway rate limiting, waf blocks
+  // unauthenticated requests, business owner
+  // approved compensating control after review)
+  // breaks the all-filler shape.
+  'vulnerability', 'vulnerabilities', 'error',
+  'tool', 'sast', 'dependabot', 'codeql', 'semgrep',
+  'trivy', 'snyk', 'checkov', 'bandit', 'sonar',
+  'gitleaks', 'trufflehog', 'eslint', 'compensating',
+  'clearly', 'preexisting', 'use',
+  'security', 'ciso', 'board', 'committee', 'waiver',
+  'granted', 'functioning', 'operating', 'spec',
+  'compliant', 'compliance', 'pentest', 'passed',
+  'defense', 'defence', 'depth', 'waf', 'firewall',
+  'rate', 'limiting', 'monitoring', 'confirmed',
+  'attack', 'path', 'product', 'customer',
+  'requirement', 'preview', 'feature',
+  'experimental', 'flagged', 'off', 'documented',
+  'needed', 'invalid', 'bogus', 'with',
 ]);
 // Plural siblings derive (duplicates, positives,
 // impacts, practices, severities, parties, industries,
@@ -1588,6 +1738,17 @@ const PLACEHOLDER_PHRASES = (() => {
   // a definite article cannot launder a deferral. A
   // granted waiver ("waiver granted by Alice Chen")
   // matches no template and stays a real reason.
+  // r44: tracked/decision filler only in dismissal phrases,
+  // never bare (a Decision section / Tracked check is real).
+  for (const where of ['jira', 'github', 'elsewhere',
+      'slack', 'email', 'thread']) {
+    add('tracked', 'in', where); add('tracked', where);
+  }
+  add('tracked', 'elsewhere');
+  for (const who of ['product', 'business', 'customer',
+      'legacy', 'management', 'executive', 'leadership']) {
+    add(who, 'decision');
+  }
   const articleForms = [];
   for (const phrase of phrases) {
     if (['needs', 'requires', 'need', 'require', 'await',
@@ -2119,6 +2280,23 @@ function isPlaceholderText(value, options = {}) {
         PLACEHOLDER_FILLER.has(token) ||
         GRAMMAR.includes(token) ||
         ['guard', 'decision', 'tracked'].includes(token))) {
+    return true;
+  }
+  // Dismissal verb with only filler beside it
+  // (round 44): "verified safe", "reviewed by
+  // security", "tested in staging" name no evidence;
+  // two evidence verbs joined by "and" ("reviewed
+  // and verified") or a substantive token beside
+  // one is a claim the rules below judge.
+  const dismissalVerbs = ['reviewed', 'tested',
+    'verified', 'validated'];
+  if (tokens.length <= 5 &&
+      tokens.filter((token) =>
+        dismissalVerbs.includes(token)).length === 1 &&
+      tokens.every((token) =>
+        PLACEHOLDER_FILLER.has(token) ||
+        GRAMMAR.includes(token) ||
+        dismissalVerbs.includes(token))) {
     return true;
   }
   if (tokens.length === 1) {
@@ -3516,6 +3694,11 @@ function expandBraces(pattern, cap = 4096) {
   // Parse [start, end) into a sequence of literal strings and
   // choice nodes {alts: [sequence, ...]}. Recursion follows brace
   // nesting only (<= 32); sequential groups are a flat loop.
+  // A brace group with no top-level comma alternative
+  // ({a}, {}, {{a,b}}) is literal text, not an
+  // expansion (round 44): only a comma at the group's
+  // own level makes it a choice, so {src/a.js} names
+  // a brace-spelled path and covers nothing.
   const parseSeq = (start, end) => {
     const seq = [];
     let literalStart = start;
@@ -3525,8 +3708,26 @@ function expandBraces(pattern, cap = 4096) {
     };
     while (i < end) {
       if (value[i] === '{' && closeOf.has(i) && closeOf.get(i) < end) {
-        flush(i);
         const close = closeOf.get(i);
+        // No top-level comma: the whole group is one
+        // literal, inner braces included.
+        let hasComma = false;
+        for (let j = i + 1; j < close; j += 1) {
+          if (value[j] === '\\' && j + 1 < close) {
+            j += 1;
+            continue;
+          }
+          if (value[j] === '{' && closeOf.has(j)) {
+            j = closeOf.get(j);
+            continue;
+          }
+          if (value[j] === ',') { hasComma = true; break; }
+        }
+        if (!hasComma) {
+          i = close + 1;
+          continue;
+        }
+        flush(i);
         const alts = [];
         let altStart = i + 1;
         let j = i + 1;
@@ -3860,6 +4061,16 @@ const POC_EPHEMERAL_DIRS = new Set([
   'www', 'wwwroot', 'htdocs', 'html', 'webroot',
   'docroot', 'caches', 'scratch', 'env', 'packages',
   '.npm',
+  // Round 44 served/application trees: served/serve/
+  // server/web/website/content/templates/views/
+  // pages/api/handlers/controllers/middleware/
+  // plugins/extensions/themes are application or
+  // served output, not a proof home -- keep PoCs in
+  // poc/ or .loupe/poc/.
+  'served', 'serve', 'server', 'web', 'website',
+  'content', 'templates', 'views', 'pages', 'api',
+  'handlers', 'controllers', 'middleware', 'plugins',
+  'extensions', 'themes',
 ]);
 // Shape rule beside the set, so the next spelling of the
 // same tree (.<tool>_cache, <x>-generated, .<x>-output,
@@ -3903,6 +4114,12 @@ function isPocEphemeralDir(segment) {
     // html-output, cache-dir, scratch-space, env-files,
     // my-packages, npm-cache).
     /(^|[._-])(?:dist|out|www|wwwroot|htdocs|html|webroot|docroot|caches?|scratch|env|packages|npm)([._-]|$)/
+      .test(name) ||
+    // Round 44 shape siblings: a separated prefix or
+    // suffix on a served/application stem (web-app,
+    // app-web, api-server, my-templates, page-views)
+    // is the same served tree.
+    /(^|[._-])(?:served|serve|server|web|website|content|templates?|views?|pages?|api|handlers?|controllers?|middleware|plugins?|extensions?|themes?)([._-]|$)/
       .test(name);
 }
 // PoC artifact filename suffixes (round 43): a backup/
@@ -3911,11 +4128,15 @@ function isPocEphemeralDir(segment) {
 // (.min.js, .bundle.js, .js.map and kin), an archive
 // (.zip, .tar.gz/.tgz, .7z, .rar, .jar, .war), or a
 // compiled binary (.exe, .dll, .so, .dylib, .class,
-// .pyc, .o, .a, .wasm) is not a runnable proof source,
+// .pyc, .o, .a, .wasm), a package/installer/image
+// (.whl/.egg/.gem/.nupkg/.vsix/.crx/.xpi/.apk/.ipa/
+// .dmg/.pkg/.msi/.deb/.rpm/.iso/.img, round 44), a
+// native module/core/database/document (.pyd/.core/
+// .db/.sqlite/.pdf) is not a runnable proof source,
 // wherever it sits -- poc/ included. One definition
 // for findings validation and baseline create.
 const POC_ARTIFACT_SUFFIX =
-  /(?:~|\.(?:bak|orig|swp|swo|save|tmp|temp|old|rej|zip|tar|tgz|gz|bz2|xz|7z|rar|jar|war|ear|exe|dll|so|dylib|class|pyc|pyo|o|a|obj|lib|wasm|bin|dat|dump|map)|\.(?:min|bundle|chunk|vendor)\.[a-z0-9]+|\.[a-z0-9]+\.map)$/i;
+  /(?:~|\.(?:bak|orig|swp|swo|save|tmp|temp|old|rej|zip|tar|tgz|gz|bz2|xz|7z|rar|jar|war|ear|exe|dll|so|dylib|class|pyc|pyo|o|a|obj|lib|wasm|bin|dat|dump|map|whl|egg|gem|nupkg|vsix|crx|xpi|apk|ipa|dmg|pkg|msi|deb|rpm|iso|img|pyd|core|db|sqlite|pdf)|\.(?:min|bundle|chunk|vendor)\.[a-z0-9]+|\.[a-z0-9]+\.map)$/i;
 function isPocEphemeralArtifact(artifact) {
   const base = String(artifact || '').split('/').pop() || '';
   return POC_ARTIFACT_SUFFIX.test(base);

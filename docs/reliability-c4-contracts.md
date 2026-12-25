@@ -114,7 +114,10 @@ refused, reads are bounded. An explicitly empty `--require`
 (`--require=,`) is invalid usage (64): it gates on nothing and
 must not validate clean. Exit 0 valid · 10 incomplete
 (required note missing, zero notes inspected; `--allow-partial`
-reports gaps without failing) · 64 invalid shape/usage. The
+reports a missing-required-note gap without failing **only when
+at least one note was inspected** — with zero notes inspected
+it still exits 10, because a partial pass over nothing
+inspected nothing) · 64 invalid shape/usage. The
 validator checks shape, not truth: a cited path still has to
 support the claim, which is the design verifier's job.
 
@@ -228,10 +231,26 @@ same way, while `info` beside any other shape stays an
 unclassified surface). Additive `tags`/`externalDocs`
 documentation metadata in that same context is compatible:
 adding the well-formed block, or adding tag entries to an
-existing list, does not change the client contract.
+existing list, does not change the client contract, and the
+report names the move accurately — `metadata-added` for a new
+block/entry, `metadata-reordered` for a pure tag reorder, and
+`metadata-extended` when an existing tag or `externalDocs`
+block only gains documentation fields such as a description.
 Removing or changing existing `tags`/`externalDocs`, adding a
 malformed block, and `tags`/`externalDocs` beside any other
 shape stay breaking until classified, as do `paths`,
 `servers`, `security`, the `openapi`/`swagger` version key,
-and every other top-level surface, exactly like the unknown
-surfaces above.
+`x-tagGroups`, `jsonSchemaDialects`, and every other
+top-level surface, exactly like the unknown surfaces above
+(classifying `x-tagGroups`/`jsonSchemaDialects` as additive
+metadata is a named backlog item, not current behaviour).
+An OpenAPI-shaped document with no diffable schemas at all —
+inline-only `info`/`paths`, `components` without `schemas`,
+or an empty `components.schemas` — is recognized but inspects
+zero items, so it exits 10 incomplete consistently, never 64
+unrecognized for one spelling and never a clean pass. An
+unused local `$defs`/`definitions` entry added inside a
+schema (for example nested in a tool `inputSchema`/
+`outputSchema`, referenced by nothing in that schema) is
+compatible (`unused-defs-added`); a used, changed, or removed
+definition is still judged.

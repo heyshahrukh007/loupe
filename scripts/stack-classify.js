@@ -352,6 +352,136 @@ function walk(root) {
   return { files, gaps };
 }
 
+// Cheap manifest shape sanity for the manifests whose grammar
+// is checkable without a parser dependency: composer.json is
+// strict JSON (like package.json), pyproject.toml/Cargo.toml
+// get a basic TOML line-shape check (table headers and
+// key = value lines, multiline arrays/strings tracked), and
+// go.mod gets a directive-shape check (module/go/toolchain/
+// require/replace/exclude/retract/use, blocks tracked). This
+// is deliberately not a full TOML/go.mod parse: a manifest
+// that passes may still be semantically invalid, and the
+// other text manifests (Gemfile, pom.xml, ...) are routed by
+// presence and dependency tokens only. But garbage that no
+// parser would accept is a named gap (incomplete, exit 10),
+// exactly like a malformed package.json — never a complete
+// classification over a manifest nobody could read. Returns
+// a problem description (never manifest content) or null.
+function manifestShapeProblem(base, raw) {
+  if (base === 'composer.json') {
+    let parsed;
+    try {
+      parsed = parseJsonStrict(raw);
+    } catch (_) {
+      return 'not valid JSON';
+    }
+    if (!parsed || typeof parsed !== 'object' ||
+        Array.isArray(parsed)) return 'not a JSON object';
+    for (const field of ['require', 'require-dev']) {
+      if (parsed[field] !== undefined &&
+          (!parsed[field] || typeof parsed[field] !== 'object' ||
+           Array.isArray(parsed[field]))) {
+        return field + ' field has wrong shape';
+      }
+    }
+    return null;
+  }
+  if (base === 'pyproject.toml' || base === 'cargo.toml') {
+    const stripStrings = (line) => line
+      .replace(/"(?:\\.|[^"\\])*"/g, '""')
+      .replace(/'[^']*'/g, "''");
+    let depth = 0;
+    let triple = null;
+    let sawCargoRoot = false;
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (triple) {
+        if (trimmed.includes(triple)) triple = null;
+        continue;
+      }
+      if (depth > 0) {
+        for (const ch of stripStrings(trimmed)) {
+          if (ch === '[' || ch === '{') depth += 1;
+          if (ch === ']' || ch === '}') depth -= 1;
+        }
+        continue;
+      }
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const bare = stripStrings(trimmed).replace(/#.*$/, '').trim();
+      if (/^\[\[?[^\]]+\]\]?$/.test(bare)) {
+        if (/^\[(package|workspace)\]$/.test(bare)) {
+          sawCargoRoot = true;
+        }
+        continue;
+      }
+      const key = /^("[^"]+"|'[^']+'|[A-Za-z0-9_-]+)/.source;
+      const assign = new RegExp('^' + key +
+        '(\\s*\\.\\s*' + key + ')*\\s*=\\s*(\\S.*)$').exec(trimmed);
+      if (!assign) return 'line is not a table header or key = value';
+      const value = assign[assign.length - 1];
+      const tripleMatch = /^("""|''')/.exec(value);
+      if (tripleMatch &&
+          value.indexOf(tripleMatch[1], 3) === -1) {
+        triple = tripleMatch[1];
+        continue;
+      }
+      for (const ch of stripStrings(value)) {
+        if (ch === '[' || ch === '{') depth += 1;
+        if (ch === ']' || ch === '}') depth -= 1;
+      }
+      if (depth < 0) return 'unbalanced brackets';
+    }
+    if (triple || depth > 0) return 'unbalanced brackets or string';
+    if (base === 'cargo.toml' && !sawCargoRoot) {
+      return 'no [package] or [workspace] table';
+    }
+    return null;
+  }
+  if (base === 'go.mod') {
+    let inBlock = false;
+    let sawModule = false;
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.replace(/\/\/.*$/, '').trim();
+      if (!trimmed) continue;
+      if (inBlock) {
+        if (trimmed === ')') { inBlock = false; continue; }
+        if (!/^\S+(\s+\S+)*$/.test(trimmed) ||
+            /[!{}[\];]/.test(trimmed)) {
+          return 'malformed block entry';
+        }
+        continue;
+      }
+      const directive = /^(module|go|toolchain|require|replace|exclude|retract|use)\s+(.+)$/
+        .exec(trimmed);
+      if (!directive) return 'line is not a go.mod directive';
+      const [, verb, rest] = directive;
+      if (verb === 'module') {
+        if (!/^\S+$/.test(rest)) return 'malformed module directive';
+        sawModule = true;
+      } else if (verb === 'go') {
+        if (!/^\d+\.\d+(\.\d+)?$/.test(rest)) {
+          return 'malformed go directive';
+        }
+      } else if (verb === 'toolchain') {
+        if (!/^go\d+\.\d+(\.\d+)?$/.test(rest)) {
+          return 'malformed toolchain directive';
+        }
+      } else if (rest === '(') {
+        inBlock = true;
+      } else if (verb === 'replace') {
+        if (!rest.includes('=>')) return 'replace without =>';
+      } else if (!/^\S+(\s+\S+)*$/.test(rest) ||
+          /[!{}[\];]/.test(rest)) {
+        return 'malformed ' + verb + ' directive';
+      }
+    }
+    if (inBlock) return 'unclosed directive block';
+    if (!sawModule) return 'no module directive';
+    return null;
+  }
+  return null;
+}
+
 function classify(root) {
   if (symlinkedRoot(root)) {
     throw new Invalid('root is a symlink (or traverses one ' +
@@ -407,6 +537,7 @@ function classify(root) {
     if (!isManifest && !isYaml) continue;
     if (isSecretCitationPath(file)) continue;
     let text;
+    let raw;
     try {
       const abs = path.join(root, file);
       if (fs.statSync(abs).size > MAX_MANIFEST_BYTES) {
@@ -414,13 +545,19 @@ function classify(root) {
           'routed: ' + cleanText(file));
         continue;
       }
-      text = fs.readFileSync(abs, 'utf8').toLowerCase();
+      raw = fs.readFileSync(abs, 'utf8');
+      text = raw.toLowerCase();
     } catch (_) {
       gaps.push('manifest unreadable, contents not routed: ' +
         cleanText(file));
       continue;
     }
     if (isManifest) {
+      const shapeProblem = manifestShapeProblem(base, raw);
+      if (shapeProblem) {
+        gaps.push('manifest is malformed (' + shapeProblem +
+          '), dependencies unknown: ' + cleanText(file));
+      }
       if (/^requirements/.test(base)) {
         addSignal('manifest-requirements.txt',
           'requirements.txt manifest', ['review-supply-config'], file);

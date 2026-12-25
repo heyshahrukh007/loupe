@@ -124,8 +124,21 @@ and comparatives/superlatives (`strong`/`weak`/
 (`free`/`paid`/`budget`), deployment words (`edge`/
 `on-device`/`on-prem`/`mobile`), quantifier/ordinal/age
 words (`every`/`first`/`second`/`old-model`/
-`previous-model`), and joined spellings like
-`bigmodel`/`frontierclass`/`ondevice`), numbered or attached-number
+`previous-model`), and the bare descriptor families
+with no `-model` suffix needed -- size grades
+(`xl`/`xxl`/`xs`/`extra-large`), audience/licence
+(`consumer`/`prosumer`/`open-source`), modality
+(`audio`/`text`/`speech`/`voice`/`video`/`image`),
+training (`tuned`/`fine-tuned`/`instruction-tuned`/
+`distilled`), quantisation/architecture (`quantized`/
+`quantised`/`int8`/`fp16`/`dense`/`sparse`/`moe`/
+`mixture-of-experts`/`transformer`), maturity
+(`alpha`/`preview`/`experimental`/`canary`/`nightly`/
+`prerelease`/`early-access`), provenance
+(`third-party`/`first-party`/`in-house`/`homebrew`/
+`homegrown`/`diy`), and joined spellings like
+`bigmodel`/`frontierclass`/`ondevice`/`opensource`/
+`finetuned`/`thirdparty`/`inhouse`), numbered or attached-number
 kin like `ai-1`/`ai2`/`model-version-1`, withheld/
 undisclosed kin, `to-be-determined`/`not-available`/
 `fill-in-model` filler, or a bare version like
@@ -136,7 +149,8 @@ a named gap — a specific name (`gpt-5`, `claude`, `llama`,
 the delta may measure a model change, not the skill, and an
 unrecorded model proves nothing either way. A descriptor
 beside a real name (`gpt-5-mini`, `gemini-pro`, `claude`)
-and codename-shaped names (`xyz`, `abc123`, `model-x`)
+and codename-shaped names (`xyz`, `abc123`, `model-x`,
+`xyz-alpha`, `audio-xyz`)
 still record a model;
 matching is all-token, never substring. Re-run both
 sides on one recorded model.
@@ -271,7 +285,16 @@ signals, a malformed manifest, symlinks, skipped trees
 (`dist/`, `node_modules/`, `vendor/`, ... — surface there is
 invisible to routing), or scan bounds are named
 gaps and exit 10 (`complete: false`) — classification that inspected nothing must not
-look like "nothing to review". Signals are leads for routing, with
+look like "nothing to review". Manifest malformation is
+shape-checked where the grammar is checkable without a parser
+dependency — `package.json`/`composer.json` strict JSON,
+`pyproject.toml`/`Cargo.toml` basic TOML line shape, `go.mod`
+directive shape — and a garbage manifest in one of those
+forms gaps exactly like a malformed `package.json`; the
+remaining text manifests (`Gemfile`, `pom.xml`, ...) are
+routed by presence and dependency tokens only, so a malformed
+one may not gap (a named limitation, not a clean verdict on
+that manifest). Signals are leads for routing, with
 evidence shown so a human can override; they are not findings.
 
 ## Dual-OR hunter mode (high-stakes only)

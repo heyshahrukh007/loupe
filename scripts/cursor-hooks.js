@@ -414,6 +414,26 @@ function malformedForeignEntries(config) {
 // entries are stripped) so [123, 123] still warns twice.
 const warnedMalformed = new Set();
 function warnMalformedForeignEntries(config, file) {
+  // A non-numeric top-level version (version: "1", true, null,
+  // an object) is foreign user data of the same class: Cursor
+  // expects a numeric version, so it may not load the file at
+  // all. Preserve it unchanged and still exit 0, but warn
+  // naming the shape (never the value) instead of silently
+  // carrying it through install/uninstall. A numeric version
+  // (including a future one) and an absent version (install
+  // writes 1) never warn.
+  if (config.version !== undefined &&
+      typeof config.version !== 'number') {
+    const key = file + '\0version\0' +
+      JSON.stringify(config.version);
+    if (!warnedMalformed.has(key)) {
+      warnedMalformed.add(key);
+      console.error('warning: ' + file + ': "version" is not ' +
+        'a number (Cursor expects a numeric hooks version); ' +
+        'preserving it unchanged — Cursor may not load this ' +
+        'file, so fix "version" in ' + file);
+    }
+  }
   const malformed = malformedForeignEntries(config);
   for (const { event, index, reason } of malformed) {
     const entryKey = JSON.stringify(config.hooks[event][index]);

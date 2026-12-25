@@ -930,6 +930,35 @@ function ablation(root, withFile, withoutFile) {
     'original', 'lightweight', 'heavyweight', 'modern',
     'efficient', 'economical', 'outdated', 'client',
     'side', 'serverless', 'browser',
+    // Bare descriptor families, no -model suffix
+    // needed: size grades (xl/xxl/xs/extra-large),
+    // audience/licence (consumer/prosumer/open-source),
+    // modality (audio/text/speech/voice/video/image),
+    // training (tuned/fine-tuned/instruction-tuned/
+    // distilled), quantisation/architecture (quantized/
+    // quantised/dense/sparse/moe/mixture-of-experts/
+    // transformer), maturity (alpha/preview/
+    // experimental/canary/nightly/prerelease/
+    // early-access), and provenance (third-party/
+    // first-party/in-house/homebrew/homegrown/diy)
+    // describe a model without naming one, bare or
+    // beside model. Joined spellings (opensource,
+    // finetuned, thirdparty, inhouse) are the same
+    // descriptors. All-token matching keeps a
+    // descriptor beside a real/codename name earning
+    // (gpt-5-mini, gemini-pro, xyz-alpha).
+    'xl', 'xxl', 'xxxl', 'xs', 'extra', 'consumer',
+    'prosumer', 'retail', 'hobbyist', 'source',
+    'opensource', 'audio', 'text', 'speech', 'voice',
+    'video', 'image', 'images', 'textual', 'tuned',
+    'fine', 'finetuned', 'instruction', 'distilled',
+    'distillation', 'quantized', 'quantised',
+    'quantization', 'quantisation', 'dense', 'sparse',
+    'moe', 'mixture', 'expert', 'experts', 'transformer',
+    'transformers', 'alpha', 'preview', 'experimental',
+    'canary', 'nightly', 'prerelease', 'early', 'access',
+    'party', 'thirdparty', 'house', 'inhouse', 'homebrew',
+    'homegrown', 'homemade', 'diy', 'gguf', 'awq', 'gptq',
   ]);
   // Adjectives that only describe a model generically:
   // ai/my/a/this/our/each/one/local/custom/other/main/
@@ -983,6 +1012,9 @@ function ablation(root, withFile, withoutFile) {
       PLACEHOLDER_MODEL_TOKENS.has(token) ||
       GENERIC_MODEL_ADJECTIVES.has(token) ||
       /^v\d+$/.test(token) ||
+      // A bare quantisation grade (int8, fp16, bf16)
+      // describes a build, not a named model.
+      /^(?:int|fp|bf)\d+$/.test(token) ||
       // Attached-number placeholders (ai2, auto2, openai2,
       // unnamed2 beside demo2/stub2): a placeholder stem
       // plus digits is still no model. gpt is the exception

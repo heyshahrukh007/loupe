@@ -60,12 +60,17 @@ sensitive read. A `search`/`query`/`read`/`request`
 path segment is sensitive in every framework
 (`GET /search`, `app/api/search/route.ts`,
 `routes/api/search/+server.js`), and a download
-content type (`text/csv`, `application/octet-stream`,
-spreadsheet/PDF/ZIP, `Content-Disposition: attachment`)
-makes a file-route `GET` a sensitive read like
-`/export`. Export-list file handlers
+content type (`text/csv` with parameters such as
+`text/csv; charset=utf-8`, `application/csv`,
+`text/x-csv`, `application/octet-stream`,
+spreadsheet/PDF/ZIP including an Excel type bound to a
+variable above the handler, `Content-Disposition:
+attachment`) makes a file-route `GET` a sensitive read
+like `/export`. Export-list and indirect file handlers
 (`export { handler as GET }`, `const GET = handler;
-export { GET }`, an `export { GET }` re-export from a handler module)
+export { GET }`, `export const { GET } = handlers;`,
+`export const GET = handlers.GET;`, an
+`export { GET }` re-export from a handler module)
 inventory like the declaration spellings, judged at
 the handler definition where it is visible; a plain
 defined catalog read stays out of scope. A recognisable body mutation (`db.delete()`) makes a
@@ -260,16 +265,54 @@ constructor chains,
 `require("vm").runInThisContext("next()")`).
 `(verify(), next)()` is the checked mirror of
 `verify(); next();`; `(send(), next)()` and
-`(next(), verify)()` still proceed. Gate-body
-analysis is budgeted (step, recursion-depth,
-logical/ternary-chain, literal-length, and
-member-chain caps): deeply nested if/try statements,
-long `&&`/ternary/concatenation chains, deep bracket
+`(next(), verify)()` still proceed. Member logical
+assignment (`o.f ??= next; o.f();`, `||=`/`&&=` alike),
+parameter and destructuring defaults
+(`function f(cb = next) { cb(); } f();`,
+`let [a = next] = []; a();`, `let { f = next } = {};`),
+nested/rest destructuring (`let [[a]] = [[next]];`,
+`let { x: { y } } = { x: { y: next } };`,
+`const [...r] = [next]; r[0]();`), a proceeding class
+constructor (`class A { constructor() { next(); } }
+new A();`), prototype definition
+(`Object.defineProperty(A.prototype, "m",
+{ value: () => next() }); new A().m();`,
+`Reflect.set(A.prototype, "m", () => next());`),
+denied-path presence probes (`if (!req.user.id)
+next();`, `if (!req.headers.authorization) next();`,
+`if (!("user" in req)) next();`,
+`if (!Object.hasOwn(req, "user")) next();`),
+search/copying container reads
+(`[next].flatMap(x => [x])[0]()`,
+`[next].find(() => true)()`, `findLast` alike), bound
+and destructured code execution
+(`Function.bind(null, "next()")()()`,
+`eval.bind(null, "next()")()`,
+`const { runInThisContext } = require("vm");
+runInThisContext("next()");`,
+`setTimeout("next()", 0)` / `setInterval` string code,
+`Reflect.getPrototypeOf(() => {}).constructor
+("next()")()`, `Object.getPrototypeOf(async () => {})
+.constructor("next()")()`,
+`import("vm").then(m => m.runInThisContext
+("next()"))`), and an effect-free predicate selecting
+`next` (`("x" in y) || next();`,
+`!("x" in y) && next();`) likewise never gate; the
+checked mirrors (`verify(), next(), verify();`,
+`function f(cb = verify) { cb(); } f(); next();`,
+`[verify].find(() => true)(); next();`) still
+classify. Gate-body analysis is budgeted (step,
+recursion-depth, logical/ternary-chain,
+literal-length, member-chain, and comma/operand
+caps): deeply nested if/try statements, long
+`&&`/ternary/concatenation chains, deep bracket
 nesting (2000 parentheses around a call), long
 template-interpolation runs, a string/template/regex
 literal of thousands of characters beside `next()`,
-and an `x.y.y.y…` member chain of thousands of reads
-that exceed the budget fail closed to
+an `x.y.y.y…` member chain of thousands of reads, and
+a long array/object literal beside `next()`
+(`[1, …×5000]; next();`, `({ a: 1, …×10000 });
+next();`) that exceed the budget fail closed to
 `review-required` with a named analysis gap, never
 `authenticated` and never a crash.
 Framework session auth in the handler — NextAuth

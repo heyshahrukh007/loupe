@@ -296,8 +296,23 @@ carried in every report:
   `Reflect.apply(require, null, [name])`) is a named
   gap (exit 10), and the gap names the loader
   (`non-literal require/jiti/importx/tsImport
-  specifier`), never a blanket test-mock label. AMD
-  dependency arrays (`define(['./a'], …)`), worker targets
+  specifier`), never a blanket test-mock label. The
+  same loader spellings include logical-assignment
+  aliases (`let r; r ??= require; r(spec)`,
+  `o.r ??= require; o.r(spec)`), an identity IIFE
+  (`const r = (x => x)(require); r(spec)`), and
+  search/copying container reads
+  (`[require].find(() => true)(spec)`,
+  `[require].flatMap(x => [x])[0](spec)`), with
+  dynamic forms (`r(name)`, `o.r(name)`) as named
+  gaps. AMD dependency arrays are loaders through
+  the same spellings too (`define(['./a'], …)`,
+  `define('name', ['./a'], …)`,
+  `define.bind(null, ['./a'], f)()`,
+  `[define][0](['./a'], f)`; a non-literal entry such
+  as `define.bind(null, [name], f)()` is a named
+  `amd` gap, and a factory/object form with no
+  dependency array names no module), worker targets
   (`new Worker(new URL('./w.js', import.meta.url))`), worker
   `importScripts('../infra/x.js')` literal arguments (every
   argument is an edge), Vue/Svelte SFC `<script>` block imports

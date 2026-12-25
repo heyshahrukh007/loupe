@@ -453,8 +453,9 @@ test('B14/B-S4 lib: secret names, expandBraces bounded', () => {
     'auth-token.js', 'credential-store.js', 'secret-rotation.js']) {
     assert.ok(!lib.SECRET_NAME.test(name), name);
   }
+  // r44: comma-less brace groups stay literal, bounded.
   assert.deepEqual(lib.expandBraces('{a}'.repeat(20000)),
-    ['a'.repeat(20000)]);
+    ['{a}'.repeat(20000)]);
   assert.deepEqual(lib.expandBraces('src/{a,b}/{c,d}.js'),
     ['src/a/c.js', 'src/a/d.js', 'src/b/c.js', 'src/b/d.js']);
   assert.equal(lib.expandBraces('{a,b}'.repeat(20)), null);

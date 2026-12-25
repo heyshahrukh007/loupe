@@ -55,7 +55,15 @@
 // tag entry, or the whole well-formed block); removing or
 // changing existing tags/externalDocs stays breaking, as do
 // paths, servers, security, the openapi/swagger version key, and
-// every other top-level surface (breaking-until-classified).
+// every other top-level surface (breaking-until-classified). An
+// OpenAPI-shaped document with no diffable schemas at all
+// (inline-only info/paths, components without schemas, an empty
+// components.schemas) is recognized but inspects zero items, so
+// it exits 10 incomplete consistently — never 64 unrecognized
+// for one spelling and 10 for another, and never a clean pass.
+// An unused local $defs/definitions entry added inside a schema
+// (nothing in that schema $refs it) is compatible; a used,
+// changed, or removed definition is still judged.
 //
 // Exit codes: 0 no breaking change (or --report-only), 1 breaking
 // change, 10 incomplete (zero items inspected, or one side empty
@@ -369,6 +377,18 @@ function normalize(doc, label) {
         isPlainObject(doc.components.schemas)) {
       kind = kind || 'json-schema';
       addSchemas(doc.components.schemas, 'components.schemas');
+    }
+    // OpenAPI-shaped but carrying no diffable schemas
+    // (inline-only info/paths, components.responses without
+    // components.schemas, an openapi/swagger marker alone):
+    // recognized, zero items inspected, so the diff is
+    // incomplete (exit 10) exactly like an empty
+    // components.schemas — not 64 unrecognized, and its
+    // surfaces still diff breaking-until-classified above.
+    if (!kind && (openApiDoc ||
+        (isPlainObject(doc.info) && isPlainObject(doc.paths)) ||
+        isPlainObject(doc.components))) {
+      kind = 'json-schema';
     }
   }
   if (!kind) {
@@ -1331,10 +1351,75 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
       preciseUnevaluated.push(key);
     }
   }
+  // An unused local $defs/definitions addition inside a
+  // schema (the nested tool inputSchema/outputSchema shape)
+  // changes nothing clients send or receive, exactly like an
+  // unused named schema added beside a hybrid root: compatible.
+  // Only pure additions qualify — a changed or removed
+  // definition, an added definition some $ref in this schema
+  // actually points at (a used definition arriving beside its
+  // use is judged with that use), or an added definition
+  // carrying $anchor/$dynamicAnchor/$id (referenceable from
+  // outside this subtree, so not provably unused) stays
+  // unhandled-until-classified below. An empty container
+  // added or removed is vacuous either way.
+  const unusedDefsAdded = [];
+  for (const key of ['$defs', 'definitions']) {
+    if (canonical(oldObj[key]) === canonical(newObj[key])) continue;
+    const oldDefs = isPlainObject(oldObj[key]) ? oldObj[key] : {};
+    const newDefs = isPlainObject(newObj[key]) ? newObj[key] : {};
+    if ((oldObj[key] !== undefined && !isPlainObject(oldObj[key])) ||
+        (newObj[key] !== undefined && !isPlainObject(newObj[key]))) {
+      continue;
+    }
+    const added = Object.keys(newDefs)
+      .filter((name) => !(name in oldDefs));
+    const changedOrRemoved = Object.keys(oldDefs).some((name) =>
+      !(name in newDefs) ||
+      canonical(oldDefs[name]) !== canonical(newDefs[name]));
+    if (changedOrRemoved) continue;
+    const refs = [];
+    const collectRefs = (value, depth) => {
+      if (!value || typeof value !== 'object' || depth > MAX_DEPTH) return;
+      if (Array.isArray(value)) {
+        value.forEach((entry) => collectRefs(entry, depth + 1));
+        return;
+      }
+      for (const [field, entry] of Object.entries(value)) {
+        if (REF_KEYS.includes(field) && typeof entry === 'string') {
+          refs.push(entry);
+        } else collectRefs(entry, depth + 1);
+      }
+    };
+    for (const [field, entry] of Object.entries(newObj)) {
+      if (field !== key) collectRefs(entry, 0);
+    }
+    const anchored = (value, depth) => {
+      if (!value || typeof value !== 'object' || depth > MAX_DEPTH) {
+        return false;
+      }
+      if (Array.isArray(value)) {
+        return value.some((entry) => anchored(entry, depth + 1));
+      }
+      return ['$anchor', '$dynamicAnchor', '$id']
+        .some((field) => field in value) ||
+        Object.values(value).some((entry) => anchored(entry, depth + 1));
+    };
+    const used = added.some((name) => anchored(newDefs[name], 0) ||
+      refs.some((ref) => {
+        const segments = ref.split('/')
+          .map((segment) => segment.replace(/~1/g, '/')
+            .replace(/~0/g, '~'));
+        return segments.some((segment, index) =>
+          segment === key && segments[index + 1] === name);
+      }));
+    if (!used) unusedDefsAdded.push({ key, added });
+  }
   const unhandled = [...new Set([...Object.keys(oldObj),
     ...Object.keys(newObj)])]
     .filter((key) => !HANDLED_SCHEMA_KEYS.has(key) &&
       !preciseUnevaluated.includes(key) &&
+      !unusedDefsAdded.some((entry) => entry.key === key) &&
       // A keyword whose raw spelling is unchanged but whose
       // normalized form moved because a sibling applicator
       // changed (unevaluatedProperties dropped beside a new
@@ -1356,6 +1441,14 @@ function diffSchema(oldS, newS, path, direction, changes, depth) {
     push(changes, 'breaking', 'unhandled-schema-change', path,
       'schema keyword(s) changed that this differ cannot prove ' +
       'compatible: ' + unhandled.map(displayFieldName).join(', '));
+  }
+  for (const { key, added } of unusedDefsAdded) {
+    if (added.length === 0) continue;
+    push(changes, 'compatible', 'unused-defs-added', path,
+      'unused local ' + key + ' definition(s) added (' +
+      added.map(displayFieldName).join(', ') +
+      '); nothing in this schema references them, so the ' +
+      'client contract does not change');
   }
   for (const key of preciseUnevaluated) {
     const oldValue = oldNorm[key] === undefined ? {} : oldNorm[key];
@@ -2529,11 +2622,39 @@ function diffContracts(oldDoc, newDoc, options = {}) {
          wellFormedMetadata(key, oldValue) &&
          wellFormedMetadata(key, newValue) &&
          additiveObject(oldValue, newValue))) {
-      push(changes, 'compatible', 'metadata-added',
-        'surface:' + key,
-        'additive OpenAPI documentation metadata added to "' +
-        key + '"; existing metadata is unchanged and the ' +
-        'client contract does not change');
+      // Name the move accurately: a pure tag reorder added
+      // nothing, and a description gained by an existing tag
+      // or externalDocs block extended it — neither is
+      // metadata-added. Only a genuinely new tag entry (or
+      // the whole block, above) is an addition.
+      let kind = 'metadata-added';
+      let detail = 'additive OpenAPI documentation metadata ' +
+        'added to "' + key + '"; existing metadata is ' +
+        'unchanged and the client contract does not change';
+      if (key === 'externalDocs' ||
+          (key === 'tags' && oldValue.length === newValue.length)) {
+        const remaining = key === 'tags' ? [...newValue] : [];
+        const pureReorder = key === 'tags' && oldValue.every(
+          (entry) => {
+            const index = remaining.findIndex((candidate) =>
+              canonical(candidate) === canonical(entry));
+            if (index === -1) return false;
+            remaining.splice(index, 1);
+            return true;
+          });
+        kind = pureReorder ? 'metadata-reordered'
+          : 'metadata-extended';
+        detail = pureReorder
+          ? 'OpenAPI documentation metadata "' + key +
+            '" was only reordered; no entry was added, ' +
+            'removed, or changed, and the client contract ' +
+            'does not change'
+          : 'existing OpenAPI documentation metadata "' + key +
+            '" only gained documentation fields (such as a ' +
+            'description); nothing was added or changed and ' +
+            'the client contract does not change';
+      }
+      push(changes, 'compatible', kind, 'surface:' + key, detail);
     } else {
       push(changes, 'breaking', 'unhandled-surface-change',
         'surface:' + key,

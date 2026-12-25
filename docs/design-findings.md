@@ -252,10 +252,17 @@ acceptance is no deliberate decision), frequency/
 generality hedges (generally speaking, in general, as a
 (general) rule, typically/normally/ordinarily/usually/
 commonly/often, in most cases, for the most part),
-qualified durations (semi indefinitely, indefinitely-/
-permanently-/forever-ish), for now, pending/subject to
-review and indefinitely beside pending in either order
-(a does-not-name error, not placeholder-only),
+qualified durations (semi indefinitely, semi-/pseudo-
+permanently, indefinitely-/permanently-/forever-/
+forevermore-/once-and-for-all-/for-good-ish),
+approximators (more or less, pretty much, all things/
+everything considered, roughly/approximately),
+present-time bounds (currently/presently, as of now/
+today, right now, at the moment/this time, for the
+present), for now, pending/subject to
+review and an unbounded duration beside pending in
+either order (indefinitely/permanently/forever pending;
+a does-not-name error, not placeholder-only),
 for the moment, at present, reluctantly/under protest,
 until further notice,
 pending confirmation, short-term, for the time being, at
@@ -270,11 +277,15 @@ expected/hoped/considered, template, strikethrough, or
 few/rarely acceptance, or naming a different
 finding (`D-999`) names nothing. Unqualified acceptance
 still names: plain, unconditionally, without
-reservations or caveats/strings attached, on a permanent
-basis, indefinitely/forever/in perpetuity (unbounded
-durations, like permanent, are not hedges), and once
-and for all (a permanent acceptance, not a once-approved
-condition). An `accepted-tradeoff` finding
+reservations or caveats/strings attached, permanently,
+on a permanent basis, for good, indefinitely/forever/
+forevermore/in perpetuity (unbounded durations, like
+permanent, are not hedges), and once and for all /
+once-and-for-all at either end of the sentence (a
+permanent acceptance, not a once-approved condition;
+the -ish spelling is the qualified hedge above, and a
+permanent phrase beside pending review still names
+nothing). An `accepted-tradeoff` finding
 must link an ADR that exists and is `accepted` and names it —
 checked on baseline create/check — because an acceptance without
 a decision record is just suppression.

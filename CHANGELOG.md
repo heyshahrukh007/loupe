@@ -696,6 +696,52 @@ below can change exit codes or invalidate previously accepted input:
   shape such as `command: make perf`). Tests:
   `tests/whole-stack-r43c.test.js`.
 
+### Whole-stack hardening round 44 (review round 44)
+
+- Negation glyph kin, deleted-rendering policy,
+  qualifier adjective morphology, confusable
+  completion, credential/PII name rule all shapes,
+  CLI config kin, filler reasons, role-owner shape.
+  Shoulds: credential-tree broad, served PoC trees/
+  package suffixes, hidden utility classes, scanner
+  verb keys, comma-less braces literal.
+- Entry member/default/nested/rest assignment,
+  constructor + defineProperty/Reflect.set prototype,
+  denied-path kin, find/flatMap containers, bind/vm/
+  string-timer/getPrototypeOf code forms, in-selection
+  guard, long array/object budget fail-closed;
+  boundaries alias siblings + AMD define loader;
+  pr-ledger submodule-internal hidden content gaps;
+  csv charset + indirect exported handlers inventoried.
+- Design approximator/present-time/qualified-
+  permanence hedges name nothing; eval bare
+  descriptors earn nothing; coverage attestation
+  filler invalid, money nouns rescue; supply
+  suffix canonicalisation. Tests: r44a/b/b2.
+- Group C: contract-diff an OpenAPI-shaped document with no
+  diffable schemas (inline-only `info`/`paths`, `components`
+  without `schemas`, empty `components.schemas`) exits 10
+  zero-inspected consistently, never 64 unrecognized for one
+  spelling; an unused local `$defs`/`definitions` addition
+  inside a tool `inputSchema`/`outputSchema` is compatible
+  (`unused-defs-added`; used/changed/removed definitions
+  still judged); tag reorder / description-add are named
+  accurately (`metadata-reordered` / `metadata-extended`,
+  not `metadata-added`). Fitness `pnpm`/`yarn`/`bun` script
+  checks shape-validate against `package.json` scripts like
+  `npm` (bare manager verbs and `bun test` stay unknown
+  shapes), and bold field labels (`- **Protects:**`) and
+  checkbox bullets parse as the same fields instead of a
+  misleading missing-Mode error. Stack-classify malformed
+  `composer.json` (strict JSON), `pyproject.toml`/`Cargo.toml`
+  (basic TOML shape), and `go.mod` (directive shape) are
+  named gaps (exit 10) like a malformed `package.json`.
+  Design-notes `--allow-partial` with zero notes inspected
+  still exits 10, now documented. Install/Cursor hook updates
+  warn on a non-numeric top-level `version` (`"1"`), preserve
+  it unchanged, and still exit 0. Tests:
+  `tests/whole-stack-r44c.test.js`.
+
 ### Whole-stack hardening round 32 (review round 32)
 
 - Group A: fake-subject placeholder rescues reject,
@@ -1978,9 +2024,9 @@ verification, fitness entries pointing at real repo checks.
 - `cleanText` helper is duplicated across five scripts
   with divergent bounds/replacement characters
   (consolidation deferred, not behavior-neutral).
-- entry-points.js heuristic is 14,651 lines; split/ceiling
+- entry-points.js heuristic is 15,628 lines; split/ceiling
   deferred, false positives fail closed to review. It was
-  recounted at 14,651 lines after round-43
+  recounted at 15,628 lines after round-44
   code landed; recount again before release rather than
   trusting the figure.
 - Install's exact child-process allowlist will refuse a
@@ -2128,6 +2174,21 @@ verification, fitness entries pointing at real repo checks.
   (only additive metadata is compatible), so review such
   edits by hand or with oasdiff. (pr-status paste forms
   remain as documented in the round-42 backlog above.)
+
+- Round-44 Should backlog (not blockers): contract-diff
+  `x-tagGroups` and `jsonSchemaDialects` stay
+  breaking-until-classified surfaces (only additive
+  `tags`/`externalDocs` metadata is compatible), so review
+  such edits by hand or with oasdiff; fitness
+  `command: node check.ts` is not a validated/executable
+  form (only `.js`/`.mjs`/`.cjs` node scripts are), so it
+  gaps not-executed (exit 10) until compiled or wrapped in
+  a `.js` check; stack-classify manifest shape checks are
+  basic shape sanity, not full TOML/go.mod parses, and the
+  remaining text manifests (`Gemfile`, `pom.xml`, ...) route
+  by presence/dependency tokens only, so a malformed one
+  may not gap. (Earlier Should backlogs above remain as
+  documented.)
 
 ## 1.1.0
 

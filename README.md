@@ -56,7 +56,11 @@ otherwise valid hooks array (for example `{"command": 123}`,
 `123`, `"x"`, or `null`) is different: install warns on stderr
 naming each such foreign entry (`hooks.<event>[<index>]`),
 preserves it unchanged, and still exits **0** — Cursor may not
-run that entry, so fix or remove it in `hooks.json`.
+run that entry, so fix or remove it in `hooks.json`. A
+non-numeric top-level `version` (for example `"version": "1"`)
+is warned about the same way, preserved unchanged, and still
+exits **0**; fix it to a numeric version, since Cursor may
+not load the file at all.
 
 ## Commands
 

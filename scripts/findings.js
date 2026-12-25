@@ -438,6 +438,12 @@ const ROLE_OWNER_TOKENS = new Set([
   'caretakers', 'keeper', 'keepers', 'warden',
   'wardens', 'sentinel', 'sentinels', 'lookout',
   'lookouts',
+  // Round 44 officer titles: ethics/integrity
+  // officer and chief experience/digital/artificial
+  // intelligence officer name a role, not a person,
+  // like chief information security officer.
+  'ethics', 'integrity', 'experience', 'digital',
+  'artificial', 'intelligence',
 ]);
 // Placeholder stems that also reject with a numeric suffix
 // (tbd123, pending2): listed in docs/security-model.md.
@@ -687,6 +693,27 @@ function validOwner(owner) {
     // Round 34 collectives, same judgement.
     'directorate', 'directorates', 'desk', 'desks',
     'hotline', 'hotlines', 'taskforce', 'taskforces'];
+  // Role shape (round 44): a two-token "<noun> owner"
+  // or "<noun> officer" segment names a role whatever
+  // the noun (banana owner, widget owner, ethics
+  // officer), not only the listed role nouns. A
+  // separated named person beside it (product owner
+  // (Alice Chen), Alice Chen, product owner) is the
+  // accountable owner and stays valid.
+  {
+    const segments = owner.split(/[(),;]|\s[-\u2013\u2014]\s/)
+      .map((segment) => ownerTokens(segment))
+      .filter((segment) => segment.length);
+    const tailAt = segments.findIndex((segment) =>
+      segment.length === 2 &&
+      ['owner', 'owners', 'officer', 'officers']
+        .includes(segment[1]));
+    if (tailAt !== -1 &&
+        !segments.some((segment, at) => at !== tailAt &&
+          namedTokens(segment).length)) {
+      return false;
+    }
+  }
   if (tokens.some((token) => COLLECTIVES.includes(token))) {
     if (!namedTokens(tokens).length) return false;
   }

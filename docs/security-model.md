@@ -134,7 +134,12 @@ Rules the checker enforces or the review follows:
   `aria-hidden-class`, `offscreen` / `off-screen`,
   `clip-hidden`, `hide-text`, `hidden-x`, `hidden-xx` — a
   hidden/hide/invisible segment anywhere in the class
-  name hides), and a `<style>`-block rule
+  name hides), the `a11y-only` / `accessibility-only` /
+  `transparent` / `opacity-00` / `font-size-0` / `w-0` /
+  `h-0` / `size-0` / `clip` / `clipped` /
+  `left-[-9999px]` / `visibility-collapse` /
+  `collapsing` / `line-through` utility shapes, and a
+  `<style>`-block rule
   judged as a selector: element (`section{display:none}`,
   `DIV.gone` — element names are case-insensitive,
   class/id names are not, so `.Gone` matches
@@ -173,9 +178,16 @@ Rules the checker enforces or the review follows:
   illustrative family counterfeit/synthetic/artificial/
   forged/spoofed/mocked/stub/fixture/seed/beta/alpha/
   pilot/poc/experimental/throwaway/disposable/ephemeral/
-  stopgap/sham/bogus/workaround and kin, and the
-  uncertain family unknown/unsure/dubious/unauthorized/
-  unvalidated as the
+  stopgap/sham/bogus/workaround and kin, the
+  qualifier-adjective families alleged/apparent/
+  ostensible/nominal/purported/supposed/presumed/
+  reported/reputed/seeming/theoretical and virtual/
+  quasi/titular/unofficial/informal/illegitimate/
+  indeterminate/lookalike/make-believe/rehearsal/
+  iffy/sketchy, the pretend/simulation/temporary/
+  unverified/disputed/deleted/killed headings, and
+  the uncertain family unknown/unsure/dubious/
+  unauthorized/unvalidated as the
   heading's qualifier (confusable spellings — Cyrillic,
   fullwidth, zero-width — judge as the word they read
   as, in headings, status, and placeholder text alike)
@@ -208,7 +220,13 @@ Rules the checker enforces or the review follows:
   confirms nothing, a deleted heading ("## ~~Exclusions~~",
   `<s>Exclusions</s>`) opens no live section, and a deleted
   scope mention does not widen to a category-only
-  exclusion. "Active exclusions" /
+  exclusion. The same judgement covers every deleted
+  rendering: line-through style/class
+  (`<span style="text-decoration: line-through">`,
+  `<span class="line-through">`), Pandoc bracketed
+  spans (`[confirmed]{.strikeout}`), and
+  entity-encoded tildes (`&#126;&#126;confirmed
+  &#126;&#126;`) confirm, scope, and head nothing. "Active exclusions" /
   "Live exclusions" are live. A parenthetical
   example/prior/template/demo/mock/dummy/fictitious/
   specimen/bygone/prospective/illustration and
@@ -246,7 +264,9 @@ Rules the checker enforces or the review follows:
   and kin, judged by Unicode shape: cross/saltire,
   circled/squared times and minus, ban/stop signs —
   `❎`/`☒`/`☓`/`⊗`/`⊠`/`⊟`/`⦰`/`⍻`/`⌧`/`⧄`/`⧅`/`🛑`/
-  `⛒`/`⨉`/`⨂` negate the same way) and combining-overlay
+  `⛒`/`⨉`/`⨂` negate the same way, as do the
+  saltire/solidus/delete kin `⛝`/`⭙`/`⮾`/`␥`/`⧸`/
+  `⧹`/`⫻`/`⫽`) and combining-overlay
   math (`∉`/`≠`/`∌`/`≢`/`⊄`/`≉`/`∤`, `x̶`/`x̵` — base
   plus U+0335/U+0336/U+0337/U+0338/U+20D2-family stroke
   overlay, preserved through confusable folding)
@@ -326,8 +346,9 @@ Rules the checker enforces or the review follows:
   stripped only for judgement), so a
   lookalike- or invisible-spelled qualifier or placeholder
   owner judges as the word it reads as (IPA ɛ/ə/ǝ,
-  dotless ı, script ɡ, small caps, Komi ԁ, Cherokee
-  lookalikes, and enclosed letters — parenthesized,
+  dotless ı, script ɡ, small caps, Komi ԁ, the complete
+  Cyrillic lookalikes — п as n, и as i — and Cherokee
+  lookalikes including Ꭶ as G, and enclosed letters — parenthesized,
   circled, squared, negative-circled/squared, and
   regional-indicator spellings — fold too, so a
   confusable-spelled "pending" breaks confirmation in

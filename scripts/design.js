@@ -824,8 +824,15 @@ function parseAdr(fileName, text) {
         // temporary fix/workaround/experiment/trial, an
         // until-revisit/review bound, a negated or
         // qualified duration (not permanently/finally,
-        // semi-/partly-permanently, semi indefinitely,
-        // indefinitely-/permanently-/forever-ish), de-facto
+        // semi-/partly-/pseudo-permanently, semi
+        // indefinitely, indefinitely-/permanently-/
+        // forever-/forevermore-/once-and-for-all-/
+        // for-good-ish), approximators (more or less,
+        // pretty much, all things/everything considered,
+        // roughly/approximately), present-time bounds
+        // (currently/presently, as of now/today, right
+        // now, at the moment/this time, for the present),
+        // de-facto
         // acceptance (by default/in practice/de facto and
         // their hyphenated/joined spellings by-default/
         // in-practice/de-facto/defacto, in effect, for
@@ -838,13 +845,16 @@ function parseAdr(fileName, text) {
         // acceptance that only usually holds is not this
         // record accepting). Controls still name:
         // unconditionally, without reservations or
-        // caveats/strings attached, on a permanent basis,
-        // indefinitely/forever/in perpetuity (unbounded
+        // caveats/strings attached, permanently, on a
+        // permanent basis, for good, indefinitely/
+        // forever/forevermore/in perpetuity (unbounded
         // durations, like permanent, not hedges), and
-        // once and for all (a permanent acceptance, not
-        // the once-approved condition below); indefinitely
-        // beside pending (either order) still names
-        // nothing, as does pending review.
+        // once and for all / once-and-for-all (a
+        // permanent acceptance, not the once-approved
+        // condition below); an unbounded duration beside
+        // pending (indefinitely/permanently/forever
+        // pending, either order) still names nothing, as
+        // does pending review.
         /\b(?:in the meantime|meanwhile)\b/.test(sentence) ||
         /\bas an? (?:temporary |provisional |interim |short[- ]term |experimental )?(?:fix|workaround|measure|solution|patch|hack|expedient|experiment|trial|pilot)\b/
           .test(sentence) ||
@@ -853,17 +863,21 @@ function parseAdr(fileName, text) {
           .test(sentence) ||
         /\bnot (?:permanently|finally|fully|completely|entirely)\b/
           .test(sentence) ||
-        /\b(?:semi|partly|partially|quasi)[- ]?(?:permanent\w*|indefinite\w*|forever)\b/
+        /\b(?:semi|partly|partially|quasi|pseudo)[- ]?(?:permanent\w*|indefinite\w*|forever(?:more)?|once[- ]and[- ]for[- ]all|for[- ]good)\b/
           .test(sentence) ||
-        /\b(?:permanent\w*|indefinite\w*|forever)[- ]?ish\b/
+        /\b(?:permanent\w*|indefinite\w*|forever(?:more)?|once[- ]and[- ]for[- ]all|for[- ]good)[- ]?ish\b/
+          .test(sentence) ||
+        /\b(?:more[- ]or[- ]less|pretty[- ]much|(?:all|everything)[- ](?:things[- ])?considered|roughly|approximately|near[- ]enough)\b/
+          .test(sentence) ||
+        /\b(?:currently|presently|as[- ]of[- ](?:now|today)|right[- ]now|at[- ]the[- ]moment|at[- ]this[- ]time|for[- ]the[- ]present)\b/
           .test(sentence) ||
         /\b(?:by[- ]default|in[- ]practice|de[- ]?facto|in[- ]effect|in[- ]reality|in[- ]actuality|for[- ](?:all[- ])?practical[- ]purposes|as[- ](?:things|it|matters)[- ]stands?|practically(?:[- ]speaking)?|in[- ]substance|in[- ]essence)\b/
           .test(sentence) ||
         /\b(?:generally(?:[- ]speaking)?|in[- ]general|as[- ]an?[- ](?:general[- ])?rule(?:[- ]of[- ]thumb)?|typically|normally|ordinarily|usually|commonly|frequently|often|in[- ]most[- ]cases|for[- ]the[- ]most[- ]part|most[- ]of[- ]the[- ]time|in[- ]the[- ]main|in[- ]practical[- ]terms|mostly|mainly|largely|predominantly|by[- ]and[- ]large|on[- ]the[- ]whole)\b/
           .test(sentence) ||
-        /\b(?:indefinitely|forever)[- ]pending\b/
+        /\b(?:indefinitely|permanently|forever(?:more)?)[- ]pending\b/
           .test(sentence) ||
-        /\bpending[- ](?:indefinitely|forever)\b/
+        /\bpending[- ](?:indefinitely|permanently|forever(?:more)?)\b/
           .test(sentence) ||
         /\bfor the moment\b/.test(sentence) ||
         /\bat present\b/.test(sentence) ||
@@ -915,13 +929,15 @@ function parseAdr(fileName, text) {
         /\bonce (?:approved|agreed|confirmed|signed|accepted)\b/
           .test(clause) ||
         /\bunless\b/.test(clause) ||
-        // "Once and for all" is a permanent acceptance,
-        // not a once-approved condition, at either end of
-        // the sentence; any other leading once/when/unless
-        // condition still names nothing.
-        /^(?:when|once(?!\s+and\s+for\s+all\b)|unless)\b/
+        // "Once and for all" / "once-and-for-all" is a
+        // permanent acceptance, not a once-approved
+        // condition, at either end of the sentence; the
+        // -ish spelling is the qualified hedge above, and
+        // any other leading once/when/unless condition
+        // still names nothing.
+        /^(?:when|once(?![- ]and[- ]for[- ]all\b(?![- ]?ish\b))|unless)\b/
           .test(clauseLine) ||
-        /^\s*,?\s*(?:when|once(?!\s+and\s+for\s+all\b)|unless|if)\b/
+        /^\s*,?\s*(?:when|once(?![- ]and[- ]for[- ]all\b(?![- ]?ish\b))|unless|if)\b/
           .test(sentenceTail) ||
         /(?:^|\s)(?:the\s+)?(?:vendor|alice|someone|anyone|team|management|board|they|he|she|committee|leadership|customer|client|users?|developers?|engineers?)(?:\s+\w+ly)?\s*$/
           .test(clause.trim()) ||

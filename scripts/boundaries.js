@@ -1604,6 +1604,17 @@ function parseSpecifiers(text, relative = '') {
       ['jiti', 'jiti'],
       ['importx', 'importx'],
       ['tsImport', 'tsImport'],
+      // AMD define/requirejs are loaders whose
+      // specifier is a dependency array:
+      // define([spec], factory), define('name',
+      // [spec], factory), and the bind/container
+      // spellings define.bind(null, [spec], f)() and
+      // [define][0]([spec], f) name the same edge; a
+      // non-literal entry is a named gap. A factory/
+      // object form with no dependency array names no
+      // module.
+      ['define', 'amd'],
+      ['requirejs', 'amd'],
     ]);
     const replaceObjects = new Set(['td', 'testdouble']);
     const mockeryObjects = new Set(['mockery']);
@@ -1832,6 +1843,102 @@ function parseSpecifiers(text, relative = '') {
             ? '[\u0001' + '0\u0002, ' + value + ']'
             : value);
       }
+      // Copying/transforming array methods preserve the
+      // entries they carry: [require].flatMap(x => [x])
+      // [0], [require].map(x => x)[0],
+      // [require].filter(() => true)[0],
+      // [[require]].flat()[0], [require].slice()[0] and
+      // [require].concat([])[0] read require back
+      // exactly like [require][0].
+      const copying =
+        /^([\s\S]+?)\s*(?:\?\.|\.)\s*(map|flatMap|filter|flat|slice|concat|toReversed|reverse|toSorted|sort|with|toSpliced|splice|fill|copyWithin)\s*(?:\?\.)?\s*\(/
+          .exec(text);
+      if (copying) {
+        const open = copying[0].length - 1;
+        const call = boundaryCallArgs(text, open);
+        if (call && call.close === text.length - 1) {
+          const elements = arrayEntriesOf(copying[1]);
+          if (!elements) return null;
+          const method = copying[2];
+          if (method === 'map' || method === 'flatMap') {
+            const callback = boundaryCallback(call.args[0]);
+            if (!callback) return null;
+            const mapped = elements.map((entry) =>
+              typeof entry === 'string'
+                ? substituteBoundaryParam(callback.returned,
+                    callback.param, entry)
+                : entry);
+            if (method === 'map') return mapped;
+            const flattened = [];
+            for (const entry of mapped) {
+              const inner = typeof entry === 'string'
+                ? arrayEntriesOf(entry) : null;
+              if (inner) flattened.push(...inner);
+              else flattened.push(entry);
+            }
+            return flattened;
+          }
+          if (method === 'filter') return elements;
+          if (method === 'flat') {
+            const flattened = [];
+            for (const entry of elements) {
+              const inner = typeof entry === 'string'
+                ? arrayEntriesOf(entry) : null;
+              if (inner) flattened.push(...inner);
+              else flattened.push(entry);
+            }
+            return flattened;
+          }
+          if (method === 'slice') {
+            const numeric = (arg) =>
+              /^-?\d+$/.test(String(arg || '').trim())
+                ? Number(arg) : undefined;
+            return elements.slice(numeric(call.args[0]),
+              numeric(call.args[1]));
+          }
+          if (method === 'concat') {
+            const joined = [...elements];
+            for (const arg of call.args) {
+              const inner = arrayEntriesOf(arg);
+              if (inner) joined.push(...inner);
+              else joined.push(arg);
+            }
+            return joined;
+          }
+          if (method === 'toReversed' ||
+              method === 'reverse') {
+            return [...elements].reverse();
+          }
+          if (method === 'with') {
+            const at = /^-?\d+$/.test(
+                String(call.args[0] || '').trim())
+              ? Number(call.args[0]) : null;
+            if (at === null) return elements;
+            const copy = [...elements];
+            copy[at < 0 ? copy.length + at : at] =
+              call.args[1];
+            return copy;
+          }
+          if (method === 'fill') {
+            return elements.map(() => call.args[0]);
+          }
+          if (method === 'splice' ||
+              method === 'toSpliced') {
+            const start = /^-?\d+$/.test(
+                String(call.args[0] || '').trim())
+              ? Number(call.args[0]) : 0;
+            const count = /^-?\d+$/.test(
+                String(call.args[1] || '').trim())
+              ? Number(call.args[1]) : elements.length;
+            return method === 'splice'
+              ? elements.slice(start, start + count)
+              : [...elements.slice(0, start),
+                  ...call.args.slice(2),
+                  ...elements.slice(start + count)];
+          }
+          return elements;
+        }
+      }
       if (/^[A-Za-z_$][\w$]*$/.test(text)) {
         const elements = [];
         for (const [access, kind] of objectMemberLoaders) {
@@ -1855,11 +1962,100 @@ function parseSpecifiers(text, relative = '') {
       return read && typeof read === 'string'
         ? arrayEntriesOf(read) : null;
     };
+    // A callback's parameter and returned expression:
+    // x => [x], (x) => x, function (x) { return x; }.
+    const boundaryCallback = (expr) => {
+      const text = stripBoundaryParens(
+        String(expr || '').trim());
+      const fn =
+        /^(?:async\s*)?function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\(\s*([A-Za-z_$][\w$]*)[^)]*\)\s*\{([\s\S]*)\}$/
+          .exec(text);
+      if (fn) {
+        const returned =
+          /^\s*return\b\s*([\s\S]*?);?\s*$/
+            .exec(fn[2]);
+        return returned
+          ? { param: fn[1], returned: returned[1].trim() }
+          : null;
+      }
+      let depth = 0;
+      for (let i = 0; i + 1 < text.length; i += 1) {
+        const char = text[i];
+        if ('([{'.includes(char)) depth += 1;
+        else if (')]}'.includes(char)) depth -= 1;
+        else if (depth === 0 && char === '=' &&
+            text[i + 1] === '>') {
+          const paramsText = stripBoundaryParens(
+            text.slice(0, i).trim());
+          const param = splitBoundaryTop(paramsText, ',')[0]
+            .trim().replace(/\s*=[\s\S]*$/, '');
+          if (!/^[A-Za-z_$][\w$]*$/.test(param)) {
+            return null;
+          }
+          let returned = text.slice(i + 2).trim();
+          if (returned.startsWith('{')) {
+            const inner =
+              /^\{\s*return\b\s*([\s\S]*?);?\s*\}$/
+                .exec(returned);
+            if (!inner) return null;
+            returned = inner[1].trim();
+          }
+          return { param, returned };
+        }
+      }
+      return null;
+    };
+    const substituteBoundaryParam = (returned, param,
+        value) => {
+      const text = String(returned).trim();
+      if (text === param) return value;
+      return text.replace(new RegExp(
+        '(?<![\\w$.])' + param + '(?![\\w$])', 'g'),
+        '(' + value + ')');
+    };
     // The entry expression a container read names:
     // a[0], o.pq, o['pq'], [proxyquire].at(0) / .pop() /
     // .shift(), Object.values({ f: proxyquire })[0].
     const containerReadOf = (expr) => {
       const text = stripBoundaryParens(expr);
+      // Search reads return an element:
+      // [require].find(() => true),
+      // [require].findLast(() => true) and
+      // [require].find(x => x) read require back. A
+      // literal-false predicate returns undefined; an
+      // unknown predicate may return the loader
+      // element, so it counts (may-semantics).
+      const search =
+        /^([\s\S]+?)\s*(?:\?\.|\.)\s*(find|findLast)\s*(?:\?\.)?\s*\(/
+          .exec(text);
+      if (search) {
+        const open = search[0].length - 1;
+        const call = boundaryCallArgs(text, open);
+        if (call && call.close === text.length - 1) {
+          const elements = arrayEntriesOf(search[1]);
+          if (!elements || !elements.length) return null;
+          const ordered = search[2] === 'findLast'
+            ? [...elements].reverse() : elements;
+          const callback = boundaryCallback(call.args[0]);
+          const returned = callback
+            ? stripBoundaryParens(callback.returned) : null;
+          if (returned === 'false' || returned === '0' ||
+              returned === 'null' ||
+              returned === 'undefined') return null;
+          if (returned === 'true') return ordered[0];
+          if (callback && returned === callback.param) {
+            return ordered.find((entry) =>
+              typeof entry !== 'string' ||
+              exprKind(entry) ||
+              boundaryStringValue(entry) ||
+              (/^-?\d+(?:\.\d+)?$/.test(entry.trim()) &&
+                Number(entry) !== 0)) || null;
+          }
+          return ordered.find((entry) =>
+            typeof entry !== 'string' || exprKind(entry)) ||
+            ordered[0];
+        }
+      }
       const elementMethod =
         /^([\s\S]+?)\s*(?:\?\.|\.)\s*(at|pop|shift)\s*(?:\?\.)?\s*\(([^()]*)\)$/
           .exec(text);
@@ -2295,6 +2491,124 @@ function parseSpecifiers(text, relative = '') {
                   .includes(base.type)))) return base;
         }
       }
+      // Identity/parameter IIFE: (x => x)(require),
+      // ((f) => f)(loader), (function (f) { return f; })
+      // (require), a defaulted parameter
+      // ((f = require) => f)(), and a destructured
+      // parameter (({ f }) => f)({ f: require }) bind
+      // the argument/default exactly like a declaration.
+      if (text.endsWith(')')) {
+        for (let open = text.indexOf('(', 1); open > 0;
+            open = text.indexOf('(', open + 1)) {
+          const call = boundaryCallArgs(text, open);
+          if (!call || call.close !== text.length - 1) {
+            continue;
+          }
+          const callee = stripBoundaryParens(
+            text.slice(0, open).trim()
+              .replace(/\?\.\s*$/, ''));
+          let paramsText = null;
+          let returned = null;
+          const fn =
+            /^(?:async\s*)?function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\(([\s\S]*)\)\s*\{([\s\S]*)\}$/
+              .exec(callee);
+          if (fn) {
+            const body =
+              /^\s*return\b\s*([\s\S]*?);?\s*$/
+                .exec(fn[2]);
+            if (!body) continue;
+            paramsText = fn[1];
+            returned = body[1].trim();
+          } else {
+            let depth = 0;
+            let arrowAt = -1;
+            for (let i = 0; i + 1 < callee.length; i += 1) {
+              const char = callee[i];
+              if ('([{'.includes(char)) depth += 1;
+              else if (')]}'.includes(char)) depth -= 1;
+              else if (depth === 0 && char === '=' &&
+                  callee[i + 1] === '>') {
+                arrowAt = i;
+                break;
+              }
+            }
+            if (arrowAt === -1) continue;
+            paramsText = stripBoundaryParens(
+              callee.slice(0, arrowAt).trim());
+            returned = callee.slice(arrowAt + 2).trim();
+            if (returned.startsWith('{')) {
+              const body =
+                /^\{\s*return\b\s*([\s\S]*?);?\s*\}$/
+                  .exec(returned);
+              if (!body) continue;
+              returned = body[1].trim();
+            }
+          }
+          const params = splitBoundaryTop(paramsText, ',')
+            .map((part) => part.trim()).filter(Boolean);
+          let substituted = returned;
+          let bound = true;
+          params.forEach((param, at) => {
+            const arg = call.args[at];
+            const plain =
+              /^(?:\.\.\.)?([A-Za-z_$][\w$]*)(?:\s*=\s*([\s\S]+))?$/
+                .exec(param);
+            if (plain) {
+              const value = arg && arg !== 'undefined'
+                ? arg : plain[2] || 'undefined';
+              substituted = substituteBoundaryParam(
+                substituted, plain[1], value);
+              return;
+            }
+            if (param.startsWith('{') &&
+                param.endsWith('}')) {
+              const members = arg
+                ? objectEntriesOf(arg) : null;
+              for (const entry of splitBoundaryTop(
+                  param.slice(1, -1), ',')) {
+                const parsed =
+                  /^\s*([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?(?:\s*=\s*([\s\S]+))?$/
+                    .exec(entry);
+                if (!parsed) { bound = false; continue; }
+                const held = members &&
+                  members.get(parsed[1]);
+                const value = typeof held === 'string'
+                  ? held : parsed[3] || 'undefined';
+                substituted = substituteBoundaryParam(
+                  substituted, parsed[2] || parsed[1],
+                  value);
+              }
+              return;
+            }
+            if (param.startsWith('[') &&
+                param.endsWith(']')) {
+              const elements = arg
+                ? arrayEntriesOf(arg) : null;
+              splitBoundaryTop(param.slice(1, -1), ',')
+                .forEach((entry, index) => {
+                  const parsed =
+                    /^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)(?:\s*=\s*([\s\S]+))?$/
+                      .exec(entry);
+                  if (!parsed) { bound = false; return; }
+                  const held = elements &&
+                    elements[index];
+                  const value = typeof held === 'string'
+                    ? held : parsed[2] || 'undefined';
+                  substituted = substituteBoundaryParam(
+                    substituted, parsed[1], value);
+                });
+              return;
+            }
+            bound = false;
+          });
+          if (bound && substituted !== returned) {
+            return exprKind(substituted);
+          }
+          if (bound && !params.length) {
+            return exprKind(returned);
+          }
+        }
+      }
       // IIFE returning a loader: (() => proxyquire)(),
       // (function () { return proxyquire; })().
       const iife =
@@ -2630,8 +2944,12 @@ function parseSpecifiers(text, relative = '') {
         mockeryObjects.size + jestObjects.size +
         bareMemberLoaders.size + objectMemberLoaders.size +
         objectMemberMembers.size + memberObjects.size;
+      // Logical assignment binds like plain assignment
+      // when it may assign: let r; r ??= require;
+      // r(spec) and o.r ??= require; o.r(spec) name the
+      // same loader (||= / &&= alike).
       const plainAlias =
-        /(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*([A-Za-z_$][\w$]*)(?:\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*))?\s*(?=[;\n,)\]])/g;
+        /(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?:\?\?=|\|\|=|&&=|=(?![=>]))\s*([A-Za-z_$][\w$]*)(?:\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*))?\s*(?=[;\n,)\]])/g;
       while ((match = plainAlias.exec(masked)) !== null) {
         const [, alias, source, member] = match;
         if (alias === source && !member) continue;
@@ -2669,7 +2987,7 @@ function parseSpecifiers(text, relative = '') {
         }
       }
       const memberAssignAlias =
-        /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)\s*=(?![=>])\s*([A-Za-z_$][\w$]*)\s*(?=[;\n,)])/g;
+        /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)\s*(?:\?\?=|\|\|=|&&=|=(?![=>]))\s*([A-Za-z_$][\w$]*)\s*(?=[;\n,)])/g;
       while ((match = memberAssignAlias.exec(masked)) !== null) {
         if (bareLoaders.has(match[3])) {
           objectMemberLoaders.set(match[1] + '.' + match[2],
@@ -2710,7 +3028,7 @@ function parseSpecifiers(text, relative = '') {
       // o.pq(path), const o = { m: jest.mock }; o.m(path)).
       const relevant = relevantNames();
       const assignmentScan =
-        /(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g;
+        /(?<![\w$.])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?:\?\?=|\|\|=|&&=|=(?![=>]))\s*/g;
       while ((match = assignmentScan.exec(masked)) !== null) {
         const rhs = extractRhs(
           match.index + match[0].length).trim();
@@ -2734,7 +3052,7 @@ function parseSpecifiers(text, relative = '') {
         }
       }
       const memberAssignmentScan =
-        /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(\u0001\d+\u0002|\d+)\s*\])\s*=(?![=>])\s*/g;
+        /(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|(?:\?\.)?\s*\[\s*(\u0001\d+\u0002|\d+)\s*\])\s*(?:\?\?=|\|\|=|&&=|=(?![=>]))\s*/g;
       while ((match =
           memberAssignmentScan.exec(masked)) !== null) {
         const rhs = extractRhs(
@@ -2865,6 +3183,32 @@ function parseSpecifiers(text, relative = '') {
       // proxyquire/...), not a blanket test-mock label;
       // only jest/td/mockery member forms are test-mock.
       const label = options.label || 'test-mock';
+      if (label === 'amd') {
+        // define([spec], factory) / define('name',
+        // [spec], factory): the dependency array among
+        // the first two arguments names the edges; no
+        // array is the factory/object form and names no
+        // module. Non-literal entries are gaps.
+        const arrayArg = args.slice(0, 2)
+          .map((arg) => (arg || '').trim())
+          .find((arg) => arg.startsWith('[') &&
+            arg.endsWith(']'));
+        if (!arrayArg) return;
+        const inner = arrayArg.slice(1, -1);
+        let found = false;
+        for (const ph of inner.matchAll(
+            /\u0001(\d+)\u0002/g)) {
+          found = true;
+          add(ph[1], 'amd', at, false);
+        }
+        const residue = inner
+          .replace(/\u0001\d+\u0002/g, '')
+          .replace(/[\s,]/g, '');
+        if (residue || (!found && inner.trim())) {
+          pushDynamic('amd', lineAt(at));
+        }
+        return;
+      }
       const first = (args[0] || '').trim();
       if (!first) return;
       const index = literalIndex(first);
@@ -3262,7 +3606,11 @@ function parseSpecifiers(text, relative = '') {
           return;
         }
         if (['at', 'pop', 'shift', 'bind', 'noCallThru',
-            'callThru', 'preserveCache', 'noPreserveCache']
+            'callThru', 'preserveCache', 'noPreserveCache',
+            'find', 'findLast', 'map', 'flatMap', 'filter',
+            'flat', 'slice', 'concat', 'toReversed',
+            'reverse', 'toSorted', 'sort', 'with',
+            'toSpliced', 'splice', 'fill', 'copyWithin']
             .includes(member)) {
           const close = balancedCloseAt(open);
           if (close === -1) return;
@@ -3416,7 +3764,7 @@ function parseSpecifiers(text, relative = '') {
     }
     for (const [name, kind] of bareLoaders) {
       if (kind === 'jiti' || kind === 'jitiFactory' ||
-          kind === 'require') {
+          kind === 'require' || kind === 'amd') {
         // require and its aliases are judged by the
         // walk above (literal, dynamic, bind, call,
         // container forms alike).

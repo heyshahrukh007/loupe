@@ -35,13 +35,28 @@ The registry is a committed policy file, `.loupe/fitness.md`:
 
 - `Protects:` names an `ADR-####`, an `INV-n` from
   `SECURITY_MODEL.md`, or a free-text `invariant: ...`.
+- Field labels may be plain (`- Protects: ...`), bold
+  (`- **Protects:** ...` / `- **Protects**: ...`), or checkbox
+  bullets (`- [ ] Protects: ...`); all three spellings parse
+  as the same field.
 - `Check:` is `command: ...`, `script: <path>`, or
   `reference: <path>`. Validation never executes anything; it
   proves the target exists (script/reference file, `node <path>`
-  script, `npm run <name>` / `npm test` defined in package.json).
+  script, or a package-manager script defined in
+  `package.json`: `npm run <name>` / `npm test`,
+  `pnpm run <name>` / `pnpm <name>` / `pnpm test`,
+  `yarn run <name>` / `yarn <name>` / `yarn test`, or
+  `bun run <name>` — a bare manager verb such as
+  `pnpm install` is not a script name, and `bun test` is
+  bun's own test runner, not the `package.json` test script,
+  so both stay unknown shapes).
   Only `command: node <script>` is an executable check form:
-  `npm ...`, `script:`, and `reference:` checks are
-  shape-validated only, in every mode.
+  package-manager, `script:`, and `reference:` checks are
+  shape-validated only, in every mode. `command: node
+  check.ts` is likewise not a validated form (only
+  `.js`/`.mjs`/`.cjs` node scripts are): it gaps
+  not-executed (exit 10) until compiled or wrapped in a
+  `.js` check — a named backlog gap, never a clean pass.
 - `Mode: blocking` gates; `Mode: tracked` reports drift as
   incomplete (exit 10) and never gates. Tracked is for checks a
   team is still earning trust in — it is not a silent skip, because
@@ -61,11 +76,12 @@ The registry is a committed policy file, `.loupe/fitness.md`:
   execute (no shell, bounded time/output). Every other check is
   reported `not-executed`, never silently passed: arbitrary shell
   from a registry file is not something a validator runs. That
-  includes `npm run <name>` / `npm test` checks and
+  includes package-manager script checks
+  (`npm`/`pnpm`/`yarn`/`bun` forms above) and
   `script:`/`reference:` entries: under `--run-fitness` they are
   `not-executed` and the run exits **10** (incomplete) — write
   the check as `command: node <script>` to have it executed.
-  Without `--run-fitness`, `script:`/`reference:`/npm entries
+  Without `--run-fitness`, `script:`/`reference:`/package-manager entries
   stay `referenced` (target existence proven, nothing run) —
   except an accepted ADR protected **only** by tracked
   `reference:`/`script:` entries: a non-gating, non-executed
@@ -507,7 +523,16 @@ entry, a non-member scheme-prefixed target keeps the
 non-member gap wording, and a scheme prefix over a
 traversal/absolute/URL/version-range target
 (`file:../outside`, `link:/abs/path`, `workspace:*`)
-still flags),
+still flags; a query/fragment/version suffix on the
+path -- `file:packages/foo?x=1`, `packages/foo#frag`,
+`workspace:packages/foo@1.0.0` or `@^1.0.0` --
+canonicalises to the bare path the same way, so a
+proven member keeps the in-tree-member gap with no
+flag or duplicate however the suffix is spelled, a
+non-member suffix target keeps the non-member gap, a
+non-version `@` suffix (`packages/foo@bar`) is part of
+the path, and a traversal/absolute/URL target still
+flags, suffix or not),
 root `prepack`, nested
 `.pnpm/` store install scripts, `resolutions` `npm:` alias
 redirects (with or without a version), `bunfig.toml` registry

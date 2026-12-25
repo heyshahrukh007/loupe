@@ -182,11 +182,17 @@ are domain nouns the same way in surface/scope/invariant
 fields only ("pending orders are owner-scoped", "pending
 payments are not marked paid", "unknown devices require
 step-up authentication", "unverified users cannot post",
+money nouns included ("pending balance cannot be spent",
+"pending withdrawal requires owner approval", pending
+deposits/payouts/funds/settlements),
 `GET /api/pending-orders`, `GET /api/unknown-devices`,
 `GET /api/unverified-users`, `GET /api/in-progress-orders`,
-`GET /api/wip-items`, `GET /api/coming-soon` validate
+`GET /api/wip-items`, `GET /api/coming-soon`,
+`GET /api/pending-balances`, `GET /api/pending-withdrawals`
+validate
 like todo-items/draft-posts); a bare pending/unknown, a
-bare noun phrase ("pending orders"), and the meta heads
+bare noun phrase ("pending orders", "pending balance"),
+and the meta heads
 ("pending review" -- singular review/approval/
 confirmation/decision/evidence/check/verification/
 signoff/status never rescue) stay placeholders, and a
@@ -194,11 +200,25 @@ reason field never rescues them: a deferral reason
 ("pending review", "pending orders are owner-scoped" as
 a reason) explains no decision. Bare/filler
 invariants name no check either: a reference with no
-claim ("see ticket", "as discussed"), a generic
+claim ("see ticket", "as discussed", "see previous",
+"identical", "example invariant", "sample invariant"),
+a generic
 assurance with no specific subject ("standard checks
-apply", "usual invariant holds"), or a bare attestation
+apply", "usual invariant holds", "meets requirements",
+"nothing suspicious", "no vulns", "issue-free",
+"risk-free", "bulletproof", "rock solid", "good to go",
+"lgtm"), a generic subject with only a handled/works/
+exist predicate ("security is handled", "auth is
+handled", "access control works", "permissions work",
+"validation works", "defenses in place", "safeguards
+exist"), a generic check outcome ("audit passed",
+"scan clean", "tests pass"), or a bare attestation
 standing alone ("verified", "looks fine", "works as
 intended", "passed"/"reviewed"/"checked"/"tested",
+"we checked"/"we reviewed"/"we verified", "signed off",
+"double-checked", "manually verified", "carefully
+checked", "properly secured", "adequately handled",
+"appropriately handled",
 "everything is fine", "nothing to report", "clean"/
 "secure"/"safe", "properly handled", "in place",
 "controls in place", "security controls apply", "best
@@ -208,7 +228,12 @@ before", "unchanged", "existing invariant", and kin)
 is placeholder evidence; a specific claim naming a
 subject ("verified email is required before posting",
 "clean shutdown drains in-flight requests", "secure
-cookie flag is set", "existing invariant: tenant
+cookie flag is set", "security headers are set on every
+response", "auth tokens expire after one hour", "access
+control denies cross-tenant reads", "permissions are
+owner-scoped", "validation rejects oversized payloads",
+"password policy meets requirements for length and
+rotation", "existing invariant: tenant
 isolation holds") still validates.
 Secret-shaped values in any ledger text — including
 `PHPSESSID=`/`passphrase=` assignments and a `Basic <value>`
