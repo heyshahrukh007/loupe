@@ -590,19 +590,30 @@ function scanLines(file, lines) {
 
 // Parse a unified diff into added lines per file. Removed/context
 // lines are never scanned: this diff is judged on what it adds.
+// Hunk line counts decide where a hunk ends, and a plain
+// ---/+++ header pair resets the current file: in a plain
+// multi-file unified diff (no diff --git lines) added lines
+// used to stay attributed to the first file, so an eval added
+// in src/app.js after docs.md was scanned as documentation
+// and produced no lead (PR #19 r1).
 function parseAddedLines(diffText) {
   const files = new Map();
   let current = null;
   let newLine = 0;
   let inHunk = false;
   let combined = false;
+  let oldRemaining = 0;
+  let newRemaining = 0;
   const push = (text) => {
-    if (!files.has(current)) files.set(current, []);
-    files.get(current).push({ line: newLine, text });
+    if (current) {
+      if (!files.has(current)) files.set(current, []);
+      files.get(current).push({ line: newLine, text });
+    }
     newLine += 1;
   };
-  for (const rawLine of diffText.split('\n')) {
-    const raw = rawLine.replace(/\r$/, '');
+  const lines = diffText.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index].replace(/\r$/, '');
     if (raw.startsWith('diff --git ')) {
       current = null;
       inHunk = false;
@@ -616,42 +627,86 @@ function parseAddedLines(diffText) {
       combined = true;
       continue;
     }
-    if (!inHunk && raw.startsWith('+++ ')) {
-      const target = decodeGitPath(raw.slice(4).trim());
+    // Plain header pair: --- a/<path> (or /dev/null) followed
+    // by +++ b/<path> (or /dev/null) starts a new file even
+    // when the previous hunk's counts were overstated.
+    const next = (lines[index + 1] || '').replace(/\r$/, '');
+    if (/^--- (?:a\/|\/dev\/null(?:\t|$))/.test(raw) &&
+        /^\+\+\+ (?:b\/|\/dev\/null(?:\t|$))/.test(next)) {
+      current = null;
+      inHunk = false;
+      combined = false;
+      continue;
+    }
+    if (inHunk && (oldRemaining > 0 || newRemaining > 0)) {
+      if (combined) {
+        // Two prefix columns, one per parent: '++' added vs both,
+        // ' +' / '+ ' added vs one, '  ' context, '--'/'- '/' -'
+        // removed. Result lines advance on ' ' or '+' in column 2.
+        const first = raw[0] || ' ';
+        const second = raw[1] || ' ';
+        if (second === '+') { push(raw.slice(2)); newRemaining -= 1; }
+        else if (second === ' ' && first === '+') {
+          push(raw.slice(2)); newRemaining -= 1;
+        } else if (second === ' ') {
+          newLine += 1; newRemaining -= 1; oldRemaining -= 1;
+        } else if (first === '-' || second === '-') {
+          oldRemaining -= 1;
+        }
+      } else if (raw.startsWith('+')) {
+        push(raw.slice(1));
+        newRemaining -= 1;
+      } else if (raw.startsWith('-')) {
+        oldRemaining -= 1;
+      } else if (raw.startsWith('\\')) {
+        // no-newline marker: neither side advances
+      } else {
+        // Context (including a bare empty line whose leading
+        // space was stripped): both sides advance.
+        newLine += 1;
+        oldRemaining -= 1;
+        newRemaining -= 1;
+      }
+      if (oldRemaining <= 0 && newRemaining <= 0) inHunk = false;
+      continue;
+    }
+    inHunk = false;
+    if (raw.startsWith('--- ')) {
+      current = null;
+      continue;
+    }
+    if (raw.startsWith('+++ ')) {
+      const target = decodeGitPath(
+        raw.slice(4).trim().split('\t')[0].trim());
       current = target === '/dev/null' ? null
         : target.replace(/^b\//, '');
-      inHunk = false;
       continue;
     }
     // Hunk headers: @@ -1,2 +3,4 @@, @@ -0,0 +1@@ (no space or
     // count), and combined @@@ -1,2 -1,2 +1,3 @@@.
     const hunk = combined
-      ? /^@@@+(?: -\d+(?:,\d+)?)+ \+(\d+)(?:,\d+)? ?@@@+/.exec(raw)
-      : /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? ?@@/.exec(raw);
+      ? /^@@@+((?: -\d+(?:,\d+)?)+) \+(\d+)(?:,(\d+))? ?@@@+/
+        .exec(raw)
+      : /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? ?@@/.exec(raw);
     if (hunk) {
-      newLine = Number(hunk[1]);
-      inHunk = true;
+      if (combined) {
+        oldRemaining = Math.max(...hunk[1].trim().split(' ')
+          .map((token) => {
+            const count = token.split(',')[1];
+            return count === undefined ? 1 : Number(count);
+          }));
+      } else {
+        oldRemaining = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      }
+      newLine = Number(hunk[2]);
+      newRemaining = hunk[3] === undefined ? 1 : Number(hunk[3]);
+      inHunk = oldRemaining > 0 || newRemaining > 0;
       continue;
     }
-    if (!inHunk || !current) continue;
-    if (combined) {
-      // Two prefix columns, one per parent: '++' added vs both,
-      // ' +' / '+ ' added vs one, '  ' context, '--'/'- '/' -'
-      // removed. Result lines advance on ' ' or '+' in column 2.
-      const first = raw[0] || ' ';
-      const second = raw[1] || ' ';
-      if (second === '+') push(raw.slice(2));
-      else if (second === ' ' && first === '+') push(raw.slice(2));
-      else if (second === ' ') newLine += 1;
-      continue;
-    }
-    if (raw.startsWith('+')) {
-      push(raw.slice(1));
-    } else if (raw.startsWith('-') || raw.startsWith('\\')) {
-      // removed / no-newline marker: new-file line does not advance
-    } else {
-      newLine += 1;
-    }
+    // An added line past the hunk's declared counts with no
+    // intervening header is malformed, but scanning it under
+    // the current file is safer than dropping the lead.
+    if (current && raw.startsWith('+')) push(raw.slice(1));
   }
   return files;
 }

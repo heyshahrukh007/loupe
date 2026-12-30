@@ -305,3 +305,81 @@ describe('pr19 security S1 coverage --root', () => {
     }
   });
 });
+
+describe('pr19 security S2 pre-check plain multi-file diff', () => {
+  const { parseAddedLines, scanDiff } = require('../scripts/pre-check');
+
+  it('added lines attribute to their own file, not the first', () => {
+    const diff = [
+      '--- a/docs.md',
+      '+++ b/docs.md',
+      '@@ -1,1 +1,1 @@',
+      '-old docs',
+      '+new docs',
+      '--- a/src/app.js',
+      '+++ b/src/app.js',
+      '@@ -1,1 +1,1 @@',
+      '-const x = 1;',
+      '+eval(userInput);',
+      '',
+    ].join('\n');
+    const added = parseAddedLines(diff);
+    assert.deepEqual(
+      (added.get('src/app.js') || []).map((entry) => entry.text),
+      ['eval(userInput);']);
+    assert.deepEqual(
+      (added.get('docs.md') || []).map((entry) => entry.text),
+      ['new docs']);
+    const scan = scanDiff(diff);
+    assert.ok(scan.findings.some((finding) =>
+      finding.file === 'src/app.js'),
+      JSON.stringify(scan.findings));
+  });
+
+  it('hunk counts end a hunk before the next plain header', () => {
+    // Context-heavy first hunk, then a second file whose
+    // added line is a live-key shape: attribution decides
+    // whether the lead is scanned as code at all.
+    const diff = [
+      '--- a/README.md',
+      '+++ b/README.md',
+      '@@ -1,3 +1,3 @@',
+      ' context one',
+      '-old',
+      '+new',
+      ' context two',
+      '--- a/src/util.js',
+      '+++ b/src/util.js',
+      '@@ -1,1 +1,2 @@',
+      ' const a = 1;',
+      '+eval(userInput);',
+      '',
+    ].join('\n');
+    const scan = scanDiff(diff);
+    assert.ok(scan.findings.some((finding) =>
+      finding.file === 'src/util.js' && finding.line === 2),
+      JSON.stringify(scan.findings));
+  });
+
+  it('git multi-file diff still attributes correctly (control)', () => {
+    const diff = [
+      'diff --git a/docs.md b/docs.md',
+      '--- a/docs.md',
+      '+++ b/docs.md',
+      '@@ -1,1 +1,1 @@',
+      '-old docs',
+      '+new docs',
+      'diff --git a/src/app.js b/src/app.js',
+      '--- a/src/app.js',
+      '+++ b/src/app.js',
+      '@@ -1,1 +1,1 @@',
+      '-const x = 1;',
+      '+eval(userInput);',
+      '',
+    ].join('\n');
+    const scan = scanDiff(diff);
+    assert.ok(scan.findings.some((finding) =>
+      finding.file === 'src/app.js'),
+      JSON.stringify(scan.findings));
+  });
+});
