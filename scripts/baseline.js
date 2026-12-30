@@ -54,7 +54,9 @@ function hashFile(absolute) {
   // they must not be part of file identity. POSIX records them so
   // setuid/world-writable flips still show up as changed files.
   if (process.platform === 'win32') return digest;
-  return digest + ':' + (fs.statSync(absolute).mode & 0o7777).toString(8);
+  // padStart: toString(8) drops leading zeros (0o070 -> "70"), and
+  // validateBaseline only accepts 3-4 octal digits.
+  return digest + ':' + (fs.statSync(absolute).mode & 0o7777).toString(8).padStart(3, '0');
 }
 
 function contentRecord(value) {
@@ -292,13 +294,18 @@ function compareBaseline(root, baseline, doc, options = {}) {
     return result;
   }
   const baselined = new Map(baseline.findings.map((finding) => [finding.id, finding]));
-  const current = doc.findings.filter(
-    (finding) => Object.hasOwn(VERDICT_RANK, verdictOf(finding)));
+  const current = doc.findings.filter((finding) => {
+    const verdict = verdictOf(finding);
+    if (Object.hasOwn(VERDICT_RANK, verdict)) return true;
+    // LOW/INFO may omit a verdict. A previously baselined finding that
+    // is re-found unchecked is still present, not refuted.
+    return verdict === 'unchecked' && baselined.has(fingerprint(finding));
+  });
   result.unclear = doc.findings
     .filter((finding) => verdictOf(finding) === 'unclear')
     .map((finding) => fingerprint(finding));
   result.refuted = doc.findings
-    .filter((finding) => ['refuted', 'unchecked'].includes(verdictOf(finding)) &&
+    .filter((finding) => verdictOf(finding) === 'refuted' &&
       baselined.has(fingerprint(finding)))
     .map((finding) => fingerprint(finding));
   const presentIds = new Set(doc.findings.map((finding) => fingerprint(finding)));

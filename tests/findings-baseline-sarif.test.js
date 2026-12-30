@@ -31,6 +31,19 @@ function doc(findings) {
   return { version: 1, generatedAt: '2026-12-24T00:00:00.000Z', findings };
 }
 
+function symlinkOrSkip(t, target, dest, type) {
+  try {
+    fs.symlinkSync(target, dest, type);
+    return true;
+  } catch (error) {
+    if (error.code === 'EPERM') {
+      t.skip('symlink privilege required');
+      return false;
+    }
+    throw error;
+  }
+}
+
 const tempDirs = [];
 function tempRepo() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'loupe-baseline-'));
@@ -280,10 +293,10 @@ describe('review-round regressions', () => {
     assert.equal(fs.existsSync(path.join(root, '..', 'escaped.json')), false);
   });
 
-  it('symlinked .loupe directory is refused', () => {
+  it('symlinked .loupe directory is refused', (t) => {
     const root = tempRepo();
     fs.mkdirSync(path.join(root, 'tracked'));
-    fs.symlinkSync(path.join(root, 'tracked'), path.join(root, '.loupe'));
+    if (!symlinkOrSkip(t, path.join(root, 'tracked'), path.join(root, '.loupe'))) return;
     const findingsFile = path.join(root, 'findings.json');
     fs.writeFileSync(findingsFile, JSON.stringify(doc([finding()])));
     assert.throws(() => execFileSync(process.execPath,
@@ -330,10 +343,10 @@ describe('round-2 regressions', () => {
       /not content-hashed/);
   });
 
-  it('symlink add/retarget and exec-bit change are detected', () => {
+  it('symlink add/retarget and exec-bit change are detected', (t) => {
     const root = tempRepo();
     const baseline = createBaseline(root, doc([]));
-    fs.symlinkSync('/etc/passwd', path.join(root, 'src', 'evil.js'));
+    if (!symlinkOrSkip(t, '/etc/passwd', path.join(root, 'src', 'evil.js'))) return;
     assert.deepEqual(compareBaseline(root, baseline, null).addedFiles, ['src/evil.js']);
     if (process.platform !== 'win32') {
       fs.chmodSync(path.join(root, 'src', 'other.js'), 0o755);
@@ -368,9 +381,9 @@ describe('round-2 regressions', () => {
 });
 
 describe('round-3 regressions', () => {
-  it('symlinked finding file and secret-case variants cannot be baselined/hashed', () => {
+  it('symlinked finding file and secret-case variants cannot be baselined/hashed', (t) => {
     const root = tempRepo();
-    fs.symlinkSync(path.join(root, 'src', 'other.js'), path.join(root, 'src', 'link.js'));
+    if (!symlinkOrSkip(t, path.join(root, 'src', 'other.js'), path.join(root, 'src', 'link.js'))) return;
     assert.throws(() => createBaseline(root, doc([finding({ file: 'src/link.js' })])),
       /not content-hashed/);
     fs.writeFileSync(path.join(root, 'KEY.PEM'), 'x');
@@ -406,6 +419,18 @@ describe('round-3 regressions', () => {
     assert.deepEqual(refuted.resolved, []);
   });
 
+  it('re-found LOW with omitted verdict stays known, not refuted', () => {
+    const root = tempRepo();
+    const low = finding({ severity: 'LOW', verdict: 'confirmed' });
+    const baseline = createBaseline(root, doc([low]));
+    const omitted = finding({ severity: 'LOW' });
+    delete omitted.verdict;
+    const result = compareBaseline(root, baseline, doc([omitted]));
+    assert.deepEqual(result.known, [fingerprint(low)]);
+    assert.deepEqual(result.refuted, []);
+    assert.deepEqual(result.resolved, []);
+  });
+
   it('combining marks keep fingerprints distinct', () => {
     assert.notEqual(
       fingerprint(finding({ title: 'कि' })),
@@ -431,6 +456,16 @@ describe('round-4 regressions', () => {
     if (process.platform !== 'win32') {
       fs.chmodSync(path.join(root, 'src', 'other.js'), 0o777);
       assert.ok(compareBaseline(root, baseline, null).changedFiles.includes('src/other.js'));
+      fs.chmodSync(path.join(root, 'src', 'other.js'), 0o070);
+      const padded = createBaseline(root, doc([]));
+      assert.match(padded.files['src/other.js'], /:070$/);
+      assert.deepEqual(validateBaseline(padded), []);
+    } else {
+      for (const hash of Object.values(baseline.files)) {
+        if (hash !== 'secret:present' && hash !== 'special:present' && !hash.startsWith('link:')) {
+          assert.match(hash, /^[0-9a-f]{64}$/);
+        }
+      }
     }
   });
 
