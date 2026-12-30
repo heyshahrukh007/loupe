@@ -305,7 +305,7 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   partial run never says "no issues found".
 - **A coverage percentage is never shown alone** — only next to the
   deferred/blocked/not-inspected list it excludes. 100% of a trivial
-  ledger is still trivial. `scripts/coverage.js summary` always emits
+  ledger is still trivial. `scripts/coverage.js summary --root <repo>` always emits
   the percentage in the same object as those lists (and `null`, not a
   fake 100, when no unit is applicable), plus the honest
   denominator: `denominator`/`applicableUnits`, `decidedAway`

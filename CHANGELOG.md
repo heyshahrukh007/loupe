@@ -4,6 +4,7 @@
 
 - Add /loupe-design greenfield to create new architecture proposals from product briefs and constraints, including requirement traceability, architecture options, decision records, assumptions, readiness, validation and implementation planning.
 - Extend System Design host validation and report-manifest validation for greenfield designs; CI fixtures do not invoke an LLM or claim to prove design correctness.
+- PR #19 round-1 fixes: system-design reports with zero inspected files no longer pass outside greenfield and the design object is greenfield-only with unknown-field rejection; scanner-leads descriptor stash redacts URL-embedded secrets and publicKey blobs; coverage refuses a covered verdict without `--root` (skills now pass it); pre-check attributes plain multi-file diffs per file; boundaries guards the tsconfig extends chain and the package.json main/module probe; supply-chain URL redaction covers matrix params, bare token segments, and passwords containing `@`.
 
 ### Breaking changes (read before upgrading)
 
@@ -65,6 +66,19 @@ below can change exit codes or invalidate previously accepted input:
   `--flag=value` for values starting with `--`).
 - **Coverage**: a ledger with zero covered units is partial
   (`no_covered_units`) unless `--allow-no-covered` is passed.
+  A ledger with covered units invoked without `--root` is
+  refused (64): no covered verdict on unverified
+  `reviewed_paths`; pass `--root <repo>` (the audit/pr/review
+  skills now do).
+- **System-design report**: zero inspected files fails
+  validation in existing/proposed/compare at every depth;
+  a `design` object outside greenfield is rejected, and
+  unknown fields inside the greenfield design subtree are
+  rejected.
+- **Scanner redaction**: a blob under `publicKey` redacts
+  (only descriptor shapes stay readable), and query/fragment/
+  matrix/userinfo secrets inside descriptor URL values
+  redact while the base stays readable.
 - **Design baseline**: any expiry extension or acceptance-status
   change vs the baseline un-knows the finding (no silent renewal,
   including accepted→deferred flips); gaps make `design.js baseline
@@ -2192,6 +2206,28 @@ verification, fitness entries pointing at real repo checks.
   by presence/dependency tokens only, so a malformed one
   may not gap. (Earlier Should backlogs above remain as
   documented.)
+- PR #19 round-1 Should backlog (not blockers):
+  scanner-leads SARIF ingest caps each dimension (input
+  bytes, runs, results, leads, message length) but has no
+  single aggregate amplification budget across
+  runs × results × locations × rules, so a hostile SARIF
+  at every cap at once can still amplify work and output —
+  treat large SARIF as untrusted input and bound it
+  upstream until an aggregate cap lands. entry-points
+  caps files/file-size/total-bytes but has no aggregate
+  cap on inventoried entries or report size, so a tree
+  with very many entry points can produce an unbounded
+  inventory — page or trim the report downstream. The
+  documented skills install (`npx skills add ...`, see
+  INSTALL.md) does not pin the Skills CLI version, so
+  install behaviour can drift with the upstream CLI —
+  pin or vendor it before relying on install in CI.
+  There is still no dedicated performance budget or
+  regression suite for the checker CLIs (see also the
+  round-40 entry): slow paths are bounded by input caps,
+  not measured against a budget, so a performance
+  regression can ship unnoticed until the perf suite
+  lands.
 
 ## 1.1.0
 
