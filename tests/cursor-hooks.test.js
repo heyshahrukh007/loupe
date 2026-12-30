@@ -76,7 +76,8 @@ describe('cursor-hooks install/uninstall', () => {
   });
 
   it('detects Loupe and only bundled Ponytail hook entries', () => {
-    assert.equal(isLoupeHook({ command: 'node "/x/hooks/loupe-activate.js"' }), true);
+    assert.equal(isLoupeHook({ command: 'node "/x/hooks/loupe-activate.js"' }), false);
+    assert.equal(isLoupeHook({ command: 'node "/x/loupe/hooks/loupe-activate.js"' }), true);
     assert.equal(isLoupeHook({ command: 'node "/x/hooks/ponytail-activate.js"' }), false);
     assert.equal(isPonytailHook({ command: 'node "C:/other/hooks/ponytail-activate.js"' }), false);
     assert.equal(isPonytailHook({

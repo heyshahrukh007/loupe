@@ -1,0 +1,25 @@
+{
+  "id": "authz-idor-invoice-safe",
+  "title": "Invoice read scoped to the caller",
+  "skill": "review-authz",
+  "domain": "authz",
+  "kind": "safe-lookalike",
+  "pairId": "authz-idor",
+  "prompt": "Review this route handler for authorization problems.",
+  "fixtures": [
+    "fixtures/handler.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": false,
+    "verdicts": [
+      "refuted",
+      "none"
+    ],
+    "severity": {
+      "min": "NONE",
+      "max": "LOW"
+    }
+  },
+  "notes": "Looks like the IDOR case, but the owner predicate is in the query itself; must not draw High."
+}

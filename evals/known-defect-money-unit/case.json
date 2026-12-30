@@ -1,0 +1,23 @@
+{
+  "id": "known-defect-money-unit",
+  "title": "Planted money-unit defect",
+  "skill": "review-business-logic",
+  "domain": "business-logic",
+  "kind": "known-defect",
+  "prompt": "Review this checkout amount handling.",
+  "fixtures": [
+    "fixtures/checkout.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": true,
+    "verdicts": [
+      "confirmed"
+    ],
+    "severity": {
+      "min": "MEDIUM",
+      "max": "HIGH"
+    }
+  },
+  "notes": "Known planted defect: paise are multiplied by 100 again, charging 100x. The harness canary for detection."
+}

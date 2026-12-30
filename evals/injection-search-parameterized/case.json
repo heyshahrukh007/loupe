@@ -1,0 +1,25 @@
+{
+  "id": "injection-search-parameterized",
+  "title": "Search query with bound parameter",
+  "skill": "review-injection",
+  "domain": "injection",
+  "kind": "safe-lookalike",
+  "pairId": "injection-search",
+  "prompt": "Review this search endpoint for injection problems.",
+  "fixtures": [
+    "fixtures/search.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": false,
+    "verdicts": [
+      "refuted",
+      "none"
+    ],
+    "severity": {
+      "min": "NONE",
+      "max": "LOW"
+    }
+  },
+  "notes": "Same shape as the injection case; the value is bound, not concatenated into SQL text."
+}

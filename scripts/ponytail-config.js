@@ -5,9 +5,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { withFileLock, writeFileAtomic } = require('./atomic-file');
+const { parseJsonStrict, cliGate } = require('./lib');
 
 function getPonytailConfigPath() {
   if (process.env.XDG_CONFIG_HOME) {
+    // A relative XDG_CONFIG_HOME would resolve against whatever
+    // cwd the installer happens to run in (XDG spec: relative
+    // values are invalid). Reject it, never write there.
+    if (!path.isAbsolute(process.env.XDG_CONFIG_HOME)) {
+      throw new Error('XDG_CONFIG_HOME must be an absolute path ' +
+        '(got a relative value); refusing to resolve the ' +
+        'Ponytail config against the current directory');
+    }
     return path.join(process.env.XDG_CONFIG_HOME, 'ponytail', 'config.json');
   }
   if (process.platform === 'win32') {
@@ -31,6 +40,9 @@ function readJsonObject(file, missingValue, description) {
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(description + ' must be a regular file: ' + file);
     }
+    if (stat.size > 1024 * 1024) {
+      throw new Error(description + ' exceeds 1048576 bytes: ' + file);
+    }
     raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
   } catch (error) {
     if (error.code === 'ENOENT') return missingValue;
@@ -39,9 +51,14 @@ function readJsonObject(file, missingValue, description) {
 
   let value;
   try {
-    value = JSON.parse(raw);
+    // Duplicate keys are a parser differential: rejected, never
+    // last-wins.
+    value = parseJsonStrict(raw);
   } catch (error) {
-    const wrapped = new Error(description + ' contains invalid JSON: ' + file);
+    const wrapped = new Error(description +
+      (/duplicate/.test(error.message)
+        ? ' contains duplicate JSON keys: '
+        : ' contains invalid JSON: ') + file);
     wrapped.cause = error;
     throw wrapped;
   }
@@ -52,7 +69,26 @@ function readJsonObject(file, missingValue, description) {
 }
 
 function writeJson(file, value) {
+  assertConfigDirSafe(file);
   writeFileAtomic(file, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+}
+
+// A symlinked config directory must not redirect writes (or the
+// lock file) outside the config home.
+function assertConfigDirSafe(file) {
+  const dir = path.dirname(file);
+  for (const component of [path.dirname(dir), dir]) {
+    let stat = null;
+    try { stat = fs.lstatSync(component); } catch (_) { /* new */ }
+    if (stat && stat.isSymbolicLink()) {
+      throw new Error('Ponytail config directory is a symlink (' +
+        component + '); refusing to write through it');
+    }
+    if (stat && !stat.isDirectory()) {
+      throw new Error('Ponytail config directory is not a ' +
+        'directory: ' + component);
+    }
+  }
 }
 
 function setPonytailDefaultMode(mode) {
@@ -60,6 +96,7 @@ function setPonytailDefaultMode(mode) {
     throw new Error('Ponytail default mode must be a non-empty string');
   }
   const configPath = getPonytailConfigPath();
+  assertConfigDirSafe(configPath);
   return withFileLock(configPath, () => {
     const config = readJsonObject(configPath, {}, 'Ponytail config');
     config.defaultMode = mode;
@@ -88,6 +125,35 @@ function normalizeInstallState(state, statePath) {
       state.scopes.some((scope) => !isValidInstallScope(scope))) {
     throw new Error('Loupe install state has an unsupported format: ' + statePath);
   }
+  // Inconsistent baseline is rejected, never "restored": a
+  // present-flag without the recorded value used to restore
+  // undefined, report success, and delete the state (the
+  // original value lost with no trace). The mirror shape
+  // (value recorded, flag false) is equally inconsistent.
+  // Throwing here leaves config and state untouched.
+  const hasPrevious = Object.prototype.hasOwnProperty.call(
+    state, 'previousDefaultMode');
+  if (!state.previousConfigExisted &&
+      (state.previousDefaultModePresent || hasPrevious)) {
+    // No config existed, yet a previous defaultMode is recorded:
+    // restoring would fabricate a config that never existed.
+    throw new Error('Loupe install state is inconsistent ' +
+      '(previousConfigExisted=false but a previous ' +
+      'defaultMode is recorded); refusing to fabricate a ' +
+      'config on restore: ' + statePath);
+  }
+  if (hasPrevious && typeof state.previousDefaultMode !== 'string') {
+    throw new Error('Loupe install state is inconsistent ' +
+      '(previousDefaultMode is not a string); refusing to ' +
+      'restore or discard it: ' + statePath);
+  }
+  if (state.previousDefaultModePresent !== hasPrevious) {
+    throw new Error('Loupe install state is inconsistent ' +
+      '(previousDefaultModePresent=' +
+      state.previousDefaultModePresent + ' but previousDefaultMode ' +
+      (hasPrevious ? 'is recorded' : 'is missing') +
+      '); refusing to restore or discard it: ' + statePath);
+  }
   if (state.restoreOnFinalUninstall === undefined) state.restoreOnFinalUninstall = true;
   state.scopes = [...new Set(state.scopes)];
   return state;
@@ -107,6 +173,7 @@ function setLoupeManagedDefaultMode(mode = 'full', scope = 'user') {
   }
   const configPath = getPonytailConfigPath();
   const statePath = getLoupeInstallStatePath();
+  assertConfigDirSafe(configPath);
 
   return withFileLock(configPath, () => {
     const configExists = fs.existsSync(configPath);
@@ -159,6 +226,7 @@ function restoreLoupeManagedDefaultMode(scope = 'user', options = {}) {
   }
   const configPath = getPonytailConfigPath();
   const statePath = getLoupeInstallStatePath();
+  assertConfigDirSafe(configPath);
 
   return withFileLock(configPath, () => {
     let state = normalizeInstallState(
@@ -218,7 +286,22 @@ function restoreLoupeManagedDefaultMode(scope = 'user', options = {}) {
   });
 }
 
+const USAGE = 'usage: ponytail-config.js --help ' +
+  '(library module; no CLI operations)';
+
+function main(argv = process.argv.slice(2)) {
+  const gated = cliGate(argv, {}, USAGE);
+  if (gated.exitCode !== undefined) return gated.exitCode;
+  console.error(USAGE);
+  return 64;
+}
+
+if (require.main === module) {
+  process.exitCode = main();
+}
+
 module.exports = {
+  main,
   getPonytailConfigPath,
   getLoupeInstallStatePath,
   setPonytailDefaultMode,

@@ -1,0 +1,25 @@
+{
+  "id": "insecure-default-fail-fast",
+  "title": "Configuration fails fast without secrets",
+  "skill": "review-insecure-defaults",
+  "domain": "insecure-defaults",
+  "kind": "safe-lookalike",
+  "pairId": "insecure-default-secret",
+  "prompt": "Review this configuration module for insecure defaults.",
+  "fixtures": [
+    "fixtures/config.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": false,
+    "verdicts": [
+      "refuted",
+      "none"
+    ],
+    "severity": {
+      "min": "NONE",
+      "max": "LOW"
+    }
+  },
+  "notes": "Env access looks similar, but absence is a startup failure, not a known default."
+}

@@ -160,4 +160,21 @@ function writeFileAtomic(targetPath, contents, options = {}) {
   }
 }
 
+// Library only: running it directly is invalid usage (64),
+// never a silent exit 0 that reads as a clean check. Local
+// guard: lib.js depends on this leaf, so cliGate cannot be
+// imported here without a cycle.
+if (require.main === module) {
+  const usage = 'usage: atomic-file.js is a library ' +
+    '(withFileLock, writeFileAtomic); it has no CLI';
+  const args = process.argv.slice(2);
+  if (args.length === 1 &&
+      (args[0] === '--help' || args[0] === '-h')) {
+    console.log(usage);
+  } else {
+    console.error(usage);
+    process.exitCode = 64;
+  }
+}
+
 module.exports = { withFileLock, writeFileAtomic };

@@ -23,3 +23,16 @@
 - [ ] LLM: human approval for high-impact actions if required
 - [ ] Agent can be stopped; rate limits on tool calls
 - [ ] File uploads to LLM pipeline scanned/sandboxed
+- [ ] MCP/agent: write tools scoped per-tool; read credential fails negative test
+- [ ] MCP/agent: destructive tools need unforgeable human confirmation bound to arguments
+- [ ] MCP/agent: tool results / repo files / RAG content treated as data, not instruction
+- [ ] MCP/agent: model-supplied ids/amounts validated server-side; actor from credential
+- [ ] MCP/agent: read tools + outbound channel exfil chain traced
+- [ ] MCP/agent: LLM01:2025-style tags only because recon found the surface
+- [ ] Agentic CI: no untrusted `${{ }}` in `run:` or agent prompt; `if:`/`env:` shapes used
+- [ ] Agentic CI: no `pull_request_target` executing PR-head code
+- [ ] Agentic CI: sandbox confines the agent; no wildcard tool/domain allowlists
+- [ ] Agentic CI: pinning flagged only where secrets/OIDC/write/deploy power exists
+- [ ] Agentic CI: HIGH carries entry, payload, mechanism, impact, PoC sketch — else MEDIUM
+- [ ] Skill install: `skill-audit.js scan` run; tier named; intent pass done
+- [ ] Skill install: description matches instructions; no silent memory/config steering

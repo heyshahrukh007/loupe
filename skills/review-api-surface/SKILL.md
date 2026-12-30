@@ -45,3 +45,7 @@ Signature + timestamp + replay/idempotency. Never trust payload `userId`/`tenant
 ## Checklist gate
 
 Open [`checklist.md`](checklist.md) only if diff touches route handlers, CORS/CSRF middleware, cookie config, GraphQL schema, WS, or webhook verify — and short checks aren't enough.
+
+## References
+
+Webhook HMAC plumbing (raw body, empty secret, replay window) and Mongoose mass assignment: load [`references/bypass-patterns.md`](references/bypass-patterns.md).

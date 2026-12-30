@@ -43,3 +43,7 @@ Secrets in logs → `review-supply-config`. API over-exposure → `review-api-su
 ## Checklist gate
 
 Open [`checklist.md`](checklist.md) if diff touches logging, error middleware, export, or PII fields.
+
+## References
+
+Whole-object serialization (JSON responses, logs, errors, tracing spans, MCP results, ORM `toJSON`): load [`references/secret-serialization.md`](references/secret-serialization.md). Allowlist output shapes; denylist redaction on growing objects is a finding.
