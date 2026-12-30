@@ -1,0 +1,18 @@
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      express:
+        specifier: ^4.18.0
+        version: 4.18.2
+
+packages:
+
+  express@4.18.2:
+    resolution: {integrity: sha512-fixture}
+    dev: false
+
+  '@scope/native@1.2.3':
+    resolution: {integrity: sha512-fixture}
+    requiresBuild: true

@@ -42,3 +42,7 @@ Polyglot, SVG script, archive traversal, image/doc parser bugs, SSRF via process
 ## Checklist gate
 
 Open [`checklist.md`](checklist.md) only if diff hits query builders, outbound fetch, upload handlers, path join, template render, or deserialize — and short checks aren't enough.
+
+## References
+
+Archive extraction (ZIP-slip, link entries): [`references/bypass-patterns.md`](references/bypass-patterns.md). Who controls each source, and which TS/Node/Mongo/React/Phaser patterns the framework already mitigates (flag the escape hatch): [`references/source-control-and-framework-mitigations.md`](references/source-control-and-framework-mitigations.md).

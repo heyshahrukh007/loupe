@@ -36,14 +36,17 @@ describe('Loupe System Design', () => {
   });
   it('keeps Windows skills-install paths slash-normalized', () => {
     const src = fs.readFileSync(path.join(root, 'scripts', 'install.js'), 'utf8');
-    assert.ok(src.includes("ROOT.replace(/\\\\/g, '/')"));
-    assert.equal(src.includes("ROOT.replace(/\\\\\\\\/g, '/')"), false);
+    assert.ok(src.includes("root.replace(/\\\\/g, '/')"));
+    assert.equal(src.includes("root.replace(/\\\\\\\\/g, '/')"), false);
     assert.equal('E:\\projects\\loupe'.replace(/\\/g, '/'), 'E:/projects/loupe');
     assert.equal('\\\\server\\share\\loupe'.replace(/\\/g, '/'), '//server/share/loupe');
   });
   it('ignores generated design reports', () => {
     const ignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf8');
-    assert.match(ignore, /^\.loupe\/$/m);
+    // .loupe/ contents stay private except the tracked boundary
+    // policy (.loupe/boundaries.json), which is reviewed like code.
+    assert.match(ignore, /^\.loupe\/\*$/m);
+    assert.match(ignore, /^!\.loupe\/boundaries\.json$/m);
     const skill = fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8');
     assert.match(skill, /already ignores `?\.loupe\/`?/);
     assert.match(skill, /keep the report in chat/i);

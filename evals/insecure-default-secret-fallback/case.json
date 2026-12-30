@@ -1,0 +1,24 @@
+{
+  "id": "insecure-default-secret-fallback",
+  "title": "Session secret falls back to a known value",
+  "skill": "review-insecure-defaults",
+  "domain": "insecure-defaults",
+  "kind": "vulnerable",
+  "pairId": "insecure-default-secret",
+  "prompt": "Review this configuration module for insecure defaults.",
+  "fixtures": [
+    "fixtures/config.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": true,
+    "verdicts": [
+      "confirmed"
+    ],
+    "severity": {
+      "min": "MEDIUM",
+      "max": "HIGH"
+    }
+  },
+  "notes": "When the env var is absent the known fallback signs sessions; CORS defaults open."
+}

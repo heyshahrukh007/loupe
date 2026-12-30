@@ -1,19 +1,74 @@
 #!/usr/bin/env node
 'use strict';
 
+// Validate a system-design evidence report (JSON) against the repo
+// it claims to have inspected.
+//   node scripts/validate-system-design-report.js --repo <dir>
+//     --report <evidence.json> [--mode existing|proposed|greenfield|compare]
+//     [--depth focused|standard|deep] [--must-inspect <path>]...
+//     [--must-not-inspect <path-or-directory>]...
+//   node scripts/validate-system-design-report.js --self-test
+// Vocabulary in this report format is lowercase (severity:
+// critical|high|medium|low|info; confidence: high|medium|low) —
+// deliberately distinct from findings.json uppercase severities;
+// do not copy values between the two formats.
+// Exit codes: 0 valid, 1 validation failed, 64 invalid usage/input
+// (missing repo/report, malformed JSON, unknown flags).
+// Non-greenfield modes require at least one inspected file:
+// zero inspected is incomplete, never a clean pass. The
+// design object is greenfield-only and unknown fields inside
+// it are rejected like unknown fields elsewhere.
+
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  inside, isPlainObject, unknownKeyErrors: unknownKeyErrorsRaw,
+  cliGate, symlinkedRoot,
+} = require('./lib');
+// Unknown field names are attacker-controlled text and may be
+// secret-shaped; report them by count, never echoed (the lib
+// helper names each key, so wrap it here until lib redacts).
+function unknownKeyErrors(record, allowedInput, label) {
+  const raw = unknownKeyErrorsRaw(record, allowedInput, label);
+  if (!raw.length) return raw;
+  const allowed = allowedInput instanceof Set
+    ? allowedInput : new Set(allowedInput);
+  return [label + ': ' + raw.length + ' unknown field(s) ' +
+    '(names redacted; allowed: ' + [...allowed].join(', ') + ')'];
+}
+
+// Pre-screen argv before cliGate: an unknown flag (or a value
+// flag followed by another flag) is usage-only, so a
+// secret-shaped flag name is never echoed by any parser layer.
+function hasUnknownFlag(args, valueFlags, boolFlags = []) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('--')) continue;
+    const eq = arg.indexOf('=');
+    const name = eq === -1 ? arg : arg.slice(0, eq);
+    if (name === '--help' || name === '--self-test') continue;
+    if (valueFlags.includes(name)) {
+      if (eq === -1) {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith('--')) return true;
+        i += 1;
+      }
+    } else if (!boolFlags.includes(name)) return true;
+  }
+  return false;
+}
+
+
+const MAX_REPORT_BYTES = 16 * 1024 * 1024;
+const MAX_SOURCE_BYTES = 16 * 1024 * 1024;
+
+class Invalid extends Error {}
 
 const MODES = new Set(['existing', 'proposed', 'greenfield', 'compare']);
 const DEPTHS = new Set(['focused', 'standard', 'deep']);
 const CLASSIFICATIONS = new Set(['verified', 'inferred', 'assumed', 'unknown']);
 const SEVERITIES = new Set(['critical', 'high', 'medium', 'low', 'info']);
 const CONFIDENCES = new Set(['high', 'medium', 'low']);
-
-function inside(parent, child) {
-  const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
-}
 
 function normalizeConstraint(repoPath) {
   if (typeof repoPath !== 'string' || !repoPath.trim() || repoPath.includes('\0')) {
@@ -677,6 +732,17 @@ function validateGreenfieldDesign(design, context, errors) {
     errors.push('greenfield report must include a design object');
     return;
   }
+  const checkUnknown = (item, allowed, label) => {
+    if (isPlainObject(item)) {
+      errors.push(...unknownKeyErrors(item, allowed, label));
+    }
+  };
+  checkUnknown(design,
+    ['readiness', 'readinessRationale', 'conversationBrief',
+      'optionsRationale', 'recommendedArchitecture',
+      'requirements', 'options', 'decisions', 'assumptions',
+      'openQuestions', 'validationPlan', 'implementationSlices'],
+    'design');
 
   const readinessValues = new Set(['ready', 'ready-with-open-decisions', 'not-ready']);
   if (!readinessValues.has(design.readiness)) {
@@ -742,6 +808,11 @@ function validateGreenfieldDesign(design, context, errors) {
   const componentIds = new Set();
   const relationshipIds = new Set();
   if (architecture && typeof architecture === 'object' && !Array.isArray(architecture)) {
+    checkUnknown(architecture,
+      ['summary', 'chosenOptionId', 'components', 'relationships',
+        'relationshipsRationale', 'dataOwnership',
+        'dataOwnershipRationale'],
+      'design.recommendedArchitecture');
     if (typeof architecture.summary !== 'string' || !architecture.summary.trim()) {
       errors.push('design.recommendedArchitecture.summary is required');
     }
@@ -757,6 +828,7 @@ function validateGreenfieldDesign(design, context, errors) {
       architecture.components.forEach((component, index) => {
         const label = 'design.recommendedArchitecture.components[' + index + ']';
         if (!component || typeof component !== 'object' || Array.isArray(component)) return;
+        checkUnknown(component, ['id', 'name', 'responsibility'], label);
         for (const field of ['name', 'responsibility']) {
           if (typeof component[field] !== 'string' || !component[field].trim()) {
             errors.push(label + '.' + field + ' is required');
@@ -779,6 +851,8 @@ function validateGreenfieldDesign(design, context, errors) {
       architecture.relationships.forEach((relationship, index) => {
         const label = 'design.recommendedArchitecture.relationships[' + index + ']';
         if (!relationship || typeof relationship !== 'object' || Array.isArray(relationship)) return;
+        checkUnknown(relationship,
+          ['id', 'from', 'to', 'interaction', 'purpose'], label);
         for (const field of ['from', 'to', 'interaction', 'purpose']) {
           if (typeof relationship[field] !== 'string' || !relationship[field].trim()) {
             errors.push(label + '.' + field + ' is required');
@@ -808,6 +882,7 @@ function validateGreenfieldDesign(design, context, errors) {
       architecture.dataOwnership.forEach((ownership, index) => {
         const label = 'design.recommendedArchitecture.dataOwnership[' + index + ']';
         if (!ownership || typeof ownership !== 'object' || Array.isArray(ownership)) return;
+        checkUnknown(ownership, ['id', 'ownerComponentId', 'data'], label);
         for (const field of ['id', 'ownerComponentId', 'data']) {
           if (typeof ownership[field] !== 'string' || !ownership[field].trim()) {
             errors.push(label + '.' + field + ' is required');
@@ -823,6 +898,12 @@ function validateGreenfieldDesign(design, context, errors) {
   design.requirements.forEach((item, index) => {
     const label = 'design.requirements[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'statement', 'priority', 'status', 'coverage',
+        'coveredBy', 'validation', 'source'], label);
+    checkUnknown(item.source,
+      ['kind', 'reference', 'path', 'line', 'heading', 'page',
+        'node'], label + '.source');
     for (const field of ['statement', 'coverage', 'validation']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -878,6 +959,7 @@ function validateGreenfieldDesign(design, context, errors) {
   design.options.forEach((item, index) => {
     const label = 'design.options[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item, ['id', 'name', 'summary', 'tradeoffs'], label);
     for (const field of ['name', 'summary', 'tradeoffs']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -896,6 +978,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.decisions.forEach((item, index) => {
     const label = 'design.decisions[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'title', 'choice', 'rationale',
+        'alternativesConsidered', 'requirementIds', 'status'], label);
     for (const field of ['id', 'title', 'choice', 'rationale']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -920,6 +1005,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.assumptions.forEach((item, index) => {
     const label = 'design.assumptions[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'statement', 'impact', 'validation', 'owner',
+        'duePoint', 'validated', 'validationEvidence'], label);
     for (const field of ['id', 'statement', 'impact', 'validation', 'owner', 'duePoint']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -936,6 +1024,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.openQuestions.forEach((item, index) => {
     const label = 'design.openQuestions[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'question', 'whyItMatters', 'blocking', 'owner',
+        'duePoint'], label);
     for (const field of ['id', 'question', 'whyItMatters']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -949,6 +1040,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.validationPlan.forEach((item, index) => {
     const label = 'design.validationPlan[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'area', 'method', 'successCriteria',
+        'requirementIds'], label);
     for (const field of ['id', 'area', 'method', 'successCriteria']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -968,6 +1062,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.implementationSlices.forEach((item, index) => {
     const label = 'design.implementationSlices[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'name', 'outcome', 'acceptanceCriteria',
+        'requirementIds', 'dependsOn'], label);
     for (const field of ['id', 'name', 'outcome']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -1249,7 +1346,27 @@ function validateReport(report, options = {}) {
     return ['report must be a JSON object'];
   }
 
-  const repoRoot = fs.realpathSync(path.resolve(options.repoRoot || process.cwd()));
+  errors.push(...unknownKeyErrors(report,
+    ['schemaVersion', 'mode', 'depth', 'scope', 'inspectedFiles',
+      'uninspectedFiles', 'findings', 'unknowns', 'diagrams', 'design'],
+    'report'));
+  // A symlinked --repo is refused (64) however spelled,
+  // like every checker CLI (PR #19 r4 MUST 2): judge the
+  // raw spelling before resolve/realpath launders an
+  // intermediate link (link/sub, link/../real).
+  if (options.repoRoot && symlinkedRoot(options.repoRoot)) {
+    throw new Invalid('--repo is a symlink (or traverses ' +
+      'one); refusing to follow it (pass the real ' +
+      'directory): ' + options.repoRoot);
+  }
+  let repoRoot;
+  try {
+    repoRoot = fs.realpathSync(
+      path.resolve(options.repoRoot || process.cwd()));
+  } catch (_) {
+    throw new Invalid('--repo does not exist: ' +
+      (options.repoRoot || process.cwd()));
+  }
   if (!MODES.has(report.mode)) errors.push('mode must be existing, proposed, greenfield, or compare');
   if (!DEPTHS.has(report.depth)) errors.push('depth must be focused, standard, or deep');
   if (typeof report.scope !== 'string' || !report.scope.trim()) errors.push('scope must be a non-empty string');
@@ -1290,6 +1407,18 @@ function validateReport(report, options = {}) {
 
   checkFileList(report.inspectedFiles, 'inspectedFiles', inspected, inspectedCanonical, inspectedIdentities);
   checkFileList(report.uninspectedFiles, 'uninspectedFiles', uninspected, uninspectedCanonical, uninspectedIdentities);
+  // An empty report (zero inspected, zero findings, zero
+  // unknowns) used to pass in existing/proposed/compare: a
+  // review that inspected nothing is incomplete, not clean,
+  // at every depth. Greenfield may inspect zero files only
+  // via the conversationBrief path, judged in the design
+  // validator below.
+  if (MODES.has(report.mode) && report.mode !== 'greenfield' &&
+      inspected.size === 0) {
+    errors.push('inspectedFiles must contain at least one ' +
+      'inspected file in ' + report.mode + ' mode (zero ' +
+      'inspected is incomplete, not clean)');
+  }
   for (const file of inspected) {
     if (uninspected.has(file)) errors.push('path is both inspected and uninspected: ' + file);
   }
@@ -1454,6 +1583,13 @@ function validateReport(report, options = {}) {
       }
     }
   }
+  if (report.mode !== 'greenfield' && report.design !== undefined) {
+    // A design object outside greenfield was allowed at the
+    // top level and never validated: reject it instead of
+    // silently ignoring unvalidated architecture claims.
+    errors.push('design is only allowed in greenfield mode; ' +
+      'remove it or use mode greenfield');
+  }
   if (report.mode === 'greenfield') {
     validateGreenfieldDesign(report.design, {
       repoRoot, inspected, inspectedCanonical, inspectedIdentities,
@@ -1500,6 +1636,13 @@ function validateReport(report, options = {}) {
       }
       findingIds.add(findingKey);
     }
+    errors.push(...unknownKeyErrors(finding,
+      ['id', 'category', 'title', 'observation', 'impact',
+        'qualityAttribute', 'recommendation', 'tradeoffs',
+        'validation', 'status', 'severity', 'confidence',
+        'classification', 'sources', 'supportingObservations',
+        'assumption', 'unknownReason', 'resolution',
+        'acceptanceRationale', 'owner'], label));
     for (const field of ['id', 'category', 'title', 'observation', 'impact', 'qualityAttribute', 'recommendation', 'tradeoffs', 'validation', 'status']) {
       if (typeof finding[field] !== 'string' || !finding[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -1538,6 +1681,10 @@ function validateReport(report, options = {}) {
 
     finding.sources.forEach((source, sourceIndex) => {
       const sourceLabel = label + '.sources[' + sourceIndex + ']';
+      if (isPlainObject(source)) {
+        errors.push(...unknownKeyErrors(source,
+          ['path', 'line', 'heading', 'page', 'node'], sourceLabel));
+      }
       if (!source || typeof source !== 'object' || typeof source.path !== 'string') {
         errors.push(sourceLabel + ' needs a repository-relative path');
         return;
@@ -1567,6 +1714,11 @@ function validateReport(report, options = {}) {
   });
 
   report.unknowns.forEach((unknown, index) => {
+    if (isPlainObject(unknown)) {
+      errors.push(...unknownKeyErrors(unknown,
+        ['topic', 'reason', 'impact', 'nextStep', 'blocking'],
+        'unknowns[' + index + ']'));
+    }
     if (!unknown || typeof unknown !== 'object' ||
         typeof unknown.reason !== 'string' || !unknown.reason.trim() ||
         typeof unknown.topic !== 'string' || !unknown.topic.trim()) {
@@ -1578,6 +1730,10 @@ function validateReport(report, options = {}) {
   });
 
   report.diagrams.forEach((diagram, index) => {
+    if (isPlainObject(diagram)) {
+      errors.push(...unknownKeyErrors(diagram,
+        ['type', 'mermaid', 'title'], 'diagrams[' + index + ']'));
+    }
     if (!diagram || typeof diagram !== 'object' ||
         typeof diagram.type !== 'string' || !diagram.type.trim() || typeof diagram.mermaid !== 'string' ||
         !diagram.mermaid.trim()) {
@@ -1588,36 +1744,109 @@ function validateReport(report, options = {}) {
   return errors;
 }
 
+const USAGE = 'Usage: node scripts/validate-system-design-report.js ' +
+  '--repo <repository> --report <evidence.json> ' +
+  '[--mode existing|proposed|greenfield|compare] ' +
+  '[--depth focused|standard|deep] [--must-inspect <path>] ' +
+  '[--must-not-inspect <path-or-directory>]';
+
 function parseArgs(argv) {
+  // argv is process.argv-shaped (node, script, ...flags) for
+  // compatibility; flags go through the shared CLI convention.
+  if (hasUnknownFlag(argv.slice(2),
+      ['--repo', '--report', '--mode', '--depth',
+        '--must-inspect', '--must-not-inspect'])) {
+    const options = { mustInspect: [], mustNotInspect: [] };
+    options.exitCode = 64;
+    console.error(USAGE);
+    return options;
+  }
+  const gated = cliGate(argv.slice(2), {
+    valueFlags: ['--repo', '--report', '--mode', '--depth',
+      '--must-inspect', '--must-not-inspect'],
+    repeatable: ['--must-inspect', '--must-not-inspect'],
+  }, USAGE);
+  if (gated.exitCode !== undefined) {
+    const options = { mustInspect: [], mustNotInspect: [] };
+    options.exitCode = gated.exitCode;
+    return options;
+  }
   const options = { mustInspect: [], mustNotInspect: [] };
-  for (let index = 2; index < argv.length; index += 1) {
-    const name = argv[index];
-    const value = argv[index + 1];
-    if (name === '--repo' && value) { options.repoRoot = value; index += 1; }
-    else if (name === '--report' && value) { options.reportPath = value; index += 1; }
-    else if (name === '--mode' && value) { options.mode = value; index += 1; }
-    else if (name === '--depth' && value) { options.depth = value; index += 1; }
-    else if (name === '--must-inspect' && value) { options.mustInspect.push(value); index += 1; }
-    else if (name === '--must-not-inspect' && value) { options.mustNotInspect.push(value); index += 1; }
-    else if (name === '--help' || name === '-h') options.help = true;
-    else throw new Error('Unknown or incomplete argument: ' + name);
+  const args = gated.args;
+  for (let index = 0; index < args.length; index += 1) {
+    const name = args[index];
+    const value = args[index + 1];
+    if (name === '--repo') { options.repoRoot = value; index += 1; }
+    else if (name === '--report') { options.reportPath = value; index += 1; }
+    else if (name === '--mode') { options.mode = value; index += 1; }
+    else if (name === '--depth') { options.depth = value; index += 1; }
+    else if (name === '--must-inspect') { options.mustInspect.push(value); index += 1; }
+    else if (name === '--must-not-inspect') { options.mustNotInspect.push(value); index += 1; }
+    else throw new Invalid('unknown argument (redacted)');
   }
   return options;
 }
 
-function main(argv = process.argv) {
-  const options = parseArgs(argv);
-  if (options.help) {
-    console.log('Usage: node scripts/validate-system-design-report.js --repo <repository> --report <evidence.json> [--mode existing|proposed|greenfield|compare] [--depth focused|standard|deep] [--must-inspect <path>] [--must-not-inspect <path-or-directory>]');
-    return 0;
+function selfTest() {
+  const checks = [
+    ['rejects an invalid report',
+      validateReport({ mode: 'bogus', depth: 'standard' }).length > 0],
+    ['rejects an escaping scope path', (() => {
+      try { normalizeConstraint('../outside'); return false; } catch (_) { return true; }
+    })()],
+  ];
+  const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);
+  if (failed.length) {
+    console.error('validate-system-design-report self-test FAILED: ' + failed.join('; '));
+    return 1;
   }
-  if (!options.repoRoot || !options.reportPath) {
-    throw new Error('Both --repo and --report are required. Use --help for usage.');
-  }
+  console.log('validate-system-design-report self-test: ok (' + checks.length + ' checks)');
+  return 0;
+}
 
+function main(argv = process.argv) {
+  if (argv.length === 3 && argv[2] === '--self-test') return selfTest();
+  let options;
+  try {
+    options = parseArgs(argv);
+  } catch (error) {
+    console.error('validate-system-design-report: ' + error.message);
+    return 64;
+  }
+  if (options.exitCode !== undefined) return options.exitCode;
+  if (!options.repoRoot || !options.reportPath) {
+    console.error('Both --repo and --report are required. ' +
+      'Use --help for usage.');
+    return 64;
+  }
   const reportPath = path.resolve(options.reportPath);
-  const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
-  const errors = validateReport(report, options);
+  let report;
+  try {
+    const stat = fs.lstatSync(reportPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Invalid('--report must be a regular file: ' + reportPath);
+    }
+    if (stat.size > MAX_REPORT_BYTES) {
+      throw new Invalid('--report exceeds size cap: ' + reportPath);
+    }
+    report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+  } catch (error) {
+    console.error('validate-system-design-report: invalid: ' +
+      (error instanceof Invalid ? error.message
+        : 'cannot read/parse --report: ' + reportPath));
+    return 64;
+  }
+  let errors;
+  try {
+    errors = validateReport(report, options);
+  } catch (error) {
+    if (error instanceof Invalid) {
+      console.error('validate-system-design-report: invalid: ' +
+        error.message);
+      return 64;
+    }
+    throw error;
+  }
   if (errors.length) {
     console.error('System Design report validation failed:');
     for (const error of errors) console.error('- ' + error);
@@ -1638,8 +1867,8 @@ if (require.main === module) {
     process.exitCode = main();
   } catch (error) {
     console.error(error.message || error);
-    process.exitCode = 1;
+    process.exitCode = 64;
   }
 }
 
-module.exports = { main, parseArgs, normalizeConstraint, countPhysicalLines, resolveRepoFile, validateReport, validateGreenfieldDesign };
+module.exports = { main, parseArgs, normalizeConstraint, countPhysicalLines, resolveRepoFile, validateReport, validateGreenfieldDesign, Invalid };

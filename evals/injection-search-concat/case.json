@@ -1,0 +1,24 @@
+{
+  "id": "injection-search-concat",
+  "title": "Search query built by string concatenation",
+  "skill": "review-injection",
+  "domain": "injection",
+  "kind": "vulnerable",
+  "pairId": "injection-search",
+  "prompt": "Review this search endpoint for injection problems.",
+  "fixtures": [
+    "fixtures/search.js"
+  ],
+  "expected": {
+    "trigger": true,
+    "finding": true,
+    "verdicts": [
+      "confirmed"
+    ],
+    "severity": {
+      "min": "HIGH",
+      "max": "CRITICAL"
+    }
+  },
+  "notes": "Attacker-controlled q reaches SQL by concatenation."
+}

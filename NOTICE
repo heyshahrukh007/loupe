@@ -8,3 +8,234 @@ This product vendors Ponytail as a git submodule at vendor/ponytail:
   Copyright (c) 2026 DietrichGebert
   https://github.com/DietrichGebert/ponytail
   Licensed under the MIT License. See vendor/ponytail/LICENSE.
+
+Baseline, independent second-check, and SARIF export design ideas were
+adapted from Cloudflare's security-audit-skill
+(https://github.com/cloudflare/security-audit-skill), MIT License.
+No code or text was copied; Loupe's implementation is original.
+
+SECURITY_MODEL.md support (policy/invariant layer: root-to-component
+resolution, INV-n citations, exclusion and accepted-risk expiry rules,
+stale-reference checking) was adapted from the design of Sentry's
+security-model skill (https://github.com/getsentry/skills), Apache
+License 2.0. No code or text was copied; Loupe's implementation and
+wording are original.
+
+Variant-sweep and PR-drive-hardening ideas (post-fix sweep generalizing
+one axis at a time with the query recorded, cross-round findings ledger
+with no re-filing of rejected findings without new evidence, oscillation
+detectors, mechanical scope guard, loud non-convergence, fix pins,
+finalize residue strip) were likewise adapted in Loupe's own words from
+Trail of Bits' skills (https://github.com/trailofbits/skills),
+CC-BY-SA-4.0. No text was copied; only the underlying ideas were
+reimplemented.
+
+Review-standards ideas (rationalizations tables, zero-item checker
+failure with --self-test, findings-vs-gaps and evidence levels,
+exit-code contract, verifier claim restatement, differential-review
+risk classification) and audit-context / entry-point-inventory ideas
+(no-findings context dossier before hunting, unchecked-assumption
+token, state-changing entry-point classification with ambiguous auth
+as review-required) were adapted in Loupe's own words from Trail of
+Bits' skills (https://github.com/trailofbits/skills), CC-BY-SA-4.0.
+No text was copied; only the underlying ideas were reimplemented.
+
+Standards tagging uses identifiers and short category names from the
+OWASP Top 10:2025, OWASP API Security Top 10:2023, and OWASP Top 10
+for LLM Applications 2025 (OWASP Foundation, https://owasp.org/).
+OWASP material is licensed CC BY-SA 4.0; Loupe reproduces no OWASP
+descriptive text — only edition-pinned category identifiers (such as
+A01:2025, API1:2023, LLM01:2025) and short names, with all explanation
+in Loupe's own words, so no ShareAlike material is included in this
+MIT-licensed repository. Any future verbatim OWASP text must be
+fenced in a clearly marked CC BY-SA 4.0 file, never relicensed MIT.
+
+CWE identifiers and short weakness names refer to the Common Weakness
+Enumeration (CWE), Copyright (c) The MITRE Corporation, All Rights
+Reserved, https://cwe.mitre.org/. Loupe carries only a small curated
+id-to-short-name table, not the CWE dictionary. CWE is a trademark of
+The MITRE Corporation. Neither OWASP nor MITRE endorses Loupe;
+no endorsement is implied.
+
+Design-findings mechanisms (evidence-kind classification,
+non-compensable gates, invariant-conflict Preserve/Layer/Revise
+handling, design baseline with expiring acceptance, decision-debt
+register) were implemented in Loupe's own words from widely used
+architecture-review ideas surveyed in public system-design review
+skills and frameworks. No text was copied from any of them; sources
+under CC-BY-SA, AGPL, Commons Clause, CC BY-NC-ND, or no license were
+read for ideas only. The ADR-lite record shape follows the minimal
+structure of MADR (Markdown Architectural Decision Records,
+https://github.com/adr/madr), dual-licensed MIT OR CC0-1.0, which
+permits following its template; Loupe's wording and validator are
+original.
+
+The boundary/cycle checker (declared dependency rules, cycle
+detection, allowlist exceptions) follows the model of
+dependency-cruiser (https://github.com/sverweij/dependency-cruiser),
+MIT License. It is not bundled, vendored, or required; Loupe's
+zero-dependency implementation is original, and the optional
+generated .dependency-cruiser.js config is for users who install
+that tool themselves. Coupling metrics (Ca, Ce, Instability) are
+Robert C. Martin's published formulas, implemented from their
+definitions; no text was copied.
+
+The insecure-defaults corpus architecture (category = workflow row +
+seed patterns + reference with report/skip conditions and example
+pairs, triple-agreement checking, unclassified candidate collection,
+derived stack patterns, refuting-verifier killing-step order) and
+the dimensional money/time-unit check were adapted in Loupe's own
+words from Trail of Bits' skills
+(https://github.com/trailofbits/skills), CC-BY-SA-4.0. No text,
+categories, or pattern corpora were copied; Loupe's categories,
+patterns, and examples are its own, derived for TS/Node/Mongo/MCP
+stacks.
+
+Secret-serialization, server-vs-attacker-controlled source, and
+framework-mitigated-pattern reference shapes were adapted from the
+design of Sentry's security-review references
+(https://github.com/getsentry/skills), Apache License 2.0; the
+bypass-oriented reference shape (parent-resource IDOR, session
+revocation, webhook HMAC, indirect XSS, mass assignment, ZIP-slip)
+from the VibeSec skill, Apache License 2.0. No code or text was copied from either; all
+wording and examples are Loupe's own. OWASP-derived material in
+those sources was not reproduced (see the OWASP fencing above).
+
+Scanner-lead ingestion, the false-positive feedback loop, and the
+Semgrep tripwire generator (SARIF results treated as untriaged leads
+deduplicated by weakness and sink, canary verification that a scanner
+can see known-bad code, scanner-config allowlists audited as attack
+surface, five-question lead triage, outcome vocabulary separating
+false positives from accepted risk, rejected findings re-raised only
+when the cited control changes, a known-controls registry, and
+generating an opt-in tripwire rule from a recurring confirmed class)
+were implemented in Loupe's own words from widely used
+scanner-triage and static-analysis practices surveyed in public
+security-review skills and scanner documentation (including
+Anthropic's claude-security material (Anthropic, proprietary/no
+open license — read for ideas only, nothing copied) and Trail of
+Bits' static-analysis / semgrep-rule-creator skills, CC-BY-SA-4.0,
+read for ideas only). No
+code, rule corpora, or text was copied. Semgrep, Gitleaks,
+osv-scanner, and zizmor are named only as tools users may run
+themselves; none is bundled, vendored, installed, or required, and
+no endorsement is implied. SARIF is the OASIS Static Analysis Results
+Interchange Format; Loupe reads and writes the format, no SARIF
+material is reproduced.
+
+Tiered proof-of-concept requirements, fix-verification closure
+(reproducing a PoC on the baseline, blocking it after the fix, and
+pinning the fix with a regression test), the model-free pattern and
+added-lines live-key pre-check with its inclusion/exclusion taxonomy,
+per-repo guidance files with precedence and symlink refusal, effort
+tiers with invariant verification, and panel-reviewed patch-file mode
+were implemented in Loupe's own words from widely used
+security-review practices surveyed in public skills (including
+Anthropic's claude-security and security-guidance material
+(Anthropic, proprietary/no open license — ideas only) and Trail
+of Bits' post-patch-validation / fp-check skills, CC-BY-SA-4.0, read
+for ideas only; no hooks or SDK machinery was adopted). No code, key
+pattern corpora, or text was copied; Loupe's patterns, schema, and
+wording are its own. Provider names in key-shape kinds are nominative
+only; no endorsement is implied.
+
+MCP/agent audit, agentic-actions CI review, skill self-audit,
+lifecycle/parity, and spec-to-code mechanisms (per-tool write-scope
+and negative testing, injection through tool results and repository
+files, agent-supplied value validation, exfiltration chains,
+tool-schema sharp-edge adversaries, conditional LLM Top 10 tagging,
+expression injection into CI agent prompts, privileged-trigger
+checkout hazards, sandbox and allowlist scoping, a five-element
+severity bar, structural skill scanning with permission tiers,
+performing-versus-discussing injection analysis, lifecycle guard
+matrices, and a spec-verdict taxonomy with reverse sweep and dual
+refutation) were implemented in Loupe's own words from widely used
+agent-security practices surveyed in public skills and playbooks
+(including Trail of Bits' agentic-actions-auditor, sharp-edges, and
+spec-to-code-compliance skills, CC-BY-SA-4.0; Sentry's skill-scanner
+and gha-security-review, Apache License 2.0; and the OWASP Secure
+Agent Playbook, whose license is ambiguous and which was therefore
+read for ideas only). No code, checklist text, or corpora were
+copied from any of them; Loupe's wording, scanner, and schema are
+original. OWASP LLM Top 10 identifiers follow the fencing above.
+
+The eval harness design (fixture pairs of a real finding against its
+safe look-alike, conditional cases rated below High, a no-trigger
+case, and with/without-skill runs) was adapted from the design of
+agamm's claude-code-owasp skill
+(https://github.com/agamm/claude-code-owasp), MIT License. The
+stack-classification routing shape (a deterministic script selecting
+only relevant review packs, with an explicit covers / doesn't-cover
+matrix) was adapted from dandrok's security-review-skill
+(https://github.com/dandrok/security-review-skill), MIT License.
+Eval methodology (trigger-rate vs effectiveness as separate claims,
+known-defect fixture plus clean control, ablation delta, harness
+--self-test, zero-inspection as loud failure), the
+property-based-testing shape reference, and the per-skill SPEC.md
+maintenance-contract idea were adapted in Loupe's own words from
+Trail of Bits' skills (https://github.com/trailofbits/skills),
+CC-BY-SA-4.0, read for ideas only. The dual-OR hunter mode (two
+independent hunters whose findings are unioned for high-stakes
+audits at roughly twice the cost) follows the pattern described in
+Anthropic's claude-security material (Anthropic, proprietary/no
+open license — ideas only). No code, fixture, checklist
+text, or corpus was copied from any of them; Loupe's cases,
+fixtures, scripts, and wording are original. fast-check is named
+only as a library target repositories may choose themselves; it is
+not bundled, vendored, installed, or required, and no endorsement
+is implied.
+
+Reliability-pack, C4/quality-scenario, and contract-diff mechanisms
+(FMEA-lite rows, capacity/quota cliff tables, expand/backfill/verify/
+switch/contract migration gating, production-readiness checks, C4
+context/container notes, arc42 section headings, ATAM-style quality
+scenarios, and breaking-vs-compatible contract classification) were
+implemented in Loupe's own words from widely used architecture and
+reliability practices. The C4 model concepts are Simon Brown's
+(https://c4model.com/), licensed CC BY 4.0; Loupe follows the
+level-1/level-2 concepts and naming, with original wording, note
+formats, and validator. arc42 (https://arc42.org/, template licensed
+CC BY-SA 4.0): Loupe uses the twelve arc42 section heading names as a
+filing drawer only — the heading names themselves are the sole arc42
+text carried; no arc42 template body text, guidance, or examples are
+reproduced, all drawer content is Loupe's own words, and no full
+arc42 document is generated.
+Cloud-architecture and reliability guidance from Microsoft Azure
+documentation (CC BY 4.0) may be adapted with this attribution;
+Amazon Web Services documentation (CC BY-SA 4.0) and Google SRE
+books/material were read for ideas only and paraphrased, never
+copied, so no ShareAlike or book text is included in this
+MIT-licensed repository. FMEA is used in a qualitative lite form
+only; numeric risk-priority scoring is deliberately not adopted.
+oasdiff is named only as an external tool users may run themselves
+for OpenAPI diffs; it is not bundled, vendored, installed, or
+required, and no endorsement is implied.
+
+Fitness-function, supply-chain, structural-diff, and ASVS/CVSS
+mechanisms (fitness registry protecting ADRs/invariants with
+blocking/tracked checks, stale-confirmation detection, lockfile
+measurement with install-script/integrity/publisher signals,
+advisory reachability levels, structural snapshot diffs with
+incremental-audit triggers, coupling trend reporting, bounded
+context packets, chapter-level standard tagging) were implemented
+in Loupe's own words from widely used architecture and
+supply-chain review practices. The fitness/ADR confirmation shape
+continues the MADR-minimal structure above (dual MIT OR CC0-1.0).
+OWASP Application Security Verification Standard (ASVS) tagging
+records only edition, chapter, and requirement identifiers under
+the OWASP CC BY-SA 4.0 fencing above — no ASVS requirement text,
+levels, or conformance material is reproduced, and no conformance
+is claimed. CVSS vector validation follows the Common
+Vulnerability Scoring System version 4.0 specification published
+by FIRST (Forum of Incident Response and Security Teams,
+https://www.first.org/cvss/); Loupe validates vector shape and
+severity-band consistency in its own code, does not recompute
+scores, and reproduces no FIRST text. OpenCRE identifiers refer
+to the Open Common Requirement Enumeration
+(https://www.opencre.org/); only the id shape is checked and no
+crosswalk content is reproduced or claimed. OSV advisory files
+are user-supplied data in the Open Source Vulnerabilities schema
+shape (https://ossf.github.io/osv-schema/); Loupe ingests them
+offline and bundles no advisory data. No code, checklist text, or
+corpora were copied from any of these sources; no endorsement is
+implied.
