@@ -499,3 +499,42 @@ describe('pr19 security S3 boundaries tsconfig extends guards', () => {
     assert.equal(ok.edges, 1, gapText(ok));
   });
 });
+
+describe('pr19 security S4 supply-chain redactUrl', () => {
+  const { redactUrl } = require('../scripts/supply-chain');
+  const SECRET = 'secret' + 'value123';
+
+  it('matrix params, bare token segments, @ passwords redact', () => {
+    for (const url of [
+      'https://example.com/pkg.tgz;token=' + SECRET,
+      'https://example.com/pkg;jsessionid=' + SECRET + '/file.tgz',
+      'https://example.com/token/' + SECRET + '/pkg.tgz',
+      'https://example.com/' + SECRET + '/pkg.tgz',
+      'https://example.com/pkg.tgz?token=' + SECRET,
+      'https://user:p@' + SECRET + '@example.com/pkg.tgz',
+      'git+https://user:p@ss@github.com/org/repo.git',
+      'https://' + SECRET + '@example.com/pkg.tgz',
+    ]) {
+      const out = redactUrl(url);
+      assert.ok(!out.includes(SECRET) && !out.includes('p@ss'),
+        url + ' => ' + out);
+    }
+  });
+
+  it('benign registry URLs stay readable (controls)', () => {
+    for (const url of [
+      'https://registry.npmjs.org/express/-/express-4.18.2.tgz',
+      'https://example.com/releases/v1.2.3/pkg.tgz',
+      'https://example.com/path;version=1.0/pkg.tgz',
+      'git+https://github.com/org/repo.git',
+    ]) {
+      const out = redactUrl(url);
+      assert.ok(out.includes('example.com') ||
+        out.includes('registry.npmjs.org') ||
+        out.includes('github.com'), url + ' => ' + out);
+    }
+    assert.equal(
+      redactUrl('https://registry.npmjs.org/express/-/express-4.18.2.tgz'),
+      'https://registry.npmjs.org/express/-/express-4.18.2.tgz');
+  });
+});

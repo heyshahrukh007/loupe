@@ -58,10 +58,37 @@ class Invalid extends Error {}
 
 function redactUrl(value) {
   return cleanText(String(value)
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+):[^\s/@]+@/gi,
-      '$1:[redacted]@')
-    // Token-only userinfo (https://token@host) is a credential too.
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, '$1[redacted]@')
+    // Userinfo is everything before the LAST @ in the
+    // authority: a password containing an unencoded @
+    // (https://user:p@ss@host) must not leave its tail
+    // readable, and token-only userinfo
+    // (https://token@host) is a credential too.
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^\s/?#]*)/gi,
+      (whole, scheme, authority) => {
+        const at = authority.lastIndexOf('@');
+        return at === -1 ? whole
+          : scheme + '[redacted]@' + authority.slice(at + 1);
+      })
+    // Matrix params (;token=<v>, ;jsessionid=<v>) carry
+    // credentials in the path itself: keep the key name,
+    // redact every value, like query values below.
+    .replace(/;([A-Za-z][A-Za-z0-9_-]*)=[^\s;/?#&]*/g,
+      ';$1=[redacted]')
+    // Credential pair / keyword segment in the path
+    // (/token=<v>, /token/<v>, /secret/<v>): the value
+    // after a credential name is a credential.
+    .replace(/\b(token|secret|password|passwd|api[-_]?key|access[-_]?token|auth[-_]?token|session|credential|private[-_]?key)=[^\s/?#&;]+/gi,
+      '$1=[redacted]')
+    .replace(/\/(token|secret|password|passwd|api[-_]?key|access[-_]?token|auth[-_]?token|session|credential|private[-_]?key)\/[^\s/?#]{8,}/gi,
+      '/$1/[redacted]')
+    // Bare token-shaped path segment (/secretvalue123/):
+    // a long letter+digit segment with no dot is a token
+    // until proven otherwise; dotted file/version
+    // segments (express-4.18.2.tgz) stay readable.
+    .replace(/\/([A-Za-z0-9_-]{12,})(?=\/|\?|#|\s|$)/g,
+      (whole, segment) =>
+        /[A-Za-z]/.test(segment) && /\d/.test(segment)
+          ? '/[redacted]' : whole)
     // Query/fragment values are credentials too (?token=,
     // ?_authToken=, ?api_key=, #access_token=): keep the key
     // names for diagnosis, redact every value. A bare query
