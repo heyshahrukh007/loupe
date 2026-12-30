@@ -148,6 +148,8 @@ The JSON manifest is an evidence receipt for the Markdown report, not a replacem
 
 Every finding must include id, category, title, severity, confidence, classification, sources, observation, impact, qualityAttribute, recommendation, tradeoffs, validation and status.
 
+Non-greenfield modes (`existing`, `proposed`, `compare`) require at least one inspected file at every depth: an empty report with zero inspected files is incomplete, never a clean pass (validation failure, exit 1). The top-level `design` object is greenfield-only — it is rejected in other modes rather than silently ignored — and unknown fields anywhere inside the greenfield `design` subtree are rejected like unknown fields elsewhere in the report.
+
 For greenfield mode, include a top-level `design` object with:
 - `readiness`: ready, ready-with-open-decisions or not-ready, plus a non-empty `readinessRationale`.
 - `requirements`: non-empty; each has id, statement, priority (must/should/could), status (addressed/partial/open), coverage, coveredBy, validation and source. A source is either a conversation reference or a file path with a verifiable heading/line (page only for PDFs); file sources must appear in inspectedFiles. Greenfield needs an inspected canonical product brief or a substantive `design.conversationBrief` declaration (at least eight words). Every addressed requirement must reference real architecture element IDs in coveredBy.

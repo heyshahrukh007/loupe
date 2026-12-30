@@ -14,6 +14,10 @@
 // do not copy values between the two formats.
 // Exit codes: 0 valid, 1 validation failed, 64 invalid usage/input
 // (missing repo/report, malformed JSON, unknown flags).
+// Non-greenfield modes require at least one inspected file:
+// zero inspected is incomplete, never a clean pass. The
+// design object is greenfield-only and unknown fields inside
+// it are rejected like unknown fields elsewhere.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -728,6 +732,17 @@ function validateGreenfieldDesign(design, context, errors) {
     errors.push('greenfield report must include a design object');
     return;
   }
+  const checkUnknown = (item, allowed, label) => {
+    if (isPlainObject(item)) {
+      errors.push(...unknownKeyErrors(item, allowed, label));
+    }
+  };
+  checkUnknown(design,
+    ['readiness', 'readinessRationale', 'conversationBrief',
+      'optionsRationale', 'recommendedArchitecture',
+      'requirements', 'options', 'decisions', 'assumptions',
+      'openQuestions', 'validationPlan', 'implementationSlices'],
+    'design');
 
   const readinessValues = new Set(['ready', 'ready-with-open-decisions', 'not-ready']);
   if (!readinessValues.has(design.readiness)) {
@@ -793,6 +808,11 @@ function validateGreenfieldDesign(design, context, errors) {
   const componentIds = new Set();
   const relationshipIds = new Set();
   if (architecture && typeof architecture === 'object' && !Array.isArray(architecture)) {
+    checkUnknown(architecture,
+      ['summary', 'chosenOptionId', 'components', 'relationships',
+        'relationshipsRationale', 'dataOwnership',
+        'dataOwnershipRationale'],
+      'design.recommendedArchitecture');
     if (typeof architecture.summary !== 'string' || !architecture.summary.trim()) {
       errors.push('design.recommendedArchitecture.summary is required');
     }
@@ -808,6 +828,7 @@ function validateGreenfieldDesign(design, context, errors) {
       architecture.components.forEach((component, index) => {
         const label = 'design.recommendedArchitecture.components[' + index + ']';
         if (!component || typeof component !== 'object' || Array.isArray(component)) return;
+        checkUnknown(component, ['id', 'name', 'responsibility'], label);
         for (const field of ['name', 'responsibility']) {
           if (typeof component[field] !== 'string' || !component[field].trim()) {
             errors.push(label + '.' + field + ' is required');
@@ -830,6 +851,8 @@ function validateGreenfieldDesign(design, context, errors) {
       architecture.relationships.forEach((relationship, index) => {
         const label = 'design.recommendedArchitecture.relationships[' + index + ']';
         if (!relationship || typeof relationship !== 'object' || Array.isArray(relationship)) return;
+        checkUnknown(relationship,
+          ['id', 'from', 'to', 'interaction', 'purpose'], label);
         for (const field of ['from', 'to', 'interaction', 'purpose']) {
           if (typeof relationship[field] !== 'string' || !relationship[field].trim()) {
             errors.push(label + '.' + field + ' is required');
@@ -859,6 +882,7 @@ function validateGreenfieldDesign(design, context, errors) {
       architecture.dataOwnership.forEach((ownership, index) => {
         const label = 'design.recommendedArchitecture.dataOwnership[' + index + ']';
         if (!ownership || typeof ownership !== 'object' || Array.isArray(ownership)) return;
+        checkUnknown(ownership, ['id', 'ownerComponentId', 'data'], label);
         for (const field of ['id', 'ownerComponentId', 'data']) {
           if (typeof ownership[field] !== 'string' || !ownership[field].trim()) {
             errors.push(label + '.' + field + ' is required');
@@ -874,6 +898,12 @@ function validateGreenfieldDesign(design, context, errors) {
   design.requirements.forEach((item, index) => {
     const label = 'design.requirements[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'statement', 'priority', 'status', 'coverage',
+        'coveredBy', 'validation', 'source'], label);
+    checkUnknown(item.source,
+      ['kind', 'reference', 'path', 'line', 'heading', 'page',
+        'node'], label + '.source');
     for (const field of ['statement', 'coverage', 'validation']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -929,6 +959,7 @@ function validateGreenfieldDesign(design, context, errors) {
   design.options.forEach((item, index) => {
     const label = 'design.options[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item, ['id', 'name', 'summary', 'tradeoffs'], label);
     for (const field of ['name', 'summary', 'tradeoffs']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -947,6 +978,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.decisions.forEach((item, index) => {
     const label = 'design.decisions[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'title', 'choice', 'rationale',
+        'alternativesConsidered', 'requirementIds', 'status'], label);
     for (const field of ['id', 'title', 'choice', 'rationale']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -971,6 +1005,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.assumptions.forEach((item, index) => {
     const label = 'design.assumptions[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'statement', 'impact', 'validation', 'owner',
+        'duePoint', 'validated', 'validationEvidence'], label);
     for (const field of ['id', 'statement', 'impact', 'validation', 'owner', 'duePoint']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -987,6 +1024,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.openQuestions.forEach((item, index) => {
     const label = 'design.openQuestions[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'question', 'whyItMatters', 'blocking', 'owner',
+        'duePoint'], label);
     for (const field of ['id', 'question', 'whyItMatters']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -1000,6 +1040,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.validationPlan.forEach((item, index) => {
     const label = 'design.validationPlan[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'area', 'method', 'successCriteria',
+        'requirementIds'], label);
     for (const field of ['id', 'area', 'method', 'successCriteria']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -1019,6 +1062,9 @@ function validateGreenfieldDesign(design, context, errors) {
   design.implementationSlices.forEach((item, index) => {
     const label = 'design.implementationSlices[' + index + ']';
     if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    checkUnknown(item,
+      ['id', 'name', 'outcome', 'acceptanceCriteria',
+        'requirementIds', 'dependsOn'], label);
     for (const field of ['id', 'name', 'outcome']) {
       if (typeof item[field] !== 'string' || !item[field].trim()) errors.push(label + '.' + field + ' is required');
     }
@@ -1352,6 +1398,18 @@ function validateReport(report, options = {}) {
 
   checkFileList(report.inspectedFiles, 'inspectedFiles', inspected, inspectedCanonical, inspectedIdentities);
   checkFileList(report.uninspectedFiles, 'uninspectedFiles', uninspected, uninspectedCanonical, uninspectedIdentities);
+  // An empty report (zero inspected, zero findings, zero
+  // unknowns) used to pass in existing/proposed/compare: a
+  // review that inspected nothing is incomplete, not clean,
+  // at every depth. Greenfield may inspect zero files only
+  // via the conversationBrief path, judged in the design
+  // validator below.
+  if (MODES.has(report.mode) && report.mode !== 'greenfield' &&
+      inspected.size === 0) {
+    errors.push('inspectedFiles must contain at least one ' +
+      'inspected file in ' + report.mode + ' mode (zero ' +
+      'inspected is incomplete, not clean)');
+  }
   for (const file of inspected) {
     if (uninspected.has(file)) errors.push('path is both inspected and uninspected: ' + file);
   }
@@ -1515,6 +1573,13 @@ function validateReport(report, options = {}) {
         errors.push('inspected file is credential-like, hardlinked, or out of scope: ' + rel);
       }
     }
+  }
+  if (report.mode !== 'greenfield' && report.design !== undefined) {
+    // A design object outside greenfield was allowed at the
+    // top level and never validated: reject it instead of
+    // silently ignoring unvalidated architecture claims.
+    errors.push('design is only allowed in greenfield mode; ' +
+      'remove it or use mode greenfield');
   }
   if (report.mode === 'greenfield') {
     validateGreenfieldDesign(report.design, {
