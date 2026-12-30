@@ -140,13 +140,63 @@ const BARE_STEM_DATA = DESIGN_TOKEN_EXCEPTION +
   'tar|gz|config|db|sqlite|sqlite3|dist|dump|ndjson|' +
   'jsonl|asp|aspx)' +
   '([._-].*)?';
-const SECRET_NAME = new RegExp(
+// Node 22 has no regex modifier groups ((?-i:...)), but engines
+// promise >=22. caseExactRegExp compiles a pattern written for the
+// i flag with (?-i:...) exact-case islands: letters outside an
+// island expand to both cases, island content stays verbatim, and
+// the result needs no i flag. Semantics match the modifier form.
+function caseExactRegExp(pattern, flags) {
+  let out = '';
+  let inClass = false;
+  let exactDepth = 0;
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '\\') { out += ch + (pattern[i + 1] || ''); i += 1; continue; }
+    if (exactDepth > 0) {
+      if (ch === '(') exactDepth += 1;
+      else if (ch === ')') exactDepth -= 1;
+      out += ch; continue;
+    }
+    if (!inClass && pattern.startsWith('(?-i:', i)) {
+      out += '(?:'; exactDepth = 1; i += 4; continue;
+    }
+    if (!inClass && ch === '(' && pattern[i + 1] === '?') {
+      // Group syntax (?: (?= (?! (?<= (?<! (?<name> — copy verbatim
+      // through the syntax chars / group name.
+      let j = i + 2;
+      if (pattern[j] === '<' && pattern[j + 1] !== '=' && pattern[j + 1] !== '!') {
+        while (j < pattern.length && pattern[j] !== '>') j += 1;
+        j += 1;
+      } else {
+        while (j < pattern.length && ':!=<'.includes(pattern[j])) j += 1;
+      }
+      out += pattern.slice(i, j); i = j - 1; continue;
+    }
+    if (ch === '[' && !inClass) { inClass = true; out += ch; continue; }
+    if (ch === ']' && inClass) { inClass = false; out += ch; continue; }
+    if (inClass) {
+      if (pattern.startsWith('a-z', i)) { out += 'a-zA-Z'; i += 2; continue; }
+      if (pattern.startsWith('A-Z', i)) { out += 'A-Za-z'; i += 2; continue; }
+      if (/[a-zA-Z]/.test(ch) && pattern[i - 1] !== '-' && pattern[i + 1] !== '-') {
+        out += ch.toLowerCase() + ch.toUpperCase(); continue;
+      }
+      out += ch; continue;
+    }
+    if (/[a-zA-Z]/.test(ch)) {
+      out += '[' + ch.toLowerCase() + ch.toUpperCase() + ']'; continue;
+    }
+    out += ch;
+  }
+  return new RegExp(out, flags);
+}
+
+const SECRET_NAME = caseExactRegExp(
   '^\\s*' + DESIGN_TOKEN_EXCEPTION +
-  "(" + BARE_STEM_DATA + "|\\.env([._-].*)?|.*\\.env([._-].*)?|\\.envrc.*|\\.npmrc.*|[._]?netrc.*|\\.git-credentials.*|\\.pypirc.*|(.*[._-])?auth\\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|auth[_-]?(?:value|data|creds|store)|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar|auth[_-]?codes?|verification[_-]?codes?|security[_-]?codes?|access[_-]?codes?|login[_-]?codes?|pass[_-]?codes?|mfa[_-]?codes?|2fa[_-]?codes?|totp[_-]?codes?|two[_-]?factor[_-]?codes?|sms[_-]?codes?|email[_-]?codes?|reset[_-]?codes?|confirmation[_-]?codes?|device[_-]?codes?|pairing[_-]?codes?|invite[_-]?codes?|activation[_-]?codes?|unlock[_-]?codes?|magic[_-]?links?|(verification|login|reset|invite|one[_-]?time)[_-]?links?|authenticator[_-]?codes?|phone[_-]?codes?|passkeys?|security[_-]?answers?|one[_-]?time[_-]?codes?|otp[_-]?codes?|otp|pin|cvv|jwt|psk|pre[_-]?shared[_-]?keys?|hmac[_-]?keys?)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|link|material|text|string|content|raw|backup|file|store|dump|info|details|detail|list|plain|full)|(?:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
+  "(" + BARE_STEM_DATA + "|\\.env([._-].*)?|.*\\.env([._-].*)?|\\.envrc.*|\\.npmrc.*|[._]?netrc.*|\\.git-credentials.*|\\.pypirc.*|(.*[._-])?auth\\.json.*|id_(rsa|ed25519|ecdsa|dsa)([._-].*)?|.*(credentials?|secrets?|tokens?|passwords?|passwd|htpasswd|top[_-]?secrets?|client[_-]?secrets?|service[_-]?accounts?|private[_-]?keys?|api[_-]?keys?|apikeys?|signing[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|secret[_-]?keys?|service[_-]?account[_-]?keys?|auth[_-]?keys?|auth[_-]?(?:value|data|creds|store)|master[_-]?keys?|session[_-]?keys?|jwt[_-]?keys?|wallet|mnemonic|seed[_-]?phrase|recovery[_-]?phrase|passphrase|ssh[_-]?key|deploy[_-]?key|key[_-]?pair|session[_-]?id|cookie[_-]?jar|auth[_-]?codes?|verification[_-]?codes?|security[_-]?codes?|access[_-]?codes?|login[_-]?codes?|pass[_-]?codes?|mfa[_-]?codes?|2fa[_-]?codes?|totp[_-]?codes?|two[_-]?factor[_-]?codes?|sms[_-]?codes?|email[_-]?codes?|reset[_-]?codes?|confirmation[_-]?codes?|device[_-]?codes?|pairing[_-]?codes?|invite[_-]?codes?|activation[_-]?codes?|unlock[_-]?codes?|magic[_-]?links?|(verification|login|reset|invite|one[_-]?time)[_-]?links?|authenticator[_-]?codes?|phone[_-]?codes?|passkeys?|security[_-]?answers?|one[_-]?time[_-]?codes?|otp[_-]?codes?|otp|pin|cvv|jwt|psk|pre[_-]?shared[_-]?keys?|hmac[_-]?keys?)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|link|material|text|string|content|raw|backup|file|store|dump|info|details|detail|list|plain|full)|(?-i:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
   '(?:' + SOURCE_EXTS + ')' +
-  "~*$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow|gshadow)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|link|material|text|string|content|raw|backup|file|store|dump|info|details|detail|list|plain|full)|(?:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
+  "~*$)([._-].*)?|(.*[._-])?(keys?|seed|bearer|cookies?|sessions?|shadow|gshadow)(?:[_-]?(?:value|hash|data|id|cookie|jar|token|key|secret|phrase|code|link|material|text|string|content|raw|backup|file|store|dump|info|details|detail|list|plain|full)|(?-i:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
   '(?:' + SOURCE_EXTS + ')' +
-  "~*$)([._-].*)?|(.*[._-])?kubeconfig.*|\\.vault-token.*|firebase-adminsdk.*|.*\\.tfstate([._-].*)?|(.*[._-])?keytab([._-].*)?|\\.htpasswd.*|\\.dockercfg.*|service-account.*|.*\\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|(.*[._-])?pgpass([._-].*)?|(.*[._-])?authinfo([._-].*)?|.*\\.ovpn([._-].*)?|.*(recovery|backup)[_-]?codes?(?:[_-]?(?:value|hash|data|id|material|text|string|content|raw|backup|file|store)|(?:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
+  "~*$)([._-].*)?|(.*[._-])?kubeconfig.*|\\.vault-token.*|firebase-adminsdk.*|.*\\.tfstate([._-].*)?|(.*[._-])?keytab([._-].*)?|\\.htpasswd.*|\\.dockercfg.*|service-account.*|.*\\.(pem|p12|pfx|keystore|jks|kdbx|ppk|tfvars)([._-].*)?|(.*[._-])?pgpass([._-].*)?|(.*[._-])?authinfo([._-].*)?|.*\\.ovpn([._-].*)?|.*(recovery|backup)[_-]?codes?(?:[_-]?(?:value|hash|data|id|material|text|string|content|raw|backup|file|store)|(?-i:[A-Z])[A-Za-z0-9]*)*\\d*(?!.*\\." +
   '(?:' + SOURCE_EXTS + ')' +
   "~*$)([._-].*)?|.*\\.keyring([._-].*)?|(.*[._-])?keystore\\d*(?!.*\\." +
   '(?:' + SOURCE_EXTS + ')' +
@@ -154,7 +204,7 @@ const SECRET_NAME = new RegExp(
   '(?:' + SOURCE_EXTS + ')' +
   "$)([._-].*)?|.*\\.key($|\\.(?!" +
   '(?:' + SOURCE_EXTS + ')' +
-  "$).*))~*\\s*(?::.*)?$", 'i');
+  "$).*))~*\\s*(?::.*)?$", '');
 
 // Control, bidi-override, zero-width and Unicode tag characters:
 // invisible text that can hide instructions or spoof identifiers.
@@ -4159,6 +4209,7 @@ if (require.main === module) {
 module.exports = {
   DECL_FILE,
   SECRET_NAME,
+  caseExactRegExp,
   QUALIFIER_NEGATIONS,
   ILLUSTRATIVE_QUALIFIERS,
   REVOKED_QUALIFIERS,

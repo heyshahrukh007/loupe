@@ -48,7 +48,7 @@ const {
   validCalendarDate, expiryWithinHorizon, unknownKeyErrors,
   writeGuarded, cliGate, inside, isWholeTreePattern,
   isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
-  foldConfusables, controlNameAt, INVISIBLE_STRIP,
+  foldConfusables, controlNameAt, INVISIBLE_STRIP, caseExactRegExp,
   symlinkedRoot,
 } = require('./lib');
 const { assertNoSymlinkDirs, scopeCovers, dispositionSuppresses } =
@@ -249,7 +249,7 @@ const COMPOUND_NAME = '(?:(?:[A-Za-z0-9]+[_-])*' + BARE_NAME +
   '[_-]?' + COMPOUND_SUFFIX + '\\d*|' +
   // Camel suffix is case-sensitive: "curl -u user:<v>"
   // is a curl command, not a *Url credential name.
-  '[A-Za-z][A-Za-z0-9]*(?:Url|Uri|Link|Code|Auth|Key)' +
+  '[A-Za-z][A-Za-z0-9]*(?-i:Url|Uri|Link|Code|Auth|Key)' +
   '(?:Value|Data|Text|String|Content|Raw|Material|Body|' +
   'Payload|Bytes|Digits|Details?|Chars|Blob|Hex|B64|' +
   'Base64|Encoded|Cipher|Repr|Literal|Headers?)?|' +
@@ -257,16 +257,16 @@ const COMPOUND_NAME = '(?:(?:[A-Za-z0-9]+[_-])*' + BARE_NAME +
   // sessionValue (and token/secret/cookie/credential/
   // password/bearer kin).
   '(?:key|auth|code|link|url|session|cookie|token|' +
-  'secret|credential|password|bearer)(?:Value|Data|' +
+  'secret|credential|password|bearer)(?-i:Value|Data|' +
   'Text|String|Content|Raw|Material|Body|Payload|Bytes|' +
   'Digits|Details?|Chars|Blob|Hex|B64|Base64|Encoded|' +
   'Cipher|Repr|Literal|Headers?))';
-const KEY_AUTH_VALUE_RE = new RegExp(
+const KEY_AUTH_VALUE_RE = caseExactRegExp(
   '\\b(' + COMPOUND_NAME + ')' +
-  OPERATOR_OR_SEPARATOR + VALUE, 'gi');
-const BARE_NAME_VALUE_RE = new RegExp(
+  OPERATOR_OR_SEPARATOR + VALUE, 'g');
+const BARE_NAME_VALUE_RE = caseExactRegExp(
   '\\b(' + COMPOUND_NAME + ')\\s+' +
-  '(?:is\\s+)?' + PROSE_VALUE + VALUE, 'gi');
+  '(?:is\\s+)?' + PROSE_VALUE + VALUE, 'g');
 // Discussion compounds followed by a value: "code review
 // <v>", "key ceremony <v>", "auth flow <v>", "token
 // rotation <v>", "signing keys are <v>" leak the value
@@ -274,7 +274,7 @@ const BARE_NAME_VALUE_RE = new RegExp(
 // review policy", "auth flow reviewed", "token rotation
 // policy", "key escrow ceremony", "code signing
 // certificate") keep their words via PROSE_VALUE.
-const DISCUSSION_VALUE_RE = new RegExp(
+const DISCUSSION_VALUE_RE = caseExactRegExp(
   '\\b(code\\s+(?:review|coverage|signing|audit)|' +
   'link\\s+checker|url\\s+encoding|' +
   'auth\\s+(?:middleware|flow|signing|policy)|' +
@@ -316,7 +316,7 @@ const DISCUSSION_VALUE_RE = new RegExp(
   // same value; prose after it ("key management policy")
   // still keeps its words via PROSE_VALUE.
   '(?:\\s*[:=]\\s*|\\s+(?:is|are|was|were)\\s+|\\s+)' +
-  PROSE_VALUE + VALUE, 'gi');
+  PROSE_VALUE + VALUE, 'g');;
 // Word operators (round 34 are/were included:
 // "credentials/keys/passwords were <v>"): "password is: <v>", "password is = <v>",
 // "password equals <v>", "password set to <v>",
@@ -327,11 +327,11 @@ const KEYWORD_WORD_VALUE_RE = new RegExp(
   'value\\s*[:=]\\s*|' +
   '(?:is|are|was|were)\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
   'equals?\\s+|is\\s+|was\\s+)' + PROSE_VALUE + VALUE, 'gi');
-const KEY_AUTH_WORD_VALUE_RE = new RegExp(
+const KEY_AUTH_WORD_VALUE_RE = caseExactRegExp(
   '\\b(' + COMPOUND_NAME + ')\\s+(?:value\\s+(?:is\\s+|was\\s+|equals?\\s+|[:=]\\s*)?|' +
   'value\\s*[:=]\\s*|' +
   '(?:is|are|was|were)\\s*(?:[:=]\\s*|set\\s+to\\s+)|set\\s+to\\s+|' +
-  'equals?\\s+|is\\s+|was\\s+)' + PROSE_VALUE + VALUE, 'gi');
+  'equals?\\s+|is\\s+|was\\s+)' + PROSE_VALUE + VALUE, 'g');
 
 const IS_VALUE_RE = new RegExp('\\b(passwords?|passwd|pwd|passphrases?|' +
       'secrets?|tokens?|api[_-]?keys?|x-api-key|sessions?|credentials?|keys?|bearers?|cookies?|' +
@@ -375,8 +375,8 @@ const GENERIC_BARE_RE = new RegExp('\\b(aws\\s+secret\\s+access\\s+key|' +
       '(?:\\s*[;,.]\\s+|\\s+(?:(?:is|are|was|were)\\s+)?)' + PROSE_VALUE +
       '(?!\\[redacted\\])(?:\"[^\"]*\"|' + "'[^']*'" +
       '|[^\\s,;}\\]\\]]+)', 'gi');
-const KEY_AUTH_IS_RE = new RegExp('\\b(' + COMPOUND_NAME +
-      ')\\s+is\\s+' + PROSE_VALUE + '\\S+', 'gi');
+const KEY_AUTH_IS_RE = caseExactRegExp('\\b(' + COMPOUND_NAME +
+      ')\\s+is\\s+' + PROSE_VALUE + '\\S+', 'g');
 
 // XML credential elements, judged by name STEMS (round
 // 39): the element name tokenizes on camel/snake/kebab
