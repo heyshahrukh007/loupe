@@ -595,13 +595,19 @@ function scanLines(file, lines) {
 // multi-file unified diff (no diff --git lines) added lines
 // used to stay attributed to the first file, so an eval added
 // in src/app.js after docs.md was scanned as documentation
-// and produced no lead (PR #19 r1).
+// and produced no lead (PR #19 r1). Inside a combined
+// (diff --cc) section the same ---/+++ pair is that
+// section's own header, not a new plain file: resetting
+// combined there left the @@@ hunk unparsed and dropped
+// every ' +' added line, exit 0 clean (PR #19 r2). Only a
+// header pair after a combined hunk starts a new file.
 function parseAddedLines(diffText) {
   const files = new Map();
   let current = null;
   let newLine = 0;
   let inHunk = false;
   let combined = false;
+  let combinedHunkSeen = false;
   let oldRemaining = 0;
   let newRemaining = 0;
   const push = (text) => {
@@ -618,6 +624,7 @@ function parseAddedLines(diffText) {
       current = null;
       inHunk = false;
       combined = false;
+      combinedHunkSeen = false;
       continue;
     }
     const combinedHeader = /^diff --(?:cc|combined) (.+)$/.exec(raw);
@@ -625,17 +632,23 @@ function parseAddedLines(diffText) {
       current = decodeGitPath(combinedHeader[1].trim());
       inHunk = false;
       combined = true;
+      combinedHunkSeen = false;
       continue;
     }
     // Plain header pair: --- a/<path> (or /dev/null) followed
     // by +++ b/<path> (or /dev/null) starts a new file even
-    // when the previous hunk's counts were overstated.
+    // when the previous hunk's counts were overstated. In a
+    // combined section before its first hunk it is the
+    // section header: keep combined (and the file the
+    // diff --cc line named) so the @@@ hunk parses.
     const next = (lines[index + 1] || '').replace(/\r$/, '');
     if (/^--- (?:a\/|\/dev\/null(?:\t|$))/.test(raw) &&
-        /^\+\+\+ (?:b\/|\/dev\/null(?:\t|$))/.test(next)) {
+        /^\+\+\+ (?:b\/|\/dev\/null(?:\t|$))/.test(next) &&
+        (!combined || combinedHunkSeen)) {
       current = null;
       inHunk = false;
       combined = false;
+      combinedHunkSeen = false;
       continue;
     }
     if (inHunk && (oldRemaining > 0 || newRemaining > 0)) {
@@ -690,6 +703,7 @@ function parseAddedLines(diffText) {
       : /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? ?@@/.exec(raw);
     if (hunk) {
       if (combined) {
+        combinedHunkSeen = true;
         oldRemaining = Math.max(...hunk[1].trim().split(' ')
           .map((token) => {
             const count = token.split(',')[1];
