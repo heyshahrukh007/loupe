@@ -129,6 +129,12 @@ function wantedPath(wanted, relative) {
   return false;
 }
 
+function sameRel(left, right) {
+  if (!right || !left) return false;
+  if (left === right) return true;
+  return process.platform === 'win32' && left.toLowerCase() === String(right).toLowerCase();
+}
+
 // Map of repo-relative path -> content hash. Symlinks are skipped so a
 // baseline never follows a link outside the audited tree.
 function hashTree(root, only, exclude) {
@@ -155,7 +161,7 @@ function hashTree(root, only, exclude) {
       }
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
-      } else if (relative !== exclude && wantedPath(wanted, relative)) {
+      } else if (!sameRel(relative, exclude) && wantedPath(wanted, relative)) {
         if (entry.isFile() && !skipFile(relative, entry.name)) {
           // Secret files get a content-free presence marker: add/remove is
           // detected, but no hash of secret content rides in the baseline.
@@ -433,14 +439,25 @@ function isTracked(root, file) {
     dir = parent;
   }
   if (!inRepo) return false;
-  try {
-    execFileSync('git', ['-C', root, 'ls-files', '--error-unmatch', file],
-      { stdio: 'ignore' });
-    return true;
-  } catch (error) {
-    if (error.status === 1) return false; // not tracked
-    throw new Error('cannot verify baseline is untracked (git failed); refusing to trust it');
+  const rel = path.relative(root, path.resolve(file)).split(path.sep).join('/');
+  const specs = [file];
+  // git ls-files is case-sensitive even when Windows paths are not, so a
+  // committed `.Loupe/baseline.json` must still count as tracked.
+  if (process.platform === 'win32' && rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+    specs.push(':(icase)' + rel);
   }
+  for (const spec of specs) {
+    try {
+      execFileSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', spec],
+        { stdio: 'ignore' });
+      return true;
+    } catch (error) {
+      if (error.status !== 1) {
+        throw new Error('cannot verify baseline is untracked (git failed); refusing to trust it');
+      }
+    }
+  }
+  return false;
 }
 
 function isIgnored(root, out) {

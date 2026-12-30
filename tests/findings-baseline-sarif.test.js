@@ -537,4 +537,40 @@ describe('round-5 regression', () => {
     assert.equal(result.known.length, 1);
     assert.equal(result.new.length, 0);
   });
+
+  it('Windows committed baseline and custom out casing stay fail-closed', () => {
+    const root = tempRepo();
+    const script = path.join(__dirname, '..', 'scripts', 'baseline.js');
+    const findingsFile = path.join(root, 'findings.json');
+    const extra = finding({ id: 'F-2', title: 'New high finding after baseline', sink: 'newSink' });
+    fs.writeFileSync(findingsFile, JSON.stringify(doc([finding(), extra])));
+    execFileSync('git', ['-C', root, 'config', 'user.email', 't@example.com']);
+    execFileSync('git', ['-C', root, 'config', 'user.name', 't']);
+    execFileSync('git', ['-C', root, 'add', '.']);
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'init']);
+    const committedDir = process.platform === 'win32' ? '.Loupe' : '.loupe';
+    fs.mkdirSync(path.join(root, committedDir));
+    execFileSync(process.execPath, [script, 'create', '--root', root,
+      '--findings', findingsFile, '--out', path.join(committedDir, 'baseline.json'),
+      '--allow-unignored']);
+    execFileSync('git', ['-C', root, 'add', '-f', committedDir + '/baseline.json']);
+    execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'commit baseline']);
+    assert.throws(() => execFileSync(process.execPath, [script, 'check', '--root', root,
+      '--findings', findingsFile, '--fail-on-new'], { encoding: 'utf8', stdio: 'pipe' }),
+      /tracked in git/);
+    if (process.platform !== 'win32') return;
+    fs.writeFileSync(path.join(root, '.gitignore'), '.loupe/\nbaseline.json\n');
+    fs.writeFileSync(path.join(root, 'app.js'), 'x');
+    fs.writeFileSync(findingsFile, JSON.stringify(doc([finding({ file: 'app.js' })])));
+    execFileSync(process.execPath, [script, 'create', '--root', root,
+      '--findings', findingsFile, '--out', 'baseline.json']);
+    execFileSync(process.execPath, [script, 'create', '--root', root,
+      '--findings', findingsFile, '--out', 'BASELINE.JSON', '--force']);
+    const written = JSON.parse(fs.readFileSync(path.join(root, 'baseline.json'), 'utf8'));
+    assert.equal(Object.hasOwn(written.files, 'baseline.json'), false);
+    const checked = JSON.parse(execFileSync(process.execPath, [script, 'check', '--root', root,
+      '--baseline', 'BASELINE.JSON', '--findings', findingsFile], { encoding: 'utf8' }));
+    assert.equal(checked.known.length, 1);
+    assert.equal(checked.new.length, 0);
+  });
 });
