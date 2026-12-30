@@ -2,10 +2,15 @@
 'use strict';
 
 // Export findings.json as SARIF 2.1.0 for GitHub code scanning / CI gates.
-// Usage: node scripts/findings-to-sarif.js <findings.json> [--out <file.sarif>]
+// Usage: node scripts/findings-to-sarif.js <findings.json>
+//        [--out <file.sarif>] [--root <repo>]
+// --root verifies covered units' reviewed_paths exist in that
+// tree (ghost paths are invalid, 64). Without it a covered
+// ledger exports downgraded: partial/unverified header, no
+// percentage, exit 10 — never complete 100% (PR #19 r2).
 // Exit codes: 0 exported, 10 exported but the document is incomplete
-// (coverage gaps / not_inspected / unfinished ledger units), 64
-// invalid usage/input or refused output.
+// (coverage gaps / not_inspected / unfinished or unverified
+// ledger units), 64 invalid usage/input or refused output.
 // Unclear findings are excluded (chat/report-only until evidence is
 // complete). Refuted findings are excluded too — unless they carry an
 // outcome (false-positive / used-in-tests / mitigated), in which case
@@ -39,12 +44,13 @@ const {
   cweIdsOf, cweName, standardsSignature, ASVS_EDITIONS,
   OWASP_TOP10_2025, OWASP_API_TOP10_2023, OWASP_LLM_TOP10_2025,
 } = require('./standards');
-const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
+const { summarizeCoverage, coverageOf, reviewedPathProblems } =
+  require('./coverage-ledger');
 const {
   designFingerprint, designVerdictOf, effectiveStatus, DESIGN_AXES,
 } = require('./design-findings');
 const { pickFields, writeGuarded, cliGate, isPlainObject,
-  CONTROL_OR_BIDI } =
+  CONTROL_OR_BIDI, symlinkedRoot } =
   require('./lib');
 const { execFileSync } = require('node:child_process');
 
@@ -509,7 +515,8 @@ function toSarif(doc, version, options = {}) {
     // The summary is deep-cleaned like every other export:
     // not_inspected scopes and unit ids are redacted text,
     // never verbatim ("password <secret>" as a scope).
-    const summary = summarizeCoverage(doc);
+    const summary = summarizeCoverage(doc,
+      { pathsVerified: options.pathsVerified === true });
     runProperties.loupeCoverage = {
       ...summary,
       header: clean(summary.header, 1000),
@@ -793,22 +800,30 @@ function selfTest() {
 }
 
 const USAGE = 'usage: node scripts/findings-to-sarif.js <findings.json> ' +
-  '[--out <file.sarif>] [--force] [--allow-unignored] | --self-test';
+  '[--out <file.sarif>] [--root <repo>] [--force] ' +
+  '[--allow-unignored] | --self-test';
 
 function main(argv) {
   const gated = cliGate(argv.slice(2), {
-    valueFlags: ['--out'], boolFlags: ['--force', '--allow-unignored'],
+    valueFlags: ['--out', '--root'],
+    boolFlags: ['--force', '--allow-unignored'],
   }, USAGE);
   if (gated.exitCode !== undefined) return gated.exitCode;
   const args = gated.args;
   if (args.length === 1 && args[0] === '--self-test') return selfTest();
   let file = null;
   let out = null;
+  let root = null;
   let force = false;
   let allowUnignored = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--out' && out === null) out = args[++i];
+    else if (arg === '--root' && root === null) root = args[++i];
+    else if (arg.startsWith('--root=') && root === null &&
+        arg.slice('--root='.length)) {
+      root = arg.slice('--root='.length);
+    }
     else if (arg === '--force' && !force) force = true;
     else if (arg === '--allow-unignored' && !allowUnignored) {
       allowUnignored = true;
@@ -827,9 +842,32 @@ function main(argv) {
     for (const error of errors.slice(0, 50)) console.error(file + ': ' + error);
     return 64;
   }
+  let pathsVerified = false;
+  if (root) {
+    if (symlinkedRoot(root)) {
+      console.error('--root is a symlink: ' + root +
+        '; pass the real directory as --root and re-run.');
+      return 64;
+    }
+    let rootOk = false;
+    try { rootOk = fs.statSync(root).isDirectory(); } catch (_) { /* below */ }
+    if (!rootOk) {
+      console.error('--root is not a directory: ' + root);
+      return 64;
+    }
+    const pathProblems = reviewedPathProblems(doc, root);
+    if (pathProblems.length) {
+      for (const problem of pathProblems.slice(0, 50)) {
+        console.error(file + ': ' + problem);
+      }
+      return 64;
+    }
+    pathsVerified = true;
+  }
   let version;
   try { version = require('../package.json').version; } catch (_) { version = undefined; }
-  const sarif = JSON.stringify(toSarif(doc, version), null, 2) + '\n';
+  const sarif = JSON.stringify(
+    toSarif(doc, version, { pathsVerified }), null, 2) + '\n';
   try {
     if (out) {
       if (!allowUnignored) {
@@ -866,7 +904,7 @@ function main(argv) {
     return 64;
   }
   // Export succeeded; recorded incompleteness still means partial.
-  return isIncomplete(doc) ? 10 : 0;
+  return isIncomplete(doc, undefined, { pathsVerified }) ? 10 : 0;
 }
 
 if (require.main === module) process.exitCode = main(process.argv);

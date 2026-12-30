@@ -32,6 +32,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadFindings, gapsOf, isIncomplete, parseJsonStrict } =
   require('./findings');
+const { reviewedPathProblems } = require('./coverage-ledger');
 const {
   CONTROL_OR_BIDI, isPlainObject,
   unknownKeyErrors: unknownKeyErrorsRaw, pickFields,
@@ -1577,12 +1578,17 @@ function baselineCommand(action, args) {
   const result = compareDesignBaseline(baseline, doc, { now });
   // Known-only is not clean when coverage did not happen: gaps /
   // not_inspected / unfinished units make the check incomplete (10),
-  // aligned with the security baseline.
-  const incomplete = isIncomplete(doc, now);
+  // aligned with the security baseline. Covered reviewed_paths
+  // verify against --root here too (PR #19 r2).
+  const pathProblems = reviewedPathProblems(doc, root);
+  const incomplete = isIncomplete(doc, now,
+    { pathsVerified: pathProblems.length === 0 });
   console.log(JSON.stringify({
     ...result,
     ...(gapsOf(doc).length ? { gaps: gapsOf(doc).map((gap) =>
       pickFields(gap, ['scope', 'reason', 'id'])) } : {}),
+    ...(pathProblems.length
+      ? { reviewedPathProblems: pathProblems } : {}),
     incomplete,
   }, null, 2));
   if (args['fail-on-new'] && result.gating.length) return 1;

@@ -51,7 +51,8 @@ const {
   isSecretCitationPath,
 } = require('./findings');
 const { validateStandards, standardsSignature } = require('./standards');
-const { summarizeCoverage, coverageOf } = require('./coverage-ledger');
+const { summarizeCoverage, coverageOf, reviewedPathProblems } =
+  require('./coverage-ledger');
 const { checkSecurityModel } = require('./security-model');
 const {
   CONTROL_OR_BIDI, isRepoRelativePath, validCalendarDate,
@@ -2231,10 +2232,25 @@ function main(argv) {
       }
       doc = loaded.doc;
     }
+    // Covered units are verified against --root here (PR #19
+    // r2): baseline has the tree, so a ghost reviewed_path is
+    // fabricated coverage, never complete 100%. Create
+    // refuses it (64, nothing written); check reports it as
+    // a named gap (exit 10, partial summary, no percentage).
+    const pathProblems = doc ? reviewedPathProblems(doc, root) : [];
+    const pathsVerified = pathProblems.length === 0;
     if (command === 'create') {
-      if (isIncomplete(doc) && !args['allow-gaps'] && !args['allow-incomplete']) {
+      if (pathProblems.length) {
+        for (const problem of pathProblems.slice(0, 50)) {
+          console.error(args.findings + ': ' + problem);
+        }
+        return 64;
+      }
+      if (isIncomplete(doc, undefined, { pathsVerified }) &&
+          !args['allow-gaps'] && !args['allow-incomplete']) {
         console.error('findings document is incomplete (' +
-          summarizeCoverage(doc, { requireLedger: false }).reasons.join(', ') +
+          summarizeCoverage(doc, { requireLedger: false, pathsVerified })
+            .reasons.join(', ') +
           '); a baseline from an incomplete audit would mark uninspected ' +
           'surfaces as known. Finish the audit, or pass --allow-incomplete ' +
           'to baseline anyway (the partial state stays visible in the report).');
@@ -2285,7 +2301,7 @@ function main(argv) {
           'findings — those use scripts/design.js baseline).');
       }
       // Baselined despite recorded incompleteness: still incomplete.
-      return isIncomplete(doc) ? 10 : 0;
+      return isIncomplete(doc, undefined, { pathsVerified }) ? 10 : 0;
     }
     const baselineFile = path.resolve(root, args.baseline || path.join('.loupe', 'baseline.json'));
     let baseline;
@@ -2356,7 +2372,10 @@ function main(argv) {
       })),
       ...(doc && gapsOf(doc).length ? { gaps: gapsOf(doc).map((gap) =>
         pickFields(gap, ['scope', 'reason', 'id'])) } : {}),
-      ...(doc && coverageOf(doc) ? { coverage: summarizeCoverage(doc) } : {}),
+      ...(doc && coverageOf(doc) ? { coverage: summarizeCoverage(doc,
+        { pathsVerified }) } : {}),
+      ...(pathProblems.length
+        ? { reviewedPathProblems: pathProblems } : {}),
       ...(securityModel ? { securityModel } : {}),
       resolved: result.resolved,
       closurePending: result.closurePending,
@@ -2386,7 +2405,8 @@ function main(argv) {
         result.refutedKnown.length ||
         result.unknownFixVerifications.length ||
         result.rejectedReraise.length || result.expiredOutcomes.length ||
-        (doc && isIncomplete(doc)) ||
+        pathProblems.length ||
+        (doc && isIncomplete(doc, undefined, { pathsVerified })) ||
         (securityModel && (securityModel.expiredAcceptedRisks.length ||
           securityModel.problems.length ||
           securityModel.unresolvedExclusions.length ||

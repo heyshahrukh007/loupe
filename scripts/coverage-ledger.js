@@ -889,6 +889,12 @@ function notInspectedOf(doc) {
 // not happen. No ledger at all is its own reason only when the caller
 // asks for ledger honesty (requireLedger) — older documents without a
 // ledger stay valid findings documents, they just cannot claim coverage.
+// Covered units are unverified until the caller proves their
+// reviewed_paths exist under a real tree (options.pathsVerified,
+// set only after reviewedPathProblems(doc, root) came back empty):
+// fabricated reviewed_paths validated complete 100% on every
+// sibling surface that never checked them (PR #19 r2), so the
+// default is partial, never complete/clean/100%.
 function partialReasons(doc, options = {}) {
   const reasons = [];
   if (doc && Array.isArray(doc.findings) &&
@@ -956,6 +962,9 @@ function partialReasons(doc, options = {}) {
     ['not_applicable', 'out_of_scope'].includes(unit.status)).length;
   const covered = units.filter((unit) => unit &&
     unit.status === 'covered').length;
+  if (covered > 0 && options.pathsVerified !== true) {
+    reasons.push('unverified_reviewed_paths');
+  }
   if (!options.allowNoCovered && units.length > 0 &&
       decidedAway > units.length / 2 && decidedAway > covered) {
     reasons.push('mostly_decided_away');
@@ -985,8 +994,12 @@ function summarizeCoverage(doc, options = {}) {
   const reasons = partialReasons(doc, {
     requireLedger: options.requireLedger !== false,
     allowNoCovered: options.allowNoCovered === true,
+    pathsVerified: options.pathsVerified === true,
   });
   const partial = reasons.length > 0;
+  // No percentage over unverified reviewed_paths: 100% of a
+  // fabricated ledger is the claim being refused.
+  const unverified = reasons.includes('unverified_reviewed_paths');
   return {
     partial,
     header: partial
@@ -996,7 +1009,7 @@ function summarizeCoverage(doc, options = {}) {
     reasons,
     units: units.length,
     counts,
-    coveragePercent: denominator > 0
+    coveragePercent: !unverified && denominator > 0
       ? Math.round((counts.covered / denominator) * 1000) / 10 : null,
     // The honest denominator, always next to the percent: how
     // many units were applicable, how many were decided away,
@@ -1005,7 +1018,7 @@ function summarizeCoverage(doc, options = {}) {
     denominator,
     applicableUnits: denominator,
     decidedAway: counts.not_applicable + counts.out_of_scope,
-    coveredOfTotalPercent: units.length > 0
+    coveredOfTotalPercent: !unverified && units.length > 0
       ? Math.round((counts.covered / units.length) * 1000) / 10 : null,
     deferred: idsWith('deferred'),
     blocked: idsWith('blocked'),

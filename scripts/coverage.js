@@ -151,7 +151,10 @@ function main(argv) {
       return 64;
     }
   }
-  const summary = summarizeCoverage(doc, { allowNoCovered });
+  // --root above verified reviewed_paths (or there are no
+  // covered units to verify): the summary may claim complete.
+  const summary = summarizeCoverage(doc,
+    { allowNoCovered, pathsVerified: true });
   if (command === 'summary') {
     console.log(JSON.stringify(summary, null, 2));
   } else {

@@ -13,7 +13,10 @@
 //   node scripts/scanner-leads.js controls validate --root .
 //        [--file .loupe/controls.json]
 //   node scripts/scanner-leads.js gate <findings.json>
-//        [--min-severity MEDIUM] [--fail-on-unclear] [--allow-incomplete]
+//        [--root <repo>] [--min-severity MEDIUM]
+//        [--fail-on-unclear] [--allow-incomplete]
+//        (--root verifies covered reviewed_paths; without it a
+//        covered ledger gates incomplete/unverified, never clean)
 //   node scripts/scanner-leads.js --self-test
 //
 // A scanner result is a LEAD, never a finding: no finding from keywords
@@ -53,6 +56,7 @@ const {
 } = require('./lib');
 const { assertNoSymlinkDirs, scopeCovers, dispositionSuppresses } =
   require('./baseline');
+const { reviewedPathProblems } = require('./coverage-ledger');
 
 const MAX_SARIF_BYTES = 10 * 1024 * 1024;
 const MAX_RUNS = 50;
@@ -3656,7 +3660,9 @@ function gateFindings(doc, options = {}) {
       unchecked.push(finding.id);
     }
   }
-  const incomplete = isIncomplete(doc) || unclear.length > 0 ||
+  const incomplete = isIncomplete(doc, options.now || new Date(),
+    { pathsVerified: options.pathsVerified === true }) ||
+    unclear.length > 0 ||
     unchecked.length > 0 ||
     scopeMismatch.length > 0 || dispositionMismatch.length > 0;
   let exitCode = 0;
@@ -4069,11 +4075,12 @@ function main(argv) {
     }
     if (command === 'gate') {
       const args = parseFlags(rest, 1,
-        new Set(['min-severity']),
+        new Set(['min-severity', 'root']),
         new Set(['fail-on-unclear', 'allow-incomplete']));
       if (args._.length !== 1) {
         throw new Error('usage: scanner-leads.js gate <findings.json> ' +
-          '[--min-severity MEDIUM] [--fail-on-unclear] [--allow-incomplete]');
+          '[--root <repo>] [--min-severity MEDIUM] ' +
+          '[--fail-on-unclear] [--allow-incomplete]');
       }
       const minSeverity = (args['min-severity'] || 'MEDIUM').toUpperCase();
       if (!SEVERITIES.has(minSeverity)) {
@@ -4087,10 +4094,24 @@ function main(argv) {
         }
         return 64;
       }
+      let pathsVerified = false;
+      if (args.root) {
+        const root = path.resolve(args.root);
+        assertRootDirectory(root);
+        const pathProblems = reviewedPathProblems(doc, root);
+        if (pathProblems.length) {
+          for (const problem of pathProblems.slice(0, 50)) {
+            console.error(args._[0] + ': ' + problem);
+          }
+          return 64;
+        }
+        pathsVerified = true;
+      }
       const gate = gateFindings(doc, {
         minSeverity,
         failOnUnclear: args['fail-on-unclear'],
         allowIncomplete: args['allow-incomplete'],
+        pathsVerified,
       });
       console.log(JSON.stringify({
         gate: gate.exitCode === 1 ? 'tripped'

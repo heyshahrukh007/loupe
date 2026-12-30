@@ -1678,8 +1678,13 @@ function gapsOf(doc) {
 // document is partial, never a clean result (CLIs exit 10). A document
 // with no ledger at all is not incomplete here — it predates the
 // ledger; scripts/coverage.js is the gate that requires one.
-function isIncomplete(doc, now = new Date()) {
-  if (isPartial(doc)) return true;
+// Covered units whose reviewed_paths no caller verified against a
+// real tree are incomplete too (options.pathsVerified, PR #19 r2):
+// no surface may call a fabricated ledger complete/clean.
+function isIncomplete(doc, now = new Date(), options = {}) {
+  if (isPartial(doc, {
+    pathsVerified: options.pathsVerified === true,
+  })) return true;
   // An unclear verdict is unfinished verification at any severity:
   // validate/SARIF/baseline/gate all surface it as incomplete (10),
   // never as a clean result.
