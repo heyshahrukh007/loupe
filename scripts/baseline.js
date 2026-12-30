@@ -49,9 +49,27 @@ function hashFile(absolute) {
   } finally {
     fs.closeSync(fd);
   }
-  // Full permission mode rides along: setuid/world-writable flips are
-  // security-relevant changes incremental audit must see.
-  return hash.digest('hex') + ':' + (fs.statSync(absolute).mode & 0o7777).toString(8);
+  const digest = hash.digest('hex');
+  // Windows does not keep Unix permission bits (Node reports 666), so
+  // they must not be part of file identity. POSIX records them so
+  // setuid/world-writable flips still show up as changed files.
+  if (process.platform === 'win32') return digest;
+  return digest + ':' + (fs.statSync(absolute).mode & 0o7777).toString(8);
+}
+
+function contentRecord(value) {
+  const match = /^([0-9a-f]{64})(?::([0-7]{3,4}))?$/.exec(value);
+  return match ? { hash: match[1], mode: match[2] || '' } : null;
+}
+
+function fileRecordChanged(current, baseline) {
+  if (current === baseline) return false;
+  const left = contentRecord(current);
+  const right = contentRecord(baseline);
+  if (!left || !right) return true;
+  if (left.hash !== right.hash) return true;
+  // Compare permission bits only when both records have them.
+  return Boolean(left.mode && right.mode && left.mode !== right.mode);
 }
 
 function isSecretFile(relative, name) {
@@ -256,7 +274,7 @@ function compareBaseline(root, baseline, doc, options = {}) {
   const removedFiles = [];
   for (const [file, hash] of Object.entries(baseline.files)) {
     if (!Object.hasOwn(currentFiles, file)) removedFiles.push(file);
-    else if (currentFiles[file] !== hash) changedFiles.push(file);
+    else if (fileRecordChanged(currentFiles[file], hash)) changedFiles.push(file);
   }
   const touched = new Set([...addedFiles, ...changedFiles, ...removedFiles]);
   const result = {

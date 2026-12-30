@@ -335,8 +335,10 @@ describe('round-2 regressions', () => {
     const baseline = createBaseline(root, doc([]));
     fs.symlinkSync('/etc/passwd', path.join(root, 'src', 'evil.js'));
     assert.deepEqual(compareBaseline(root, baseline, null).addedFiles, ['src/evil.js']);
-    fs.chmodSync(path.join(root, 'src', 'other.js'), 0o755);
-    assert.ok(compareBaseline(root, baseline, null).changedFiles.includes('src/other.js'));
+    if (process.platform !== 'win32') {
+      fs.chmodSync(path.join(root, 'src', 'other.js'), 0o755);
+      assert.ok(compareBaseline(root, baseline, null).changedFiles.includes('src/other.js'));
+    }
   });
 
   it('confidence escalation and same-directory change un-know a finding', () => {
@@ -426,8 +428,23 @@ describe('round-4 regressions', () => {
     const baseline = createBaseline(root, doc([]));
     assert.equal(baseline.files['prod.tfvars'], 'secret:present');
     assert.equal(baseline.files['secrets/prod.json'], 'secret:present');
-    fs.chmodSync(path.join(root, 'src', 'other.js'), 0o777);
-    assert.ok(compareBaseline(root, baseline, null).changedFiles.includes('src/other.js'));
+    if (process.platform !== 'win32') {
+      fs.chmodSync(path.join(root, 'src', 'other.js'), 0o777);
+      assert.ok(compareBaseline(root, baseline, null).changedFiles.includes('src/other.js'));
+    }
+  });
+
+  it('content-only baseline records match POSIX hash:mode files', () => {
+    const root = tempRepo();
+    const baseline = createBaseline(root, doc([]));
+    const stripped = JSON.parse(JSON.stringify(baseline));
+    for (const [file, hash] of Object.entries(stripped.files)) {
+      stripped.files[file] = hash.replace(/:[0-7]{3,4}$/, '');
+    }
+    assert.deepEqual(validateBaseline(stripped), []);
+    assert.deepEqual(compareBaseline(root, stripped, null).changedFiles, []);
+    fs.writeFileSync(path.join(root, 'src', 'other.js'), 'changed\n');
+    assert.ok(compareBaseline(root, stripped, null).changedFiles.includes('src/other.js'));
   });
 
   it('sarif refuses unignored target in a nonexistent subdir', () => {

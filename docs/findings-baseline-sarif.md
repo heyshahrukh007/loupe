@@ -84,8 +84,10 @@ A full `/loupe-audit` ends by writing `.loupe/baseline.json`:
 node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json
 ```
 
-The baseline records a content hash per file (streamed; executable bit
-and symlink targets included; `.git`, `node_modules`, `.loupe`, `dist`,
+The baseline records a content hash per file (streamed; on POSIX the
+permission bits are stored too so executable/world-writable flips show
+up; Windows omits them because it does not keep Unix modes; symlink
+targets included; `.git`, `node_modules`, `.loupe`, `dist`,
 `build`, `.next`, `coverage`, `.turbo`, and secret files such as
 `.env*`, `*.pem`, `*.key`, `credentials*` are not hashed — a finding in
 an unhashed file cannot be baselined, since its changes could never be
