@@ -6,7 +6,7 @@
       "name": "isRepoRelativePath",
       "kind": "validator",
       "file": "scripts/lib.js",
-      "lineStart": 3355,
+      "lineStart": 3405,
       "protects": [
         "CWE-22",
         "path-traversal"
