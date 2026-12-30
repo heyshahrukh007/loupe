@@ -4403,13 +4403,59 @@ function loadTsConfig(root, gaps) {
       return null;
     }
     const merged = { baseUrl: null, paths: Object.create(null) };
+    const visited = new Set();
+    let rootReal = root;
+    try { rootReal = fs.realpathSync(root); } catch (_) { /* root checked by caller */ }
     const visit = (file, depth) => {
-      if (depth > 5) return;
+      const rel = relPosix(root, file);
+      if (depth > 5 || visited.has(file)) {
+        gaps.push({ scope: rel, reason: 'tsconfig extends chain is cyclic or too deep; path aliases from it unresolved' });
+        return;
+      }
+      visited.add(file);
+      // Every config in the extends chain gets the entry
+      // config's guards (PR #19 r1): a parent reached via
+      // extends used to be read with a bare readFileSync --
+      // no lstat, size cap, or secret-name check, and the
+      // lexical root check let a symlinked directory escape
+      // the repository. A refused parent is a named gap,
+      // never silently trusted aliases.
+      let stat;
+      try {
+        stat = fs.lstatSync(file);
+      } catch (error) {
+        gaps.push({ scope: rel, reason: 'config not read (' + error.message + '); path aliases from it unresolved' });
+        return;
+      }
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        gaps.push({ scope: rel, reason: 'symlinked or non-regular config not read; path aliases from it unresolved' });
+        return;
+      }
+      if (stat.size > MAX_CONFIG_BYTES) {
+        gaps.push({ scope: rel, reason: 'config exceeds size cap (' + MAX_CONFIG_BYTES + ' bytes); not read, path aliases from it unresolved' });
+        return;
+      }
+      if (SECRET_NAME.test(path.basename(file)) ||
+          isSecretCitationPath(rel) || underSecretDir(rel)) {
+        gaps.push({ scope: rel, reason: 'secret-named config not read; path aliases from it unresolved' });
+        return;
+      }
+      try {
+        const real = fs.realpathSync(file);
+        if (real !== rootReal &&
+            !real.startsWith(rootReal + path.sep)) {
+          gaps.push({ scope: rel, reason: 'config escapes the repository through a symlinked path; not read, path aliases from it unresolved' });
+          return;
+        }
+      } catch (error) {
+        gaps.push({ scope: rel, reason: 'config not read (' + error.message + '); path aliases from it unresolved' });
+        return;
+      }
       let parsed;
       try {
         parsed = parseJsonStrict(stripJsonComments(fs.readFileSync(file, 'utf8')));
       } catch (error) {
-        gaps.push({ scope: relPosix(root, file), reason: 'unparseable config (' + error.message + '); path aliases from it unresolved' });
+        gaps.push({ scope: rel, reason: 'unparseable config (' + error.message + '); path aliases from it unresolved' });
         return;
       }
       if (parsed.extends !== undefined) {
@@ -4609,7 +4655,7 @@ function makeResolver(root, fileSet, tsConfig) {
       return stat.isFile() && !stat.isSymbolicLink();
     } catch (_) { return false; }
   };
-  const probe = (base) => {
+  const probe = (base, seenManifests = new Set()) => {
     // Trailing slash (require('../infra/')) must not produce
     // src/infra//index.js candidates that miss the file set.
     const normalized = path.posix.normalize(base)
@@ -4626,14 +4672,35 @@ function makeResolver(root, fileSet, tsConfig) {
       }
     }
     // Directory with package.json main/module (simple subset).
+    // The manifest read is size-capped like the imports-map
+    // read, and main/module recursion carries a visited set:
+    // a manifest whose main points back at its own directory
+    // (or a cycle of directories) used to recurse until the
+    // stack overflow was swallowed as unresolved (PR #19 r1).
     const manifest = normalized + '/package.json';
     if (existsOnDisk(manifest)) {
+      if (seenManifests.has(normalized)) {
+        return { kind: 'unresolved',
+          reason: 'package.json main/module cycle at ' + manifest };
+      }
+      let manifestSize = 0;
+      try {
+        manifestSize = fs.lstatSync(
+          path.join(root, manifest)).size;
+      } catch (_) { /* existsOnDisk just proved it */ }
+      if (manifestSize > MAX_CONFIG_BYTES) {
+        return { kind: 'unresolved',
+          reason: 'package.json exceeds size cap (' +
+            MAX_CONFIG_BYTES + ' bytes); main/module not read' };
+      }
       try {
         const parsed = parseJsonStrict(
           fs.readFileSync(path.join(root, manifest), 'utf8'));
         const entry = parsed.module || parsed.main;
         if (typeof entry === 'string') {
-          return probe(path.posix.join(normalized, entry));
+          seenManifests.add(normalized);
+          return probe(path.posix.join(normalized, entry),
+            seenManifests);
         }
       } catch (_) { /* fall through to unresolved */ }
     }

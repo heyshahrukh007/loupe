@@ -171,7 +171,12 @@ including the TypeScript ESM convention (`./foo.js` naming
 `./foo.ts`) and a simple `package.json` `main`/`module` directory
 entry. Bare specifiers resolve through root `tsconfig.json` /
 `jsconfig.json` `paths` + `baseUrl` (simple `extends` chains
-followed); anything else bare is an external dependency, counted and
+followed; every config in the chain must be a regular,
+non-symlinked, in-repository file under the size cap and not
+secret-named — a refused parent is a named gap and its aliases
+stay unresolved, as is a cyclic or over-deep chain; the
+`package.json` `main`/`module` probe is likewise size-capped
+and cycle-guarded); anything else bare is an external dependency, counted and
 listed, never a gap. `#subpath` specifiers resolve through the
 nearest `package.json` `imports` map (exact keys, `/*` patterns,
 condition objects, and fallback arrays; targets relative to that

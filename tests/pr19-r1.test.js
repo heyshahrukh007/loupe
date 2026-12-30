@@ -383,3 +383,119 @@ describe('pr19 security S2 pre-check plain multi-file diff', () => {
       JSON.stringify(scan.findings));
   });
 });
+
+describe('pr19 security S3 boundaries tsconfig extends guards', () => {
+  const { checkBoundaries } = require('../scripts/boundaries');
+  const NOW = new Date('2026-12-30T00:00:00Z');
+  const RULES = { version: 1, rules: [{
+    id: 'domain-no-infra', from: 'src/domain/**',
+    to: 'src/infrastructure/**',
+  }] };
+  const ALIAS_CONFIG = JSON.stringify({ compilerOptions: {
+    baseUrl: '.', paths: { '@infra/*': ['src/infrastructure/*'] },
+  } });
+  function aliasRepo(extendsPath) {
+    const root = tempDir();
+    write(root, 'tsconfig.json',
+      JSON.stringify({ extends: extendsPath }));
+    write(root, 'src/domain/order.js',
+      "import { db } from '@infra/db.js';\nexport const o = db;\n");
+    write(root, 'src/infrastructure/db.js', 'export const db = 1;\n');
+    return root;
+  }
+  const gapText = (report) =>
+    report.gaps.map((gap) => gap.scope + ' ' + gap.reason).join('\n');
+
+  it('normal extends parent still resolves aliases (control)', () => {
+    const root = aliasRepo('./base.json');
+    write(root, 'base.json', ALIAS_CONFIG);
+    const report = checkBoundaries(root, { config: RULES, now: NOW });
+    assert.equal(report.summary.boundaryViolations, 1,
+      gapText(report));
+  });
+
+  it('symlinked extends parent is not read', () => {
+    const root = aliasRepo('./base.json');
+    const outside = tempDir();
+    write(outside, 'base.json', ALIAS_CONFIG);
+    fs.symlinkSync(path.join(outside, 'base.json'),
+      path.join(root, 'base.json'));
+    const report = checkBoundaries(root, { config: RULES, now: NOW });
+    assert.equal(report.summary.boundaryViolations, 0);
+    assert.match(gapText(report), /base\.json/);
+    assert.match(gapText(report), /symlink|not read|unresolved/);
+    assert.equal(report.exitCode, 10);
+  });
+
+  it('extends through a symlinked directory cannot escape root', () => {
+    const root = aliasRepo('./link/base.json');
+    const outside = tempDir();
+    // baseUrl '..' from link/ names the repo root, so a
+    // followed symlink would resolve the alias and cross.
+    write(outside, 'base.json', JSON.stringify({
+      compilerOptions: {
+        baseUrl: '..',
+        paths: { '@infra/*': ['src/infrastructure/*'] },
+      },
+    }));
+    fs.symlinkSync(outside, path.join(root, 'link'), 'dir');
+    const report = checkBoundaries(root, { config: RULES, now: NOW });
+    assert.equal(report.summary.boundaryViolations, 0);
+    assert.match(gapText(report), /escapes|symlink|not read/);
+    assert.equal(report.exitCode, 10);
+  });
+
+  it('oversized and secret-named extends parents are not read', () => {
+    const big = aliasRepo('./base.json');
+    write(big, 'base.json', JSON.stringify({
+      compilerOptions: {
+        baseUrl: '.',
+        paths: { '@infra/*': ['src/infrastructure/*'] },
+      },
+      padding: 'x'.repeat(1024 * 1024),
+    }));
+    const bigReport = checkBoundaries(big,
+      { config: RULES, now: NOW });
+    assert.equal(bigReport.summary.boundaryViolations, 0);
+    assert.match(gapText(bigReport), /size|exceeds|not read/);
+
+    const secret = aliasRepo('./credentials/base.json');
+    write(secret, 'credentials/base.json', ALIAS_CONFIG);
+    const secretReport = checkBoundaries(secret,
+      { config: RULES, now: NOW });
+    assert.equal(secretReport.summary.boundaryViolations, 0);
+    assert.match(gapText(secretReport), /secret|not read/);
+  });
+
+  it('package.json main cycle is unresolved, never a crash', () => {
+    const root = tempDir();
+    write(root, 'src/app.js',
+      "import { lib } from './lib';\nexport const a = lib;\n");
+    write(root, 'src/lib/package.json',
+      JSON.stringify({ main: '.' }));
+    const report = checkBoundaries(root,
+      { config: { version: 1 }, now: NOW });
+    assert.equal(report.exitCode, 10, gapText(report));
+    assert.match(gapText(report), /cycle/);
+  });
+
+  it('oversized probe package.json is not read', () => {
+    const root = tempDir();
+    write(root, 'src/app.js',
+      "import { lib } from './lib';\nexport const a = lib;\n");
+    write(root, 'src/lib/entry.js', 'export const lib = 1;\n');
+    write(root, 'src/lib/package.json', JSON.stringify({
+      main: 'entry.js', padding: 'x'.repeat(1024 * 1024),
+    }));
+    const report = checkBoundaries(root,
+      { config: { version: 1 }, now: NOW });
+    assert.equal(report.edges, 0, gapText(report));
+    assert.match(gapText(report), /package\.json|unresolved/);
+    // Control: a normal manifest resolves.
+    write(root, 'src/lib/package.json',
+      JSON.stringify({ main: 'entry.js' }));
+    const ok = checkBoundaries(root,
+      { config: { version: 1 }, now: NOW });
+    assert.equal(ok.edges, 1, gapText(ok));
+  });
+});
