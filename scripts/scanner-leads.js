@@ -249,7 +249,7 @@ const COMPOUND_NAME = '(?:(?:[A-Za-z0-9]+[_-])*' + BARE_NAME +
   '[_-]?' + COMPOUND_SUFFIX + '\\d*|' +
   // Camel suffix is case-sensitive: "curl -u user:<v>"
   // is a curl command, not a *Url credential name.
-  '[A-Za-z][A-Za-z0-9]*(?-i:Url|Uri|Link|Code|Auth|Key)' +
+  '[A-Za-z][A-Za-z0-9]*(?:Url|Uri|Link|Code|Auth|Key)' +
   '(?:Value|Data|Text|String|Content|Raw|Material|Body|' +
   'Payload|Bytes|Digits|Details?|Chars|Blob|Hex|B64|' +
   'Base64|Encoded|Cipher|Repr|Literal|Headers?)?|' +
@@ -257,7 +257,7 @@ const COMPOUND_NAME = '(?:(?:[A-Za-z0-9]+[_-])*' + BARE_NAME +
   // sessionValue (and token/secret/cookie/credential/
   // password/bearer kin).
   '(?:key|auth|code|link|url|session|cookie|token|' +
-  'secret|credential|password|bearer)(?-i:Value|Data|' +
+  'secret|credential|password|bearer)(?:Value|Data|' +
   'Text|String|Content|Raw|Material|Body|Payload|Bytes|' +
   'Digits|Details?|Chars|Blob|Hex|B64|Base64|Encoded|' +
   'Cipher|Repr|Literal|Headers?))';
