@@ -574,3 +574,57 @@ describe('round-5 regression', () => {
     assert.equal(checked.new.length, 0);
   });
 });
+
+describe('round-7 regressions', () => {
+  it('new unchecked LOW/INFO findings are reported as new', () => {
+    const root = tempRepo();
+    const baseline = createBaseline(root, doc([finding()]));
+    const low = finding({
+      id: 'F-2', severity: 'LOW', confidence: 'LIKELY', verdict: undefined,
+      category: 'privacy', title: 'Verbose error', file: 'src/other.js',
+    });
+    delete low.verdict;
+    const result = compareBaseline(root, baseline, doc([finding(), low]));
+    assert.equal(result.new.length, 1);
+    assert.equal(result.new[0].id, 'F-2');
+    assert.equal(result.known.length, 1);
+  });
+
+  it('Windows case-variant finding files are duplicates', () => {
+    const pair = doc([finding(), finding({ id: 'F-2', file: 'src/Invoices.js' })]);
+    if (process.platform === 'win32') {
+      assert.match(validateFindings(pair).join('\n'), /duplicate fingerprint/);
+      assert.throws(() => createBaseline(tempRepo(), pair), /duplicate fingerprint/);
+      assert.equal(toSarif(pair, '1.1.0').runs[0].results.length, 1);
+    } else {
+      assert.deepEqual(validateFindings(pair), []);
+    }
+  });
+
+  it('check prints new finding ids from the on-disk path', () => {
+    const root = tempRepo();
+    const script = path.join(__dirname, '..', 'scripts', 'baseline.js');
+    const findingsFile = path.join(root, 'findings.json');
+    fs.writeFileSync(findingsFile, JSON.stringify(doc([finding()])));
+    execFileSync(process.execPath, [script, 'create', '--root', root, '--findings', findingsFile]);
+    const neu = finding({
+      id: 'F-9', file: process.platform === 'win32' ? 'src/Invoices.js' : 'src/invoices.js',
+      title: 'Different issue entirely', sink: 'otherSink',
+    });
+    fs.writeFileSync(findingsFile, JSON.stringify(doc([finding(), neu])));
+    const out = JSON.parse(execFileSync(process.execPath, [script, 'check', '--root', root,
+      '--findings', findingsFile], { encoding: 'utf8' }));
+    assert.equal(out.new.length, 1);
+    assert.equal(out.new[0].file, 'src/invoices.js');
+    assert.equal(out.new[0].id, fingerprint({ ...neu, file: 'src/invoices.js' }));
+  });
+
+  it('CRLF and LF file bytes share a baseline hash', () => {
+    const root = tempRepo();
+    const file = path.join(root, 'src', 'other.js');
+    fs.writeFileSync(file, 'line1\nline2\n');
+    const baseline = createBaseline(root, doc([]));
+    fs.writeFileSync(file, 'line1\r\nline2\r\n');
+    assert.deepEqual(compareBaseline(root, baseline, null).changedFiles, []);
+  });
+});

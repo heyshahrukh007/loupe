@@ -43,9 +43,42 @@ function hashFile(absolute) {
   try {
     const buffer = Buffer.alloc(1024 * 1024);
     let read;
+    // Normalize CRLF to LF so a Windows checkout matches the same file
+    // on Linux. shortcut: a lone CR is kept; upgrade if mixed endings matter.
+    let pendingCr = false;
     while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
-      hash.update(buffer.subarray(0, read));
+      let start = 0;
+      if (pendingCr) {
+        if (buffer[0] === 0x0a) {
+          hash.update(buffer.subarray(0, 1));
+          start = 1;
+        } else {
+          hash.update(Buffer.from([0x0d]));
+        }
+        pendingCr = false;
+      }
+      let i = start;
+      while (i < read) {
+        const cr = buffer.indexOf(0x0d, i);
+        if (cr === -1 || cr >= read) {
+          hash.update(buffer.subarray(i, read));
+          break;
+        }
+        if (cr > i) hash.update(buffer.subarray(i, cr));
+        if (cr + 1 === read) {
+          pendingCr = true;
+          break;
+        }
+        if (buffer[cr + 1] === 0x0a) {
+          hash.update(buffer.subarray(cr + 1, cr + 2));
+          i = cr + 2;
+        } else {
+          hash.update(buffer.subarray(cr, cr + 1));
+          i = cr + 1;
+        }
+      }
     }
+    if (pendingCr) hash.update(Buffer.from([0x0d]));
   } finally {
     fs.closeSync(fd);
   }
@@ -196,29 +229,36 @@ function createBaseline(root, doc, options = {}) {
         ' — it could never be detected as changed');
     }
   }
+  // Only second-check survivors are baselined. Unclear/unchecked
+  // findings must not become "known" before they are proven.
+  const storedFindings = baselined.map((finding) => {
+    const stored = { ...finding, file: hashedKey(files, finding.file) };
+    return {
+      id: fingerprint(stored),
+      severity: stored.severity,
+      confidence: stored.confidence,
+      verdict: verdictOf(stored),
+      title: stored.title,
+      file: stored.file,
+      category: stored.category,
+      ...(stored.sink ? { sink: stored.sink } : {}),
+      ...(stored.condition ? { condition: stored.condition } : {}),
+      status: 'known',
+    };
+  });
+  const seenIds = new Set();
+  for (const finding of storedFindings) {
+    if (seenIds.has(finding.id)) {
+      throw new Error('duplicate fingerprint after path match: ' + finding.file);
+    }
+    seenIds.add(finding.id);
+  }
   return {
     version: 1,
     scope: options.files ? 'subset' : 'all',
     generatedAt: options.generatedAt || new Date().toISOString(),
     files,
-    // Only second-check survivors are baselined. Unclear/unchecked
-    // findings must not become "known" before they are proven.
-    findings: baselined
-      .map((finding) => {
-        const stored = { ...finding, file: hashedKey(files, finding.file) };
-        return {
-        id: fingerprint(stored),
-        severity: stored.severity,
-        confidence: stored.confidence,
-        verdict: verdictOf(stored),
-        title: stored.title,
-        file: stored.file,
-        category: stored.category,
-        ...(stored.sink ? { sink: stored.sink } : {}),
-        ...(stored.condition ? { condition: stored.condition } : {}),
-        status: 'known',
-        };
-      }),
+    findings: storedFindings,
   };
 }
 
@@ -343,11 +383,9 @@ function compareBaseline(root, baseline, doc, options = {}) {
   const baselined = new Map(baseline.findings.map((finding) => [finding.id, finding]));
   const current = doc.findings.filter((finding) => {
     const verdict = verdictOf(finding);
-    if (Object.hasOwn(VERDICT_RANK, verdict)) return true;
-    // LOW/INFO may omit a verdict. A previously baselined finding that
-    // is re-found unchecked is still present, not refuted.
-    return verdict === 'unchecked' &&
-      baselined.has(fingerprint({ ...finding, file: hashedKey(baseline.files, finding.file) }));
+    // LOW/INFO may omit a verdict. Keep re-finds known; new unchecked
+    // findings still have to show up as new.
+    return Object.hasOwn(VERDICT_RANK, verdict) || verdict === 'unchecked';
   });
   result.unclear = doc.findings
     .filter((finding) => verdictOf(finding) === 'unclear')
@@ -371,7 +409,7 @@ function compareBaseline(root, baseline, doc, options = {}) {
     const unhashed = !Object.hasOwn(baseline.files, key);
     const nearbyChange = touchedDirs.has(path.posix.dirname(key));
     if (prior && !escalated && !unhashed && !nearbyChange) result.known.push(id);
-    else result.new.push(finding);
+    else result.new.push({ ...finding, file: hashedKey(currentFiles, finding.file) });
   }
   result.resolved = baseline.findings
     .filter((finding) => !presentIds.has(finding.id))

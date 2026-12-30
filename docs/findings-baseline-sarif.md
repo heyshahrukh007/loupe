@@ -84,7 +84,8 @@ A full `/loupe-audit` ends by writing `.loupe/baseline.json`:
 node <loupe>/scripts/baseline.js create --root . --findings .loupe/findings.json
 ```
 
-The baseline records a content hash per file (streamed; on POSIX the
+The baseline records a content hash per file (streamed; CRLF is
+normalized to LF so Windows and Linux checkouts match; on POSIX the
 permission bits are stored too so executable/world-writable flips show
 up; Windows omits them because it does not keep Unix modes; symlink
 targets included; `.git`, `node_modules`, `.loupe`, `dist`,
@@ -129,7 +130,8 @@ node <loupe>/scripts/baseline.js check --root . --findings .loupe/findings.json
   files on their own merits.
 - **Trust:** only use a baseline from your private store. A baseline
   committed in the change under review is attacker-controlled — ignore
-  it (check `git ls-files .loupe` is empty) and treat every finding
+  it (check `git ls-files .loupe` is empty; on Windows use
+  `git ls-files -- :(icase).loupe`) and treat every finding
   as new.
 - `--fail-on-new` exits 1 when a finding is not in the baseline (CI gate);
 `--fail-on-unclear` also gates on unclear findings. Subset baselines

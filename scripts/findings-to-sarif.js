@@ -31,8 +31,16 @@ function ruleId(category, severity) {
 }
 
 function toSarif(doc, version) {
-  const included = doc.findings.filter(
-    (finding) => !['refuted', 'unclear'].includes(verdictOf(finding)));
+  const seen = new Set();
+  const included = doc.findings.filter((finding) => {
+    if (['refuted', 'unclear'].includes(verdictOf(finding))) return false;
+    const key = process.platform === 'win32'
+      ? fingerprint({ ...finding, file: String(finding.file || '').toLowerCase() })
+      : fingerprint(finding);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   const rules = new Map();
   for (const finding of included) {
     const id = ruleId(finding.category, finding.severity);

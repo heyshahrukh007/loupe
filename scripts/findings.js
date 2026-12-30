@@ -141,11 +141,16 @@ function validateFindings(doc) {
     if (typeof finding.category === 'string' && typeof finding.file === 'string' &&
         typeof finding.title === 'string') {
       const fp = fingerprint(finding);
-      if (seenFingerprints.has(fp)) {
+      // Windows treats path case as insignificant, so src/Invoices.js
+      // is the same finding file as src/invoices.js.
+      const dupKey = process.platform === 'win32'
+        ? fingerprint({ ...finding, file: finding.file.toLowerCase() })
+        : fp;
+      if (seenFingerprints.has(dupKey)) {
         errors.push('findings[' + index + ']: duplicate fingerprint ' + fp +
           ' (same category, file, and sink/title as an earlier finding)');
       }
-      seenFingerprints.add(fp);
+      seenFingerprints.add(dupKey);
     }
   });
   return errors;
