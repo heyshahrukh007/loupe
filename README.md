@@ -66,6 +66,8 @@ git submodule update --init --recursive
 
 Skills-only (no hooks): `npx skills add heyshahrukh007/loupe -g`
 
+Full audits write a **private baseline** (`.loupe/baseline.json`, gitignored — it lists unfixed defects, never commit it) so later reviews report only new findings; CRITICAL/HIGH/MEDIUM findings get an **independent second check** (finder ≠ verifier); findings export as **findings.json / SARIF** for code scanning. See [docs/findings-baseline-sarif.md](./docs/findings-baseline-sarif.md).
+
 System Design is read-only by default and emits evidence-backed findings or explicitly proposed architecture designs and Mermaid/Markdown documentation. Modes: existing, proposed, greenfield and compare. Default depth and report are standard. Greenfield design creates a new architecture from requirements, compares options, records decisions and assumptions, checks readiness, and provides a validation/implementation plan. It does not run load tests or inspect live cloud environments. Invocation examples live in [output examples](./docs/system-design/output-examples.md).
 
 ## Docs
@@ -75,6 +77,7 @@ System Design is read-only by default and emits evidence-backed findings or expl
 - [System Design methodology](./docs/system-design/methodology.md)
 - [System Design output examples](./docs/system-design/output-examples.md)
 - [docs/brand.md](./docs/brand.md) — identity, colors, PR status voice
+- [docs/findings-baseline-sarif.md](./docs/findings-baseline-sarif.md) — findings.json, private audit baseline, independent second check, SARIF export
 - PR loader: `node scripts/pr-status.js start|stage|complete|fail <pr>`
 - [docs/vendor-ponytail.md](./docs/vendor-ponytail.md) — submodule bump
 - [docs/agent-portability.md](./docs/agent-portability.md)

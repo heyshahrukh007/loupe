@@ -4,6 +4,9 @@
 
 - Add /loupe-design greenfield to create new architecture proposals from product briefs and constraints, including requirement traceability, architecture options, decision records, assumptions, readiness, validation and implementation planning.
 - Extend System Design host validation and report-manifest validation for greenfield designs; CI fixtures do not invoke an LLM or claim to prove design correctness.
+- Baseline + incremental audit: full audits write a private `.loupe/baseline.json` (stable finding fingerprints + per-file content hashes); reviews/PRs count baselined findings as known instead of re-reporting or blocking on them; incremental audit re-reviews only changed/added files. `scripts/baseline.js` create/check with `--fail-on-new` CI gate. Baseline lists unfixed defects — keep it gitignored, never commit it.
+- Independent second check: CRITICAL/HIGH/MEDIUM findings are re-traced by a verifier agent that did not find them; verdicts confirmed/unclear/conditional/refuted gate what reaches the report or PR.
+- Machine-readable findings: `findings.json` schema, `scripts/validate-findings.js`, and `scripts/findings-to-sarif.js` (SARIF 2.1.0 for GitHub code scanning). Design ideas adapted from Cloudflare's MIT security-audit-skill; no code copied. See docs/findings-baseline-sarif.md.
 
 ## 1.1.0
 

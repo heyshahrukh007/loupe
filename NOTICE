@@ -8,3 +8,8 @@ This product vendors Ponytail as a git submodule at vendor/ponytail:
   Copyright (c) 2026 DietrichGebert
   https://github.com/DietrichGebert/ponytail
   Licensed under the MIT License. See vendor/ponytail/LICENSE.
+
+Baseline, independent second-check, and SARIF export design ideas were
+adapted from Cloudflare's security-audit-skill
+(https://github.com/cloudflare/security-audit-skill), MIT License.
+No code or text was copied; Loupe's implementation is original.
