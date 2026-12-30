@@ -117,6 +117,18 @@ function hashedKey(files, file) {
   return hits.length === 1 ? hits[0] : canonical;
 }
 
+// --files must select the walked path even when Windows casing differs.
+function wantedPath(wanted, relative) {
+  if (!wanted) return true;
+  if (wanted.has(relative)) return true;
+  if (process.platform !== 'win32') return false;
+  const lower = relative.toLowerCase();
+  for (const file of wanted) {
+    if (canonicalRel(file).toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
 // Map of repo-relative path -> content hash. Symlinks are skipped so a
 // baseline never follows a link outside the audited tree.
 function hashTree(root, only, exclude) {
@@ -135,7 +147,7 @@ function hashTree(root, only, exclude) {
       if (entry.isSymbolicLink()) {
         // Record the link itself (never follow it): adding or retargeting
         // a symlink is a change incremental audit must re-review.
-        if (!wanted || wanted.has(relative)) {
+        if (wantedPath(wanted, relative)) {
           files[relative] = 'link:' + crypto.createHash('sha256')
             .update(fs.readlinkSync(absolute)).digest('hex');
         }
@@ -143,7 +155,7 @@ function hashTree(root, only, exclude) {
       }
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name.toLowerCase())) walk(absolute);
-      } else if (relative !== exclude && (!wanted || wanted.has(relative))) {
+      } else if (relative !== exclude && wantedPath(wanted, relative)) {
         if (entry.isFile() && !skipFile(relative, entry.name)) {
           // Secret files get a content-free presence marker: add/remove is
           // detected, but no hash of secret content rides in the baseline.

@@ -512,6 +512,10 @@ describe('round-5 regression', () => {
         files: ['src\\invoices.js'],
       });
       assert.ok(subset.files['src/invoices.js']);
+      const casedFiles = createBaseline(root, doc([finding()]), {
+        files: ['src/Invoices.js'],
+      });
+      assert.ok(casedFiles.files['src/invoices.js']);
     } else {
       assert.throws(() => createBaseline(root, doc([cased])), /not content-hashed/);
     }
