@@ -37,7 +37,7 @@ const {
   CONTROL_OR_BIDI, isPlainObject,
   unknownKeyErrors: unknownKeyErrorsRaw, pickFields,
   writeGuarded, cliGate, isPlaceholderText, foldConfusables,
-  assertNotBackdated, expiryWithinHorizon,
+  assertNotBackdated, expiryWithinHorizon, symlinkedRoot,
 } = require('./lib');
 // Unknown field names are attacker-controlled text and may be
 // secret-shaped; report them by count, never echoed (the lib
@@ -654,19 +654,30 @@ function parseAdr(fileName, text) {
     // after the negation ("Findings: none, not D-1" and
     // "Findings: D-2, not D-1" do not name D-1; "none" is
     // an empty list, not an id) — PR #19 r2.
-    let negated = false;
-    for (const part of value.replace(/\([^)]*\)/g, ' ')
-        .split(/[,;\s]+/)) {
-      const token = part.trim()
-        .replace(/^[`[(]+/, '').replace(/[`\]).;:]+$/, '');
-      if (!token) continue;
-      if (/^(?:none|not|no|never|excluding|except|without)$/i
-          .test(token) || /^(?:non|not)-/i.test(token)) {
-        negated = true;
-        continue;
+    // Negation scopes to its clause (comma/semicolon
+    // separated): "not D-1, D-2" names D-2, while
+    // "neither D-1 nor D-2", "unrelated to D-1", and
+    // "n/a" name nothing (PR #19 r3 SHOULD 13). The
+    // round-2 latch dropped every id after a negation.
+    for (const clause of value.replace(/\([^)]*\)/g, ' ')
+        .split(/[,;]/)) {
+      let negated = false;
+      for (const part of clause.split(/\s+/)) {
+        const token = part.trim()
+          .replace(/^[`[(]+/, '').replace(/[`\]).;:]+$/, '');
+        if (!token) continue;
+        if (/^(?:n\/a|na|none)$/i.test(token)) {
+          negated = true;
+          continue;
+        }
+        if (/^(?:not|no|never|excluding|except|without|neither|nor|unrelated)$/i
+            .test(token) || /^(?:non|not)-/i.test(token)) {
+          negated = true;
+          continue;
+        }
+        if (/^(?:and|or|to)$/i.test(token)) continue;
+        if (!negated) addFindingId(part);
       }
-      if (/^(?:and|or)$/i.test(token)) continue;
-      if (!negated) addFindingId(part);
     }
   }
   // Prose acceptance: "This accepts finding D-1" (also
@@ -1466,23 +1477,23 @@ function readJsonFile(file, label) {
 // message in every subcommand — never a raw ENOENT from the
 // baseline path, and never exit 10 (incomplete) from decisions
 // validate treating the missing root as zero records inspected.
-function assertRootDirectory(root) {
-  // A final-component symlinked --root is refused (64), like
-  // the other checkers: decision records and baselines are
-  // policy, and policy must not be redirectable by passing a
-  // link as the root. Trailing slashes are stripped first so
-  // <link>/ does not follow the link through lstat.
-  const trimmed = root.length > 1
-    ? root.replace(/\/+$/, '') : root;
+function assertRootDirectory(root, spelled) {
+  // A symlinked --root is refused (64) however spelled,
+  // like every checker (PR #19 r3): decision records and
+  // baselines are policy, and policy must not be
+  // redirectable through an intermediate link (link/sub)
+  // or a '..' spelling. Judge the raw spelling with the
+  // shared symlinkedRoot walk.
+  if (symlinkedRoot(spelled || root)) {
+    throw new Error('--root is a symlink (or traverses ' +
+      'one); refusing to follow it (pass the real ' +
+      'directory): ' + (spelled || root));
+  }
   let stat;
   try {
-    stat = fs.lstatSync(trimmed);
+    stat = fs.lstatSync(root);
   } catch (_) {
     throw new Error('--root does not exist: ' + root);
-  }
-  if (stat.isSymbolicLink()) {
-    throw new Error('--root is a symlink; refusing to follow ' +
-      'it: ' + root);
   }
   if (!stat.isDirectory()) {
     throw new Error('--root is not a directory: ' + root);
@@ -1491,7 +1502,7 @@ function assertRootDirectory(root) {
 
 function baselineCommand(action, args) {
   const root = path.resolve(args.root || '.');
-  assertRootDirectory(root);
+  assertRootDirectory(root, args.root || '.');
   if (!args.findings) throw new Error('baseline ' + action + ' needs --findings');
   const loaded = loadFindings(args.findings);
   if (loaded.errors.length) {
@@ -1512,6 +1523,21 @@ function baselineCommand(action, args) {
     for (const error of linkErrors.slice(0, 50)) console.error(error);
     return 64;
   }
+  // Covered units verify against --root on create too
+  // (PR #19 r3 MUST 3, mirroring baseline.js): a ghost
+  // reviewed_path is fabricated coverage and refuses
+  // (64, nothing written) even with --allow-incomplete;
+  // other incompleteness (deferred/blocked units,
+  // not_inspected, gaps) exits 10 unless
+  // --allow-incomplete, and baselining despite it still
+  // exits 10.
+  const pathProblems = reviewedPathProblems(doc, root);
+  if (action === 'create' && pathProblems.length) {
+    for (const problem of pathProblems.slice(0, 50)) {
+      console.error(args.findings + ': ' + problem);
+    }
+    return 64;
+  }
   if (action === 'create') {
     const design = designFindingsOf(doc);
     if (!design.length && !args['allow-empty']) {
@@ -1526,13 +1552,18 @@ function baselineCommand(action, args) {
     const expired = design.filter((finding) =>
       isExpiredAcceptance(finding, now));
     const gaps = gapsOf(doc);
-    if ((needsEvidence.length || expired.length || gaps.length) &&
-        !args['allow-incomplete']) {
+    const incomplete = needsEvidence.length || expired.length ||
+      gaps.length ||
+      isIncomplete(doc, now, { pathsVerified: true });
+    if (incomplete && !args['allow-incomplete']) {
       console.error('design document is incomplete (' +
         [needsEvidence.length && needsEvidence.length + ' needs-evidence',
           expired.length && expired.length + ' expired acceptance(s) ' +
             'back to open awaiting re-decision',
-          gaps.length && gaps.length + ' coverage gap(s)']
+          gaps.length && gaps.length + ' coverage gap(s)',
+          isIncomplete(doc, now, { pathsVerified: true }) &&
+            'unfinished coverage (deferred/blocked units, ' +
+            'not_inspected, or unclear/unchecked findings)']
           .filter(Boolean).join(', ') +
         '); baselining now would mark unfinished work as known or drop ' +
         'it from the backlog. Finish it, or pass --allow-incomplete ' +
@@ -1564,7 +1595,7 @@ function baselineCommand(action, args) {
       baseline.findings.length + ' findings)');
     console.log('Keep it private: it lists unfixed design defects. ' +
       'Gitignore .loupe/.');
-    return (needsEvidence.length || expired.length || gaps.length) ? 10 : 0;
+    return incomplete ? 10 : 0;
   }
   const baselineFile = path.resolve(root,
     args.baseline || path.join('.loupe', 'baseline.design.json'));
@@ -1593,7 +1624,6 @@ function baselineCommand(action, args) {
   // not_inspected / unfinished units make the check incomplete (10),
   // aligned with the security baseline. Covered reviewed_paths
   // verify against --root here too (PR #19 r2).
-  const pathProblems = reviewedPathProblems(doc, root);
   const incomplete = isIncomplete(doc, now,
     { pathsVerified: pathProblems.length === 0 });
   console.log(JSON.stringify({
@@ -1614,7 +1644,7 @@ function baselineCommand(action, args) {
 
 function decisionsCommand(args) {
   const root = path.resolve(args.root || '.');
-  assertRootDirectory(root);
+  assertRootDirectory(root, args.root || '.');
   const now = args.now ? new Date(args.now) : new Date();
   if (args.now && (!isIsoDate(args.now) || Number.isNaN(now.getTime()))) {
     console.error('--now must be an ISO date or date-time');

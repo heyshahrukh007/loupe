@@ -98,7 +98,7 @@ const {
   isRepoRelativePath,
   expandBraces, segmentMatchesName, isWildSegment,
   isWholeTreePattern, isMatchAllPattern, parseJsonStrict,
-  isSecretCitationPath,
+  isSecretCitationPath, symlinkedRoot,
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__mocks__', 'fixtures');
@@ -4403,16 +4403,18 @@ function loadTsConfig(root, gaps) {
       return null;
     }
     const merged = { baseUrl: null, paths: Object.create(null) };
-    const visited = new Set();
+    // Stack, not a visited set: array extends (TS >= 5)
+    // may reach a common parent through two entries
+    // (diamond), which is not a cycle.
     let rootReal = root;
     try { rootReal = fs.realpathSync(root); } catch (_) { /* root checked by caller */ }
-    const visit = (file, depth) => {
+    const visit = (file, depth, stack = new Set()) => {
       const rel = relPosix(root, file);
-      if (depth > 5 || visited.has(file)) {
+      if (depth > 5 || stack.has(file)) {
         gaps.push({ scope: rel, reason: 'tsconfig extends chain is cyclic or too deep; path aliases from it unresolved' });
         return;
       }
-      visited.add(file);
+      stack = new Set(stack).add(file);
       // Every config in the extends chain gets the entry
       // config's guards (PR #19 r1): a parent reached via
       // extends used to be read with a bare readFileSync --
@@ -4469,14 +4471,32 @@ function loadTsConfig(root, gaps) {
         return;
       }
       if (parsed.extends !== undefined) {
-        if (typeof parsed.extends === 'string' &&
-            (parsed.extends.startsWith('./') || parsed.extends.startsWith('../'))) {
-          let parent = path.resolve(path.dirname(file), parsed.extends);
-          if (!parent.endsWith('.json')) parent += '.json';
-          if (parent.startsWith(root + path.sep)) visit(parent, depth + 1);
-          else gaps.push({ scope: relPosix(root, file), reason: 'tsconfig extends escapes the repository; aliases from it unresolved' });
-        } else {
-          gaps.push({ scope: relPosix(root, file), reason: 'tsconfig extends is not a relative path; aliases from the parent config unresolved' });
+        // String form and array form (TS >= 5,
+        // extends: ["./base.json", "./base2.json"]): every
+        // entry gets the same guards, later entries
+        // override earlier ones, and this config overrides
+        // all (it merges after visiting parents). A
+        // package/parent extends (@tsconfig/node20) stays
+        // a named gap: aliases from it are unresolved,
+        // never silently trusted.
+        const extendsList = Array.isArray(parsed.extends)
+          ? parsed.extends : [parsed.extends];
+        if (!extendsList.length) {
+          gaps.push({ scope: relPosix(root, file), reason: 'tsconfig extends is an empty array; aliases from the parent config unresolved' });
+        }
+        for (const entry of extendsList) {
+          if (typeof entry === 'string' &&
+              (entry.startsWith('./') || entry.startsWith('../'))) {
+            let parent = path.resolve(path.dirname(file), entry);
+            if (!parent.endsWith('.json')) parent += '.json';
+            if (parent.startsWith(root + path.sep)) {
+              visit(parent, depth + 1, stack);
+            } else {
+              gaps.push({ scope: relPosix(root, file), reason: 'tsconfig extends escapes the repository; aliases from it unresolved' });
+            }
+          } else {
+            gaps.push({ scope: relPosix(root, file), reason: 'tsconfig extends is not a relative path; aliases from the parent config unresolved' });
+          }
         }
       }
       const options = isPlainObject(parsed.compilerOptions)
@@ -6130,11 +6150,14 @@ function main(argv) {
   }
   const root = path.resolve(args.root || '.');
   try {
-    // Symlinked --root refused (64), aligned across checkers:
-    // following it inspects a tree the caller did not name.
-    if (fs.lstatSync(root).isSymbolicLink()) {
-      throw new Error('--root is a symlink; refusing to follow ' +
-        'it (pass the real directory): ' + root);
+    // Symlinked --root refused (64) however spelled,
+    // aligned across checkers (PR #19 r3): following an
+    // intermediate link (link/sub) inspects a tree the
+    // caller did not name. Judge the raw spelling.
+    if (symlinkedRoot(args.root || '.')) {
+      throw new Error('--root is a symlink (or traverses ' +
+        'one); refusing to follow it (pass the real ' +
+        'directory): ' + (args.root || '.'));
     }
     if (!fs.statSync(root).isDirectory()) {
       throw new Error('--root is not a directory: ' + root);

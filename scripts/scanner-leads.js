@@ -52,7 +52,8 @@ const {
   writeGuarded, cliGate, inside, isWholeTreePattern,
   isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
   foldConfusables, controlNameAt, INVISIBLE_STRIP, caseExactRegExp,
-  symlinkedRoot, CREDENTIAL_URL_SEGMENT, isSecretShapedUrlSegment,
+  symlinkedRoot, isSecretShapedUrlSegment, redactUrlSegments,
+  credentialValueRedacts,
 } = require('./lib');
 const { assertNoSymlinkDirs, scopeCovers, dispositionSuppresses } =
   require('./baseline');
@@ -177,6 +178,12 @@ const PROSE_VALUE = '(?!(?:documented|documentation|' +
   'rotated|managed|stored|issued|revoked|expired|' +
   'changed|updated|leaked|exposed|compromised|shared|' +
   'verified|documented|' +
+  // Terminal route words after a slash operator are
+  // destinations, not values: auth/callback,
+  // auth/authorize, code/callback, reset/password,
+  // state/california stay readable (PR #19 r3).
+  'callback|authorize|authorization|login|logout|' +
+  'register|signup|signin|california|password|' +
   'equals?|set|the|a|an|and|or|for|to|in|on|of|is|are|was|were)\\b)';
 const OPERATOR = '(?:::=|~=|:=|=>|===|==|!=|->|<-|[:=|])';
 // Adjacent single-char operators (token~<v>, token~~=,
@@ -405,10 +412,6 @@ const BENIGN_URL_RE = new RegExp(
 const KEY_ID_PUBLIC_KEY_RE = new RegExp(
   '(["\']?)\\b(keyId|key_id|publicKey|public_key)\\1(\\s*[:=]\\s*)' +
   DESCRIPTOR_CAPTURE, 'g');
-const CREDENTIAL_PAIR_RE = new RegExp(
-  '\\b(' + CREDENTIAL_URL_SEGMENT + ')=[^\\s/?#&;]+', 'gi');
-const CREDENTIAL_SEGMENT_RE = new RegExp(
-  '\\/(' + CREDENTIAL_URL_SEGMENT + ')\\/[^\\s/?#]{8,}', 'gi');
 
 // XML credential elements, judged by name STEMS (round
 // 39): the element name tokenizes on camel/snake/kebab
@@ -519,6 +522,12 @@ function descriptorValue(value) {
   if (at !== -1) bare = bare.slice(at + 1);
   if (/^\d+(?:\.\d+)?$/.test(bare)) return true;
   if (/^[A-Za-z][A-Za-z-]{0,30}$/.test(bare)) return true;
+  // Word-digit-word descriptor values
+  // (passwordPolicy=minimum12chars) describe a rule,
+  // they do not carry a credential (PR #19 r3).
+  if (/^[a-z]+\d+[a-z]+$/i.test(bare) &&
+      /^(?:minimum|maximum|min|max|atleast|atmost)/i
+        .test(bare)) return true;
   // SSH public-key type names describe the key, they do
   // not carry it (publicKey=ssh-ed25519 stays readable).
   if (/^(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)(?:@openssh\.com)?)$/
@@ -565,13 +574,7 @@ function redactDescriptorValue(value) {
   const tailAt = bare.search(/[?#]/);
   let head = tailAt === -1 ? bare : bare.slice(0, tailAt);
   const tail = tailAt === -1 ? '' : bare.slice(tailAt);
-  head = head
-    .replace(CREDENTIAL_PAIR_RE, '$1=[redacted]')
-    .replace(CREDENTIAL_SEGMENT_RE, '/$1/[redacted]')
-    .replace(/\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?=\/|$)/g,
-      (whole, segment) =>
-        isSecretShapedUrlSegment(segment)
-          ? '/[redacted]' : whole);
+  head = redactUrlSegments(head);
   bare = head + tail;
   bare = bare.replace(/([?#])([^\s#]*)/g, (whole, mark, rest) =>
     mark + rest.split('&').map((pair) => {
@@ -587,6 +590,17 @@ function redactXmlCredentials(text) {
   return text.replace(
     /<((?:[A-Za-z0-9_-]+:)?[A-Za-z][A-Za-z0-9_-]*)((?:\s[^>]*)?)>(?:([\s\S]*?)<\/\1\s*>|([^<]+))/g,
     (match, name, attrs, inner, bare) => {
+      // <state>/<nonce> (and compound stateValue) carry
+      // the CSRF value only when secret-shaped:
+      // <state>active</state> is prose, <state><v></state>
+      // redacts (PR #19 r3 MUST 6).
+      const xmlInner = inner !== undefined ? inner : bare;
+      if (/^(?:[A-Za-z0-9_-]+:)?(?:state|nonce|stateValue|state_value|nonceValue|nonce_value)$/i
+          .test(name) && xmlInner &&
+          credentialValueRedacts(
+            name.split(':').pop(), xmlInner.trim())) {
+        return '<' + name + '>[redacted]</' + name + '>';
+      }
       if (isCredentialXmlName(name) ||
           /^(?:[A-Za-z0-9_-]+:)?(?:nonce|pkce|oauth[_-]?state|oauthState)$/i
             .test(name)) {
@@ -877,7 +891,7 @@ function isCredentialNameShape(name) {
 // non-prose value the same way.
 function redactCredentialNameShapes(text) {
   let out = text.replace(
-    /(?<![A-Za-z0-9_-])(["']?)([A-Za-z][A-Za-z0-9_-]*)\1(\s*(?:::=|:=|=>|==|:|=)\s*)("[^"]*"|'[^']*'|[^\s,;}\]:=][^\s,;}\]]*)/g,
+    /(?<![A-Za-z0-9_-])(["']?)([A-Za-z][A-Za-z0-9_-]*)\1(\s*(?:::=|:=|=>|==|:|=)\s*)(\[redacted\]|"[^"]*"|'[^']*'|[^\s,;}\]:=][^\s,;}\]]*)/g,
     (match, quote, name, separator, value) => {
       if (!isCredentialNameShape(name)) return match;
       const bare = value.replace(/^["']|["']$/g, '');
@@ -1133,6 +1147,13 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     .replace(/&NewLine;|&#0*10;|&#x0*a;/gi, ' ')
     .replace(/&#0*32;|&#x0*20;|&nbsp;/gi, ' ')
     .replace(/&#0*59;|&#x0*3b;/gi, ';')
+    // Entity-encoded URL structure is the URL it reads
+    // as: https:&#47;&#47;user:pass@host carries userinfo
+    // exactly like the literal spelling (PR #19 r3).
+    .replace(/&#0*47;|&#x0*2f;|&sol;/gi, '/')
+    .replace(/&#0*64;|&#x0*40;|&commat;/gi, '@')
+    .replace(/&#0*92;|&#x0*5c;|&bsol;/gi, '\\')
+    .replace(/&#0*63;|&#x0*3f;/gi, '?')
     .replace(/&#0*44;|&#x0*2c;/gi, ',')
     .replace(/%3d/gi, '=')
     .replace(/%3a/gi, ':')
@@ -1266,14 +1287,28 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   // are prose and stay; state=<secret> redacts). The
   // specific names (nonce/pkce/oauth_state) redact at a
   // lower bar than the common word 'state'.
+  // General URL-segment pass (shared lib.js, PR #19
+  // r3): bare token-shaped segments however punctuated,
+  // keyword segments, and credential pairs in URL text
+  // redact outside descriptor assignments too, with
+  // terminal-route controls (/auth/callback) readable.
+  // Descriptor assignments are stashed above, so their
+  // benign values are not judged here.
+  text = redactUrlSegments(text);
   text = text.replace(
-    /(["']?)\b(oauth[_-]?state|oauthState|state|nonce|pkce(?:[_-]?(?:verifier|challenge))?|code[_-]?challenge)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+    /(["']?)\b(oauth[_-]?state|oauthState|state(?:[_-]?(?:value|data|text))?|stateValue|_state|nonce(?:[_-]?(?:value|data|text))?|nonceValue|_nonce|pkce(?:[_-]?(?:verifier|challenge))?|code[_-]?challenge)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
     (match, quote, name, separator, value) => {
       const bare = value.replace(/^["']|["']$/g, '');
       const specific = !/^state$/i.test(name);
+      // Secret-shaped includes letters-only and
+      // digits-only long values (state=<16 letters>,
+      // nonce=<12 digits>); prose (state=active,
+      // state=authenticated, nonce=required) stays.
       const secretShaped = bare !== '[redacted]' &&
-        /[A-Za-z]/.test(bare) && /\d/.test(bare) &&
-        bare.length >= (specific ? 8 : 12);
+        ((/[A-Za-z]/.test(bare) && /\d/.test(bare) &&
+          bare.length >= (specific ? 8 : 12)) ||
+         (/^[A-Za-z]+$/.test(bare) && bare.length >= 16) ||
+         (/^\d+$/.test(bare) && bare.length >= 12));
       if (!secretShaped) return match;
       const redacted = value.startsWith('"')
         ? '"[redacted]"' : value.startsWith("'")
@@ -1374,6 +1409,13 @@ function sanitizeText(value, max = MAX_MESSAGE) {
       '$1:[redacted]@')
     .replace(/([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/@]{1,256}@/gi,
       '$1[redacted]@')
+    // Protocol-relative userinfo (//user:pass@host),
+    // including the entity-encoded spelling decoded
+    // above (&#47;&#47;user:pass@host).
+    .replace(/(^|[\s"'=(])\/\/[^\s/@:]{1,128}:[^\s/@]{1,256}@/g,
+      '$1//[redacted]@')
+    .replace(/(^|[\s"'=(])\/\/(?=[^\s/@]*\d)[^\s/@]{8,256}@/g,
+      '$1//[redacted]@')
     // Any auth scheme, not just Basic/Bearer/Digest/Token:
     // "Authorization: ApiKey <v>", "Authorization: Custom <v>",
     // "Authorization: X-Api-Key <v>" — the scheme word is not

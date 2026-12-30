@@ -43,7 +43,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { isPlainObject, cliGate, CONTROL_OR_BIDI } = require('./lib');
+const { isPlainObject, cliGate, CONTROL_OR_BIDI,
+  symlinkedRoot } = require('./lib');
 const { parseJsonStrict } = require('./findings');
 
 const MAX_CASES = 500;
@@ -268,25 +269,14 @@ function validateExpected(caseId, kind, expected) {
 }
 
 function loadCases(root) {
-  // A final-component symlinked --root is refused (64), like
-  // the other checkers: eval cases are policy for what the
-  // skill must do, and policy must not be redirectable by
-  // passing a link as the root. Trailing slashes are stripped
-  // first so <link>/ does not follow the link through lstat.
-  // Resolve first so link/. and link/sub/.. spellings are
-  // judged on the final component they name, like the
-  // other checkers (path.resolve collapses . and .. but
-  // does not follow the symlink itself).
-  const trimmedRoot = typeof root === 'string' && root.length > 1
-    ? path.resolve(root) : root;
-  try {
-    if (fs.lstatSync(trimmedRoot).isSymbolicLink()) {
-      throw new Invalid('eval root is a symlink; refusing to ' +
-        'follow it: ' + root);
-    }
-  } catch (error) {
-    if (error instanceof Invalid) throw error;
-    // Missing root: the readdir below reports it as invalid.
+  // A symlinked --root is refused (64) however spelled,
+  // like every checker (PR #19 r3): eval cases are
+  // policy, and policy must not be redirectable through
+  // an intermediate link. Judge the raw spelling.
+  if (typeof root === 'string' && symlinkedRoot(root)) {
+    throw new Invalid('eval root is a symlink (or ' +
+      'traverses one); refusing to follow it (pass the ' +
+      'real directory): ' + root);
   }
   let entries;
   try {

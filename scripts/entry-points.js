@@ -35,7 +35,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   SECRET_NAME, skipDirs, relPosix, writeGuarded, cliGate,
-  DECL_FILE, isSecretCitationPath,
+  DECL_FILE, isSecretCitationPath, symlinkedRoot,
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs('vendor', '__tests__', '__mocks__', 'fixtures');
@@ -12788,13 +12788,21 @@ function windowText(lines, reg, registrations) {
     }
   }
   const parts = lines.slice(start, end);
-  if (start === index && (reg.column || 0) > 0 && parts.length) {
+  if (start === index && (reg.column || 0) > 0 && parts.length &&
+      !/@(?:Controller|UseGuards)\b/
+        .test(parts[0].slice(0, reg.column))) {
+    // A neighbour earlier on the same line is not this
+    // entry point's gate — except a Nest controller/guard
+    // decorator sharing the line, which governs the
+    // route decorator after it.
     parts[0] = parts[0].slice(reg.column);
   }
   if (endColumn !== null && parts.length) {
     const last = parts.length - 1;
-    const cut = start === index && (reg.column || 0) > 0
-      ? endColumn - reg.column : endColumn;
+    const sliced = start === index && (reg.column || 0) > 0 &&
+      !/@(?:Controller|UseGuards)\b/
+        .test(lines[index].slice(0, reg.column));
+    const cut = sliced ? endColumn - reg.column : endColumn;
     parts[last] = parts[last].slice(0, Math.max(0, cut));
   }
   let text = parts.join('\n');
@@ -13056,7 +13064,11 @@ function hasDiscardedGateCall(chunk) {
 const PREDICATE_NAMES = new Set(['isAdmin', 'isAuthenticated',
   'isOwner', 'isSuperAdmin']);
 const OPTIONAL_GATE_ARGS =
-  /\b(?:required|mandatory|enforce)\s*[:=]\s*(?:false|False|0|'false'|"false"|`false`)\b|\boptional\s*[:=]\s*(?:true|True|1|'true'|"true"|`true`)\b/;
+  /\b(?:required|mandatory|enforce|enabled|enable|auth|active)\s*[:=]\s*(?:false|False|0|'false'|"false"|`false`)\b|\b(?:optional|disabled|disable|skip|bypass)\s*[:=]\s*(?:true|True|1|'true'|"true"|`true`)\b|^\s*(?:false|False|None|null|undefined|0|'false'|"false"|`false`)\s*$/;
+// A disabled gate factory (requireAuth(false),
+// requireAuth({enabled:false})) does not require auth:
+// it classifies review-required, never authenticated
+// (PR #19 r3 SHOULD 14).
 
 function matchingClose(chunk, openIndex, open, close) {
   let depth = 0;
@@ -14795,7 +14807,11 @@ function scanFile(relative, text) {
       } else {
         controllerPrefixes = ['<dynamic>'];
       }
-      return;
+      // No return: a one-line controller
+      // (@Controller('items') class C { @Post() create() })
+      // carries its route decorators on the same line,
+      // and returning here inventoried none of them
+      // (PR #19 r3 SHOULD 14).
     }
     // Formatter style: the call opens on one line and the path,
     // method, or tool name lands on the next (app.post\n('/x'),
@@ -15584,15 +15600,16 @@ function main(argv) {
   }
   const root = path.resolve(args.root || '.');
   try {
-    // A symlinked --root is refused (64), like stack-classify
-    // and skill-audit: following it inventories a tree the
-    // caller did not name, and every checker must agree on
-    // what was inspected. Pass the real path instead.
-    const stat = fs.lstatSync(root);
-    if (stat.isSymbolicLink()) {
-      throw new Error('--root is a symlink; refusing to follow ' +
-        'it (pass the real directory): ' + root);
+    // A symlinked --root is refused (64) however spelled,
+    // like every checker (PR #19 r3): following an
+    // intermediate link inventories a tree the caller
+    // did not name. Judge the raw spelling.
+    if (symlinkedRoot(args.root || '.')) {
+      throw new Error('--root is a symlink (or traverses ' +
+        'one); refusing to follow it (pass the real ' +
+        'directory): ' + (args.root || '.'));
     }
+    const stat = fs.lstatSync(root);
     if (!stat.isDirectory()) {
       throw new Error('--root is not a directory: ' + root);
     }

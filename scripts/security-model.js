@@ -32,7 +32,7 @@ const {
   foldConfusables, hasNegationGlyph, isSecretCitationPath,
   isWholeTreePattern,
   stripBenignClauses, benignClauseLength, CLAIM_NOUNS,
-  INVISIBLE_STRIP,
+  INVISIBLE_STRIP, symlinkedRoot,
 } = require('./lib');
 const {
   PLACEHOLDER_OWNER_TOKENS, ROLE_OWNER_TOKENS,
@@ -3267,17 +3267,17 @@ function main(argv) {
     return 64;
   }
   try {
-    // A symlinked --root is refused (64), like the other
-    // checkers: following it inspects a tree the caller did
-    // not name. Only the final component is refused — an
-    // intermediate symlinked component (the user's own
-    // /tmp or home layout) is their environment; pass the
-    // real directory as --root.
-    const stat = fs.lstatSync(root);
-    if (stat.isSymbolicLink()) {
-      throw new Error('--root is a symlink; refusing to follow ' +
-        'it (pass the real directory): ' + root);
+    // A symlinked --root is refused (64) however spelled,
+    // like every checker (PR #19 r3): an intermediate
+    // link (link/sub) inspects a tree the caller did not
+    // name. Judge the raw spelling; on macOS pass the
+    // real directory (/private/tmp/...), not /tmp/...
+    if (symlinkedRoot(args.root || '.')) {
+      throw new Error('--root is a symlink (or traverses ' +
+        'one); refusing to follow it (pass the real ' +
+        'directory): ' + (args.root || '.'));
     }
+    const stat = fs.lstatSync(root);
     if (!stat.isDirectory()) throw new Error('--root is not a directory: ' + root);
   } catch (error) {
     console.error(error.message);

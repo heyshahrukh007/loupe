@@ -10,7 +10,7 @@ const {
   setLoupeManagedDefaultMode,
 } = require('./ponytail-config');
 const { uninstall: uninstallLoupeHooks, installPonytail } = require('./cursor-hooks');
-const { cliGate } = require('./lib');
+const { cliGate, symlinkedRoot } = require('./lib');
 
 const ROOT = path.join(__dirname, '..');
 const PONYTAIL_HOOKS = path.join(ROOT, 'vendor', 'ponytail', 'scripts', 'cursor-hooks.js');
@@ -262,19 +262,18 @@ function parseTemplateCommand(command) {
 }
 
 function ensureVendor(root = ROOT) {
-  // Resolve first so link, link/, link//, link/. and
-  // link/sub/.. all judge the same final component: lstat
-  // on the unresolved spelling follows a trailing slash or
-  // /. through the link and reports a directory.
+  // A symlinked install root is refused however spelled
+  // (intermediate component included, PR #19 r3), like a
+  // symlinked vendor component: every component check
+  // below would otherwise resolve through a tree outside
+  // the checkout the caller named. Judge the raw spelling
+  // before resolving. (The CLI root is this checkout,
+  // whose real path Node already resolves; this guards
+  // API callers and a checkout reached through a link.)
+  const spelledRoot = root;
   root = path.resolve(root);
-  // A symlinked install root is refused like a symlinked
-  // vendor component: every component check below would
-  // otherwise resolve through a tree outside the checkout
-  // the caller named. (The CLI root is this checkout, whose
-  // real path Node already resolves; this guards API callers
-  // and a checkout reached through a link.)
   try {
-    if (fs.lstatSync(root).isSymbolicLink()) {
+    if (symlinkedRoot(spelledRoot)) {
       const error = new Error(
         'install root is a symlink; refusing to install hook ' +
         'code or templates through it. Run install from the ' +

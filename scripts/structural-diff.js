@@ -36,7 +36,7 @@ const { inventoryEntryPoints } = require('./entry-points');
 const { checkBoundaries, couplingTrend } = require('./boundaries');
 const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
-  unknownKeyErrors, writeGuarded, cliGate,
+  unknownKeyErrors, writeGuarded, cliGate, symlinkedRoot,
 } = require('./lib');
 const { parseJsonStrict } = require('./findings');
 
@@ -602,9 +602,10 @@ function main(argv) {
       try { rootStat = fs.lstatSync(root); } catch (_) {
         throw new Invalid('--root does not exist: ' + root);
       }
-      if (rootStat.isSymbolicLink()) {
-        throw new Invalid('--root is a symlink; refusing to ' +
-          'follow it (pass the real directory): ' + root);
+      if (symlinkedRoot(options.root || '.')) {
+        throw new Invalid('--root is a symlink (or ' +
+          'traverses one); refusing to follow it (pass ' +
+          'the real directory): ' + (options.root || '.'));
       }
       if (!rootStat.isDirectory()) {
         throw new Invalid('--root is not a directory: ' + root);

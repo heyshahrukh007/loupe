@@ -24,7 +24,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { cliGate, CONTROL_OR_BIDI } = require('./lib');
+const { cliGate, CONTROL_OR_BIDI, symlinkedRoot } =
+  require('./lib');
 const { parseJsonStrict } = require('./findings');
 
 const MAX_FILES = 2000;
@@ -1919,13 +1920,13 @@ function main(argv) {
     console.error('--root does not exist: ' + root);
     return 64;
   }
-  if (stat.isSymbolicLink()) {
-    // Name the symlink: a linked root audits a tree outside
-    // the one named, so it is invalid (64), not a scan of
-    // the target and not a generic not-a-directory.
-    console.error('--root is a symlink: ' + root +
-      '; refusing to audit through a symlinked root, ' +
-      'pass the real skill directory');
+  if (symlinkedRoot(root)) {
+    // Name the symlink: a linked root (intermediate
+    // component included, PR #19 r3) audits a tree
+    // outside the one named, so it is invalid (64).
+    console.error('--root is a symlink (or traverses ' +
+      'one): ' + root + '; refusing to audit through a ' +
+      'symlinked root, pass the real skill directory');
     return 64;
   }
   if (!stat.isDirectory()) {

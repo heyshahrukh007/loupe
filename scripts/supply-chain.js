@@ -41,7 +41,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   CONTROL_OR_BIDI, skipDirs, isPlainObject, cliGate, parseJsonStrict,
-  CREDENTIAL_URL_SEGMENT, isSecretShapedUrlSegment,
+  isSecretShapedUrlSegment, redactUrlSegments, symlinkedRoot,
 } = require('./lib');
 
 const MAX_LOCK_BYTES = 32 * 1024 * 1024;
@@ -57,13 +57,16 @@ const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall',
 
 class Invalid extends Error {}
 
-const CREDENTIAL_PAIR_RE = new RegExp(
-  '\\b(' + CREDENTIAL_URL_SEGMENT + ')=[^\\s/?#&;]+', 'gi');
-const CREDENTIAL_SEGMENT_RE = new RegExp(
-  '\\/(' + CREDENTIAL_URL_SEGMENT + ')\\/[^\\s/?#]{8,}', 'gi');
-
 function redactUrl(value) {
-  return cleanText(String(value)
+  // Shared segment pass first (lib.js, PR #19 r3):
+  // credential pairs by name token (_token, sessionId,
+  // csrf, token2...), keyword segments at short length
+  // (/reset/123456, /token/Ab1Cd2) with terminal-route
+  // allowlist (/auth/callback stays), bare token-shaped
+  // segments however punctuated, multi-dot stems,
+  // percent-encoded separators, and backslash URLs
+  // (normalized here so userinfo below still judges).
+  return cleanText(redactUrlSegments(String(value))
     // Userinfo is everything before the LAST @ in the
     // authority: a password containing an unencoded @
     // (https://user:p@ss@host) must not leave its tail
@@ -94,22 +97,6 @@ function redactUrl(value) {
     .replace(/;([^\s;/?#&]+)/g, (whole, segment) =>
       segment.length >= 8 && /[A-Za-z]/.test(segment) &&
         /\d/.test(segment) ? ';[redacted]' : whole)
-    // Credential pair / keyword segment in the path
-    // (/token=<v>, /token/<v>, /auth/<v>, /code/<v>,
-    // /state/<v>, ;x-amz-signature=<v>): the value after a
-    // credential name is a credential. The name set is the
-    // shared CREDENTIAL_URL_SEGMENT (lib.js), aligned with
-    // scanner-leads descriptor redaction.
-    .replace(CREDENTIAL_PAIR_RE, '$1=[redacted]')
-    .replace(CREDENTIAL_SEGMENT_RE, '/$1/[redacted]')
-    // Bare token-shaped path segment (/secretvalue123/,
-    // /secretvalue123.tgz, a JWT-shaped dotted segment):
-    // a token until proven otherwise; dotted file/version
-    // segments (express-4.18.2.tgz) stay readable.
-    .replace(/\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?=\/|\?|#|\s|$)/g,
-      (whole, segment) =>
-        isSecretShapedUrlSegment(segment)
-          ? '/[redacted]' : whole)
     // Query/fragment values are credentials too (?token=,
     // ?_authToken=, ?api_key=, #access_token=): keep the key
     // names for diagnosis, redact every value. A bare query
@@ -2875,9 +2862,10 @@ function main(argv) {
     } catch (_) {
       throw new Invalid('--root does not exist: ' + root);
     }
-    if (rootStat.isSymbolicLink()) {
-      throw new Invalid('--root is a symlink; refusing to ' +
-        'follow it (pass the real directory): ' + root);
+    if (symlinkedRoot(options.root)) {
+      throw new Invalid('--root is a symlink (or ' +
+        'traverses one); refusing to follow it (pass the ' +
+        'real directory): ' + options.root);
     }
     if (!rootStat.isDirectory()) {
       throw new Invalid('--root is not a directory: ' + root);

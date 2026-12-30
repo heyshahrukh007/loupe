@@ -19,7 +19,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { builtinModules } = require('node:module');
-const { cliGate } = require('./lib');
+const { cliGate, symlinkedRoot } = require('./lib');
 const { parseJsonStrict } = require('./findings');
 
 const BUILTINS = new Set(builtinModules.flatMap((name) =>
@@ -1900,15 +1900,15 @@ function checkDeps(root) {
     exitCode: errors.length ? 64 : problems.length ? 1
       : gaps.length ? 10 : 0,
   });
-  // A final-component symlinked root is refused (64), like the
-  // other checkers; intermediate components stay allowed.
-  try {
-    if (fs.lstatSync(resolvedRoot).isSymbolicLink()) {
-      errors.push('--root is a symlink; refusing to follow it ' +
-        '(pass the real directory): ' + resolvedRoot);
-      return finish(0);
-    }
-  } catch (_) { /* missing root: package.json check reports it */ }
+  // A symlinked root is refused (64) however spelled,
+  // like every checker (PR #19 r3): judge the raw
+  // spelling, intermediate components included.
+  if (symlinkedRoot(root)) {
+    errors.push('--root is a symlink (or traverses one); ' +
+      'refusing to follow it (pass the real directory): ' +
+      root);
+    return finish(0);
+  }
   // package.json: bounded, symlink-refusing, shape-validated.
   // A null/array manifest is malformed input (64), not a crash.
   const pkgFile = path.join(resolvedRoot, 'package.json');
@@ -2595,7 +2595,7 @@ function main(argv) {
       resolvedRoot);
     return 64;
   }
-  const result = checkDeps(resolvedRoot);
+  const result = checkDeps(root);
   if (!result.ok) {
     for (const problem of result.problems) {
       console.error('check-deps: ' + problem);

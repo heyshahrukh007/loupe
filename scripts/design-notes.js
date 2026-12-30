@@ -41,6 +41,7 @@ const path = require('node:path');
 const { designFingerprint } = require('./design-findings');
 const {
   CONTROL_OR_BIDI, cliGate, isPlaceholderText, foldConfusables,
+  symlinkedRoot,
 } = require('./lib');
 const { parseJsonStrict, validOwner } = require('./findings');
 
@@ -1405,11 +1406,13 @@ function main(argv) {
       '(pnpm/yarn/bun script checks likewise)');
   }
   try {
-    if (fs.lstatSync(path.resolve(root)).isSymbolicLink()) {
-      console.error('design-notes: --root is a symlink; ' +
-        'refusing to follow it (pass the real directory)');
+    if (symlinkedRoot(root)) {
+      console.error('design-notes: --root is a symlink ' +
+        '(or traverses one); refusing to follow it ' +
+        '(pass the real directory)');
       return 64;
     }
+    fs.lstatSync(path.resolve(root));
   } catch (error) {
     if (error && error.code === 'ENOENT') {
       console.error('design-notes: --root does not exist');

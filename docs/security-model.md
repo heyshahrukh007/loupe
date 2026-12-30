@@ -650,8 +650,10 @@ Rules the checker enforces or the review follows:
   Percent-encoded spellings are judged decoded at bounded
   levels, quadruple encoding and a fullwidth percent
   included. The shared lib `symlinkedRoot` helper judges
-  a symlinked `--root` however it is spelled for
-  coverage, stack-classify, and scanner-leads alike.
+  a symlinked `--root` however it is spelled (relative
+  `../link/sub` included) for every checker CLI alike;
+  on macOS pass the real directory (`/private/tmp/...`
+  or `--root "$(realpath .)"`), not `/tmp/...`.
 - A symlinked `SECURITY_MODEL.md` (root or component) is refused and
   ignored (escaping symlinks are called out as such) and makes the
   check **incomplete (exit 10)**, never clean: policy must be a

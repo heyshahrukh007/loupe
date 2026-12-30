@@ -64,7 +64,8 @@ const {
   isPocEphemeralArtifact, controlNameAt,
   stripBenignClauses,
   benignClauseLength,
-  cliGate, assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
+  cliGate, symlinkedRoot,
+  assertNoSymlinkDirs: assertNoSymlinkDirsBelow,
 } = require('./lib');
 
 const SKIP_DIRS = skipDirs();
@@ -2219,6 +2220,17 @@ function main(argv) {
       console.error('--fail-on-new/--fail-on-unclear need --findings (files-only check gates nothing)');
     }
     console.error(USAGE);
+    return 64;
+  }
+  // Symlinked --root refused (64) however spelled, like
+  // every checker (PR #19 r3): baseline create must not
+  // write through an intermediate link (link/sub) into a
+  // tree the caller did not name. Judge the raw spelling
+  // before path.resolve collapses '..' away.
+  if (symlinkedRoot(args.root || '.')) {
+    console.error('--root is a symlink (or traverses one): ' +
+      (args.root || '.') + '; refusing to follow it ' +
+      '(pass the real directory)');
     return 64;
   }
   try {

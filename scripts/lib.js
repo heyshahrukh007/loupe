@@ -3442,29 +3442,260 @@ function unknownKeyErrors(record, allowedInput, label) {
 // matrix segment (/token/<v>, /auth/<v>, ;state=<v>): ONE
 // definition for scanner-leads descriptor redaction and
 // supply-chain redactUrl, which drifted apart (PR #19 r2).
+// Round 3: pair/segment judgement is by name TOKENS
+// (camel/snake/kebab/digit-suffix/plural), not a flat
+// alternation, so _token, refresh_token, sessionId,
+// jsessionid, csrf, token2 and tokens redact while benign
+// version/arch pairs and descriptor names
+// (passwordPolicy, tokenType) stay readable.
 const CREDENTIAL_URL_SEGMENT =
-  'token|secret|password|passwd|api[-_]?key|access[-_]?token|' +
-  'auth[-_]?token|session|credential|private[-_]?key|auth|code|' +
-  'state|nonce|key|signature|x-amz-signature|x-goog-signature|' +
-  'sig|reset|verification|magic|invite|confirmation';
+  'token|secret|password|passwd|api[-_]?key|x-api-key|' +
+  'access[-_]?token|auth[-_]?token|refresh[-_]?token|' +
+  'id[-_]?token|session|session[-_]?id|jsessionid|' +
+  'credential|private[-_]?key|auth|code|state|nonce|key|' +
+  'signature|x-amz-signature|x-goog-signature|sig|reset|' +
+  'verification|magic|invite|confirmation|csrf|xsrf|otp|' +
+  'bearer';
+const CREDENTIAL_NAME_TOKENS = new Set([
+  'token', 'secret', 'password', 'passwd', 'passphrase',
+  'passcode', 'credential', 'auth', 'session', 'cookie',
+  'jwt', 'bearer', 'csrf', 'xsrf', 'otp', 'totp', 'mfa',
+  'pin', 'cvv', 'key', 'signature', 'sig', 'assertion',
+  'psk', 'nonce', 'state', 'code', 'reset', 'verification',
+  'magic', 'invite', 'confirmation', 'private', 'dsn',
+  'wallet', 'mnemonic', 'salt', 'hmac', 'keystore',
+]);
+const DESCRIPTOR_NAME_TOKENS = new Set([
+  'policy', 'type', 'consent', 'count', 'counts', 'length',
+  'expiry', 'expires', 'lifetime', 'rotation', 'version',
+  'domain', 'issuer', 'name', 'min', 'max', 'days', 'hours',
+  'minutes', 'seconds', 'format', 'strength', 'secure',
+  'algorithm', 'ttl', 'required', 'path', 'timeout',
+  'method', 'provider', 'size', 'enabled', 'helper',
+  'scheme', 'samesite',
+]);
+const PLURAL_NAME_TOKENS = {
+  tokens: 'token', secrets: 'secret', passwords: 'password',
+  credentials: 'credential', cookies: 'cookie',
+  sessions: 'session', bearers: 'bearer', keys: 'key',
+  codes: 'code', states: 'state', nonces: 'nonce',
+};
+function credentialNameTokens(name) {
+  return String(name)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/).filter(Boolean)
+    .map((token) => {
+      const lower = token.toLowerCase()
+        .replace(/([a-z])\d+$/, '$1');
+      return PLURAL_NAME_TOKENS[lower] || lower;
+    });
+}
+function isCredentialPairName(name) {
+  const tokens = credentialNameTokens(name);
+  if (!tokens.length) return false;
+  const compact = tokens.join('');
+  if (['jsessionid', 'phpsessid', 'connectsid', 'apikey',
+    'sessionid'].includes(compact)) return true;
+  const last = tokens[tokens.length - 1];
+  // Descriptor names describe the credential, they do not
+  // carry it (passwordPolicy=minimum12chars, tokenType).
+  if (DESCRIPTOR_NAME_TOKENS.has(last)) return false;
+  if (tokens.length === 2 && tokens[0] === 'key' &&
+      last === 'id') return false;
+  if (tokens[0] === 'public' && tokens.includes('key')) {
+    return false;
+  }
+  // Benign URL names (authUrl, loginUrl, callbackUrl) and
+  // password-reset URLs name where, not a credential.
+  if (['url', 'uri'].includes(last) &&
+      (['login', 'service', 'api', 'base', 'site', 'home',
+        'upload', 'callback', 'redirect', 'auth', 'logout',
+        'register'].includes(tokens[0]) &&
+       tokens.length === 2 ||
+       tokens[tokens.length - 2] === 'reset')) return false;
+  // Benign code nouns (errorCode, statusCode) describe.
+  if (last === 'code' && tokens.length >= 2 &&
+      tokens.slice(0, -1).some((token) =>
+        ['error', 'status', 'source', 'http', 'exit',
+          'response', 'zip', 'postal', 'area', 'country',
+          'language', 'currency', 'color', 'colour', 'qr',
+          'bar', 'product', 'item', 'sku'].includes(token))) {
+    return false;
+  }
+  return tokens.some((token) =>
+    CREDENTIAL_NAME_TOKENS.has(token));
+}
+// Terminal route words that are destinations, not values:
+// /auth/callback, /reset/password, /state/california,
+// /key/rotation stay readable (PR #19 r3 SHOULD 11).
+const BENIGN_SEGMENT_VALUES = new Set([
+  'callback', 'authorize', 'authorization', 'login',
+  'logout', 'register', 'signup', 'signin', 'password',
+  'reset', 'verify', 'verification', 'confirm',
+  'confirmation', 'rotation', 'california', 'required',
+  'enabled', 'disabled', 'active', 'pending', 'true',
+  'false', 'none', 'null', 'example', 'bearer', 'basic',
+  'authenticated', 'pending_review',
+]);
+function secretShapedValue(value, specific) {
+  const bare = String(value);
+  if (!bare || bare === '[redacted]') return false;
+  if (BENIGN_SEGMENT_VALUES.has(bare.toLowerCase())) {
+    return false;
+  }
+  if (/^[A-Za-z]/.test(bare) && /\d/.test(bare)) {
+    return bare.length >= (specific ? 6 : 8);
+  }
+  if (/^\d+$/.test(bare)) return bare.length >= 6;
+  if (/^[A-Za-z]+$/.test(bare)) return bare.length >= 16;
+  return bare.length >= (specific ? 8 : 12) &&
+    /[A-Za-z]/.test(bare);
+}
+// Does the value after a credential segment/pair name
+// redact? Strong names (token, otp, x-api-key, csrf...)
+// redact short values too (/token/Ab1Cd2, /otp/<10
+// letters>); weak common names (auth, code, state, nonce,
+// key, reset) need a secret-shaped value, so terminal
+// routes stay readable while /reset/123456 redacts.
+function credentialValueRedacts(name, value) {
+  if (!isCredentialPairName(name)) return false;
+  const bare = String(value).replace(/[.,;:!?]+$/, '');
+  if (!bare || bare.startsWith('[redacted')) return false;
+  if (BENIGN_SEGMENT_VALUES.has(bare.toLowerCase()) ||
+      /^(?:example|enabled|disabled|required)\d*$/i
+        .test(bare)) return false;
+  const tokens = credentialNameTokens(name);
+  const weak = tokens.every((token) =>
+    ['auth', 'code', 'state', 'nonce', 'key', 'reset',
+      'oauth', 'x', 'value', 'data', 'text', 'string',
+      'content', 'raw', 'material'].includes(token));
+  if (weak) return secretShapedValue(bare, true);
+  if (tokens.some((token) =>
+      ['otp', 'pin', 'cvv', 'totp', 'mfa'].includes(token))) {
+    return bare.length >= 4;
+  }
+  return bare.length >= 4;
+}
 // A bare URL path segment that is a token until proven
 // otherwise: a long letter+digit segment, the same stem
-// wearing a file extension (<secret>.tgz), or a JWT-shaped
-// dotted segment. Dotted file/version segments
-// (express-4.18.2.tgz, v1.2.3) stay readable: their stem
-// carries dots/hyphens a token stem does not.
+// wearing a file extension (<secret>.tgz, <secret>.tar.gz,
+// <secret>..tgz), a JWT-shaped dotted segment, a long
+// letters-only segment, or a base64 segment (+/==).
+// Dotted file/version segments (express-4.18.2.tgz,
+// v1.2.3, myapp1234567.tgz, typescript502.tgz) stay
+// readable: a dotted stem needs 14+ chars, so package
+// names wearing a version do not redact.
 function isSecretShapedUrlSegment(segment) {
-  const value = String(segment);
+  const value = String(segment).replace(/\.+$/, '');
+  if (!value) return false;
+  if (BENIGN_SEGMENT_VALUES.has(value.toLowerCase()) ||
+      /^[a-z]+2?(?:callback|authorize|login|logout|register|signup|signin)$/i
+        .test(value)) return false;
   const parts = value.split('.');
   if ((parts.length === 3 ||
        (parts.length === 4 && /^[A-Za-z0-9]{1,10}$/.test(parts[3]))) &&
       parts.slice(0, 3).every((part) =>
         /^[A-Za-z0-9_-]{8,}$/.test(part))) return true;
-  const stem = parts.length === 2 ? parts[0] : value;
-  return /^[A-Za-z0-9_-]{12,}$/.test(stem) &&
-    /[A-Za-z]/.test(stem) && /\d/.test(stem) &&
-    (parts.length === 1 ||
-     (parts.length === 2 && /^[A-Za-z0-9]{1,10}$/.test(parts[1])));
+  if (parts.length >= 2) {
+    const stem = parts[0];
+    const tail = parts.slice(1);
+    return /^[A-Za-z0-9_-]{14,}$/.test(stem) &&
+      /[A-Za-z]/.test(stem) && /\d/.test(stem) &&
+      tail.every((part) =>
+        part === '' || /^[A-Za-z0-9]{1,10}$/.test(part));
+  }
+  if (/^[A-Za-z]{24,}$/.test(value)) return true;
+  if (/^\d{15,}$/.test(value)) return true;
+  if (/^[A-Za-z0-9+/=_-]{12,}$/.test(value) &&
+      (/[+/]/.test(value) || /==?$/.test(value)) &&
+      /[a-z]/.test(value) && /[A-Z]/.test(value) &&
+      /\d/.test(value)) return true;
+  return /^[A-Za-z0-9_-]{12,}$/.test(value) &&
+    /[A-Za-z]/.test(value) && /\d/.test(value);
+}
+// One URL-segment redaction pass for supply-chain
+// redactUrl and scanner-leads sanitizeText/descriptor
+// values (PR #19 r3): credential pairs (name=<v>),
+// keyword segments (/token/<v>), bare token-shaped
+// segments, trailing punctuation / quotes / parens that
+// must not launder a segment, percent-encoded separators
+// (token%2F<v>, token%3D<v>, cb%3Btoken%3D<v>), and
+// backslash URLs. Query/fragment/matrix/userinfo handling
+// stays with the callers, which differ there.
+function redactUrlSegments(text) {
+  // Encoded matrix separator first, so cb%3Btoken%3D<v>
+  // judges the token pair it spells.
+  let out = String(text).replace(/%3[bB]/g, ';');
+  out = out.replace(
+    /([A-Za-z_][A-Za-z0-9_-]*)%3[dD]([^\s/?#&;'"<>]+)/g,
+    (whole, name, value) =>
+      credentialValueRedacts(name, value)
+        ? name + '=[redacted]' : whole);
+  out = out.replace(
+    /([A-Za-z_][A-Za-z0-9_-]*)%2[fF]([A-Za-z0-9._~+=-]+)/g,
+    (whole, name, value) =>
+      credentialValueRedacts(name, value)
+        ? name + '/[redacted]' : whole);
+  if (/[a-z][a-z0-9+.-]*:\\\\/i.test(out) ||
+      /\\(?:token|secret|password|auth|code|state|nonce|key|otp|csrf|session|reset|bearer)(?:\\|=)/i
+        .test(out) ||
+      /\/(?:token|secret|password|auth|code|state|nonce|key|otp|csrf|session|reset|bearer)\\/i
+        .test(out)) {
+    out = out.replace(/\\/g, '/');
+  }
+  // Base64 split by its own '/': /<part>+/<part>==/
+  out = out.replace(
+    /\/([A-Za-z0-9+]{8,}\+)\/([A-Za-z0-9+]+==)(?=\/|\?|#|\s|$|["'\)\]}>,;])/g,
+    '/[redacted]');
+  // Credential pair name=<v> (path, matrix, or bare).
+  out = out.replace(
+    /(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)?)=([^\s/?#&;'"<>\])}]+)/g,
+    (whole, name, value) => {
+      const trailing = /[.,;:!?]+$/.exec(value);
+      const bare = trailing
+        ? value.slice(0, -trailing[0].length) : value;
+      return credentialValueRedacts(name, bare)
+        ? name + '=[redacted]' + (trailing ? trailing[0] : '')
+        : whole;
+    });
+  // Keyword segment /name/<v>: judge adjacent segment
+  // pairs by splitting, so a non-credential segment
+  // (/x/reset/123456) cannot consume the keyword segment
+  // that follows it.
+  {
+    const parts = out.split('/');
+    for (let i = 1; i < parts.length - 1; i += 1) {
+      const name = parts[i];
+      if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name)) continue;
+      const valueMatch =
+        /^([A-Za-z0-9._~+=-]+)([\s\S]*)$/.exec(parts[i + 1]);
+      if (!valueMatch) continue;
+      const trailing = /\.+$/.exec(valueMatch[1]);
+      const bare = trailing
+        ? valueMatch[1].slice(0, -trailing[0].length)
+        : valueMatch[1];
+      if (credentialValueRedacts(name, bare)) {
+        parts[i + 1] = '[redacted]' +
+          (trailing ? trailing[0] : '') + valueMatch[2];
+      }
+    }
+    out = parts.join('/');
+  }
+  // Bare token-shaped segment, however punctuated:
+  // /<v>. /( <v> ) /<v>, /"<v>" /<v>/ /<v>
+  out = out.replace(
+    /\/(["'(]?)([A-Za-z0-9][A-Za-z0-9._~+-]*={0,2})(["')]?)(?=\/|\?|#|\s|$|["'\)\]}>,;])/g,
+    (whole, open, segment, close) => {
+      const trailing = /\.+$/.exec(segment);
+      const bare = trailing
+        ? segment.slice(0, -trailing[0].length) : segment;
+      return isSecretShapedUrlSegment(bare)
+        ? '/' + open + '[redacted]' +
+          (trailing ? trailing[0] : '') + close
+        : whole;
+    });
+  return out;
 }
 
 // Pick only the named fields (when present) — exporters copy through
@@ -3492,33 +3723,40 @@ function pickFields(record, fields) {
 // spelled, intermediate ones included (/tmp/link/sub
 // inspects a tree the caller did not name exactly like
 // /tmp/link does; PR #19 r2). A '..' traversing a link
-// is refused by the same walk. ONE definition for
-// coverage, stack-classify, and scanner-leads (round 32:
-// the scanner's bare lstat variant drifted and accepted
+// is refused by the same walk, relative spellings
+// included ('../link/sub'; PR #19 r3). ONE definition
+// for every checker CLI claiming refusal (round 32: the
+// scanner's bare lstat variant drifted and accepted
 // link/ and link/. spellings); remedy: pass the real
-// directory as --root.
+// directory as --root (on macOS /private/tmp/... or
+// "$(realpath .)", not a /tmp/... spelling).
 function symlinkedRoot(root) {
   const text = String(root);
   const segments = text.split(/[\\/]+/);
-  let prefix = path.isAbsolute(text) ? path.sep : '';
+  // Walk the path AS SPELLED, preserving '.' and '..'
+  // segments in the prefix handed to lstat: the OS then
+  // resolves '..' against the physical tree, so
+  // '../link/sub' (relative to cwd), 'link/sub/..', and
+  // 'real/../link/sub' judge the link component they
+  // traverse, while '../real/sub/..' stays legitimate.
+  // Normalizing '..' away lexically (the round-2 walk)
+  // judged a different tree than the caller named.
+  let prefix = '';
+  if (path.isAbsolute(text)) prefix = path.sep;
+  else if (/^[A-Za-z]:/.test(text)) {
+    prefix = text.slice(0, 2) + path.sep;
+    segments.shift();
+  }
   for (const segment of segments) {
-    if (!segment || segment === '.') continue;
-    if (segment === '..') {
-      prefix = path.dirname(prefix || '.');
-      continue;
-    }
-    prefix = prefix ? path.join(prefix, segment) : segment;
+    if (!segment) continue;
+    prefix = prefix && !prefix.endsWith(path.sep)
+      ? prefix + path.sep + segment
+      : prefix + segment;
     try {
       if (fs.lstatSync(prefix).isSymbolicLink()) return true;
     } catch (_) { /* missing: reported by the caller */ }
   }
-  const normalized = path.normalize(text)
-    .replace(/[/\\]+$/, '') || path.sep;
-  try {
-    return fs.lstatSync(normalized).isSymbolicLink();
-  } catch (_) {
-    return false;
-  }
+  return false;
 }
 function assertNoSymlinkDirs(targetPath, boundPath) {
   const target = path.resolve(targetPath);
@@ -4265,6 +4503,10 @@ module.exports = {
   symlinkedRoot,
   CREDENTIAL_URL_SEGMENT,
   isSecretShapedUrlSegment,
+  credentialNameTokens,
+  isCredentialPairName,
+  credentialValueRedacts,
+  redactUrlSegments,
   writeGuarded,
   CliUsageError,
   normalizeCliArgs,

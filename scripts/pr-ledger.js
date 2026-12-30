@@ -49,7 +49,7 @@ const {
 const {
   CONTROL_OR_BIDI, isPlainObject, isRepoRelativePath,
   unknownKeyErrors: unknownKeyErrorsRaw,
-  cliGate, isMatchAllPattern, parseJsonStrict,
+  cliGate, isMatchAllPattern, parseJsonStrict, symlinkedRoot,
 } = require('./lib');
 
 // Unknown field names are attacker-controlled text and may be
@@ -867,18 +867,14 @@ function gitFiles(root, args) {
 // changed files elsewhere are invisible and the guard converges
 // over a partial view.
 function assertRepoToplevel(root) {
-  // A final-component symlinked --root is refused (64 via the
-  // CLI catch), like the other checkers: the realpath compare
-  // below would happily converge over a tree the caller did
-  // not name. Intermediate components stay allowed.
-  try {
-    if (fs.lstatSync(path.resolve(root)).isSymbolicLink()) {
-      throw new Error('--root is a symlink; refusing to follow ' +
-        'it (pass the real directory): ' + root);
-    }
-  } catch (error) {
-    if (/symlink/.test(error.message)) throw error;
-    // Missing root: the git check below reports it.
+  // A symlinked --root is refused (64 via the CLI catch)
+  // however spelled, like every checker (PR #19 r3):
+  // the realpath compare below would happily converge
+  // over a tree reached through an intermediate link.
+  if (symlinkedRoot(root)) {
+    throw new Error('--root is a symlink (or traverses ' +
+      'one); refusing to follow it (pass the real ' +
+      'directory): ' + root);
   }
   let top;
   try {

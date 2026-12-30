@@ -4,6 +4,29 @@
 
 - Add /loupe-design greenfield to create new architecture proposals from product briefs and constraints, including requirement traceability, architecture options, decision records, assumptions, readiness, validation and implementation planning.
 - Extend System Design host validation and report-manifest validation for greenfield designs; CI fixtures do not invoke an LLM or claim to prove design correctness.
+- PR #19 round-3 fixes: `symlinkedRoot` walks the spelled
+  path so relative `../link/sub` refuses, and every checker
+  CLI claiming symlinked-root refusal adopts it (baseline,
+  design, boundaries, and security-model included; on macOS
+  pass `/private/tmp/...` or `$(realpath .)`, not
+  `/tmp/...`); design baseline create mirrors baseline.js
+  incompleteness (ghost `reviewed_paths` refuse 64, other
+  incompleteness exits 10 unless `--allow-incomplete`);
+  URL redaction is one shared lib pass (credential pairs by
+  name token, short keyword-segment values, bare segments
+  however punctuated, multi-dot stems, encoded/backslash
+  spellings) with terminal-route controls
+  (`/auth/callback`, `/state/california`) readable;
+  compound/XML `state` values redact; octopus combined
+  diffs parse per parent column; semgrep tripwire rejects
+  backtick/colon/URL/`is`/`=>` credential forms while
+  `auth: enabled123` and `?code=example1` stay valid; ADR
+  negation scopes to its clause (`neither/nor`,
+  `unrelated to`, `n/a` name nothing, `not D-1, D-2` names
+  D-2); one-line Nest controllers inventory and disabled
+  gates (`requireAuth(false)`) classify review-required;
+  tsconfig `extends` array form merges with the same guards
+  (package extends stays a named gap).
 - PR #19 round-2 fixes: pre-check parses combined (`diff --cc`)
   hunks after their own `---`/`+++` header pair instead of
   dropping ` +`/`++`/`+ ` added lines; fabricated coverage no
@@ -55,9 +78,12 @@ below can change exit codes or invalidate previously accepted input:
   due date inside the horizon (5 years with a substantive
   trigger); past-due open debt is overdue.
 - **Symlinked `--root`** (any existing component, final or
-  intermediate — `link/sub` included) is refused (64) by
-  every checker CLI; pass the real directory. (Round 2
-  tightened this: intermediate components were allowed.)
+  intermediate — `link/sub` and relative `../link/sub`
+  included) is refused (64) by every checker CLI; pass the
+  real directory (on macOS `/private/tmp/...` or
+  `$(realpath .)`, not `/tmp/...`). (Rounds 2-3 tightened
+  this: intermediate components were allowed, then sibling
+  checkers judged only the final component.)
 - **pr-ledger convergence**: source/secret/executable
   ignored files inside artifact trees are named gaps
   (canonical bundle output excepted).

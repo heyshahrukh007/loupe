@@ -37,6 +37,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const {
   SECRET_NAME, CONTROL_OR_BIDI, cliGate, isSecretCitationPath,
+  symlinkedRoot,
 } = require('./lib');
 
 // Pre-screen argv before cliGate: an unknown flag (or a value
@@ -607,6 +608,7 @@ function parseAddedLines(diffText) {
   let newLine = 0;
   let inHunk = false;
   let combined = false;
+  let combinedParents = 2;
   let combinedHunkSeen = false;
   let oldRemaining = 0;
   let newRemaining = 0;
@@ -653,18 +655,22 @@ function parseAddedLines(diffText) {
     }
     if (inHunk && (oldRemaining > 0 || newRemaining > 0)) {
       if (combined) {
-        // Two prefix columns, one per parent: '++' added vs both,
-        // ' +' / '+ ' added vs one, '  ' context, '--'/'- '/' -'
-        // removed. Result lines advance on ' ' or '+' in column 2.
-        const first = raw[0] || ' ';
-        const second = raw[1] || ' ';
-        if (second === '+') { push(raw.slice(2)); newRemaining -= 1; }
-        else if (second === ' ' && first === '+') {
-          push(raw.slice(2)); newRemaining -= 1;
-        } else if (second === ' ') {
-          newLine += 1; newRemaining -= 1; oldRemaining -= 1;
-        } else if (first === '-' || second === '-') {
+        // One prefix column per parent (PR #19 r3 MUST 7):
+        // two for a normal merge (diff --cc, @@@), three or
+        // more for an octopus merge (@@@@...). A result line
+        // carries no '-' column; any '+' column means added
+        // against that parent, all spaces is context, and
+        // any '-' column is a removed line. Hard-coding two
+        // columns dropped every octopus added line.
+        const prefix = raw.slice(0, combinedParents)
+          .padEnd(combinedParents, ' ');
+        const text = raw.slice(combinedParents);
+        if (prefix.includes('-')) {
           oldRemaining -= 1;
+        } else if (prefix.includes('+')) {
+          push(text); newRemaining -= 1;
+        } else {
+          newLine += 1; newRemaining -= 1; oldRemaining -= 1;
         }
       } else if (raw.startsWith('+')) {
         push(raw.slice(1));
@@ -698,13 +704,17 @@ function parseAddedLines(diffText) {
     // Hunk headers: @@ -1,2 +3,4 @@, @@ -0,0 +1@@ (no space or
     // count), and combined @@@ -1,2 -1,2 +1,3 @@@.
     const hunk = combined
-      ? /^@@@+((?: -\d+(?:,\d+)?)+) \+(\d+)(?:,(\d+))? ?@@@+/
+      ? /^(@{3,})((?: -\d+(?:,\d+)?)+) \+(\d+)(?:,(\d+))? ?@{3,}/
         .exec(raw)
       : /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? ?@@/.exec(raw);
     if (hunk) {
       if (combined) {
         combinedHunkSeen = true;
-        oldRemaining = Math.max(...hunk[1].trim().split(' ')
+        // Parents = @ count - 1, cross-checked against the
+        // minus ranges the header actually lists.
+        combinedParents = Math.max(hunk[1].length - 1,
+          hunk[2].trim().split(' ').length);
+        oldRemaining = Math.max(...hunk[2].trim().split(' ')
           .map((token) => {
             const count = token.split(',')[1];
             return count === undefined ? 1 : Number(count);
@@ -712,15 +722,22 @@ function parseAddedLines(diffText) {
       } else {
         oldRemaining = hunk[1] === undefined ? 1 : Number(hunk[1]);
       }
-      newLine = Number(hunk[2]);
-      newRemaining = hunk[3] === undefined ? 1 : Number(hunk[3]);
+      newLine = Number(combined ? hunk[3] : hunk[2]);
+      const newCount = combined ? hunk[4] : hunk[3];
+      newRemaining = newCount === undefined ? 1 : Number(newCount);
       inHunk = oldRemaining > 0 || newRemaining > 0;
       continue;
     }
     // An added line past the hunk's declared counts with no
     // intervening header is malformed, but scanning it under
     // the current file is safer than dropping the lead.
-    if (current && raw.startsWith('+')) push(raw.slice(1));
+    if (current && combined &&
+        /^[+ ]+$/.test(raw.slice(0, combinedParents)) &&
+        raw.slice(0, combinedParents).includes('+')) {
+      push(raw.slice(combinedParents));
+    } else if (current && raw.startsWith('+')) {
+      push(raw.slice(1));
+    }
   }
   return files;
 }
@@ -1554,13 +1571,14 @@ function main(argv) {
     }
   }
   try {
-    // A final-component symlinked --root is refused (64), like
-    // the other checkers: following it scans a tree the caller
-    // did not name. Intermediate components are the caller's
-    // own environment and stay allowed.
-    if (fs.lstatSync(root).isSymbolicLink()) {
-      throw new Error('--root is a symlink; refusing to follow ' +
-        'it (pass the real directory): ' + root);
+    // A symlinked --root is refused (64) however spelled,
+    // like every checker (PR #19 r3): following an
+    // intermediate link scans a tree the caller did not
+    // name. Judge the raw spelling.
+    if (symlinkedRoot(args.root || '.')) {
+      throw new Error('--root is a symlink (or traverses ' +
+        'one); refusing to follow it (pass the real ' +
+        'directory): ' + (args.root || '.'));
     }
     if (!fs.statSync(root).isDirectory()) {
       throw new Error('--root is not a directory: ' + root);

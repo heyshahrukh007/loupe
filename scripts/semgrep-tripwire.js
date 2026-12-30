@@ -44,7 +44,9 @@ function cweInRange(value) {
   return Boolean(match) && Number(match[1]) >= 1 &&
     Number(match[1]) <= CWE_MAX;
 }
-const { CONTROL_OR_BIDI, writeGuarded, cliGate } = require('./lib');
+const { CONTROL_OR_BIDI, writeGuarded, cliGate,
+  symlinkedRoot, isSecretShapedUrlSegment,
+  isCredentialPairName } = require('./lib');
 
 // Pre-screen argv before cliGate: an unknown flag (or a value
 // flag followed by another flag) is usage-only, so a
@@ -131,7 +133,7 @@ function isSecretShapedText(value) {
   if (SECRET_SHAPED_TEXT.test(value)) return true;
   // Credential assignment with a literal value:
   // token = "abc123...", password: '...', PHPSESSID=...
-  if (/\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|credential|private[_-]?key|phpsessid|jsessionid|sessionid)[A-Za-z0-9_-]*["']?\s*[:=]\s*["'][^"'\s]{8,}["']/i
+  if (/\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|credential|private[_-]?key|phpsessid|jsessionid|sessionid|csrf|xsrf|otp|nonce|state|code|bearer|cookie|jwt)[A-Za-z0-9_-]*["'`]?\s*(?:=>|:=|[:=])\s*["'`][^"'`\s]{8,}["'`]/i
       .test(value)) return true;
   if (/\b(?:phpsessid|jsessionid|sessid|sessionid|connect\.sid)\s*=\s*[^\s;"']{8,}/i
       .test(value)) return true;
@@ -142,14 +144,34 @@ function isSecretShapedText(value) {
   // and prose (token: required) stay valid (PR #19 r2).
   const secretShaped = (candidate) =>
     candidate.length >= 8 &&
-    !/^(?:required|documented|redacted|placeholder|example)$/i
+    // Benign status/example words wearing digits are not
+    // credentials: auth: enabled123, ?code=example1 stay
+    // valid (PR #19 r3 SHOULD 11).
+    !/^(?:required|documented|redacted|placeholder|example|enabled|disabled|active|pending)\d*$/i
       .test(candidate) &&
     (/\d/.test(candidate) ||
      (/[a-z]/.test(candidate) && /[A-Z]/.test(candidate)) ||
      candidate.length >= 16);
+  // Residual spellings (PR #19 r3 SHOULD 12): backtick
+  // assignment (token=`<v>`), csrf:/otp:/nonce:/state:/
+  // code:/bearer: colon forms, token is <v>, token=><v>.
   for (const match of value.matchAll(
-      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|credential|private[_-]?key|auth|session)[A-Za-z0-9_-]*["']?\s*[:=]\s*([A-Za-z0-9_~+\/=-]{8,})(?![A-Za-z0-9_~+\/=-])(?!\s*\()/gi)) {
+      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|credential|private[_-]?key|auth|session|csrf|xsrf|otp|nonce|state|code|bearer|cookie|jwt|signature)[A-Za-z0-9_-]*["'`]?\s*(?:=>|:=|[:=]|\bis\b)\s*["'`]?([A-Za-z0-9_~+\/=-]{8,})(?![A-Za-z0-9_~+\/=-])(?!\s*\()/gi)) {
     if (secretShaped(match[1])) return true;
+  }
+  // URL credential segments (/token/<v>) and bare
+  // token-shaped segments (/<v>) must not emit either;
+  // terminal routes (/auth/callback) and registry file
+  // segments stay valid via the shared lib judgement.
+  for (const chunk of value.split(/[\s"'`()]+/)) {
+    if (!chunk.includes('/')) continue;
+    const segments = chunk.split('/');
+    for (let i = 0; i < segments.length; i += 1) {
+      const segment = segments[i].replace(/[.,;:!?]+$/, '');
+      if (isSecretShapedUrlSegment(segment)) return true;
+      if (i > 0 && isCredentialPairName(segments[i - 1]) &&
+          secretShaped(segment)) return true;
+    }
   }
   for (const match of value.matchAll(
       /[?&#;](?:code|state|nonce|token|access_token|auth|key|signature|session|api[_-]?key)=([A-Za-z0-9_~+\/=-]{8,})/gi)) {
@@ -658,6 +680,11 @@ function main(argv) {
     if (yamlErrors.length) {
       throw new Error('generated rule failed shape check: ' +
         yamlErrors.join('; '));
+    }
+    if (symlinkedRoot(args.root || '.')) {
+      throw new Error('--root is a symlink (or traverses ' +
+        'one); refusing to follow it (pass the real ' +
+        'directory): ' + (args.root || '.'));
     }
     const root = path.resolve(args.root || '.');
     const outDir = path.resolve(root, args['out-dir']);

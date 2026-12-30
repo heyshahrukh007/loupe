@@ -65,7 +65,7 @@ const {
   skipDirs, relPosix, isPlainObject,
   unknownKeyErrors: unknownKeyErrorsRaw,
   writeGuarded, cliGate, parseJsonStrict, isSecretCitationPath,
-  DECL_FILE,
+  DECL_FILE, symlinkedRoot,
 } = require('./lib');
 
 // Unknown field names are attacker-controlled text and may be
@@ -1887,14 +1887,11 @@ function main(argv) {
   }
   const skillDir = args.skillDir
     ? path.resolve(args.skillDir) : DEFAULT_SKILL_DIR;
-  // A final-component symlinked --skill-dir is invalid input
-  // (64), not an unreadable corpus (10): following it would
-  // validate/scan with a corpus the caller did not name.
-  // Intermediate components stay allowed.
+  // A symlinked --skill-dir is invalid input (64)
+  // however spelled, intermediate component included
+  // (PR #19 r3), not an unreadable corpus (10).
   if (args.skillDir) {
-    let skillStat = null;
-    try { skillStat = fs.lstatSync(skillDir); } catch (_) { /* below */ }
-    if (skillStat && skillStat.isSymbolicLink()) {
+    if (symlinkedRoot(args.skillDir)) {
       console.error('--skill-dir is a symlink; refusing to ' +
         'follow it (pass the real directory): ' + skillDir);
       return 64;
@@ -1926,9 +1923,10 @@ function main(argv) {
   if (args.command === 'scan') {
     const root = path.resolve(args.root || '.');
     try {
-      if (fs.lstatSync(root).isSymbolicLink()) {
-        throw new Error('--root is a symlink; refusing to ' +
-          'follow it (pass the real directory): ' + root);
+      if (symlinkedRoot(args.root || '.')) {
+        throw new Error('--root is a symlink (or traverses ' +
+          'one); refusing to follow it (pass the real ' +
+          'directory): ' + (args.root || '.'));
       }
       if (!fs.statSync(root).isDirectory()) {
         throw new Error('--root is not a directory: ' + root);
