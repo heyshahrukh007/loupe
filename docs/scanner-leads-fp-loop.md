@@ -666,9 +666,9 @@ outside it.
 ## Gate: findings.json → exit code
 
 ```bash
-node <loupe>/scripts/scanner-leads.js gate .loupe/findings.json
+node <loupe>/scripts/scanner-leads.js gate .loupe/findings.json --root .
 node <loupe>/scripts/scanner-leads.js gate .loupe/findings.json \
-  --min-severity HIGH --fail-on-unclear
+  --root . --min-severity HIGH --fail-on-unclear
 ```
 
 Exit 1 when a confirmed/conditional finding at or above the floor
@@ -677,7 +677,11 @@ unexpired outcome whose `outcomeScope` actually covers the
 finding's file suppresses the gate (an accepted risk the owner
 signed), while a negated/other-file scope suppresses nothing and
 is reported in `scopeMismatch`. Exit 10 when the document is
-partial (gaps, `not_inspected`, unfinished ledger, expired
+partial (gaps, `not_inspected`, unfinished ledger, covered
+units whose `reviewed_paths` are unverified — pass `--root`
+to verify them against the tree; ghost paths with `--root`
+are invalid (64), and without `--root` a covered ledger
+never gates clean — expired
 outcome, a scope mismatch, an unclear finding at/above the
 floor, or an unchecked HIGH/MEDIUM finding (explicit or verdict
 absent — unfinished second-check verification, never clean even

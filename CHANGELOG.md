@@ -4,6 +4,26 @@
 
 - Add /loupe-design greenfield to create new architecture proposals from product briefs and constraints, including requirement traceability, architecture options, decision records, assumptions, readiness, validation and implementation planning.
 - Extend System Design host validation and report-manifest validation for greenfield designs; CI fixtures do not invoke an LLM or claim to prove design correctness.
+- PR #19 round-2 fixes: pre-check parses combined (`diff --cc`)
+  hunks after their own `---`/`+++` header pair instead of
+  dropping ` +`/`++`/`+ ` added lines; fabricated coverage no
+  longer validates complete on sibling surfaces (baseline
+  create/check verify `reviewed_paths` against `--root`;
+  validate-findings, findings-to-sarif, and the scanner-leads
+  gate take `--root` and otherwise downgrade a covered ledger
+  to partial/unverified, exit 10, percentage `null`);
+  scanner-leads descriptor stash captures unquoted matrix
+  params and redacts protocol-relative userinfo, credential
+  path segments, and secret-shaped `state`/`nonce`/`oauth_state`/
+  `pkce` assignments; supply-chain `redactUrl` aligns credential
+  pair names and redacts dotted/JWT segments and secret-shaped
+  bare fragments; semgrep tripwire rejects unquoted credential
+  assignments, `Authorization: Token`, and URL credential
+  params; `symlinkedRoot` judges every existing component;
+  boundaries judges tsconfig `extends` secret checks on the
+  realpath too; a negated ADR `Findings:` label names nothing;
+  `publicKey=ssh-ed25519` stays readable and
+  `scanner-leads.js gate --help` prints gate usage.
 - PR #19 round-1 fixes: system-design reports with zero inspected files no longer pass outside greenfield and the design object is greenfield-only with unknown-field rejection; scanner-leads descriptor stash redacts URL-embedded secrets and publicKey blobs; coverage refuses a covered verdict without `--root` (skills now pass it); pre-check attributes plain multi-file diffs per file; boundaries guards the tsconfig extends chain and the package.json main/module probe; supply-chain URL redaction covers matrix params, bare token segments, and passwords containing `@`.
 
 ### Breaking changes (read before upgrading)
@@ -34,9 +54,10 @@ below can change exit codes or invalidate previously accepted input:
   `findingIds`, substantive title/interest/trigger and a
   due date inside the horizon (5 years with a substantive
   trigger); past-due open debt is overdue.
-- **Symlinked `--root`** (final component) is refused
-  (64) by every checker CLI; pass the real directory.
-  Intermediate symlink components are allowed.
+- **Symlinked `--root`** (any existing component, final or
+  intermediate — `link/sub` included) is refused (64) by
+  every checker CLI; pass the real directory. (Round 2
+  tightened this: intermediate components were allowed.)
 - **pr-ledger convergence**: source/secret/executable
   ignored files inside artifact trees are named gaps
   (canonical bundle output excepted).
@@ -67,9 +88,18 @@ below can change exit codes or invalidate previously accepted input:
 - **Coverage**: a ledger with zero covered units is partial
   (`no_covered_units`) unless `--allow-no-covered` is passed.
   A ledger with covered units invoked without `--root` is
-  refused (64): no covered verdict on unverified
-  `reviewed_paths`; pass `--root <repo>` (the audit/pr/review
-  skills now do).
+  refused (64) by `coverage.js`: no covered verdict on
+  unverified `reviewed_paths`; pass `--root <repo>` (the
+  audit/pr/review skills now do). Round 2 extends the rule to
+  every sibling surface: `baseline.js create` refuses ghost
+  `reviewed_paths` (64, nothing written) and `check` gaps on
+  them (10); `validate-findings.js`, `findings-to-sarif.js`,
+  and `scanner-leads.js gate` accept `--root <repo>` — with
+  ghost paths they exit 64, and without `--root` a covered
+  ledger is partial/unverified (exit 10, percentage `null`),
+  never complete/clean/100%. Callers that gated or exported
+  without `--root` and read exit 0 will now read 10 until
+  they pass it.
 - **System-design report**: zero inspected files fails
   validation in existing/proposed/compare at every depth;
   a `design` object outside greenfield is rejected, and
@@ -2007,6 +2037,12 @@ verification, fitness entries pointing at real repo checks.
 
 ### Known limitations (backlog, not release blockers)
 
+- PR #19 round-2 Nice-to-haves beyond the cheap set (bare
+  fragment redaction, the fitness-doc backtick/overclaim,
+  `publicKey=ssh-ed25519`, `gate --help`) remain backlog:
+  the remaining shape-boundary variants from that review
+  were not taken in round 2.
+
 - pr-ledger canonical grammar false-positives on some
   legit `dist/`/`out/` build output (`bundle.min.js`,
   digit-free 8-char hashes, `main-es2015.js`,
@@ -2060,8 +2096,7 @@ verification, fitness entries pointing at real repo checks.
   commands are
   indistinguishable from a moved checkout and are
   treated as own; corpus `.txt`/`.md` files gap in scan
-  mode until inspected; intermediate symlinked `--root`
-  components are allowed (final component refused).
+  mode until inspected.
 - Round-38 Should backlog (shape boundaries, not
   blockers): coverage labelled-prose (`Label: value`)
   placeholder/secret detection can still

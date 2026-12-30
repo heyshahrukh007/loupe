@@ -112,8 +112,17 @@ baseline and security SARIF run exclude them. See
 Validate before use:
 
 ```bash
-node <loupe>/scripts/validate-findings.js .loupe/findings.json
+node <loupe>/scripts/validate-findings.js .loupe/findings.json --root .
 ```
+
+`--root` verifies every covered unit's `reviewed_paths` exist
+in that tree. Without it, a ledger with covered units is
+**unverified**: valid, but incomplete (exit 10) — no surface
+claims complete/clean/100% over reviewed paths nobody checked
+against a tree. Ghost reviewed paths with `--root` are invalid
+(64). The same rule binds the baseline (below), the SARIF
+export, and the scanner-leads gate: pass `--root .` to each
+for a complete verdict.
 
 ## Independent second check
 
@@ -275,7 +284,12 @@ warn in check output: changes outside the subset are unobservable.
   cannot create a
   baseline (exit 10) unless `--allow-incomplete` is passed
   (`--allow-gaps` still works): baselining an incomplete audit would
-  mark uninspected surfaces as known.
+  mark uninspected surfaces as known. Covered units are verified
+  against `--root` on both create and check: a `reviewed_paths`
+  entry that does not exist in the tree refuses create (64, no
+  baseline written) and makes check incomplete (10, with
+  `reviewedPathProblems` in the JSON) — fabricated coverage
+  never reads complete 100%.
 - Standards tagging does not un-know findings: adding tags to a
   finding baselined before tagging existed stays known, while
   changing or dropping an existing classification (primary CWE /
@@ -294,7 +308,7 @@ warn in check output: changes outside the subset are unobservable.
 ## SARIF / GitHub code scanning
 
 ```bash
-node <loupe>/scripts/findings-to-sarif.js .loupe/findings.json --out .loupe/loupe.sarif
+node <loupe>/scripts/findings-to-sarif.js .loupe/findings.json --root . --out .loupe/loupe.sarif
 ```
 
 Emits SARIF 2.1.0: one rule per category+severity+confidence+
@@ -378,8 +392,8 @@ supplies both sides of the gate:
   run: |
     # exit 10 = valid/exported but coverage gaps recorded (incomplete);
     # let the baseline gate below decide, do not fail the export step
-    node loupe/scripts/validate-findings.js "$RUNNER_TEMP/loupe/findings.json" || [ $? -eq 10 ]
-    node loupe/scripts/findings-to-sarif.js "$RUNNER_TEMP/loupe/findings.json" --out "$RUNNER_TEMP/loupe/loupe.sarif" || [ $? -eq 10 ]
+    node loupe/scripts/validate-findings.js "$RUNNER_TEMP/loupe/findings.json" --root . || [ $? -eq 10 ]
+    node loupe/scripts/findings-to-sarif.js "$RUNNER_TEMP/loupe/findings.json" --root . --out "$RUNNER_TEMP/loupe/loupe.sarif" || [ $? -eq 10 ]
 - uses: github/codeql-action/upload-sarif@v3
   if: always()
   with:

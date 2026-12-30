@@ -381,6 +381,34 @@ const GENERIC_BARE_RE = new RegExp('\\b(aws\\s+secret\\s+access\\s+key|' +
       '|[^\\s,;}\\]\\]]+)', 'gi');
 const KEY_AUTH_IS_RE = caseExactRegExp('\\b(' + COMPOUND_NAME +
       ')\\s+is\\s+' + PROSE_VALUE + '\\S+', 'g');
+// Descriptor-stash captures (module scope: sanitizeText
+// runs per SARIF result). An unquoted URL/path value may
+// carry matrix params (;id=<v>, ;b=<v>/c, bare ;<v>):
+// capture through ';' for URL-shaped values so the matrix
+// part is judged and redacted with the value, instead of
+// leaking past a capture that stopped at ';' (PR #19 r2).
+// A non-URL descriptor still stops at ';', so a following
+// assignment is never swallowed into the stash.
+const DESCRIPTOR_CAPTURE =
+  '("[^"]*"|\'[^\']*\'|' +
+  '(?:[A-Za-z][A-Za-z0-9+.-]*://|//|/)[^\\s,}\\]]+|' +
+  '[^\\s,;}\\]]+)';
+const DESCRIPTOR_SUFFIX_RE = new RegExp(
+  '\\b[A-Za-z][A-Za-z0-9_-]*?(?:Policy|Type|Consent|Counts?|Length|Expiry|Expires|Lifetime|Rotation|Version|Domain|Issuer|Name|Min|Max|Days|Hours|Minutes|Seconds|Format|Strength|Secure|HttpOnly|ResetUrl|ResetURL|ResetUri|Ttl|TTL|Required|SameSite|Path|Timeout|Method|Provider|Size|Enabled|Helper|Scheme|_policy|_type|_consent|_counts?|_length|_expiry|_expires|_lifetime|_rotation|_version|_domain|_issuer|_name|_min|_max|_days|_hours|_minutes|_seconds|_format|_strength|_secure|_http_only|_reset_url|_reset_uri|_ttl|_required|_same_site|_path|_timeout|_method|_provider|_size|_enabled|_helper|_scheme)["\']?\\s*[:=]\\s*' +
+  DESCRIPTOR_CAPTURE, 'g');
+const DESCRIPTOR_PHRASE_RE = new RegExp(
+  '\\b(?:passwords?|tokens?|secrets?|cookies?|sessions?|credentials?|auth|keys?)\\s+(?:policy|type|consent|counts?|length|expiry|expires|lifetime|rotation|version|domain|issuer|name)\\s+(?:is\\s+|[:=]\\s*)' +
+  DESCRIPTOR_CAPTURE, 'gi');
+const BENIGN_URL_RE = new RegExp(
+  '(["\']?)\\b((?:login|service|api|base|site|home|upload|callback|redirect|auth|logout|register)(?:Url|Uri|_url|_uri))\\1(\\s*[:=]\\s*)' +
+  DESCRIPTOR_CAPTURE, 'gi');
+const KEY_ID_PUBLIC_KEY_RE = new RegExp(
+  '(["\']?)\\b(keyId|key_id|publicKey|public_key)\\1(\\s*[:=]\\s*)' +
+  DESCRIPTOR_CAPTURE, 'g');
+const CREDENTIAL_PAIR_RE = new RegExp(
+  '\\b(' + CREDENTIAL_URL_SEGMENT + ')=[^\\s/?#&;]+', 'gi');
+const CREDENTIAL_SEGMENT_RE = new RegExp(
+  '\\/(' + CREDENTIAL_URL_SEGMENT + ')\\/[^\\s/?#]{8,}', 'gi');
 
 // XML credential elements, judged by name STEMS (round
 // 39): the element name tokenizes on camel/snake/kebab
@@ -538,10 +566,8 @@ function redactDescriptorValue(value) {
   let head = tailAt === -1 ? bare : bare.slice(0, tailAt);
   const tail = tailAt === -1 ? '' : bare.slice(tailAt);
   head = head
-    .replace(new RegExp('\\b(' + CREDENTIAL_URL_SEGMENT +
-      ')=[^\\s/?#&;]+', 'gi'), '$1=[redacted]')
-    .replace(new RegExp('\\/(' + CREDENTIAL_URL_SEGMENT +
-      ')\\/[^\\s/?#]{8,}', 'gi'), '/$1/[redacted]')
+    .replace(CREDENTIAL_PAIR_RE, '$1=[redacted]')
+    .replace(CREDENTIAL_SEGMENT_RE, '/$1/[redacted]')
     .replace(/\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?=\/|$)/g,
       (whole, segment) =>
         isSecretShapedUrlSegment(segment)
@@ -1189,24 +1215,9 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     return stashProtected(
       match.slice(0, at) + redacted + match.slice(at + value.length));
   };
-  // An unquoted URL/path value may carry matrix params
-  // (;id=<v>, ;b=<v>/c, bare ;<v>): capture through ';' for
-  // URL-shaped values so the matrix part is judged and
-  // redacted with the value, instead of leaking past a
-  // capture that stopped at ';' (PR #19 r2). A non-URL
-  // descriptor still stops at ';', so a following
-  // assignment is never swallowed into the stash.
-  const descriptorCapture =
-    '("[^"]*"|\'[^\']*\'|' +
-    '(?:[A-Za-z][A-Za-z0-9+.-]*://|//|/)[^\\s,}\\]]+|' +
-    '[^\\s,;}\\]]+)';
-  text = text.replace(new RegExp(
-    '\\b[A-Za-z][A-Za-z0-9_-]*?(?:Policy|Type|Consent|Counts?|Length|Expiry|Expires|Lifetime|Rotation|Version|Domain|Issuer|Name|Min|Max|Days|Hours|Minutes|Seconds|Format|Strength|Secure|HttpOnly|ResetUrl|ResetURL|ResetUri|Ttl|TTL|Required|SameSite|Path|Timeout|Method|Provider|Size|Enabled|Helper|Scheme|_policy|_type|_consent|_counts?|_length|_expiry|_expires|_lifetime|_rotation|_version|_domain|_issuer|_name|_min|_max|_days|_hours|_minutes|_seconds|_format|_strength|_secure|_http_only|_reset_url|_reset_uri|_ttl|_required|_same_site|_path|_timeout|_method|_provider|_size|_enabled|_helper|_scheme)["\']?\\s*[:=]\\s*' +
-    descriptorCapture, 'g'),
+  text = text.replace(DESCRIPTOR_SUFFIX_RE,
     (match, value) => stashDescriptor(match, value));
-  text = text.replace(new RegExp(
-    '\\b(?:passwords?|tokens?|secrets?|cookies?|sessions?|credentials?|auth|keys?)\\s+(?:policy|type|consent|counts?|length|expiry|expires|lifetime|rotation|version|domain|issuer|name)\\s+(?:is\\s+|[:=]\\s*)' +
-    descriptorCapture, 'gi'),
+  text = text.replace(DESCRIPTOR_PHRASE_RE,
     (match, value) => stashDescriptor(match, value));
   // Algorithm descriptors carry an algorithm name
   // (tokenAlgorithm=RS256, secretAlgorithm=HS256), not
@@ -1222,9 +1233,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   // a credential-shaped blob under the same name is
   // not stashed and redacts below (round 31 pins
   // callback_url=<blob> redacting).
-  text = text.replace(new RegExp(
-    '(["\']?)\\b((?:login|service|api|base|site|home|upload|callback|redirect|auth|logout|register)(?:Url|Uri|_url|_uri))\\1(\\s*[:=]\\s*)' +
-    descriptorCapture, 'gi'),
+  text = text.replace(BENIGN_URL_RE,
     (match, quote, name, separator, value) =>
       stashDescriptor(match, value));
   // keyId names an identifier and publicKey is
@@ -1233,9 +1242,7 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   // but only in descriptor shape. A blob under
   // publicKey is indistinguishable from a credential
   // and redacts; it is never stashed unconditionally.
-  text = text.replace(new RegExp(
-    '(["\']?)\\b(keyId|key_id|publicKey|public_key)\\1(\\s*[:=]\\s*)' +
-    descriptorCapture, 'g'),
+  text = text.replace(KEY_ID_PUBLIC_KEY_RE,
     (match, quote, name, separator, value) => {
       if (descriptorValue(value)) {
         return stashDescriptor(match, value);

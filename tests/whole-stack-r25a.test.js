@@ -240,8 +240,12 @@ describe('M2 placeholder unify', () => {
     assert.ok(summary.reasons
       .includes('placeholder_decided_away_reason'));
     assert.deepEqual(validateCoverage({ units: [unit] }), []);
+    // PR #19 r2: complete only with verified reviewed_paths.
     assert.equal(summarizeCoverage(doc([], {
-      coverage: { units: [unit] } })).partial, false);
+      coverage: { units: [unit] } })).partial, true);
+    assert.equal(summarizeCoverage(doc([], {
+      coverage: { units: [unit] } }),
+      { pathsVerified: true }).partial, false);
   });
 
   it('accepted-risk awaiting review/later never suppresses', () => {

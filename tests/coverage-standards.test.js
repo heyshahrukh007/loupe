@@ -227,11 +227,18 @@ describe('coverage honesty semantics', () => {
       unit({ id: 'x/y/api2-2023', surface: 'POST /login', attack_class: 'API2:2023',
         status: 'not_applicable', reason: 'no login surface' }),
     ] } });
-    assert.equal(isIncomplete(complete), false);
-    assert.equal(summarizeCoverage(complete).partial, false);
+    // PR #19 r2: complete only once reviewed_paths are
+    // verified against a real tree; unverified is partial.
+    assert.equal(isIncomplete(complete), true);
+    assert.equal(summarizeCoverage(complete).partial, true);
+    assert.equal(isIncomplete(complete, undefined,
+      { pathsVerified: true }), false);
+    assert.equal(summarizeCoverage(complete,
+      { pathsVerified: true }).partial, false);
   });
 
   it('percent is always emitted next to deferred/blocked lists', () => {
+    // PR #19 r2: percent only over verified reviewed_paths.
     const summary = summarizeCoverage(doc([], { coverage: { units: [
       unit(),
       unit({ id: 'a/b/a05-2025', attack_class: 'A05:2025',
@@ -240,7 +247,7 @@ describe('coverage honesty semantics', () => {
         status: 'blocked', reason: 'no creds' }),
       unit({ id: 'a/b/a10-2025', attack_class: 'A10:2025',
         status: 'not_applicable', reason: 'no such surface' }),
-    ] } }));
+    ] } }), { pathsVerified: true });
     assert.equal(summary.coveragePercent, 33.3);
     assert.deepEqual(summary.deferred, ['a/b/a05-2025']);
     assert.deepEqual(summary.blocked, ['a/b/a07-2025']);
@@ -314,7 +321,11 @@ describe('coverage CLI exit codes', () => {
     const complete = path.join(root, 'complete.json');
     fs.writeFileSync(complete, JSON.stringify(
       doc([finding()], { coverage: { units: [unit()] } })));
-    assert.equal(runCli('validate-findings.js', [complete]).status, 0);
+    // PR #19 r2: covered without --root is unverified (10);
+    // verified against the tree it is complete (0).
+    assert.equal(runCli('validate-findings.js', [complete]).status, 10);
+    assert.equal(runCli('validate-findings.js',
+      [complete, '--root', root]).status, 0);
   });
 });
 

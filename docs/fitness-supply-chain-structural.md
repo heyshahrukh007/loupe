@@ -463,9 +463,11 @@ Supply-chain honesty additions: CDN `<script src>` and CSS
 `@import` loads, Astro frontmatter imports, `.npmrc` foreign
 registry/auth (values redacted; URL redaction covers userinfo
 including passwords containing an unencoded `@`, matrix
-params such as `;token=`, credential pairs/keyword segments
-in the path, bare token-shaped path segments, and every
-query/fragment value), root install scripts,
+params such as `;token=<redacted>`, credential pairs/keyword
+segments in the path, bare token-shaped (including
+dotted/JWT) path segments, every query value, and
+secret-shaped bare fragment values; protocol-relative
+userinfo redacts too), root install scripts,
 override/resolution redirects whose target or version is absent
 from the lockfile, extra/nested lockfiles, extra installed
 `node_modules` packages, and installed `prepare` scripts all

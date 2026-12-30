@@ -441,12 +441,13 @@ describe('scanner-leads symlinked --root refusal', () => {
     assert.equal(run(['detect', '--root', real]).status, 10);
     const parentLink = path.join(base, 'parent-link');
     fs.symlinkSync(base, parentLink, 'dir');
+    // PR #19 r2: intermediate symlink components refuse too.
     assert.equal(run(['detect', '--root',
-      path.join(parentLink, 'real')]).status, 10);
+      path.join(parentLink, 'real')]).status, 64);
     const readme = fs.readFileSync(path.join(__dirname, '..',
       'README.md'), 'utf8');
     assert.match(readme, /bare secret stem/i);
-    assert.match(readme, /final component is a symlink/);
+    assert.match(readme, /any component is a symlink/);
     assert.match(readme, /design-token/);
     assert.match(readme, /scanner-leads\.js` root command/);
     const model = fs.readFileSync(path.join(__dirname, '..',

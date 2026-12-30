@@ -138,9 +138,9 @@ After the domain walk, before finalizing (details:
    `standards` tags, the `coverage` ledger above, plus a separate
    top-level `gaps` array for coverage that did not happen (never
    merged into findings; a run with gaps is partial) —
-   and validate: `node <loupe>/scripts/validate-findings.js .loupe/findings.json`
+   and validate: `node <loupe>/scripts/validate-findings.js .loupe/findings.json --root .`
    (exit 10 = valid but incomplete because partial coverage is recorded).
-   SARIF for code scanning: `node <loupe>/scripts/findings-to-sarif.js .loupe/findings.json --out .loupe/loupe.sarif`.
+   SARIF for code scanning: `node <loupe>/scripts/findings-to-sarif.js .loupe/findings.json --root . --out .loupe/loupe.sarif`.
 5. **Boundary/cycle check:** on JS/TS code run
    `node <loupe>/scripts/boundaries.js --root . --findings-out .loupe/boundary-findings.json`
    (import graph, cycles, declared rules from the committed
@@ -196,7 +196,7 @@ After the domain walk, before finalizing (details:
    `falsePositiveShare` per category. A confirmed class that recurs
    (≥2 in a category) gets a Semgrep tripwire
    (`scripts/semgrep-tripwire.js`, target opts in; Loupe never runs
-   Semgrep). CI gate: `scripts/scanner-leads.js gate .loupe/findings.json`.
+   Semgrep). CI gate: `scripts/scanner-leads.js gate .loupe/findings.json --root .` (without `--root`, covered units are unverified and the gate exits 10, never clean).
    Details: `docs/scanner-leads-fp-loop.md`.
 8. **Pre-check, tiered proof, fix-verification:** before hunting, run
    the model-free pre-check (`node <loupe>/scripts/pre-check.js diff

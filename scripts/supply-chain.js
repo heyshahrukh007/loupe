@@ -57,6 +57,11 @@ const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall',
 
 class Invalid extends Error {}
 
+const CREDENTIAL_PAIR_RE = new RegExp(
+  '\\b(' + CREDENTIAL_URL_SEGMENT + ')=[^\\s/?#&;]+', 'gi');
+const CREDENTIAL_SEGMENT_RE = new RegExp(
+  '\\/(' + CREDENTIAL_URL_SEGMENT + ')\\/[^\\s/?#]{8,}', 'gi');
+
 function redactUrl(value) {
   return cleanText(String(value)
     // Userinfo is everything before the LAST @ in the
@@ -95,10 +100,8 @@ function redactUrl(value) {
     // credential name is a credential. The name set is the
     // shared CREDENTIAL_URL_SEGMENT (lib.js), aligned with
     // scanner-leads descriptor redaction.
-    .replace(new RegExp('\\b(' + CREDENTIAL_URL_SEGMENT +
-      ')=[^\\s/?#&;]+', 'gi'), '$1=[redacted]')
-    .replace(new RegExp('\\/(' + CREDENTIAL_URL_SEGMENT +
-      ')\\/[^\\s/?#]{8,}', 'gi'), '/$1/[redacted]')
+    .replace(CREDENTIAL_PAIR_RE, '$1=[redacted]')
+    .replace(CREDENTIAL_SEGMENT_RE, '/$1/[redacted]')
     // Bare token-shaped path segment (/secretvalue123/,
     // /secretvalue123.tgz, a JWT-shaped dotted segment):
     // a token until proven otherwise; dotted file/version

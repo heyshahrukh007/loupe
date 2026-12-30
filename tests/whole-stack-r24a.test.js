@@ -259,8 +259,12 @@ describe('M5/S8 coverage placeholders and identity', () => {
       }
     }
     assert.deepEqual(validateCoverage({ units: [unit] }), []);
+    // PR #19 r2: complete only with verified reviewed_paths.
     assert.equal(summarizeCoverage(doc([], {
-      coverage: { units: [unit] } })).partial, false);
+      coverage: { units: [unit] } })).partial, true);
+    assert.equal(summarizeCoverage(doc([], {
+      coverage: { units: [unit] } }),
+      { pathsVerified: true }).partial, false);
   });
 
   it('placeholder decided-away reasons invalid; n/a/later reasons ok', () => {
@@ -593,7 +597,7 @@ describe('S2 summarizeCoverage empty/invalid ledger', () => {
         method: 'source trace', result: 'no_issue_found' }],
     };
     const summary = summarizeCoverage(doc([], {
-      coverage: { units: [unit] } }));
+      coverage: { units: [unit] } }), { pathsVerified: true });
     assert.equal(summary.partial, false);
     assert.ok(summary.header.startsWith('complete'));
   });

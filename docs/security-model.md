@@ -602,10 +602,10 @@ Rules the checker enforces or the review follows:
   model: text a reviewer cannot see must not steer the review.
 - A symlinked `--root` is refused with exit 64, like the
   other checkers (`scanner-leads.js` included, every root
-  command): only the final path component is refused
-  (an intermediate symlinked component is the caller's own
-  environment and is allowed), so pass the real directory
-  as `--root` instead of a link to it. Secret-named
+  command): every existing path component is judged, so an
+  intermediate symlinked component (`link/sub`) refuses
+  exactly like a final one; pass the real directory as
+  `--root` instead of any spelling through a link. Secret-named
   citations follow the bare-stem rule documented in the
   README: a bare secret stem (credentials, passwords,
   secret, token, passphrase, mnemonic, wallet, otp, jwt,

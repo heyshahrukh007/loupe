@@ -339,7 +339,8 @@ describe('S3 coverage honesty', () => {
         checks: undefined,
       }));
     }
-    const summary = summarizeCoverage(doc([], { coverage: { units } }));
+    const summary = summarizeCoverage(doc([], { coverage: { units } }),
+      { pathsVerified: true }); // PR #19 r2
     assert.equal(summary.partial, true);
     assert.ok(summary.reasons.includes('mostly_decided_away'));
     assert.equal(summary.denominator, 1);

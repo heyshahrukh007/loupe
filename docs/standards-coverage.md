@@ -270,7 +270,14 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   that tree (exit 64 otherwise): covered over a nonexistent
   path is fabricated coverage. A ledger with covered units
   invoked without `--root` is refused (64) — no covered
-  verdict is issued on unverified `reviewed_paths`. A check result
+  verdict is issued on unverified `reviewed_paths`. Every
+  sibling surface follows the same rule: baseline create/check
+  verify against their `--root` (ghost paths refuse create at
+  64, gap check at 10), and `validate-findings.js`,
+  `findings-to-sarif.js`, and the scanner-leads `gate` accept
+  `--root <repo>` to verify — without it a covered ledger is
+  partial/unverified (exit 10, percentage `null`), never
+  complete, clean, or 100%. A check result
   of `finding_raised` in a document with no **non-refuted**
   security findings is invalid (and partial in summaries) —
   a refuted finding does not satisfy a raised check; the

@@ -431,8 +431,9 @@ describe('S4 shared symlinkedRoot helper', () => {
     assert.equal(symlinkedRoot(real), false);
     const parentLink = path.join(base, 'parent-link');
     fs.symlinkSync(base, parentLink, 'dir');
+    // PR #19 r2: intermediate symlink components refuse too.
     assert.equal(symlinkedRoot(
-      path.join(parentLink, 'real')), false);
+      path.join(parentLink, 'real')), true);
     const script = path.join(__dirname, '..', 'scripts',
       'scanner-leads.js');
     const run = (args) => spawnSync(process.execPath,
@@ -446,7 +447,7 @@ describe('S4 shared symlinkedRoot helper', () => {
     }
     assert.equal(run(['detect', '--root', real]).status, 10);
     assert.equal(run(['detect', '--root',
-      path.join(parentLink, 'real')]).status, 10);
+      path.join(parentLink, 'real')]).status, 64);
     const readme = fs.readFileSync(path.join(__dirname, '..',
       'README.md'), 'utf8');
     assert.match(readme, /bare secret stem/i);
