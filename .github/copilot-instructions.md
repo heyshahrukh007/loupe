@@ -132,8 +132,9 @@ hunts missing units/sibling paths before finalizing. Any unfinished
 unit, `not_inspected` entry, or gap makes the report header say
 partial, never "no issues found"; a coverage percentage is shown only
 next to the deferred/blocked list, never alone. Check with
-`scripts/coverage.js validate|summary` (0 complete · 1 gated partial ·
-10 partial/no ledger · 64 invalid). Adding tags to a baselined finding
+`scripts/coverage.js validate|summary --root <repo>` (0 complete ·
+1 gated partial · 10 partial/no ledger · 64 invalid; a covered
+verdict without `--root` is refused, 64). Adding tags to a baselined finding
 keeps it known; changing/dropping its classification un-knows it.
 Details: `docs/standards-coverage.md`.
 

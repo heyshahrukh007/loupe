@@ -129,7 +129,7 @@ After the domain walk, before finalizing (details:
    `not_inspected` entry, or gap makes the report header say
    **partial** — never "no issues found" — and a coverage percentage
    is shown only next to the deferred/blocked list, never alone.
-   Check: `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
+   Check: `node <loupe>/scripts/coverage.js validate .loupe/findings.json --root .`
    (0 complete, 10 partial, 64 invalid; no ledger at all is incomplete).
 4. **findings.json:** write the run's findings under `.loupe/` (private, like the baseline) in the machine-readable
    schema — including `invariants` citations, the `entryPoint` label

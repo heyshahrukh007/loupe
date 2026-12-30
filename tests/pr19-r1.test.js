@@ -243,3 +243,65 @@ describe('pr19 security M1 scanner-leads descriptor stash', () => {
     }
   });
 });
+
+describe('pr19 security S1 coverage --root', () => {
+  const findingsDoc = (reviewedPaths) => JSON.stringify({
+    version: 1, findings: [],
+    coverage: { units: [{
+      id: 'api/x/a01-2025', surface: 'GET /x',
+      trust_boundary: 'tenant', attack_class: 'A01:2025',
+      status: 'covered', reviewed_paths: reviewedPaths,
+      checks: [{ invariant: 'owner only',
+        method: 'source trace', result: 'no_issue_found' }],
+    }] },
+  });
+
+  it('covered verdict without --root is refused', () => {
+    const root = tempDir();
+    write(root, 'src/a.js', 'export const a = 1;\n');
+    // Fabricated reviewed_paths, bare invocation (the old
+    // skill form): used to validate complete, exit 0.
+    const fabricated = write(root, 'fabricated.json',
+      findingsDoc(['src/ghost.js']));
+    for (const command of ['validate', 'summary']) {
+      const cli = runCli('coverage.js', [command, fabricated]);
+      assert.equal(cli.status, 64,
+        command + ': ' + cli.stdout + cli.stderr);
+      assert.match(cli.stderr, /--root/);
+    }
+    // Even real paths need --root to be verified.
+    const real = write(root, 'real.json', findingsDoc(['src/a.js']));
+    assert.equal(runCli('coverage.js', ['validate', real]).status, 64);
+    assert.equal(runCli('coverage.js',
+      ['validate', real, '--root', root]).status, 0);
+    assert.equal(runCli('coverage.js',
+      ['validate', fabricated, '--root', root]).status, 64);
+  });
+
+  it('no covered units: bare invocation still reports partial', () => {
+    const root = tempDir();
+    const file = write(root, 'findings.json', JSON.stringify({
+      version: 1, findings: [],
+      coverage: { units: [{
+        id: 'api/x/a01-2025', surface: 'GET /x',
+        trust_boundary: 'tenant', attack_class: 'A01:2025',
+        status: 'deferred', reason: 'scanner unavailable in CI',
+      }] },
+    }));
+    assert.equal(runCli('coverage.js', ['validate', file]).status, 10);
+  });
+
+  it('skills and docs pass --root to coverage validate', () => {
+    for (const rel of ['skills/loupe-audit/SKILL.md',
+      'skills/loupe-pr/SKILL.md', 'skills/loupe-review/SKILL.md',
+      'docs/standards-coverage.md']) {
+      const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      for (const line of text.split('\n')) {
+        if (/coverage\.js (validate|summary)/.test(line) &&
+            line.includes('.loupe/findings.json')) {
+          assert.match(line, /--root/, rel + ': ' + line);
+        }
+      }
+    }
+  });
+});

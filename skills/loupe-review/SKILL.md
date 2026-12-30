@@ -253,7 +253,7 @@ Before posting (details: `docs/findings-baseline-sarif.md`):
   serious one; two refuters). Details:
   `docs/mcp-agent-lifecycle-parity.md`.
 - **Coverage check:** with `.loupe/findings.json` written, run
-  `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
+  `node <loupe>/scripts/coverage.js validate .loupe/findings.json --root .`
   before posting; a partial result (exit 10) is named in the chat
   summary with its deferred/blocked/`not_inspected` list — a coverage
   percentage is never shown alone.

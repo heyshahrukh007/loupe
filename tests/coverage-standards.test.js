@@ -285,7 +285,8 @@ describe('coverage CLI exit codes', () => {
     const invalid = write('invalid.json', doc([], { coverage: { units: [
       unit({ reviewed_paths: [], checks: [] })] } }));
 
-    assert.equal(runCli('coverage.js', ['validate', complete]).status, 0);
+    assert.equal(runCli('coverage.js',
+      ['validate', complete, '--root', root]).status, 0);
     const partialRun = runCli('coverage.js', ['validate', partial]);
     assert.equal(partialRun.status, 10);
     assert.match(partialRun.stdout, /partial/);
@@ -297,8 +298,8 @@ describe('coverage CLI exit codes', () => {
     assert.equal(runCli('coverage.js', ['bogus', complete]).status, 64);
     assert.equal(runCli('coverage.js', ['--self-test']).status, 0);
 
-    const summary = JSON.parse(
-      runCli('coverage.js', ['summary', complete]).stdout);
+    const summary = JSON.parse(runCli('coverage.js',
+      ['summary', complete, '--root', root]).stdout);
     assert.equal(summary.partial, false);
     assert.equal(summary.coveragePercent, 100);
   });

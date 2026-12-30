@@ -9,7 +9,9 @@
 //        [--root <repo>]
 // --root verifies covered units' reviewed_paths exist as regular
 // files in that tree; a covered claim over nonexistent paths is
-// invalid (64), never 100%.
+// invalid (64), never 100%. A ledger with covered units and no
+// --root is refused (64): fabricated reviewed_paths must never
+// validate complete on a bare invocation.
 //   node scripts/coverage.js --self-test
 //
 // Exit codes: 0 complete, 1 partial under --gate, 10 partial /
@@ -22,7 +24,7 @@ const path = require('node:path');
 
 const {
   validateCoverage, isPartial, summarizeCoverage, unitId, coverageOf,
-  reviewedPathProblems,
+  reviewedPathProblems, unitsOf,
 } = require('./coverage-ledger');
 const { cliGate, symlinkedRoot } = require('./lib');
 
@@ -117,6 +119,14 @@ function main(argv) {
   const { doc, errors } = loadFindings(file);
   if (errors.length) {
     for (const error of errors.slice(0, 50)) console.error(file + ': ' + error);
+    return 64;
+  }
+  if (!root && unitsOf(doc).some(
+      (unit) => unit && unit.status === 'covered')) {
+    console.error(file + ': coverage ledger has covered units ' +
+      'but no --root was given; reviewed_paths cannot be ' +
+      'verified, so no covered verdict is issued. Re-run ' +
+      'with --root <repo>.');
     return 64;
   }
   if (root) {

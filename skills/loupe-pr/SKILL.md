@@ -179,7 +179,7 @@ Reviewer must:
    `coverage` ledger plus a `not_inspected` list for anything not
    looked at (missing/failed scanner is not clean; `covered` needs
    `reviewed_paths` + a named check). Run
-   `node <loupe>/scripts/coverage.js validate .loupe/findings.json`
+   `node <loupe>/scripts/coverage.js validate .loupe/findings.json --root .`
    before posting: partial coverage (exit 10) is named in the chat
    summary with its deferred/blocked list, never as "no issues
    found", and a coverage percentage is never shown alone. Keep

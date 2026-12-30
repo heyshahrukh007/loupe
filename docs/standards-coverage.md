@@ -265,10 +265,12 @@ Statuses: `planned`, `in_progress`, `blocked`, `covered`,
   `example text`) is invalid
   evidence, not a check. The validator enforces
   all of this — "looked at it, seemed fine" is not coverage.
-  `coverage.js validate|summary --root <repo>` additionally
-  verifies every covered unit's `reviewed_paths` exist as
-  regular files in that tree (exit 64 otherwise): covered over
-  a nonexistent path is fabricated coverage. A check result
+  `coverage.js validate|summary --root <repo>` verifies every
+  covered unit's `reviewed_paths` exist as regular files in
+  that tree (exit 64 otherwise): covered over a nonexistent
+  path is fabricated coverage. A ledger with covered units
+  invoked without `--root` is refused (64) — no covered
+  verdict is issued on unverified `reviewed_paths`. A check result
   of `finding_raised` in a document with no **non-refuted**
   security findings is invalid (and partial in summaries) —
   a refuted finding does not satisfy a raised check; the
@@ -326,10 +328,9 @@ critic can be spawned, say the critic step was not independent.
 ### Checking coverage
 
 ```bash
-node <loupe>/scripts/coverage.js validate .loupe/findings.json
-node <loupe>/scripts/coverage.js summary  .loupe/findings.json
-node <loupe>/scripts/coverage.js validate .loupe/findings.json --gate
 node <loupe>/scripts/coverage.js validate .loupe/findings.json --root .
+node <loupe>/scripts/coverage.js summary  .loupe/findings.json --root .
+node <loupe>/scripts/coverage.js validate .loupe/findings.json --gate --root .
 ```
 
 Exit codes follow the shared checker contract: 0 complete, 1 partial
