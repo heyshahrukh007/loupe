@@ -352,6 +352,11 @@ describe('whole-stack r1: scanner leads (M10/SS5/QS3)', () => {
       assert.ok(!sanitizeText('leak ' + sample).includes(
         sample.slice(0, 20)), sample);
     }
+    // The same 40 hex as a /commit/<sha> URL segment is a
+    // commit identifier and stays readable.
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    assert.ok(sanitizeText(
+      'https://example.com/x/y/commit/' + sha).includes(sha));
   });
 
   it('controls validate: horizon + name-at-line verification', () => {

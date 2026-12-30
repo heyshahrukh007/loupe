@@ -348,15 +348,18 @@ test('B-M2 symlinked roots refused by pre-check/check-deps/pr-ledger/corpus', ()
   assert.equal(preGuidance.code, 64,
     preGuidance.stdout + preGuidance.stderr);
   assert.match(preGuidance.stderr, /symlink/);
-  // Intermediate symlink components stay allowed (documented
-  // policy): only the final component is refused.
+  // PR #19 r2+: intermediate symlink components refuse too,
+  // not just the final component.
   const parent = tmp();
   const inner = path.join(parent, 'repo');
   write(inner, 'src/a.js', 'export const a = 1;\n');
   const parentLink = linkTo(parent, 'parent-link');
-  assert.equal(run('pre-check.js',
+  const intermediate = run('pre-check.js',
     ['files', '--root', path.join(parentLink, 'repo'),
-      'src/a.js']).code, 0);
+      'src/a.js']);
+  assert.equal(intermediate.code, 64,
+    intermediate.stdout + intermediate.stderr);
+  assert.match(intermediate.stderr, /symlink/);
   // check-deps.
   const pkg = tmp();
   write(pkg, 'package.json', '{}\n');

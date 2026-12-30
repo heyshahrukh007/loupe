@@ -1745,10 +1745,12 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     // Bare secret-shaped blobs: long hex, and long base64 with mixed
     // case + digits. Over-redacting a hash in a lead message is fine;
     // storing a live secret in the leads file is not. A 40-hex
-    // commit SHA is an identifier, not a secret, and stays
-    // readable (PR #19 r4 SHOULD 5).
-    .replace(/\b[0-9a-fA-F]{32,}\b/g, (match) =>
-      match.length === 40 ? match : '[redacted-hex]')
+    // commit SHA stays readable only as a URL path segment
+    // (/commit/<sha>, PR #19 r4 SHOULD 5); the same 40 hex bare
+    // in text is indistinguishable from a hex secret and redacts.
+    .replace(/\b[0-9a-fA-F]{32,}\b/g, (match, offset, whole) =>
+      match.length === 40 && whole[offset - 1] === '/'
+        ? match : '[redacted-hex]')
     .replace(/\b(?=[A-Za-z0-9+/=_-]{0,512}[a-z])(?=[A-Za-z0-9+/=_-]{0,512}[A-Z])(?=[A-Za-z0-9+/=_-]{0,512}[0-9])[A-Za-z0-9+/=_-]{40,}\b/g,
       '[redacted-blob]');
   text = text.replace(/\uE004(\d+)\uE005/g,

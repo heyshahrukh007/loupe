@@ -399,7 +399,7 @@ describe('S2 control citations', () => {
 });
 
 describe('symlinked --root refusal', () => {
-  it('final-component link exits 64; real/intermediate pass', () => {
+  it('final/intermediate link exits 64; real root passes', () => {
     const base = fs.mkdtempSync(
       path.join(os.tmpdir(), 'loupe-r30a-root-'));
     const real = path.join(base, 'real');
@@ -423,11 +423,15 @@ describe('symlinked --root refusal', () => {
     assert.equal(run(real).status, 0);
     const parentLink = path.join(base, 'parent-link');
     fs.symlinkSync(base, parentLink, 'dir');
-    assert.equal(run(path.join(parentLink, 'real')).status, 0);
+    // PR #19 r2+: intermediate symlink components refuse too.
+    const intermediate = run(path.join(parentLink, 'real'));
+    assert.equal(intermediate.status, 64,
+      intermediate.stdout + intermediate.stderr);
+    assert.match(intermediate.stderr, /--root is a symlink/);
     const readme = fs.readFileSync(path.join(__dirname, '..',
       'README.md'), 'utf8');
     assert.match(readme, /bare secret stem/i);
-    assert.match(readme, /final component is a symlink/);
+    assert.match(readme, /any component is a symlink/);
     assert.match(readme, /design-token/);
     const model = fs.readFileSync(path.join(__dirname, '..',
       'docs', 'security-model.md'), 'utf8');

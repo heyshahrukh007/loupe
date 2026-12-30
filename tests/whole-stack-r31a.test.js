@@ -449,7 +449,7 @@ describe('scanner-leads symlinked --root refusal', () => {
     assert.match(readme, /bare secret stem/i);
     assert.match(readme, /any component is a symlink/);
     assert.match(readme, /design-token/);
-    assert.match(readme, /scanner-leads\.js` root command/);
+    assert.match(readme, /every checker CLI \([^)]*scanner-leads/);
     const model = fs.readFileSync(path.join(__dirname, '..',
       'docs', 'security-model.md'), 'utf8');
     assert.match(model, /symlinked `--root` is refused/);
