@@ -457,9 +457,10 @@ describe('pr19 r2 SHOULD 9 boundaries tsconfig secret dir', () => {
       config: { version: 1 }, now: new Date('2026-12-30'),
     });
     const gaps = JSON.stringify(report.gaps || report);
-    assert.match(gaps, /secret|symlink|not read|unresolved/i,
-      gaps);
-    assert.equal(report.edges, 0, gaps);
+    // The secret-dir config is refused by name (its aliases
+    // never trusted) and the run is incomplete, never clean.
+    assert.match(gaps, /secret-named config not read/i, gaps);
+    assert.equal(report.exitCode, 10, gaps);
   });
 });
 

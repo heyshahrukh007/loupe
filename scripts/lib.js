@@ -3488,16 +3488,13 @@ function pickFields(record, fields) {
 // A symlinked --root is refused (64) however it is
 // spelled: lstat('link/'), lstat('link//') and
 // lstat('link/.') all follow the link and report a
-// directory, so the final component is judged after
-// lexical normalization (link/sub/.. normalizes to
-// link). A '..' that traverses a symlinked component
-// (link/sub/../..) is refused too: the directory it
-// lands on is not the one the spelling names. An
-// intermediate symlinked component without '..' (the
-// user's own /tmp or home layout) is their environment
-// and is allowed. ONE definition for coverage,
-// stack-classify, and scanner-leads (round 32: the
-// scanner's bare lstat variant drifted and accepted
+// directory, so every existing component is judged as
+// spelled, intermediate ones included (/tmp/link/sub
+// inspects a tree the caller did not name exactly like
+// /tmp/link does; PR #19 r2). A '..' traversing a link
+// is refused by the same walk. ONE definition for
+// coverage, stack-classify, and scanner-leads (round 32:
+// the scanner's bare lstat variant drifted and accepted
 // link/ and link/. spellings); remedy: pass the real
 // directory as --root.
 function symlinkedRoot(root) {
@@ -3507,22 +3504,13 @@ function symlinkedRoot(root) {
   for (const segment of segments) {
     if (!segment || segment === '.') continue;
     if (segment === '..') {
-      let current = path.isAbsolute(text) ? path.sep : '';
-      for (const part of prefix.split(path.sep)
-          .filter(Boolean)) {
-        current = current === path.sep
-          ? path.sep + part
-          : path.join(current || '.', part);
-        try {
-          if (fs.lstatSync(current).isSymbolicLink()) {
-            return true;
-          }
-        } catch (_) { /* missing: reported by the caller */ }
-      }
       prefix = path.dirname(prefix || '.');
       continue;
     }
     prefix = prefix ? path.join(prefix, segment) : segment;
+    try {
+      if (fs.lstatSync(prefix).isSymbolicLink()) return true;
+    } catch (_) { /* missing: reported by the caller */ }
   }
   const normalized = path.normalize(text)
     .replace(/[/\\]+$/, '') || path.sep;

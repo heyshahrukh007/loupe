@@ -3945,12 +3945,9 @@ const USAGE = 'usage: node scripts/scanner-leads.js ' +
 // canary/controls), like the other checkers: following it
 // inspects a tree the caller did not name (detect used to
 // follow the link and exit 10). The shared lib
-// symlinkedRoot judges the final component however it is
-// spelled (link, link/, link/., link/sub/..) and refuses
-// a '..' traversing a link; an intermediate symlinked
-// component without '..' (the user's own /tmp or home
-// layout) is their environment. Pass the real directory
-// as --root.
+// symlinkedRoot judges every existing component however
+// it is spelled (link, link/, link/., link/sub,
+// link/sub/..). Pass the real directory as --root.
 function assertRootDirectory(root) {
   if (symlinkedRoot(root)) {
     throw new Error('--root is a symlink; refusing to follow ' +
@@ -3962,7 +3959,34 @@ function assertRootDirectory(root) {
   }
 }
 
+const COMMAND_USAGE = {
+  ingest: 'usage: node scripts/scanner-leads.js ingest --root . ' +
+    '[--sarif <file.sarif> ...] [--out .loupe/scanner-leads.json] ' +
+    '[--allow-no-evidence] [--force]',
+  detect: 'usage: node scripts/scanner-leads.js detect --root .',
+  'config-audit':
+    'usage: node scripts/scanner-leads.js config-audit --root .',
+  canary: 'usage: node scripts/scanner-leads.js canary ' +
+    '--sarif <file.sarif> --expect-file <repo/path> ' +
+    '[--expect-cwe CWE-89] [--expect-rule <substr>]',
+  'canary-fixture':
+    'usage: node scripts/scanner-leads.js canary-fixture ' +
+    '--root . [--out .loupe/canary] [--force]',
+  controls: 'usage: node scripts/scanner-leads.js controls ' +
+    'validate --root . [--file .loupe/controls.json]',
+  gate: 'usage: node scripts/scanner-leads.js gate ' +
+    '<findings.json> [--root <repo>] [--min-severity MEDIUM] ' +
+    '[--fail-on-unclear] [--allow-incomplete]',
+};
 function main(argv) {
+  // <command> --help names that command's usage (exit 0),
+  // not the generic "--help takes no other arguments".
+  const rawArgs = argv.slice(2);
+  if (rawArgs.length === 2 && rawArgs[1] === '--help' &&
+      Object.hasOwn(COMMAND_USAGE, rawArgs[0])) {
+    console.log(COMMAND_USAGE[rawArgs[0]]);
+    return 0;
+  }
   const gated = cliGate(argv.slice(2), {
     valueFlags: ['--root', '--out', '--sarif', '--expect-file',
       '--expect-cwe', '--expect-rule', '--file', '--min-severity'],

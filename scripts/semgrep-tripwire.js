@@ -135,11 +135,39 @@ function isSecretShapedText(value) {
       .test(value)) return true;
   if (/\b(?:phpsessid|jsessionid|sessid|sessionid|connect\.sid)\s*=\s*[^\s;"']{8,}/i
       .test(value)) return true;
-  // Bearer/Basic credential token (prose words exempt).
+  // Unquoted credential assignment (token: <v>,
+  // password=<v>) and URL credential params (?code=<v>,
+  // &state=<v>, #access_token=<v>): secret-shaped values
+  // only, so token = getToken(), req.headers.authorization,
+  // and prose (token: required) stay valid (PR #19 r2).
+  const secretShaped = (candidate) =>
+    candidate.length >= 8 &&
+    !/^(?:required|documented|redacted|placeholder|example)$/i
+      .test(candidate) &&
+    (/\d/.test(candidate) ||
+     (/[a-z]/.test(candidate) && /[A-Z]/.test(candidate)) ||
+     candidate.length >= 16);
   for (const match of value.matchAll(
-      /\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+\/=-]{12,})/gi)) {
-    if (!/^(?:authentication|authorization|credentials?|security|scheme|header|challenge|token|session)$/i
-        .test(match[1])) return true;
+      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|credential|private[_-]?key|auth|session)[A-Za-z0-9_-]*["']?\s*[:=]\s*([A-Za-z0-9_~+\/=-]{8,})(?![A-Za-z0-9_~+\/=-])(?!\s*\()/gi)) {
+    if (secretShaped(match[1])) return true;
+  }
+  for (const match of value.matchAll(
+      /[?&#;](?:code|state|nonce|token|access_token|auth|key|signature|session|api[_-]?key)=([A-Za-z0-9_~+\/=-]{8,})/gi)) {
+    if (secretShaped(match[1])) return true;
+  }
+  if (/(?:^|[\s"'(=])\/\/[^\s/@:]+:[^\s/@]{4,}@/.test(value)) {
+    return true;
+  }
+  // Bearer/Basic/Token/ApiKey/Digest credential token
+  // (Authorization: Token <v>); prose words exempt, and
+  // the non-Bearer schemes need a secret-shaped value.
+  for (const match of value.matchAll(
+      /\b(Bearer|Basic|Token|ApiKey|Digest)\s+([A-Za-z0-9._~+\/=-]{8,})/gi)) {
+    if (/^(?:authentication|authorization|credentials?|security|scheme|header|challenge|token|session|validation|verification|expiry|rotation|handling|management|required|refresh)$/i
+        .test(match[2])) continue;
+    if (/^(?:Bearer|Basic)$/i.test(match[1])
+        ? match[2].length >= 12
+        : secretShaped(match[2])) return true;
   }
   return false;
 }

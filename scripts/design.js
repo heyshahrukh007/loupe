@@ -650,10 +650,23 @@ function parseAdr(fileName, text) {
   for (const value of findingsLines) {
     // Ids are comma/semicolon separated; a parenthetical
     // note after an id ("D-1 (dual-write)") is annotation,
-    // not part of the id.
+    // not part of the id. A negated label names nothing
+    // after the negation ("Findings: none, not D-1" and
+    // "Findings: D-2, not D-1" do not name D-1; "none" is
+    // an empty list, not an id) — PR #19 r2.
+    let negated = false;
     for (const part of value.replace(/\([^)]*\)/g, ' ')
         .split(/[,;\s]+/)) {
-      addFindingId(part);
+      const token = part.trim()
+        .replace(/^[`[(]+/, '').replace(/[`\]).;:]+$/, '');
+      if (!token) continue;
+      if (/^(?:none|not|no|never|excluding|except|without)$/i
+          .test(token) || /^(?:non|not)-/i.test(token)) {
+        negated = true;
+        continue;
+      }
+      if (/^(?:and|or)$/i.test(token)) continue;
+      if (!negated) addFindingId(part);
     }
   }
   // Prose acceptance: "This accepts finding D-1" (also

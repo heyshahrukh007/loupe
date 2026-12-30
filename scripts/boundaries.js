@@ -4435,13 +4435,9 @@ function loadTsConfig(root, gaps) {
         gaps.push({ scope: rel, reason: 'config exceeds size cap (' + MAX_CONFIG_BYTES + ' bytes); not read, path aliases from it unresolved' });
         return;
       }
-      if (SECRET_NAME.test(path.basename(file)) ||
-          isSecretCitationPath(rel) || underSecretDir(rel)) {
-        gaps.push({ scope: rel, reason: 'secret-named config not read; path aliases from it unresolved' });
-        return;
-      }
+      let real;
       try {
-        const real = fs.realpathSync(file);
+        real = fs.realpathSync(file);
         if (real !== rootReal &&
             !real.startsWith(rootReal + path.sep)) {
           gaps.push({ scope: rel, reason: 'config escapes the repository through a symlinked path; not read, path aliases from it unresolved' });
@@ -4449,6 +4445,20 @@ function loadTsConfig(root, gaps) {
         }
       } catch (error) {
         gaps.push({ scope: rel, reason: 'config not read (' + error.message + '); path aliases from it unresolved' });
+        return;
+      }
+      // Secret judgement runs on the realpath relative to
+      // the root too: a nested symlinked directory into an
+      // in-repo secret dir (configs/link -> secrets/) has a
+      // clean lexical path and an in-root realpath, and
+      // used to be read (PR #19 r2).
+      const relReal = path.relative(rootReal, real)
+        .split(path.sep).join('/');
+      if (SECRET_NAME.test(path.basename(file)) ||
+          isSecretCitationPath(rel) || underSecretDir(rel) ||
+          isSecretCitationPath(relReal) ||
+          underSecretDir(relReal)) {
+        gaps.push({ scope: rel, reason: 'secret-named config not read; path aliases from it unresolved' });
         return;
       }
       let parsed;
