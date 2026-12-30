@@ -3438,6 +3438,35 @@ function unknownKeyErrors(record, allowedInput, label) {
       [...allowed].join(', ') + ')');
 }
 
+// Credential names that carry their value in a URL path or
+// matrix segment (/token/<v>, /auth/<v>, ;state=<v>): ONE
+// definition for scanner-leads descriptor redaction and
+// supply-chain redactUrl, which drifted apart (PR #19 r2).
+const CREDENTIAL_URL_SEGMENT =
+  'token|secret|password|passwd|api[-_]?key|access[-_]?token|' +
+  'auth[-_]?token|session|credential|private[-_]?key|auth|code|' +
+  'state|nonce|key|signature|x-amz-signature|x-goog-signature|' +
+  'sig|reset|verification|magic|invite|confirmation';
+// A bare URL path segment that is a token until proven
+// otherwise: a long letter+digit segment, the same stem
+// wearing a file extension (<secret>.tgz), or a JWT-shaped
+// dotted segment. Dotted file/version segments
+// (express-4.18.2.tgz, v1.2.3) stay readable: their stem
+// carries dots/hyphens a token stem does not.
+function isSecretShapedUrlSegment(segment) {
+  const value = String(segment);
+  const parts = value.split('.');
+  if ((parts.length === 3 ||
+       (parts.length === 4 && /^[A-Za-z0-9]{1,10}$/.test(parts[3]))) &&
+      parts.slice(0, 3).every((part) =>
+        /^[A-Za-z0-9_-]{8,}$/.test(part))) return true;
+  const stem = parts.length === 2 ? parts[0] : value;
+  return /^[A-Za-z0-9_-]{12,}$/.test(stem) &&
+    /[A-Za-z]/.test(stem) && /\d/.test(stem) &&
+    (parts.length === 1 ||
+     (parts.length === 2 && /^[A-Za-z0-9]{1,10}$/.test(parts[1])));
+}
+
 // Pick only the named fields (when present) — exporters copy through
 // this so unknown keys can never ride into SARIF/baseline output even
 // if a validator missed them.
@@ -4246,6 +4275,8 @@ module.exports = {
   pickFields,
   assertNoSymlinkDirs,
   symlinkedRoot,
+  CREDENTIAL_URL_SEGMENT,
+  isSecretShapedUrlSegment,
   writeGuarded,
   CliUsageError,
   normalizeCliArgs,

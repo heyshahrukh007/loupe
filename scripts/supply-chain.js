@@ -41,6 +41,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   CONTROL_OR_BIDI, skipDirs, isPlainObject, cliGate, parseJsonStrict,
+  CREDENTIAL_URL_SEGMENT, isSecretShapedUrlSegment,
 } = require('./lib');
 
 const MAX_LOCK_BYTES = 32 * 1024 * 1024;
@@ -69,25 +70,42 @@ function redactUrl(value) {
         return at === -1 ? whole
           : scheme + '[redacted]@' + authority.slice(at + 1);
       })
+    // Protocol-relative userinfo (//user:pass@host) is the
+    // same credential with no scheme to anchor on.
+    .replace(/(^|[\s"'=(])(\/\/)([^\s/?#]*)/g,
+      (whole, before, slashes, authority) => {
+        const at = authority.lastIndexOf('@');
+        return at === -1 ? whole
+          : before + slashes + '[redacted]@' +
+            authority.slice(at + 1);
+      })
     // Matrix params (;token=<v>, ;jsessionid=<v>) carry
     // credentials in the path itself: keep the key name,
-    // redact every value, like query values below.
+    // redact every value, like query values below. A bare
+    // matrix segment (;secretvalue123) is a value with no
+    // name and redacts when secret-shaped.
     .replace(/;([A-Za-z][A-Za-z0-9_-]*)=[^\s;/?#&]*/g,
       ';$1=[redacted]')
+    .replace(/;([^\s;/?#&]+)/g, (whole, segment) =>
+      segment.length >= 8 && /[A-Za-z]/.test(segment) &&
+        /\d/.test(segment) ? ';[redacted]' : whole)
     // Credential pair / keyword segment in the path
-    // (/token=<v>, /token/<v>, /secret/<v>): the value
-    // after a credential name is a credential.
-    .replace(/\b(token|secret|password|passwd|api[-_]?key|access[-_]?token|auth[-_]?token|session|credential|private[-_]?key)=[^\s/?#&;]+/gi,
-      '$1=[redacted]')
-    .replace(/\/(token|secret|password|passwd|api[-_]?key|access[-_]?token|auth[-_]?token|session|credential|private[-_]?key)\/[^\s/?#]{8,}/gi,
-      '/$1/[redacted]')
-    // Bare token-shaped path segment (/secretvalue123/):
-    // a long letter+digit segment with no dot is a token
-    // until proven otherwise; dotted file/version
+    // (/token=<v>, /token/<v>, /auth/<v>, /code/<v>,
+    // /state/<v>, ;x-amz-signature=<v>): the value after a
+    // credential name is a credential. The name set is the
+    // shared CREDENTIAL_URL_SEGMENT (lib.js), aligned with
+    // scanner-leads descriptor redaction.
+    .replace(new RegExp('\\b(' + CREDENTIAL_URL_SEGMENT +
+      ')=[^\\s/?#&;]+', 'gi'), '$1=[redacted]')
+    .replace(new RegExp('\\/(' + CREDENTIAL_URL_SEGMENT +
+      ')\\/[^\\s/?#]{8,}', 'gi'), '/$1/[redacted]')
+    // Bare token-shaped path segment (/secretvalue123/,
+    // /secretvalue123.tgz, a JWT-shaped dotted segment):
+    // a token until proven otherwise; dotted file/version
     // segments (express-4.18.2.tgz) stay readable.
-    .replace(/\/([A-Za-z0-9_-]{12,})(?=\/|\?|#|\s|$)/g,
+    .replace(/\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?=\/|\?|#|\s|$)/g,
       (whole, segment) =>
-        /[A-Za-z]/.test(segment) && /\d/.test(segment)
+        isSecretShapedUrlSegment(segment)
           ? '/[redacted]' : whole)
     // Query/fragment values are credentials too (?token=,
     // ?_authToken=, ?api_key=, #access_token=): keep the key
@@ -98,8 +116,12 @@ function redactUrl(value) {
         const eq = pair.indexOf('=');
         if (eq !== -1) return pair.slice(0, eq + 1) + '[redacted]';
         // Bare fragment (git committish #semver:^1, #branch) is
-        // not a credential; a bare query segment may be a token.
-        return mark === '#' && !/^[A-Za-z0-9_-]{20,}$/.test(pair)
+        // not a credential; a secret-shaped bare fragment
+        // (#secretvalue123) or a bare query segment may be a
+        // token and redacts.
+        return mark === '#' &&
+          !/^[A-Za-z0-9_-]{20,}$/.test(pair) &&
+          !isSecretShapedUrlSegment(pair)
           ? pair : '[redacted]';
       }).join('&'))
     .replace(/\b(Authorization\s*:\s*(?:Basic|Bearer|Digest|Token)\s+)\S+/gi,

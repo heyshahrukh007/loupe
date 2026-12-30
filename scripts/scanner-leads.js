@@ -52,7 +52,7 @@ const {
   writeGuarded, cliGate, inside, isWholeTreePattern,
   isMatchAllPattern, TREE_NAMES, segmentMatchesName, expandBraces,
   foldConfusables, controlNameAt, INVISIBLE_STRIP, caseExactRegExp,
-  symlinkedRoot,
+  symlinkedRoot, CREDENTIAL_URL_SEGMENT, isSecretShapedUrlSegment,
 } = require('./lib');
 const { assertNoSymlinkDirs, scopeCovers, dispositionSuppresses } =
   require('./baseline');
@@ -474,14 +474,27 @@ function isCredentialXmlName(name) {
 // used to restore URL-embedded secrets verbatim, and
 // publicKey=<anything> was stashed unconditionally).
 function descriptorValue(value) {
-  let bare = String(value).replace(/^["']|["']$/g, '');
-  bare = bare.split(/[?#]/)[0].replace(/;[^/]*$/, '');
+  // Judge the base that would be stashed: redact first, so a
+  // secret riding in a matrix param, path segment, query,
+  // fragment, or userinfo does not make the whole URL a
+  // non-descriptor (the stash then restores the redacted
+  // form, base readable), and a bare blob stays a blob.
+  let bare = redactDescriptorValue(
+    String(value).replace(/^["']|["']$/g, ''));
+  bare = bare.split(/[?#]/)[0]
+    .replace(/;[^/?#]*/g, '')
+    .replace(/\/\[redacted\]/g, '')
+    .replace(/\[redacted\]@/g, '');
   const slash = bare.indexOf('/', bare.indexOf('://') + 3);
   const authorityEnd = slash === -1 ? bare.length : slash;
   const at = bare.lastIndexOf('@', authorityEnd - 1);
   if (at !== -1) bare = bare.slice(at + 1);
   if (/^\d+(?:\.\d+)?$/.test(bare)) return true;
   if (/^[A-Za-z][A-Za-z-]{0,30}$/.test(bare)) return true;
+  // SSH public-key type names describe the key, they do
+  // not carry it (publicKey=ssh-ed25519 stays readable).
+  if (/^(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-(?:ssh-ed25519|ecdsa-sha2-nistp256)(?:@openssh\.com)?)$/
+      .test(bare)) return true;
   // Path and short-id descriptor values
   // (cookiePath=/app, keyId=key-1, round 44).
   if (/^\/[A-Za-z0-9._~/-]*$/.test(bare)) return true;
@@ -495,21 +508,45 @@ function descriptorValue(value) {
     !/[A-Z]{4,}\d/.test(bare);
 }
 // Redact the credential-carrying parts of a descriptor
-// URL value (userinfo, matrix params, every query and
-// fragment value) while keeping the base and parameter
-// names readable for diagnosis.
+// URL value (userinfo including protocol-relative, matrix
+// params named or bare, credential path segments, bare
+// token-shaped segments, every query and fragment value)
+// while keeping the base and parameter names readable for
+// diagnosis. Segment rules are the shared lib.js set,
+// aligned with supply-chain redactUrl (PR #19 r2).
 function redactDescriptorValue(value) {
   const quote = /^["']/.test(value) ? value[0] : '';
   let bare = quote ? value.slice(1, -1) : value;
   bare = bare.replace(
-    /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/?#]*@/i,
+    /^([A-Za-z][A-Za-z0-9+.-]*:\/\/|\/\/)[^\s/?#]*@/i,
     '$1[redacted]@');
-  if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(bare)) {
+  if (!/^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\//.test(bare)) {
     // Scheme-less user:pass@host spelling.
     bare = bare.replace(/^[^\s/?#]*:[^\s/?#]*@/, '[redacted]@');
   }
   bare = bare.replace(/;([A-Za-z][A-Za-z0-9_-]*)=[^\s;/?#&]*/g,
     ';$1=[redacted]');
+  bare = bare.replace(/;([^\s;/?#&]+)/g, (whole, segment) =>
+    segment.length >= 8 && /[A-Za-z]/.test(segment) &&
+      /\d/.test(segment) ? ';[redacted]' : whole);
+  // Credential pair / keyword segment in the path
+  // (/reset/<v>, /token/<v>, /auth/<v>, /auth=<v>) and
+  // bare token-shaped segments (/<secret>/login,
+  // /<secret>.tgz, JWT-shaped): path part only, query and
+  // fragment values redact whole below.
+  const tailAt = bare.search(/[?#]/);
+  let head = tailAt === -1 ? bare : bare.slice(0, tailAt);
+  const tail = tailAt === -1 ? '' : bare.slice(tailAt);
+  head = head
+    .replace(new RegExp('\\b(' + CREDENTIAL_URL_SEGMENT +
+      ')=[^\\s/?#&;]+', 'gi'), '$1=[redacted]')
+    .replace(new RegExp('\\/(' + CREDENTIAL_URL_SEGMENT +
+      ')\\/[^\\s/?#]{8,}', 'gi'), '/$1/[redacted]')
+    .replace(/\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?=\/|$)/g,
+      (whole, segment) =>
+        isSecretShapedUrlSegment(segment)
+          ? '/[redacted]' : whole);
+  bare = head + tail;
   bare = bare.replace(/([?#])([^\s#]*)/g, (whole, mark, rest) =>
     mark + rest.split('&').map((pair) => {
       const eq = pair.indexOf('=');
@@ -524,7 +561,9 @@ function redactXmlCredentials(text) {
   return text.replace(
     /<((?:[A-Za-z0-9_-]+:)?[A-Za-z][A-Za-z0-9_-]*)((?:\s[^>]*)?)>(?:([\s\S]*?)<\/\1\s*>|([^<]+))/g,
     (match, name, attrs, inner, bare) => {
-      if (isCredentialXmlName(name)) {
+      if (isCredentialXmlName(name) ||
+          /^(?:[A-Za-z0-9_-]+:)?(?:nonce|pkce|oauth[_-]?state|oauthState)$/i
+            .test(name)) {
         return '<' + name + '>[redacted]</' + name + '>';
       }
       const innerText = inner !== undefined ? inner : bare;
@@ -539,7 +578,7 @@ function redactXmlCredentials(text) {
       // A URL element value keeps its base; query,
       // fragment, matrix, and userinfo secrets redact.
       if (innerText && !innerText.includes('<') &&
-          /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(innerText.trim())) {
+          /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\//.test(innerText.trim())) {
         const redacted = redactDescriptorValue(innerText.trim());
         if (redacted !== innerText.trim()) {
           return '<' + name + attrs + '>' + redacted +
@@ -722,6 +761,19 @@ function isCredentialNameShape(name) {
   // name suffix: dataSourceName redacts in every
   // shape (round 44).
   if (compact.includes('datasource')) return true;
+  // oauth_state/oauthState carries the CSRF state value in
+  // every shape; bare state does not (common word).
+  if (tokens.includes('oauth') && tokens.includes('state')) {
+    return true;
+  }
+  // Compound nonce/pkce names (nonceValue, pkceVerifier)
+  // carry the value; the bare names redact only
+  // secret-shaped assignments / XML element text, so
+  // nonce=required stays readable prose.
+  if (tokens.length > 1 &&
+      (tokens.includes('nonce') || tokens.includes('pkce'))) {
+    return true;
+  }
   if (DESCRIPTOR_SUFFIX_TOKENS.has(last)) return false;
   if (tokens[tokens.length - 2] === 'http' &&
       last === 'only') return false;
@@ -1137,11 +1189,24 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     return stashProtected(
       match.slice(0, at) + redacted + match.slice(at + value.length));
   };
-  text = text.replace(
-    /\b[A-Za-z][A-Za-z0-9_-]*?(?:Policy|Type|Consent|Counts?|Length|Expiry|Expires|Lifetime|Rotation|Version|Domain|Issuer|Name|Min|Max|Days|Hours|Minutes|Seconds|Format|Strength|Secure|HttpOnly|ResetUrl|ResetURL|ResetUri|Ttl|TTL|Required|SameSite|Path|Timeout|Method|Provider|Size|Enabled|Helper|Scheme|_policy|_type|_consent|_counts?|_length|_expiry|_expires|_lifetime|_rotation|_version|_domain|_issuer|_name|_min|_max|_days|_hours|_minutes|_seconds|_format|_strength|_secure|_http_only|_reset_url|_reset_uri|_ttl|_required|_same_site|_path|_timeout|_method|_provider|_size|_enabled|_helper|_scheme)["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
+  // An unquoted URL/path value may carry matrix params
+  // (;id=<v>, ;b=<v>/c, bare ;<v>): capture through ';' for
+  // URL-shaped values so the matrix part is judged and
+  // redacted with the value, instead of leaking past a
+  // capture that stopped at ';' (PR #19 r2). A non-URL
+  // descriptor still stops at ';', so a following
+  // assignment is never swallowed into the stash.
+  const descriptorCapture =
+    '("[^"]*"|\'[^\']*\'|' +
+    '(?:[A-Za-z][A-Za-z0-9+.-]*://|//|/)[^\\s,}\\]]+|' +
+    '[^\\s,;}\\]]+)';
+  text = text.replace(new RegExp(
+    '\\b[A-Za-z][A-Za-z0-9_-]*?(?:Policy|Type|Consent|Counts?|Length|Expiry|Expires|Lifetime|Rotation|Version|Domain|Issuer|Name|Min|Max|Days|Hours|Minutes|Seconds|Format|Strength|Secure|HttpOnly|ResetUrl|ResetURL|ResetUri|Ttl|TTL|Required|SameSite|Path|Timeout|Method|Provider|Size|Enabled|Helper|Scheme|_policy|_type|_consent|_counts?|_length|_expiry|_expires|_lifetime|_rotation|_version|_domain|_issuer|_name|_min|_max|_days|_hours|_minutes|_seconds|_format|_strength|_secure|_http_only|_reset_url|_reset_uri|_ttl|_required|_same_site|_path|_timeout|_method|_provider|_size|_enabled|_helper|_scheme)["\']?\\s*[:=]\\s*' +
+    descriptorCapture, 'g'),
     (match, value) => stashDescriptor(match, value));
-  text = text.replace(
-    /\b(?:passwords?|tokens?|secrets?|cookies?|sessions?|credentials?|auth|keys?)\s+(?:policy|type|consent|counts?|length|expiry|expires|lifetime|rotation|version|domain|issuer|name)\s+(?:is\s+|[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+  text = text.replace(new RegExp(
+    '\\b(?:passwords?|tokens?|secrets?|cookies?|sessions?|credentials?|auth|keys?)\\s+(?:policy|type|consent|counts?|length|expiry|expires|lifetime|rotation|version|domain|issuer|name)\\s+(?:is\\s+|[:=]\\s*)' +
+    descriptorCapture, 'gi'),
     (match, value) => stashDescriptor(match, value));
   // Algorithm descriptors carry an algorithm name
   // (tokenAlgorithm=RS256, secretAlgorithm=HS256), not
@@ -1157,8 +1222,9 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   // a credential-shaped blob under the same name is
   // not stashed and redacts below (round 31 pins
   // callback_url=<blob> redacting).
-  text = text.replace(
-    /(["']?)\b((?:login|service|api|base|site|home|upload|callback|redirect|auth|logout|register)(?:Url|Uri|_url|_uri))\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+  text = text.replace(new RegExp(
+    '(["\']?)\\b((?:login|service|api|base|site|home|upload|callback|redirect|auth|logout|register)(?:Url|Uri|_url|_uri))\\1(\\s*[:=]\\s*)' +
+    descriptorCapture, 'gi'),
     (match, quote, name, separator, value) =>
       stashDescriptor(match, value));
   // keyId names an identifier and publicKey is
@@ -1167,8 +1233,9 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   // but only in descriptor shape. A blob under
   // publicKey is indistinguishable from a credential
   // and redacts; it is never stashed unconditionally.
-  text = text.replace(
-    /(["']?)\b(keyId|key_id|publicKey|public_key)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
+  text = text.replace(new RegExp(
+    '(["\']?)\\b(keyId|key_id|publicKey|public_key)\\1(\\s*[:=]\\s*)' +
+    descriptorCapture, 'g'),
     (match, quote, name, separator, value) => {
       if (descriptorValue(value)) {
         return stashDescriptor(match, value);
@@ -1186,6 +1253,26 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     /(\b(?:keytool|jarsigner)\b[^;|&]*?)(-(?:keystore|truststore)\s+\S+)/gi,
     (match, prefix, flagValue) =>
       prefix + stashProtected(flagValue));
+  // Bare state/nonce/oauth_state/pkce assignments carry a
+  // credential only when the value is secret-shaped
+  // (state=active / state=pending_review / nonce=required
+  // are prose and stay; state=<secret> redacts). The
+  // specific names (nonce/pkce/oauth_state) redact at a
+  // lower bar than the common word 'state'.
+  text = text.replace(
+    /(["']?)\b(oauth[_-]?state|oauthState|state|nonce|pkce(?:[_-]?(?:verifier|challenge))?|code[_-]?challenge)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+    (match, quote, name, separator, value) => {
+      const bare = value.replace(/^["']|["']$/g, '');
+      const specific = !/^state$/i.test(name);
+      const secretShaped = bare !== '[redacted]' &&
+        /[A-Za-z]/.test(bare) && /\d/.test(bare) &&
+        bare.length >= (specific ? 8 : 12);
+      if (!secretShaped) return match;
+      const redacted = value.startsWith('"')
+        ? '"[redacted]"' : value.startsWith("'")
+          ? "'[redacted]'" : '[redacted]';
+      return quote + name + quote + separator + redacted;
+    });
   text = redactCredentialNameShapes(text);
   text = redactCliFlagOccurrences(text);
   // Command phrases whose "auth" is a subcommand word,
