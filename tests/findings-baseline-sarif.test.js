@@ -453,12 +453,19 @@ describe('round-4 regressions', () => {
     const baseline = createBaseline(root, doc([]));
     assert.equal(baseline.files['prod.tfvars'], 'secret:present');
     assert.equal(baseline.files['secrets/prod.json'], 'secret:present');
+    fs.writeFileSync(path.join(root, 'src', 'secrets.ts'), 'export const s = 1;\n');
+    fs.writeFileSync(path.join(root, 'src', 'credentials.js'), 'export const c = 1;\n');
+    const hashed = createBaseline(root, doc([]));
+    assert.match(hashed.files['src/secrets.ts'], /^[0-9a-f]{64}/);
+    assert.match(hashed.files['src/credentials.js'], /^[0-9a-f]{64}/);
+    fs.writeFileSync(path.join(root, 'src', 'secrets.ts'), 'export const s = 2;\n');
+    assert.ok(compareBaseline(root, hashed, null).changedFiles.includes('src/secrets.ts'));
     if (process.platform !== 'win32') {
       fs.chmodSync(path.join(root, 'src', 'other.js'), 0o777);
       assert.ok(compareBaseline(root, baseline, null).changedFiles.includes('src/other.js'));
-      fs.chmodSync(path.join(root, 'src', 'other.js'), 0o070);
+      fs.chmodSync(path.join(root, 'src', 'other.js'), 0o750);
       const padded = createBaseline(root, doc([]));
-      assert.match(padded.files['src/other.js'], /:070$/);
+      assert.match(padded.files['src/other.js'], /:750$/);
       assert.deepEqual(validateBaseline(padded), []);
     } else {
       for (const hash of Object.values(baseline.files)) {

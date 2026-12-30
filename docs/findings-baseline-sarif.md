@@ -88,8 +88,9 @@ The baseline records a content hash per file (streamed; on POSIX the
 permission bits are stored too so executable/world-writable flips show
 up; Windows omits them because it does not keep Unix modes; symlink
 targets included; `.git`, `node_modules`, `.loupe`, `dist`,
-`build`, `.next`, `coverage`, `.turbo`, and secret files such as
-`.env*`, `*.pem`, `*.key`, `credentials*` are not hashed — a finding in
+`build`, `.next`, `coverage`, `.turbo`, and secret stores such as
+`.env*`, `*.pem`, `*.key`, `credentials.json`, and files under
+`secrets/` or `credentials/` are not hashed — a finding in
 an unhashed file cannot be baselined, since its changes could never be
 detected) plus each finding's stable
 fingerprint (category + file + sink/title — line moves do not change

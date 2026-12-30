@@ -77,14 +77,23 @@ function fileRecordChanged(current, baseline) {
 function isSecretFile(relative, name) {
   const lowerName = name.toLowerCase();
   const lowerRel = relative.toLowerCase();
+  // Directories that hold secret stores stay unhashed even if a file
+  // inside looks like source (`secrets/token.ts`).
+  if (/(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|secrets|credentials)\//.test(lowerRel)) {
+    return true;
+  }
+  // Ordinary source is hashed: `src/secrets.ts` and `credentials.js`
+  // are code, not secret stores.
+  if (/\.(cjs|mjs|js|jsx|ts|tsx|py|go|rs|java|kt|rb|php|cs|swift)$/.test(lowerName)) {
+    return false;
+  }
   return /^\.env($|\.)/.test(lowerName) || lowerName.endsWith('.env') ||
     ['.envrc', '.npmrc', '.netrc', '.git-credentials', '.pypirc', 'auth.json']
       .includes(lowerName) ||
     /^(id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials|secrets?\.|service-account)/.test(lowerName) ||
     lowerName.includes('credentials') ||
     /\.(pem|key|p12|pfx|keystore|jks|kdbx|ppk|tfvars)$/.test(lowerName) ||
-    lowerName.startsWith('terraform.tfstate') ||
-    /(^|\/)(\.aws|\.ssh|\.kube|\.gnupg|\.docker|secrets|credentials)\//.test(lowerRel);
+    lowerName.startsWith('terraform.tfstate');
 }
 
 function skipFile(relative, name) {
