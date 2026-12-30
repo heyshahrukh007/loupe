@@ -90,7 +90,11 @@ descriptor values stay readable in every shape
 `authProvider`, `keySize`, `keyId`, `authEnabled`,
 `mfaEnabled`, `credentialHelper`/`credentialProvider`,
 `authScheme`/`authorizationScheme`/`bearerScheme`,
-`publicKey`, `loginUrl=https://…` and the
+`publicKey` in descriptor shape only (a blob under
+`publicKey` redacts — it is indistinguishable from a
+credential), `loginUrl=https://…` (query/fragment/
+matrix/userinfo secrets in a descriptor URL redact;
+the base stays readable) and the
 service/api/base/site/home/upload/callback/redirect/
 auth/logout/register URL names; a credential-shaped
 blob under a descriptor name still redacts, and

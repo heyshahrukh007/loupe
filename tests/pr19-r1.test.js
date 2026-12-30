@@ -185,3 +185,61 @@ describe('pr19 quality M1/S1 system-design report', () => {
     }
   });
 });
+
+describe('pr19 security M1 scanner-leads descriptor stash', () => {
+  const { sanitizeText } = require('../scripts/scanner-leads');
+  const SECRET = 'secret' + 'value123';
+  const HEX = 'dead' + 'beef123456';
+
+  it('URL-embedded secrets in descriptor values redact', () => {
+    for (const text of [
+      'passwordResetUrl=https://example.com/reset?token=' + HEX,
+      'loginUrl=https://example.com/login?code=' + SECRET,
+      '"loginUrl": "https://example.com/login?code=' + SECRET + '"',
+      'loginUrl: https://example.com/login?code=' + SECRET,
+      '<loginUrl>https://example.com/login?code=' + SECRET +
+        '</loginUrl>',
+      'loginUrl=https://user:' + SECRET + '@example.com/login',
+      'loginUrl=https://example.com/login#access_token=' + SECRET,
+      'callbackUrl=https://example.com/cb?state=' + SECRET,
+      'cookieDomain=example.com?token=' + HEX,
+      'tokenIssuer=https://auth.example.com?token=' + HEX,
+      'passwordResetUrl=https://example.com/reset;token=' + HEX,
+    ]) {
+      const out = sanitizeText(text);
+      assert.ok(!out.includes(SECRET) && !out.includes(HEX),
+        text + ' => ' + out);
+    }
+  });
+
+  it('publicKey blob shapes redact in every shape', () => {
+    for (const text of [
+      'publicKey=' + SECRET,
+      'publicKey=EXAMPLEVALUE123',
+      '"publicKey": "' + SECRET + '"',
+      'publicKey: ' + SECRET,
+      '<publicKey>' + SECRET + '</publicKey>',
+      'public_key=' + SECRET,
+    ]) {
+      const out = sanitizeText(text);
+      assert.ok(!out.includes(SECRET) &&
+        !out.includes('EXAMPLEVALUE123'), text + ' => ' + out);
+    }
+  });
+
+  it('legitimate descriptors stay readable (controls)', () => {
+    for (const text of [
+      'passwordResetUrl=https://example.com/reset',
+      'loginUrl=https://example.com/login',
+      'callbackUrl=https://example.com/callback',
+      'cookieDomain=example.com',
+      'tokenIssuer=auth.example.com',
+      'passwordPolicy=strong',
+      'publicKey=ssh-rsa',
+      '<publicKey>alice</publicKey>',
+      'keyId=key-1',
+    ]) {
+      assert.equal(sanitizeText(text), text, text);
+    }
+  });
+});

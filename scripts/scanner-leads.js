@@ -459,12 +459,88 @@ function isCredentialXmlName(name) {
   // benign descriptors preserved in every shape).
   return isCredentialNameShape(name);
 }
+// A descriptor value describes the credential, it does
+// not carry it: a number, a word, a domain/URL/name, a
+// path, or a short id. The shape is judged on the base
+// before any query/fragment/matrix/userinfo part, so a
+// benign loginUrl stays a descriptor while the secret
+// riding in ?code= / #access_token= / user:pass@ is
+// redacted by redactDescriptorValue before the value is
+// stashed past the keyword patterns (PR #19 r1: the stash
+// used to restore URL-embedded secrets verbatim, and
+// publicKey=<anything> was stashed unconditionally).
+function descriptorValue(value) {
+  let bare = String(value).replace(/^["']|["']$/g, '');
+  bare = bare.split(/[?#]/)[0].replace(/;[^/]*$/, '');
+  const slash = bare.indexOf('/', bare.indexOf('://') + 3);
+  const authorityEnd = slash === -1 ? bare.length : slash;
+  const at = bare.lastIndexOf('@', authorityEnd - 1);
+  if (at !== -1) bare = bare.slice(at + 1);
+  if (/^\d+(?:\.\d+)?$/.test(bare)) return true;
+  if (/^[A-Za-z][A-Za-z-]{0,30}$/.test(bare)) return true;
+  // Path and short-id descriptor values
+  // (cookiePath=/app, keyId=key-1, round 44).
+  if (/^\/[A-Za-z0-9._~/-]*$/.test(bare)) return true;
+  if (/^[A-Za-z][A-Za-z-]*-\d{1,6}$/.test(bare)) {
+    return true;
+  }
+  // Domain / URL / name values: lowercase-led, dotted
+  // or slashed, no credential-shaped segment.
+  return /^[a-z][a-z0-9._~:/!$&()*+,;=%-]*$/.test(bare) &&
+    /[./]/.test(bare) &&
+    !/[A-Z]{4,}\d/.test(bare);
+}
+// Redact the credential-carrying parts of a descriptor
+// URL value (userinfo, matrix params, every query and
+// fragment value) while keeping the base and parameter
+// names readable for diagnosis.
+function redactDescriptorValue(value) {
+  const quote = /^["']/.test(value) ? value[0] : '';
+  let bare = quote ? value.slice(1, -1) : value;
+  bare = bare.replace(
+    /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^\s/?#]*@/i,
+    '$1[redacted]@');
+  if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(bare)) {
+    // Scheme-less user:pass@host spelling.
+    bare = bare.replace(/^[^\s/?#]*:[^\s/?#]*@/, '[redacted]@');
+  }
+  bare = bare.replace(/;([A-Za-z][A-Za-z0-9_-]*)=[^\s;/?#&]*/g,
+    ';$1=[redacted]');
+  bare = bare.replace(/([?#])([^\s#]*)/g, (whole, mark, rest) =>
+    mark + rest.split('&').map((pair) => {
+      const eq = pair.indexOf('=');
+      if (eq !== -1) return pair.slice(0, eq + 1) + '[redacted]';
+      return mark === '#' &&
+        /^[A-Za-z][A-Za-z-]{0,30}$/.test(pair)
+        ? pair : '[redacted]';
+    }).join('&'));
+  return quote ? quote + bare + quote : bare;
+}
 function redactXmlCredentials(text) {
   return text.replace(
     /<((?:[A-Za-z0-9_-]+:)?[A-Za-z][A-Za-z0-9_-]*)((?:\s[^>]*)?)>(?:([\s\S]*?)<\/\1\s*>|([^<]+))/g,
     (match, name, attrs, inner, bare) => {
       if (isCredentialXmlName(name)) {
         return '<' + name + '>[redacted]</' + name + '>';
+      }
+      const innerText = inner !== undefined ? inner : bare;
+      // publicKey is public material only in descriptor
+      // shape; a blob under the name redacts like a
+      // credential (it is indistinguishable from one).
+      if (/^(?:[A-Za-z0-9_-]+:)?(?:publicKey|public_key)$/
+          .test(name) && innerText &&
+          !descriptorValue(innerText.trim())) {
+        return '<' + name + '>[redacted]</' + name + '>';
+      }
+      // A URL element value keeps its base; query,
+      // fragment, matrix, and userinfo secrets redact.
+      if (innerText && !innerText.includes('<') &&
+          /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(innerText.trim())) {
+        const redacted = redactDescriptorValue(innerText.trim());
+        if (redacted !== innerText.trim()) {
+          return '<' + name + attrs + '>' + redacted +
+            '</' + name + '>';
+        }
       }
       if (inner !== undefined && inner.includes('<')) {
         return '<' + name + attrs + '>' +
@@ -1045,30 +1121,24 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     protectedCounts.push(match);
     return '\uE004' + (protectedCounts.length - 1) + '\uE005';
   };
-  const descriptorValue = (value) => {
-    const bare = value.replace(/^["']|["']$/g, '');
-    if (/^\d+(?:\.\d+)?$/.test(bare)) return true;
-    if (/^[A-Za-z][A-Za-z-]{0,30}$/.test(bare)) return true;
-    // Path and short-id descriptor values
-    // (cookiePath=/app, keyId=key-1, round 44).
-    if (/^\/[A-Za-z0-9._~/-]*$/.test(bare)) return true;
-    if (/^[A-Za-z][A-Za-z-]*-\d{1,6}$/.test(bare)) {
-      return true;
-    }
-    // Domain / URL / name values: lowercase-led, dotted
-    // or slashed, no credential-shaped segment.
-    return /^[a-z][a-z0-9._~:/?#@!$&()*+,;=%-]*$/.test(bare) &&
-      /[./]/.test(bare) &&
-      !/[A-Z]{4,}\d/.test(bare);
+  // Stash a descriptor assignment past the keyword
+  // patterns, with any URL-embedded secret (query,
+  // fragment, matrix param, userinfo) redacted first:
+  // the stash must never restore a secret verbatim.
+  const stashDescriptor = (match, value) => {
+    if (!descriptorValue(value)) return match;
+    const redacted = redactDescriptorValue(value);
+    if (redacted === value) return stashProtected(match);
+    const at = match.lastIndexOf(value);
+    return stashProtected(
+      match.slice(0, at) + redacted + match.slice(at + value.length));
   };
   text = text.replace(
     /\b[A-Za-z][A-Za-z0-9_-]*?(?:Policy|Type|Consent|Counts?|Length|Expiry|Expires|Lifetime|Rotation|Version|Domain|Issuer|Name|Min|Max|Days|Hours|Minutes|Seconds|Format|Strength|Secure|HttpOnly|ResetUrl|ResetURL|ResetUri|Ttl|TTL|Required|SameSite|Path|Timeout|Method|Provider|Size|Enabled|Helper|Scheme|_policy|_type|_consent|_counts?|_length|_expiry|_expires|_lifetime|_rotation|_version|_domain|_issuer|_name|_min|_max|_days|_hours|_minutes|_seconds|_format|_strength|_secure|_http_only|_reset_url|_reset_uri|_ttl|_required|_same_site|_path|_timeout|_method|_provider|_size|_enabled|_helper|_scheme)["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
-    (match, value) => descriptorValue(value)
-      ? stashProtected(match) : match);
+    (match, value) => stashDescriptor(match, value));
   text = text.replace(
     /\b(?:passwords?|tokens?|secrets?|cookies?|sessions?|credentials?|auth|keys?)\s+(?:policy|type|consent|counts?|length|expiry|expires|lifetime|rotation|version|domain|issuer|name)\s+(?:is\s+|[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
-    (match, value) => descriptorValue(value)
-      ? stashProtected(match) : match);
+    (match, value) => stashDescriptor(match, value));
   // Algorithm descriptors carry an algorithm name
   // (tokenAlgorithm=RS256, secretAlgorithm=HS256), not
   // a credential; a blob under the same name redacts.
@@ -1086,16 +1156,25 @@ function sanitizeText(value, max = MAX_MESSAGE) {
   text = text.replace(
     /(["']?)\b((?:login|service|api|base|site|home|upload|callback|redirect|auth|logout|register)(?:Url|Uri|_url|_uri))\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
     (match, quote, name, separator, value) =>
-      descriptorValue(value) ? stashProtected(match) : match);
+      stashDescriptor(match, value));
   // keyId names an identifier and publicKey is
   // public material (round 44): both stay readable
-  // in assignment/JSON shape like their XML form.
+  // in assignment/JSON shape like their XML form --
+  // but only in descriptor shape. A blob under
+  // publicKey is indistinguishable from a credential
+  // and redacts; it is never stashed unconditionally.
   text = text.replace(
     /(["']?)\b(keyId|key_id|publicKey|public_key)\1(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/g,
-    (match, quote, name, separator, value) =>
-      name.toLowerCase().startsWith('public') ||
-        descriptorValue(value)
-        ? stashProtected(match) : match);
+    (match, quote, name, separator, value) => {
+      if (descriptorValue(value)) {
+        return stashDescriptor(match, value);
+      }
+      if (!name.toLowerCase().startsWith('public')) return match;
+      const redacted = value.startsWith('"')
+        ? '"[redacted]"' : value.startsWith("'")
+          ? "'[redacted]'" : '[redacted]';
+      return quote + name + quote + separator + redacted;
+    });
   // keytool -list -keystore <file> names a file, not
   // a credential (round 44); -storepass/-keypass
   // values still redact via the CLI flag specs.

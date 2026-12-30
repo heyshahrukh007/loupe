@@ -240,7 +240,7 @@ describe('r44a M5 sanitize one name-shape rule', () => {
       ['bearerScheme', 'Bearer'],
       ['logoutUrl', 'https://evil.example/logout'],
       ['registerUrl', 'https://evil.example/register'],
-      ['publicKey', VALUE],
+      ['publicKey', 'ssh-rsa'],
     ];
     for (const [name, value] of descriptors) {
       for (const shape of [name + '=' + value,
