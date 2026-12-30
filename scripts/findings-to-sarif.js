@@ -30,17 +30,32 @@ function ruleId(category, severity) {
   return 'loupe/' + slug + '-' + hash + '/' + severity.toLowerCase();
 }
 
-function toSarif(doc, version) {
+function diskRel(root, file) {
+  const canonical = String(file || '').replace(/\\/g, '/');
+  if (!root || process.platform !== 'win32') return canonical;
+  try {
+    const real = fs.realpathSync.native(path.resolve(root, canonical));
+    const relative = path.relative(root, real).split(path.sep).join('/');
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return canonical;
+    return relative;
+  } catch (_) {
+    return canonical;
+  }
+}
+
+function toSarif(doc, version, root) {
   const seen = new Set();
-  const included = doc.findings.filter((finding) => {
-    if (['refuted', 'unclear'].includes(verdictOf(finding))) return false;
+  const included = [];
+  for (const finding of doc.findings) {
+    if (['refuted', 'unclear'].includes(verdictOf(finding))) continue;
+    const stored = { ...finding, file: diskRel(root, finding.file) };
     const key = process.platform === 'win32'
-      ? fingerprint({ ...finding, file: String(finding.file || '').toLowerCase() })
-      : fingerprint(finding);
-    if (seen.has(key)) return false;
+      ? fingerprint({ ...stored, file: stored.file.toLowerCase() })
+      : fingerprint(stored);
+    if (seen.has(key)) continue;
     seen.add(key);
-    return true;
-  });
+    included.push(stored);
+  }
   const rules = new Map();
   for (const finding of included) {
     const id = ruleId(finding.category, finding.severity);
@@ -135,7 +150,7 @@ function main(argv) {
   }
   let version;
   try { version = require('../package.json').version; } catch (_) { version = undefined; }
-  const sarif = JSON.stringify(toSarif(doc, version), null, 2) + '\n';
+  const sarif = JSON.stringify(toSarif(doc, version, process.cwd()), null, 2) + '\n';
   try {
     if (out) {
       // Refuse writing through a symlinked directory component.

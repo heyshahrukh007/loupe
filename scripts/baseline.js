@@ -545,7 +545,8 @@ function main(argv) {
     if (command === 'create') {
       const out = path.resolve(root, args.out || path.join('.loupe', 'baseline.json'));
       if (!inside(root, out)) throw new Error('--out must stay inside --root: ' + out);
-      if (path.relative(root, out).split(path.sep)[0] === '.git') {
+      const outTop = path.relative(root, out).split(path.sep)[0];
+      if ((process.platform === 'win32' ? outTop.toLowerCase() : outTop) === '.git') {
         throw new Error('--out must not be inside .git/');
       }
       assertNoSymlinkDirs(root, out);

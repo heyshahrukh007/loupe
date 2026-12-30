@@ -628,3 +628,34 @@ describe('round-7 regressions', () => {
     assert.deepEqual(compareBaseline(root, baseline, null).changedFiles, []);
   });
 });
+
+describe('round-8 regressions', () => {
+  it('SARIF uses the on-disk finding path on Windows', () => {
+    const root = tempRepo();
+    const disk = fs.readdirSync(path.join(root, 'src'))
+      .find((name) => name.toLowerCase() === 'invoices.js');
+    const spelled = disk === 'invoices.js' ? 'src/Invoices.js' : 'src/invoices.js';
+    const sarif = toSarif(doc([finding({ file: spelled })]), '1.1.0', root);
+    const result = sarif.runs[0].results[0];
+    if (process.platform === 'win32') {
+      assert.equal(result.locations[0].physicalLocation.artifactLocation.uri, 'src/' + disk);
+      assert.equal(result.partialFingerprints.loupeFindingId,
+        fingerprint(finding({ file: 'src/' + disk })));
+    } else {
+      assert.equal(result.locations[0].physicalLocation.artifactLocation.uri, spelled);
+    }
+  });
+
+  it('create refuses .git output with different casing on Windows', () => {
+    if (process.platform !== 'win32') return;
+    const root = tempRepo();
+    const findingsFile = path.join(root, 'findings.json');
+    fs.writeFileSync(findingsFile, JSON.stringify(doc([finding()])));
+    assert.throws(() => execFileSync(process.execPath,
+      [path.join(__dirname, '..', 'scripts', 'baseline.js'),
+        'create', '--root', root, '--findings', findingsFile,
+        '--out', '.Git/baseline.json', '--allow-unignored'],
+      { encoding: 'utf8', stdio: 'pipe' }), /inside \.git/);
+    assert.equal(fs.existsSync(path.join(root, '.git', 'baseline.json')), false);
+  });
+});
