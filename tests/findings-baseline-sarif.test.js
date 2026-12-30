@@ -502,6 +502,21 @@ describe('round-4 regressions', () => {
 });
 
 describe('round-5 regression', () => {
+  it('Windows finding paths and --files match hashed POSIX keys', () => {
+    const root = tempRepo();
+    const cased = finding({ file: 'src/Invoices.js' });
+    if (process.platform === 'win32') {
+      const baseline = createBaseline(root, doc([cased]));
+      assert.equal(baseline.findings[0].file, 'src/invoices.js');
+      const subset = createBaseline(root, doc([finding()]), {
+        files: ['src\\invoices.js'],
+      });
+      assert.ok(subset.files['src/invoices.js']);
+    } else {
+      assert.throws(() => createBaseline(root, doc([cased])), /not content-hashed/);
+    }
+  });
+
   it('custom in-repo baseline path does not self-pollute', () => {
     const root = tempRepo();
     fs.writeFileSync(path.join(root, '.gitignore'), '.loupe/\nbaseline.json\n');

@@ -101,6 +101,22 @@ function skipFile(relative, name) {
   return !relative.includes('/') && (name === 'findings.json' || name.endsWith('.sarif'));
 }
 
+function canonicalRel(file) {
+  return String(file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+// Walk keys are the on-disk POSIX path. Windows treats path case as
+// insignificant, so a finding spelled src/Invoices.js still maps to
+// src/invoices.js when that is the only match.
+function hashedKey(files, file) {
+  const canonical = canonicalRel(file);
+  if (Object.hasOwn(files, canonical)) return canonical;
+  if (process.platform !== 'win32') return canonical;
+  const lower = canonical.toLowerCase();
+  const hits = Object.keys(files).filter((key) => key.toLowerCase() === lower);
+  return hits.length === 1 ? hits[0] : canonical;
+}
+
 // Map of repo-relative path -> content hash. Symlinks are skipped so a
 // baseline never follows a link outside the audited tree.
 function hashTree(root, only, exclude) {
@@ -144,9 +160,9 @@ function hashTree(root, only, exclude) {
 }
 
 function createBaseline(root, doc, options = {}) {
-  const files = hashTree(root, options.files, options.excludeFile);
+  const files = hashTree(root, options.files && options.files.map(canonicalRel), options.excludeFile);
   if (options.files) {
-    const missing = options.files.filter((file) => !(file in files));
+    const missing = options.files.filter((file) => !Object.hasOwn(files, hashedKey(files, file)));
     if (missing.length) {
       throw new Error('--files entries matched no file: ' + missing.join(', '));
     }
@@ -154,8 +170,9 @@ function createBaseline(root, doc, options = {}) {
   const baselined = doc.findings
     .filter((finding) => Object.hasOwn(VERDICT_RANK, verdictOf(finding)));
   for (const finding of baselined) {
-    if (!Object.hasOwn(files, finding.file) ||
-        /^(link|secret|special):/.test(files[finding.file])) {
+    const key = hashedKey(files, finding.file);
+    if (!Object.hasOwn(files, key) ||
+        /^(link|secret|special):/.test(files[key])) {
       throw new Error('finding file is not content-hashed (skipped, secret, symlink, ' +
         'outside --files subset, or missing): ' + finding.file +
         ' — it could never be detected as changed');
@@ -169,18 +186,21 @@ function createBaseline(root, doc, options = {}) {
     // Only second-check survivors are baselined. Unclear/unchecked
     // findings must not become "known" before they are proven.
     findings: baselined
-      .map((finding) => ({
-        id: fingerprint(finding),
-        severity: finding.severity,
-        confidence: finding.confidence,
-        verdict: verdictOf(finding),
-        title: finding.title,
-        file: finding.file,
-        category: finding.category,
-        ...(finding.sink ? { sink: finding.sink } : {}),
-        ...(finding.condition ? { condition: finding.condition } : {}),
+      .map((finding) => {
+        const stored = { ...finding, file: hashedKey(files, finding.file) };
+        return {
+        id: fingerprint(stored),
+        severity: stored.severity,
+        confidence: stored.confidence,
+        verdict: verdictOf(stored),
+        title: stored.title,
+        file: stored.file,
+        category: stored.category,
+        ...(stored.sink ? { sink: stored.sink } : {}),
+        ...(stored.condition ? { condition: stored.condition } : {}),
         status: 'known',
-      })),
+        };
+      }),
   };
 }
 
@@ -308,27 +328,30 @@ function compareBaseline(root, baseline, doc, options = {}) {
     if (Object.hasOwn(VERDICT_RANK, verdict)) return true;
     // LOW/INFO may omit a verdict. A previously baselined finding that
     // is re-found unchecked is still present, not refuted.
-    return verdict === 'unchecked' && baselined.has(fingerprint(finding));
+    return verdict === 'unchecked' &&
+      baselined.has(fingerprint({ ...finding, file: hashedKey(baseline.files, finding.file) }));
   });
   result.unclear = doc.findings
     .filter((finding) => verdictOf(finding) === 'unclear')
-    .map((finding) => fingerprint(finding));
+    .map((finding) => fingerprint({ ...finding, file: hashedKey(baseline.files, finding.file) }));
   result.refuted = doc.findings
     .filter((finding) => verdictOf(finding) === 'refuted' &&
-      baselined.has(fingerprint(finding)))
-    .map((finding) => fingerprint(finding));
-  const presentIds = new Set(doc.findings.map((finding) => fingerprint(finding)));
+      baselined.has(fingerprint({ ...finding, file: hashedKey(baseline.files, finding.file) })))
+    .map((finding) => fingerprint({ ...finding, file: hashedKey(baseline.files, finding.file) }));
+  const presentIds = new Set(doc.findings.map((finding) =>
+    fingerprint({ ...finding, file: hashedKey(baseline.files, finding.file) })));
   const touchedDirs = new Set([...touched].map((file) => path.posix.dirname(file)));
   for (const finding of current) {
-    const id = fingerprint(finding);
+    const id = fingerprint({ ...finding, file: hashedKey(baseline.files, finding.file) });
     const prior = baselined.get(id);
     const escalated = prior && (
       SEVERITY_RANK[finding.severity] > SEVERITY_RANK[prior.severity] ||
       VERDICT_RANK[verdictOf(finding)] > VERDICT_RANK[prior.verdict] ||
       CONFIDENCE_RANK[finding.confidence] > CONFIDENCE_RANK[prior.confidence] ||
       (finding.condition || '') !== (prior.condition || ''));
-    const unhashed = !Object.hasOwn(baseline.files, finding.file);
-    const nearbyChange = touchedDirs.has(path.posix.dirname(finding.file));
+    const key = hashedKey(baseline.files, finding.file);
+    const unhashed = !Object.hasOwn(baseline.files, key);
+    const nearbyChange = touchedDirs.has(path.posix.dirname(key));
     if (prior && !escalated && !unhashed && !nearbyChange) result.known.push(id);
     else result.new.push(finding);
   }
@@ -466,7 +489,7 @@ function main(argv) {
       const baseline = createBaseline(root, doc, {
         excludeFile: path.relative(root, out).split(path.sep).join('/'),
         files: args.files !== undefined
-          ? args.files.split(',').map((file) => file.trim().replace(/^\.\//, '')).filter(Boolean)
+          ? args.files.split(',').map((file) => canonicalRel(file.trim())).filter(Boolean)
           : undefined,
       });
       if (fs.existsSync(out) && !args.force) {
