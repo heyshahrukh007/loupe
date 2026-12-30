@@ -1744,8 +1744,11 @@ function sanitizeText(value, max = MAX_MESSAGE) {
     })
     // Bare secret-shaped blobs: long hex, and long base64 with mixed
     // case + digits. Over-redacting a hash in a lead message is fine;
-    // storing a live secret in the leads file is not.
-    .replace(/\b[0-9a-fA-F]{32,}\b/g, '[redacted-hex]')
+    // storing a live secret in the leads file is not. A 40-hex
+    // commit SHA is an identifier, not a secret, and stays
+    // readable (PR #19 r4 SHOULD 5).
+    .replace(/\b[0-9a-fA-F]{32,}\b/g, (match) =>
+      match.length === 40 ? match : '[redacted-hex]')
     .replace(/\b(?=[A-Za-z0-9+/=_-]{0,512}[a-z])(?=[A-Za-z0-9+/=_-]{0,512}[A-Z])(?=[A-Za-z0-9+/=_-]{0,512}[0-9])[A-Za-z0-9+/=_-]{40,}\b/g,
       '[redacted-blob]');
   text = text.replace(/\uE004(\d+)\uE005/g,
@@ -3996,7 +3999,11 @@ const USAGE = 'usage: node scripts/scanner-leads.js ' +
 // follow the link and exit 10). The shared lib
 // symlinkedRoot judges every existing component however
 // it is spelled (link, link/, link/., link/sub,
-// link/sub/..). Pass the real directory as --root.
+// link/sub/..). Pass the real directory as --root. The
+// RAW spelling is judged before path.resolve: resolving
+// first lexically cancels link/../real and launders the
+// link, gating a clean tree the caller did not name
+// (PR #19 r4 MUST 1).
 function assertRootDirectory(root) {
   if (symlinkedRoot(root)) {
     throw new Error('--root is a symlink; refusing to follow ' +
@@ -4062,8 +4069,8 @@ function main(argv) {
       }[command];
       const args = parseFlags(rest, 1, ...commandFlags);
       if (args._.length) throw new Error('unexpected argument (redacted)');
+      assertRootDirectory(args.root || '.');
       const root = path.resolve(args.root || '.');
-      assertRootDirectory(root);
       if (command === 'detect') {
         const evidence = discoverSarif(root);
         const scanners = detectScanners();
@@ -4162,8 +4169,8 @@ function main(argv) {
       if (args['expect-cwe'] && !CWE_ID.test(args['expect-cwe'])) {
         throw new Error('--expect-cwe must be a CWE-<n> id');
       }
+      assertRootDirectory(args.root || '.');
       const root = path.resolve(args.root || '.');
-      assertRootDirectory(root);
       const parsed = leadsFromSarif(
         loadSarifFile(path.resolve(args.sarif)), { root });
       const verdict = canaryVerdict(dedupeLeads(parsed.leads), {
@@ -4190,8 +4197,8 @@ function main(argv) {
         throw new Error('usage: scanner-leads.js controls validate ' +
           '--root . [--file .loupe/controls.json]');
       }
+      assertRootDirectory(args.root || '.');
       const root = path.resolve(args.root || '.');
-      assertRootDirectory(root);
       const file = path.resolve(root, args.file ||
         path.join('.loupe', 'controls.json'));
       let doc;
@@ -4256,8 +4263,8 @@ function main(argv) {
       }
       let pathsVerified = false;
       if (args.root) {
+        assertRootDirectory(args.root);
         const root = path.resolve(args.root);
-        assertRootDirectory(root);
         const pathProblems = reviewedPathProblems(doc, root);
         if (pathProblems.length) {
           for (const problem of pathProblems.slice(0, 50)) {

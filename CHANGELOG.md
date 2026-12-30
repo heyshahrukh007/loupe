@@ -4,6 +4,40 @@
 
 - Add /loupe-design greenfield to create new architecture proposals from product briefs and constraints, including requirement traceability, architecture options, decision records, assumptions, readiness, validation and implementation planning.
 - Extend System Design host validation and report-manifest validation for greenfield designs; CI fixtures do not invoke an LLM or claim to prove design correctness.
+- PR #19 round-4 fixes: scanner-leads judges the raw
+  `--root` spelling before resolving it, so `link/../real`
+  no longer launders an intermediate link in any scanner
+  root command (gate included); validate-system-design-report
+  refuses a symlinked `--repo` like every other checker;
+  design decisions/baseline refuse `--dir`/`--debt`/
+  `--baseline` paths outside the root that traverse an
+  intermediate symlink; descriptor-named pairs
+  (`secretName`/`tokenType`/`authMethod=<secret>`) redact
+  secret-shaped values while descriptor controls stay
+  readable, encoded names (`%74oken=`) and double-encoded
+  separators (`token%253D`, `token%252F`) redact, and short
+  credential pairs (`code=12345`, `token=abc`, `otp=123`)
+  redact; dated files (`report2024final.pdf`,
+  `invoice20240115.pdf`, `backup20240101.tar.gz`), a 40-hex
+  commit SHA, numeric ids, UUIDs, and long dictionary words
+  stay readable while secret segments (12-13 char dotted
+  stems, punctuation tails `:!|*~`, bracket openers) redact;
+  semgrep tripwire keeps `state: California`,
+  `code: NotFound404`, `author:`/`tokenize:` substrings, and
+  report/SHA messages valid while rejecting `otp: 123456`,
+  `signing key: <v>`, a 7-char `token:`, and residual
+  `<token><v></token>` / `token%3D<v>` / `token\<v>` /
+  `token -> <v>` / `token|<v>` forms; one-line Nest routes
+  are not gated by a preceding `requireAuth();`, two
+  controllers on one line keep their prefixes, and empty
+  `@UseGuards()` is not a gate; ADR negation scopes
+  `neither D-1, D-2` to both ids while `not D-1 and D-2`
+  names D-2, and `excludes`/`other than`/postposed
+  `excluded`/`(not covered)`/`is not covered` name nothing;
+  tsconfig diamond `extends` merges the common parent once
+  so branch overrides survive. The root-guard pin now
+  covers every root-taking CLI with the laundering
+  `link/../real` spelling.
 - PR #19 round-3 fixes: `symlinkedRoot` walks the spelled
   path so relative `../link/sub` refuses, and every checker
   CLI claiming symlinked-root refusal adopts it (baseline,
@@ -81,9 +115,12 @@ below can change exit codes or invalidate previously accepted input:
   intermediate — `link/sub` and relative `../link/sub`
   included) is refused (64) by every checker CLI; pass the
   real directory (on macOS `/private/tmp/...` or
-  `$(realpath .)`, not `/tmp/...`). (Rounds 2-3 tightened
-  this: intermediate components were allowed, then sibling
-  checkers judged only the final component.)
+  `$(realpath .)`, not `/tmp/...`).
+  validate-system-design-report's `--repo` is refused the
+  same way. (Rounds 2-4 tightened this: intermediate
+  components were allowed, then sibling checkers judged
+  only the final component, then a resolved spelling
+  laundered `link/../real`.)
 - **pr-ledger convergence**: source/secret/executable
   ignored files inside artifact trees are named gaps
   (canonical bundle output excepted).

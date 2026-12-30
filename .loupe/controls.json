@@ -29,7 +29,7 @@
       "name": "sanitizeText",
       "kind": "sanitizer",
       "file": "scripts/scanner-leads.js",
-      "lineStart": 1087,
+      "lineStart": 1101,
       "protects": [
         "CWE-200",
         "CWE-79"

@@ -325,14 +325,24 @@ function compareDesignBaseline(baseline, doc, options = {}) {
 // Walk every component from root to target (inclusive): an
 // intermediate symlink (.loupe -> outside) must not redirect
 // policy records outside the repo while the final dir looks real.
-// Returns an error string or null. Targets outside root are the
-// caller's explicit choice and are not walked.
+// Returns an error string or null. A target outside root is
+// the caller's explicit choice, but it is still judged as
+// spelled with the symlinkedRoot component walk: an
+// intermediate link on the way there (link/decisions, where
+// the final dir looks real) redirects policy exactly like
+// an in-repo link does (PR #19 r4 MUST 3).
 function symlinkComponentError(root, target, label) {
   const resolvedRoot = path.resolve(root);
   const resolvedTarget = path.resolve(target);
   const rel = path.relative(resolvedRoot, resolvedTarget);
   if (rel.startsWith('..' + path.sep) || rel === '..' ||
-      path.isAbsolute(rel)) return null;
+      path.isAbsolute(rel)) {
+    return symlinkedRoot(target)
+      ? label + ': path traverses a symlink; policy paths ' +
+        'must not redirect through an intermediate link ' +
+        '(pass the real directory)'
+      : null;
+  }
   let current = resolvedRoot;
   for (const part of rel.split(path.sep).filter(Boolean)) {
     current = path.join(current, part);
@@ -650,33 +660,100 @@ function parseAdr(fileName, text) {
   for (const value of findingsLines) {
     // Ids are comma/semicolon separated; a parenthetical
     // note after an id ("D-1 (dual-write)") is annotation,
-    // not part of the id. A negated label names nothing
-    // after the negation ("Findings: none, not D-1" and
-    // "Findings: D-2, not D-1" do not name D-1; "none" is
-    // an empty list, not an id) — PR #19 r2.
-    // Negation scopes to its clause (comma/semicolon
-    // separated): "not D-1, D-2" names D-2, while
-    // "neither D-1 nor D-2", "unrelated to D-1", and
-    // "n/a" name nothing (PR #19 r3 SHOULD 13). The
-    // round-2 latch dropped every id after a negation.
-    for (const clause of value.replace(/\([^)]*\)/g, ' ')
-        .split(/[,;]/)) {
-      let negated = false;
-      for (const part of clause.split(/\s+/)) {
-        const token = part.trim()
-          .replace(/^[`[(]+/, '').replace(/[`\]).;:]+$/, '');
-        if (!token) continue;
+    // not part of the id, while a negating parenthetical
+    // ("D-1 (not covered)") negates the id before it.
+    // Negation scopes to its clause (PR #19 r3/r4):
+    // "not D-1, D-2" and "not D-1 and D-2" name D-2 (not
+    // scopes one id), while "neither D-1, D-2" and
+    // "neither D-1 nor D-2" name nothing (neither scopes
+    // the whole list, across commas). "excludes D-1" and
+    // "other than D-1" name nothing (the verb is not an
+    // id), and postposed "D-1 excluded" / "D-1 is not
+    // covered" negates the clause's ids. "none"/"n/a" is
+    // an empty list, not an id.
+    const prepared = value.replace(/\(([^)]*)\)/g,
+      (whole, inner) =>
+        /\b(?:not|never|no)\b[^)]*\b(?:covered|included)\b|\b(?:excluded|uncovered|omitted)\b/i
+          .test(inner) ? ' __postneg__ ' : ' ');
+    let neitherScope = false;
+    for (const clause of prepared.split(/[,;]/)) {
+      let weakNeg = false;
+      let strongNeg = neitherScope;
+      const clauseAdded = [];
+      const tokens = clause.split(/\s+/).map((part) =>
+        part.trim().replace(/^[`[(]+/, '')
+          .replace(/[`\]).;:]+$/, '')).filter(Boolean);
+      for (let at = 0; at < tokens.length; at += 1) {
+        const token = tokens[at];
+        const lower = token.toLowerCase();
+        if (lower === '__postneg__' ||
+            ['excluded', 'uncovered', 'omitted'].includes(lower) ||
+            (lower === 'covered' || lower === 'included') &&
+              weakNeg) {
+          // Postposed negation removes this clause's ids
+          // (an id also named in an earlier clause stays).
+          for (const id of clauseAdded) {
+            const kept = findingIds.indexOf(id);
+            if (kept !== -1) findingIds.splice(kept, 1);
+          }
+          clauseAdded.length = 0;
+          strongNeg = true;
+          weakNeg = false;
+          continue;
+        }
+        if (lower === 'but') {
+          weakNeg = false;
+          strongNeg = false;
+          neitherScope = false;
+          continue;
+        }
+        if (lower === 'neither' || lower === 'nor') {
+          neitherScope = true;
+          strongNeg = true;
+          continue;
+        }
+        if (['not', 'no', 'never'].includes(lower)) {
+          weakNeg = true;
+          continue;
+        }
+        if (['excluding', 'except', 'without', 'unrelated',
+          'excludes', 'exclude'].includes(lower)) {
+          strongNeg = true;
+          continue;
+        }
+        if (lower === 'other' &&
+            (tokens[at + 1] || '').toLowerCase() === 'than') {
+          strongNeg = true;
+          at += 1;
+          continue;
+        }
         if (/^(?:n\/a|na|none)$/i.test(token)) {
-          negated = true;
+          strongNeg = true;
           continue;
         }
-        if (/^(?:not|no|never|excluding|except|without|neither|nor|unrelated)$/i
-            .test(token) || /^(?:non|not)-/i.test(token)) {
-          negated = true;
+        if (['and', 'or'].includes(lower)) {
+          // A conjunction ends a weak not-scope ("not D-1
+          // and D-2" names D-2); strong scopes and the
+          // neither list run across it.
+          weakNeg = false;
           continue;
         }
-        if (/^(?:and|or|to)$/i.test(token)) continue;
-        if (!negated) addFindingId(part);
+        if (['to', 'than', 'is', 'are', 'was', 'were', 'be',
+          'been', 'covered', 'included', 'only'].includes(lower)) {
+          continue;
+        }
+        if (/^(?:non|not)-/i.test(token)) {
+          strongNeg = true;
+          continue;
+        }
+        if (!weakNeg && !strongNeg) {
+          const before = findingIds.length;
+          addFindingId(token);
+          if (findingIds.length > before) {
+            clauseAdded.push(
+              findingIds[findingIds.length - 1]);
+          }
+        }
       }
     }
   }
@@ -1092,6 +1169,10 @@ function loadDecisions(dir, options = {}) {
     const componentError = symlinkComponentError(
       derivedRoot, dir, dir);
     if (componentError) return { errors: [componentError], adrs };
+  } else if (symlinkedRoot(dir)) {
+    return { errors: [dir + ': decisions directory traverses ' +
+      'a symlink; policy paths must not redirect through an ' +
+      'intermediate link (pass the real directory)'], adrs };
   }
   let entries;
   try {
@@ -1500,6 +1581,42 @@ function assertRootDirectory(root, spelled) {
   }
 }
 
+// Guard a --dir/--debt/--baseline argument as spelled
+// (PR #19 r4 MUST 3): resolving first lexically cancels
+// link/../outside and launders the intermediate link, and
+// the in-root component walk returns null outside root.
+// A relative spelling is walked segment by segment from
+// the (already verified) root, preserving '..' so the OS
+// judges the physical tree; an absolute spelling outside
+// root gets the symlinkedRoot walk. Absolute in-root
+// spellings keep the existing in-root guards (their
+// ancestors above root are the caller's environment).
+function assertPathArgNoSymlink(root, label, raw) {
+  if (!raw) return;
+  const resolved = path.resolve(root, raw);
+  let traverses = false;
+  if (path.isAbsolute(raw)) {
+    traverses = !inside(root, resolved) && symlinkedRoot(raw);
+  } else {
+    let prefix = root;
+    for (const segment of raw.split(/[\\/]+/)) {
+      if (!segment) continue;
+      prefix += path.sep + segment;
+      try {
+        if (fs.lstatSync(prefix).isSymbolicLink()) {
+          traverses = true;
+          break;
+        }
+      } catch (_) { /* missing: reported by the caller */ }
+    }
+  }
+  if (traverses) {
+    throw new Error(label + ' is a symlink (or traverses ' +
+      'one); refusing to follow it (pass the real ' +
+      'path): ' + raw);
+  }
+}
+
 function baselineCommand(action, args) {
   const root = path.resolve(args.root || '.');
   assertRootDirectory(root, args.root || '.');
@@ -1597,6 +1714,7 @@ function baselineCommand(action, args) {
       'Gitignore .loupe/.');
     return incomplete ? 10 : 0;
   }
+  assertPathArgNoSymlink(root, '--baseline', args.baseline);
   const baselineFile = path.resolve(root,
     args.baseline || path.join('.loupe', 'baseline.design.json'));
   let baseline;
@@ -1651,6 +1769,8 @@ function decisionsCommand(args) {
     return 64;
   }
   if (args.now) assertNotBackdated('--now', args.now);
+  assertPathArgNoSymlink(root, '--dir', args.dir);
+  assertPathArgNoSymlink(root, '--debt', args.debt);
   const dir = path.resolve(root, args.dir || path.join('.loupe', 'decisions'));
   const { errors, adrs, missing } = loadDecisions(dir, { root });
   const debtFile = args.debt

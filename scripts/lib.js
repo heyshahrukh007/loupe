@@ -3491,7 +3491,7 @@ function credentialNameTokens(name) {
       return PLURAL_NAME_TOKENS[lower] || lower;
     });
 }
-function isCredentialPairName(name) {
+function isCredentialPairName(name, value) {
   const tokens = credentialNameTokens(name);
   if (!tokens.length) return false;
   const compact = tokens.join('');
@@ -3499,12 +3499,25 @@ function isCredentialPairName(name) {
     'sessionid'].includes(compact)) return true;
   const last = tokens[tokens.length - 1];
   // Descriptor names describe the credential, they do not
-  // carry it (passwordPolicy=minimum12chars, tokenType).
-  if (DESCRIPTOR_NAME_TOKENS.has(last)) return false;
+  // carry it (passwordPolicy=minimum12chars,
+  // tokenType=bearer) — but the exemption holds only for
+  // a non-secret-shaped value: secretName/tokenType/
+  // tokenName/apiKeyName/authMethod=<secret> is a leak
+  // wearing a descriptor name (PR #19 r4 SHOULD 4).
+  if (DESCRIPTOR_NAME_TOKENS.has(last)) {
+    return value !== undefined &&
+      descriptorSecretShaped(value) &&
+      tokens.some((token) =>
+        CREDENTIAL_NAME_TOKENS.has(token));
+  }
   if (tokens.length === 2 && tokens[0] === 'key' &&
-      last === 'id') return false;
+      last === 'id') {
+    return value !== undefined &&
+      descriptorSecretShaped(value);
+  }
   if (tokens[0] === 'public' && tokens.includes('key')) {
-    return false;
+    return value !== undefined &&
+      descriptorSecretShaped(value);
   }
   // Benign URL names (authUrl, loginUrl, callbackUrl) and
   // password-reset URLs name where, not a credential.
@@ -3523,8 +3536,19 @@ function isCredentialPairName(name) {
           'bar', 'product', 'item', 'sku'].includes(token))) {
     return false;
   }
-  return tokens.some((token) =>
-    CREDENTIAL_NAME_TOKENS.has(token));
+  if (tokens.some((token) =>
+      CREDENTIAL_NAME_TOKENS.has(token))) return true;
+  // Compact spellings with no token boundary (mytoken,
+  // tokenvalue) still carry the credential; a mere
+  // substring does not (author, tokenize, secretary).
+  if (['token', 'secret', 'password', 'passwd',
+    'passphrase', 'passcode', 'credential', 'session',
+    'cookie', 'csrf', 'xsrf', 'bearer', 'signature',
+    'auth', 'jwt', 'otp'].some((suffix) =>
+      compact.length > suffix.length &&
+      compact.endsWith(suffix))) return true;
+  return /^(?:token|secret|password|auth|session|cookie|csrf|bearer|jwt)(?:value|data|text|string|content|raw|material)$/
+    .test(compact);
 }
 // Terminal route words that are destinations, not values:
 // /auth/callback, /reset/password, /state/california,
@@ -3552,46 +3576,144 @@ function secretShapedValue(value, specific) {
   return bare.length >= (specific ? 8 : 12) &&
     /[A-Za-z]/.test(bare);
 }
+// A value that is a credential until proven otherwise,
+// judged stricter than secretShapedValue because it
+// overrides a descriptor name: descriptor-shaped values
+// (bearer, oauth, mysecret, minimum12chars, enabled123,
+// a word-separated name, a domain, a number/version, an
+// algorithm name) stay readable; a long letter+digit
+// blob, a mixed-case blob, or a token-shaped segment
+// under secretName/tokenType/authMethod redacts.
+function descriptorSecretShaped(value) {
+  const bare = String(value)
+    .replace(/^[\"'([{<]+/, '').replace(/[\"')\]}>.,;:!?|*~]+$/, '');
+  if (!bare || bare === '[redacted]') return false;
+  if (BENIGN_SEGMENT_VALUES.has(bare.toLowerCase())) {
+    return false;
+  }
+  if (/^(?:example|enabled|disabled|required|documented|redacted|placeholder|active|pending|authenticated)\d*$/i
+      .test(bare)) return false;
+  if (/^(?:minimum|maximum|min|max|atleast|atmost)\d+[a-z]+$/i
+      .test(bare)) return false;
+  if (/^\d+(?:\.\d+)*$/.test(bare)) return false;
+  if (/^[a-z]+(?:[-_][a-z]+)+(?:[-_]\d+)?$/i.test(bare) &&
+      bare === bare.toLowerCase()) return false;
+  if (/^[a-z]+(?:[-_]\d+)+$/.test(bare)) return false;
+  if (/^[a-z][a-z0-9-]*\.[a-z]{2,}(?:\.[a-z]{2,})?$/
+      .test(bare)) return false;
+  if (/^(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp(?:256|384|521))$/
+      .test(bare)) return false;
+  if (isSecretShapedUrlSegment(bare)) return true;
+  if (/^[A-Za-z]+$/.test(bare)) {
+    return bare.length >= 24 && !dictionaryLikeWord(bare);
+  }
+  if (/[A-Za-z]/.test(bare) && /\d/.test(bare)) {
+    if (bare.length >= 12) return true;
+    return bare.length >= 10 && /[a-z]/.test(bare) &&
+      /[A-Z]/.test(bare);
+  }
+  return bare.length >= 12 && /[A-Za-z]/.test(bare);
+}
 // Does the value after a credential segment/pair name
 // redact? Strong names (token, otp, x-api-key, csrf...)
 // redact short values too (/token/Ab1Cd2, /otp/<10
 // letters>); weak common names (auth, code, state, nonce,
 // key, reset) need a secret-shaped value, so terminal
-// routes stay readable while /reset/123456 redacts.
-function credentialValueRedacts(name, value) {
-  if (!isCredentialPairName(name)) return false;
-  const bare = String(value).replace(/[.,;:!?]+$/, '');
+// routes stay readable while /reset/123456 redacts. In a
+// name=value pair the bar is lower still (PR #19 r4):
+// code=12345, reset=12345, token=abc, and otp=123 are
+// credential pairs, not routes.
+function credentialValueRedacts(name, value, options = {}) {
+  if (!isCredentialPairName(name, value)) return false;
+  const bare = String(value).replace(/[.,;:!?|*~]+$/, '');
   if (!bare || bare.startsWith('[redacted')) return false;
   if (BENIGN_SEGMENT_VALUES.has(bare.toLowerCase()) ||
-      /^(?:example|enabled|disabled|required)\d*$/i
+      /^(?:example|enabled|disabled|required|documented|redacted|placeholder|active|pending|authenticated)\d*$/i
         .test(bare)) return false;
   const tokens = credentialNameTokens(name);
   const weak = tokens.every((token) =>
     ['auth', 'code', 'state', 'nonce', 'key', 'reset',
       'oauth', 'x', 'value', 'data', 'text', 'string',
       'content', 'raw', 'material'].includes(token));
-  if (weak) return secretShapedValue(bare, true);
-  if (tokens.some((token) =>
-      ['otp', 'pin', 'cvv', 'totp', 'mfa'].includes(token))) {
-    return bare.length >= 4;
+  if (weak) {
+    // An HTTP error name is a code value, not a credential:
+    // code: NotFound404 stays readable (PR #19 r4).
+    if (/^(?:NotFound|BadRequest|Unauthorized|Forbidden|InternalServerError|ServiceUnavailable|MethodNotAllowed|NotAcceptable|RequestTimeout|Conflict|Gone|UnprocessableEntity|TooManyRequests)\d{3}$/
+        .test(bare)) return false;
+    if (secretShapedValue(bare, true)) return true;
+    return Boolean(options.pair) &&
+      (/^\d{4,}$/.test(bare) ||
+       (/[A-Za-z]/.test(bare) && /\d/.test(bare) &&
+        bare.length >= 5));
   }
+  if (options.pair) return bare.length >= 3;
   return bare.length >= 4;
+}
+// A long letters-only word that reads as language, not a
+// random token: lowercase/Capitalized, a vowel ratio in
+// the pronounceable band, and no long consonant cluster
+// (internationalizationmanagement stays readable while
+// abcdefghijklmnopqrstuvwx redacts; PR #19 r4).
+function dictionaryLikeWord(value) {
+  const bare = String(value);
+  if (!/^[a-z]+$/.test(bare) &&
+      !/^[A-Z][a-z]+$/.test(bare)) return false;
+  const lower = bare.toLowerCase();
+  const vowels = (lower.match(/[aeiou]/g) || []).length;
+  const ratio = vowels / lower.length;
+  if (ratio < 0.25 || ratio > 0.6) return false;
+  return !/[^aeiou]{5,}/.test(lower);
+}
+// A dated file stem: a lowercase word wearing a year or a
+// full date (report2024final, invoice20240115,
+// backup20240101, report-2024-01-15) is a filename, not
+// a token; the digits are the date and nothing else.
+function datedFileStem(stem) {
+  return /^[a-z]{3,}(?:[-_][a-z]+)*[-_]?(?:(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|(?:19|20)\d{2}(?:[-_](?:0[1-9]|1[0-2])(?:[-_](?:0[1-9]|[12]\d|3[01]))?)?)(?:[-_]?[a-z]+)*$/
+    .test(stem);
+}
+// A 12-13 char dotted stem that is token-shaped rather
+// than a package name: mixed case with digits
+// (AbCd1234EfGh), letter/digit alternation
+// (a1b2c3d4e5f6), or consonant-heavy letter runs around
+// digits (abcd1234efgh). Package names wearing a version
+// (myapp1234567, typescript502) stay readable.
+function secretDottedStem(stem) {
+  if (!/^[A-Za-z0-9_-]{12,13}$/.test(stem)) return false;
+  if (!/[A-Za-z]/.test(stem) || !/\d/.test(stem)) return false;
+  if (/[a-z]/.test(stem) && /[A-Z]/.test(stem)) return true;
+  const transitions = (stem.match(/[A-Za-z](?=\d)|\d(?=[A-Za-z])/g) ||
+    []).length;
+  if (transitions >= 3) return true;
+  const letters = stem.replace(/[^A-Za-z]/g, '');
+  return transitions >= 2 && letters.length >= 6 &&
+    !dictionaryLikeWord(letters.toLowerCase());
 }
 // A bare URL path segment that is a token until proven
 // otherwise: a long letter+digit segment, the same stem
 // wearing a file extension (<secret>.tgz, <secret>.tar.gz,
 // <secret>..tgz), a JWT-shaped dotted segment, a long
 // letters-only segment, or a base64 segment (+/==).
-// Dotted file/version segments (express-4.18.2.tgz,
-// v1.2.3, myapp1234567.tgz, typescript502.tgz) stay
-// readable: a dotted stem needs 14+ chars, so package
-// names wearing a version do not redact.
+// Dated files (report2024final.pdf, invoice20240115.pdf,
+// backup20240101.tar.gz), a 40-hex commit SHA, a numeric
+// id segment, a UUID, and a long dictionary word stay
+// readable (PR #19 r4 SHOULD 5); dotted package/version
+// segments (express-4.18.2.tgz, v1.2.3, myapp1234567.tgz,
+// typescript502.tgz) likewise, while a 12-13 char
+// token-shaped dotted stem redacts.
 function isSecretShapedUrlSegment(segment) {
-  const value = String(segment).replace(/\.+$/, '');
+  const value = String(segment)
+    .replace(/^[\"'([{<]+/, '')
+    .replace(/[\"')\]}>.,;:!?|*~]+$/, '');
   if (!value) return false;
   if (BENIGN_SEGMENT_VALUES.has(value.toLowerCase()) ||
       /^[a-z]+2?(?:callback|authorize|login|logout|register|signup|signin)$/i
         .test(value)) return false;
+  if (/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+      .test(value)) return false;
+  if (/^[0-9a-fA-F]{40}$/.test(value)) return false;
+  if (/^\d+$/.test(value)) return value.length > 19;
+  if (datedFileStem(value)) return false;
   const parts = value.split('.');
   if ((parts.length === 3 ||
        (parts.length === 4 && /^[A-Za-z0-9]{1,10}$/.test(parts[3]))) &&
@@ -3600,13 +3722,21 @@ function isSecretShapedUrlSegment(segment) {
   if (parts.length >= 2) {
     const stem = parts[0];
     const tail = parts.slice(1);
+    if (!tail.every((part) =>
+        part === '' || /^[A-Za-z0-9]{1,10}$/.test(part))) {
+      return false;
+    }
+    if (datedFileStem(stem) ||
+        /^[0-9a-fA-F]{40}$/.test(stem) ||
+        /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+          .test(stem)) return false;
+    if (secretDottedStem(stem)) return true;
     return /^[A-Za-z0-9_-]{14,}$/.test(stem) &&
-      /[A-Za-z]/.test(stem) && /\d/.test(stem) &&
-      tail.every((part) =>
-        part === '' || /^[A-Za-z0-9]{1,10}$/.test(part));
+      /[A-Za-z]/.test(stem) && /\d/.test(stem);
   }
-  if (/^[A-Za-z]{24,}$/.test(value)) return true;
-  if (/^\d{15,}$/.test(value)) return true;
+  if (/^[A-Za-z]{24,}$/.test(value)) {
+    return !dictionaryLikeWord(value);
+  }
   if (/^[A-Za-z0-9+/=_-]{12,}$/.test(value) &&
       (/[+/]/.test(value) || /==?$/.test(value)) &&
       /[a-z]/.test(value) && /[A-Z]/.test(value) &&
@@ -3621,22 +3751,40 @@ function isSecretShapedUrlSegment(segment) {
 // segments, trailing punctuation / quotes / parens that
 // must not launder a segment, percent-encoded separators
 // (token%2F<v>, token%3D<v>, cb%3Btoken%3D<v>), and
-// backslash URLs. Query/fragment/matrix/userinfo handling
-// stays with the callers, which differ there.
+// backslash URLs. Round 4: an encoded name letter
+// (%74oken=<v>), double-encoded separators
+// (token%253D<v>, token%252F<v>), punctuation tails
+// (/<v>: /<v>! /<v>| /<v>* /<v>~), and bracket openers
+// (/[<v>] /{<v>} /<<v>>) judge the same. Query/fragment/
+// matrix/userinfo handling stays with the callers.
 function redactUrlSegments(text) {
   // Encoded matrix separator first, so cb%3Btoken%3D<v>
-  // judges the token pair it spells.
-  let out = String(text).replace(/%3[bB]/g, ';');
+  // (and its double-encoded spelling) judges the token
+  // pair it spells.
+  let out = String(text).replace(/%3[bB]/g, ';')
+    .replace(/%25(3[bB])(?=[A-Za-z_][A-Za-z0-9_-]*%25(?:3[dD]|2[fF]))/g,
+      ';');
   out = out.replace(
-    /([A-Za-z_][A-Za-z0-9_-]*)%3[dD]([^\s/?#&;'"<>]+)/g,
-    (whole, name, value) =>
-      credentialValueRedacts(name, value)
-        ? name + '=[redacted]' : whole);
-  out = out.replace(
-    /([A-Za-z_][A-Za-z0-9_-]*)%2[fF]([A-Za-z0-9._~+=-]+)/g,
-    (whole, name, value) =>
-      credentialValueRedacts(name, value)
-        ? name + '/[redacted]' : whole);
+    /(?<![A-Za-z0-9_%-])((?:%(?!25(?:3[dD]|2[fF])|3[dD]|2[fF]|3[bB])[0-9A-Fa-f]{2}|[A-Za-z0-9_-])+)((?:%25(?:3[dD]|2[fF])|%3[dD]|%2[fF])|=)([^\s/?#&;'\"<>]+)/g,
+    (whole, rawName, separator, value) => {
+      const encoded = rawName.includes('%') ||
+        separator.startsWith('%');
+      if (!encoded) return whole;
+      const name = rawName.replace(/%([0-9A-Fa-f]{2})/g,
+        (match, hex) => {
+          const char = String.fromCharCode(
+            parseInt(hex, 16));
+          return /[A-Za-z0-9_-]/.test(char) ? char : match;
+        });
+      const pair = separator === '=' || /3[dD]$/.test(separator);
+      const trailing = /[.,;:!?|*~]+$/.exec(value);
+      const bare = trailing
+        ? value.slice(0, -trailing[0].length) : value;
+      return credentialValueRedacts(name, bare, { pair })
+        ? name + (pair ? '=' : '/') + '[redacted]' +
+          (trailing ? trailing[0] : '')
+        : whole;
+    });
   if (/[a-z][a-z0-9+.-]*:\\\\/i.test(out) ||
       /\\(?:token|secret|password|auth|code|state|nonce|key|otp|csrf|session|reset|bearer)(?:\\|=)/i
         .test(out) ||
@@ -3646,16 +3794,16 @@ function redactUrlSegments(text) {
   }
   // Base64 split by its own '/': /<part>+/<part>==/
   out = out.replace(
-    /\/([A-Za-z0-9+]{8,}\+)\/([A-Za-z0-9+]+==)(?=\/|\?|#|\s|$|["'\)\]}>,;])/g,
+    /\/([A-Za-z0-9+]{8,}\+)\/([A-Za-z0-9+]+==)(?=\/|\?|#|\s|$|[\"'\)\]}>,;])/g,
     '/[redacted]');
   // Credential pair name=<v> (path, matrix, or bare).
   out = out.replace(
-    /(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)?)=([^\s/?#&;'"<>\])}]+)/g,
+    /(?<![A-Za-z0-9_-])([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)?)=([^\s/?#&;'\"<>\])}]+)/g,
     (whole, name, value) => {
-      const trailing = /[.,;:!?]+$/.exec(value);
+      const trailing = /[.,;:!?|*~]+$/.exec(value);
       const bare = trailing
         ? value.slice(0, -trailing[0].length) : value;
-      return credentialValueRedacts(name, bare)
+      return credentialValueRedacts(name, bare, { pair: true })
         ? name + '=[redacted]' + (trailing ? trailing[0] : '')
         : whole;
     });
@@ -3671,7 +3819,7 @@ function redactUrlSegments(text) {
       const valueMatch =
         /^([A-Za-z0-9._~+=-]+)([\s\S]*)$/.exec(parts[i + 1]);
       if (!valueMatch) continue;
-      const trailing = /\.+$/.exec(valueMatch[1]);
+      const trailing = /[.,;:!?|*~]+$/.exec(valueMatch[1]);
       const bare = trailing
         ? valueMatch[1].slice(0, -trailing[0].length)
         : valueMatch[1];
@@ -3683,15 +3831,29 @@ function redactUrlSegments(text) {
     out = parts.join('/');
   }
   // Bare token-shaped segment, however punctuated:
-  // /<v>. /( <v> ) /<v>, /"<v>" /<v>/ /<v>
+  // /<v>. /(<v>) /[<v>] /{<v>} /<<v>> /<v>: /<v>! /<v>|
+  // /<v>* /<v>~ /<v>, /"<v>" /<v>/ /<v>
   out = out.replace(
-    /\/(["'(]?)([A-Za-z0-9][A-Za-z0-9._~+-]*={0,2})(["')]?)(?=\/|\?|#|\s|$|["'\)\]}>,;])/g,
-    (whole, open, segment, close) => {
-      const trailing = /\.+$/.exec(segment);
+    /\/([\"'([{<]?)([A-Za-z0-9][A-Za-z0-9._~+-]*={0,2})([\"')\]}>]?)([.,;:!?|*~]*)(?=\/|\?|#|\s|$|[\"'\)\]}>,;])/g,
+    (whole, open, segment, close, tail) => {
+      const trailing = /[.,;:!?|*~]+$/.exec(segment);
       const bare = trailing
         ? segment.slice(0, -trailing[0].length) : segment;
       return isSecretShapedUrlSegment(bare)
         ? '/' + open + '[redacted]' +
+          (trailing ? trailing[0] : '') + close + tail
+        : whole;
+    });
+  // The same bare segment bracketed without a slash:
+  // [<v>] {<v>} <<v>> (<v>) in prose or code.
+  out = out.replace(
+    /([([{<])([A-Za-z0-9][A-Za-z0-9._~+-]*={0,2})([\])}>])/g,
+    (whole, open, segment, close) => {
+      const trailing = /[.,;:!?|*~]+$/.exec(segment);
+      const bare = trailing
+        ? segment.slice(0, -trailing[0].length) : segment;
+      return isSecretShapedUrlSegment(bare)
+        ? open + '[redacted]' +
           (trailing ? trailing[0] : '') + close
         : whole;
     });

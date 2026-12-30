@@ -23,7 +23,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   inside, isPlainObject, unknownKeyErrors: unknownKeyErrorsRaw,
-  cliGate,
+  cliGate, symlinkedRoot,
 } = require('./lib');
 // Unknown field names are attacker-controlled text and may be
 // secret-shaped; report them by count, never echoed (the lib
@@ -1350,6 +1350,15 @@ function validateReport(report, options = {}) {
     ['schemaVersion', 'mode', 'depth', 'scope', 'inspectedFiles',
       'uninspectedFiles', 'findings', 'unknowns', 'diagrams', 'design'],
     'report'));
+  // A symlinked --repo is refused (64) however spelled,
+  // like every checker CLI (PR #19 r4 MUST 2): judge the
+  // raw spelling before resolve/realpath launders an
+  // intermediate link (link/sub, link/../real).
+  if (options.repoRoot && symlinkedRoot(options.repoRoot)) {
+    throw new Invalid('--repo is a symlink (or traverses ' +
+      'one); refusing to follow it (pass the real ' +
+      'directory): ' + options.repoRoot);
+  }
   let repoRoot;
   try {
     repoRoot = fs.realpathSync(

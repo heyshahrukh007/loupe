@@ -12752,6 +12752,54 @@ function isCommentLine(line) {
     trimmed.startsWith('/*') || trimmed.startsWith('#');
 }
 
+// The governing Nest decorator chain on a shared line:
+// a controller/guard decorator before the route governs
+// it, but a preceding statement (requireAuth();) or a
+// previous controller/method on the same line does not
+// (PR #19 r4 SHOULD 7). Returns {keep, dropped}, or null
+// when no Nest decorator shares the line. The dropped
+// segment rides along gate-stripped (see windowText) so
+// same-line inventory signals (a sibling mutation) are
+// not lost with the gate bleed.
+function nestPrefixKeep(prefix) {
+  if (!/@(?:Controller|UseGuards)\b/.test(prefix)) return null;
+  const controllerAt = prefix.lastIndexOf('@Controller');
+  if (controllerAt === -1) {
+    const cut = Math.max(prefix.lastIndexOf('}'),
+      prefix.lastIndexOf(';'));
+    return { keep: prefix.slice(cut + 1),
+      dropped: prefix.slice(0, cut + 1) };
+  }
+  // Walk back over the decorator chain immediately before
+  // @Controller (@UseGuards(AuthGuard) @Controller(...)).
+  let chainStart = controllerAt;
+  for (;;) {
+    const at = prefix.lastIndexOf('@', chainStart - 1);
+    if (at === -1) break;
+    const between = prefix.slice(at, chainStart);
+    if (/;/.test(between) ||
+        !/^@[A-Za-z_$][\w$]*\s*(?:\([\s\S]*\))?\s*$/
+          .test(between)) break;
+    chainStart = at;
+  }
+  const classOpen = prefix.indexOf('{', controllerAt);
+  const head = prefix.slice(chainStart,
+    classOpen === -1 ? prefix.length : classOpen + 1);
+  if (classOpen === -1) {
+    return { keep: head, dropped: prefix.slice(0, chainStart) };
+  }
+  // Inside the class body, only the segment after the
+  // previous method/statement can govern this route
+  // (its method-level @UseGuards), never the previous
+  // method's guard or a preceding requireAuth(); call.
+  const tail = prefix.slice(classOpen + 1);
+  const cut = Math.max(tail.lastIndexOf('}'),
+    tail.lastIndexOf(';'));
+  return { keep: head + tail.slice(cut + 1),
+    dropped: prefix.slice(0, chainStart) +
+      tail.slice(0, cut + 1) };
+}
+
 // Auth window for one registration: contiguous decorator lines
 // above, from the registration's own column (a neighbour earlier
 // on the same line is not this entry point's gate), through the
@@ -12788,24 +12836,39 @@ function windowText(lines, reg, registrations) {
     }
   }
   const parts = lines.slice(start, end);
-  if (start === index && (reg.column || 0) > 0 && parts.length &&
-      !/@(?:Controller|UseGuards)\b/
-        .test(parts[0].slice(0, reg.column))) {
+  let prefixKeep = null;
+  let prefixDropped = '';
+  if (start === index && (reg.column || 0) > 0 && parts.length) {
     // A neighbour earlier on the same line is not this
-    // entry point's gate — except a Nest controller/guard
-    // decorator sharing the line, which governs the
-    // route decorator after it.
-    parts[0] = parts[0].slice(reg.column);
+    // entry point's gate — except the governing Nest
+    // controller/guard decorator chain sharing the line.
+    const nest = nestPrefixKeep(
+      lines[index].slice(0, reg.column));
+    prefixKeep = nest ? nest.keep : null;
+    prefixDropped = nest ? nest.dropped : '';
+    parts[0] = (prefixKeep || '') +
+      parts[0].slice(reg.column);
   }
   if (endColumn !== null && parts.length) {
     const last = parts.length - 1;
-    const sliced = start === index && (reg.column || 0) > 0 &&
-      !/@(?:Controller|UseGuards)\b/
-        .test(lines[index].slice(0, reg.column));
-    const cut = sliced ? endColumn - reg.column : endColumn;
+    const cut = last === 0 && start === index &&
+        (reg.column || 0) > 0
+      ? (prefixKeep ? prefixKeep.length : 0) +
+        endColumn - reg.column
+      : endColumn;
     parts[last] = parts[last].slice(0, Math.max(0, cut));
   }
   let text = parts.join('\n');
+  if (prefixDropped) {
+    // Inventory signals from the dropped same-line segment
+    // (a sibling route's mutation/sensitive words) stay;
+    // its gate/public names never classify this route.
+    text += '\n' + prefixDropped.replace(
+      new RegExp('\\b(?:' + [...ALL_GATE_NAMES,
+        'publicRoute', 'noAuth', 'allowAnonymous',
+        'anonymousOnly', 'skipAuth', 'isPublic', 'Public']
+        .join('|') + ')\\b', 'g'), ' ');
+  }
   // A gate registered after this entry point on the same line
   // (app.post('/x', h); app.use(requireAuth)) does not cover it.
   const laterGate = /;\s*[\w$]+(?:\s*\.\s*[\w$]+)*\s*(?:\?\.)?\s*\.\s*(?:use|addHook)\s*\(/
@@ -13694,6 +13757,9 @@ function stripPromiseAndDiscarded(chunk) {
 }
 
 function prepareGateChunk(chunk, negatedNames, isPython) {
+  // @UseGuards() with no guard argument gates nothing
+  // (PR #19 r4 SHOULD 7); @UseGuards(AuthGuard) still does.
+  chunk = chunk.replace(/@UseGuards\s*\(\s*\)/g, ' ');
   let prepared = stripIgnoredPredicates(chunk, isPython);
   prepared = stripAssignedIgnored(prepared, isPython);
   if (!isPython) {
@@ -14787,32 +14853,10 @@ function scanFile(relative, text) {
 
   lines.forEach((line, index) => {
     if (isCommentLine(line)) return;
-    const controller = line.match(
-      /@Controller\s*\(\s*(?:\[([^\]]*)\]|\{[^}]*\bpath\s*:\s*(?:\[([^\]]*)\]|(['"`])([^'"`]*)\3)|(['"`])([^'"`]*)\5)?/);
-    if (controller && !isPython) {
-      const arrayText = controller[1] || controller[2];
-      if (arrayText !== undefined) {
-        const prefixes = [...arrayText.matchAll(/(['"`])([^'"`]*)\1/g)]
-          .map((m) => m[2].replace(/^\/+|\/+$/g, ''));
-        const rest = arrayText.replace(/(['"`])[^'"`]*\1/g, '')
-          .replace(/[\s,]/g, '');
-        controllerPrefixes = prefixes.length && !rest
-          ? prefixes : ['<dynamic>'];
-      } else if (controller[4] !== undefined ||
-          controller[6] !== undefined) {
-        controllerPrefixes = [(controller[4] || controller[6] || '')
-          .replace(/^\/+|\/+$/g, '')];
-      } else if (/@Controller\s*\(\s*\)/.test(line)) {
-        controllerPrefixes = [''];
-      } else {
-        controllerPrefixes = ['<dynamic>'];
-      }
-      // No return: a one-line controller
-      // (@Controller('items') class C { @Post() create() })
-      // carries its route decorators on the same line,
-      // and returning here inventoried none of them
-      // (PR #19 r3 SHOULD 14).
-    }
+    // Nest @Controller events are processed in column
+    // order with the route decorators below (two
+    // controllers on one line keep their own prefixes;
+    // PR #19 r4 SHOULD 7).
     // Formatter style: the call opens on one line and the path,
     // method, or tool name lands on the next (app.post\n('/x'),
     // app\n.post('/x'), app.post(\n'/x')). Probe joined lines,
@@ -14965,13 +15009,48 @@ function scanFile(relative, text) {
         }
       }
     } else {
+      const nestEvents = [];
+      for (const controller of line.matchAll(
+          /@Controller\s*\(\s*(?:\[([^\]]*)\]|\{[^}]*\bpath\s*:\s*(?:\[([^\]]*)\]|(['"`])([^'"`]*)\3)|(['"`])([^'"`]*)\5)?/g)) {
+        nestEvents.push({ at: controller.index, controller });
+      }
       NEST_ROUTE.lastIndex = 0;
       while ((match = NEST_ROUTE.exec(line)) !== null) {
-        const sub = (match[3] || '').replace(/^\/+|\/+$/g, '');
+        nestEvents.push({ at: match.index, route: match });
+      }
+      nestEvents.sort((a, b) => a.at - b.at);
+      for (const event of nestEvents) {
+        if (event.controller) {
+          const controller = event.controller;
+          const arrayText = controller[1] || controller[2];
+          if (arrayText !== undefined) {
+            const prefixes =
+              [...arrayText.matchAll(/(['"`])([^'"`]*)\1/g)]
+                .map((m) => m[2].replace(/^\/+|\/+$/g, ''));
+            const rest =
+              arrayText.replace(/(['"`])[^'"`]*\1/g, '')
+                .replace(/[\s,]/g, '');
+            controllerPrefixes = prefixes.length && !rest
+              ? prefixes : ['<dynamic>'];
+          } else if (controller[4] !== undefined ||
+              controller[6] !== undefined) {
+            controllerPrefixes =
+              [(controller[4] || controller[6] || '')
+                .replace(/^\/+|\/+$/g, '')];
+          } else if (/^@Controller\s*\(\s*\)/
+              .test(line.slice(event.at))) {
+            controllerPrefixes = [''];
+          } else {
+            controllerPrefixes = ['<dynamic>'];
+          }
+          continue;
+        }
+        const route = event.route;
+        const sub = (route[3] || '').replace(/^\/+|\/+$/g, '');
         for (const prefix of controllerPrefixes) {
           const full = [prefix, sub].filter(Boolean).join('/');
-          push({ index, column: match.index, kind: 'http-route',
-            method: match[1].toUpperCase(),
+          push({ index, column: route.index, kind: 'http-route',
+            method: route[1].toUpperCase(),
             name: full ? '/' + full : '/', receiver: null });
         }
       }

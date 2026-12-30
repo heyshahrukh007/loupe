@@ -4403,9 +4403,14 @@ function loadTsConfig(root, gaps) {
       return null;
     }
     const merged = { baseUrl: null, paths: Object.create(null) };
-    // Stack, not a visited set: array extends (TS >= 5)
-    // may reach a common parent through two entries
-    // (diamond), which is not a cycle.
+    // Stack for cycles, visited set for merges: array
+    // extends (TS >= 5) may reach a common parent through
+    // two entries (diamond), which is not a cycle — but
+    // re-merging the common parent on the second branch
+    // clobbers the first branch's override, so each
+    // config merges once and branch overrides are
+    // preserved (PR #19 r4 SHOULD 9).
+    const mergedFiles = new Set();
     let rootReal = root;
     try { rootReal = fs.realpathSync(root); } catch (_) { /* root checked by caller */ }
     const visit = (file, depth, stack = new Set()) => {
@@ -4414,6 +4419,8 @@ function loadTsConfig(root, gaps) {
         gaps.push({ scope: rel, reason: 'tsconfig extends chain is cyclic or too deep; path aliases from it unresolved' });
         return;
       }
+      if (mergedFiles.has(file)) return;
+      mergedFiles.add(file);
       stack = new Set(stack).add(file);
       // Every config in the extends chain gets the entry
       // config's guards (PR #19 r1): a parent reached via

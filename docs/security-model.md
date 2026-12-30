@@ -651,7 +651,8 @@ Rules the checker enforces or the review follows:
   levels, quadruple encoding and a fullwidth percent
   included. The shared lib `symlinkedRoot` helper judges
   a symlinked `--root` however it is spelled (relative
-  `../link/sub` included) for every checker CLI alike;
+  `../link/sub` included) for every checker CLI alike
+  (validate-system-design-report's `--repo` included);
   on macOS pass the real directory (`/private/tmp/...`
   or `--root "$(realpath .)"`), not `/tmp/...`.
 - A symlinked `SECURITY_MODEL.md` (root or component) is refused and

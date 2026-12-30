@@ -46,7 +46,7 @@ function cweInRange(value) {
 }
 const { CONTROL_OR_BIDI, writeGuarded, cliGate,
   symlinkedRoot, isSecretShapedUrlSegment,
-  isCredentialPairName } = require('./lib');
+  credentialValueRedacts } = require('./lib');
 
 // Pre-screen argv before cliGate: an unknown flag (or a value
 // flag followed by another flag) is usage-only, so a
@@ -131,58 +131,86 @@ const SECRET_SHAPED_TEXT =
 function isSecretShapedText(value) {
   if (typeof value !== 'string') return false;
   if (SECRET_SHAPED_TEXT.test(value)) return true;
-  // Credential assignment with a literal value:
-  // token = "abc123...", password: '...', PHPSESSID=...
-  if (/\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|credential|private[_-]?key|phpsessid|jsessionid|sessionid|csrf|xsrf|otp|nonce|state|code|bearer|cookie|jwt)[A-Za-z0-9_-]*["'`]?\s*(?:=>|:=|[:=])\s*["'`][^"'`\s]{8,}["'`]/i
-      .test(value)) return true;
   if (/\b(?:phpsessid|jsessionid|sessid|sessionid|connect\.sid)\s*=\s*[^\s;"']{8,}/i
       .test(value)) return true;
-  // Unquoted credential assignment (token: <v>,
-  // password=<v>) and URL credential params (?code=<v>,
-  // &state=<v>, #access_token=<v>): secret-shaped values
-  // only, so token = getToken(), req.headers.authorization,
-  // and prose (token: required) stay valid (PR #19 r2).
+  // Name judgement is by credential name TOKENS (shared
+  // lib rule), never substring: author:/tokenize: beside
+  // a secret-shaped value is prose, while myToken,
+  // access_token, secretName=<secret>, and signing key:
+  // <secret> carry the credential (PR #19 r4 SHOULD 6).
+  // Weak names need a secret-shaped value, so state:
+  // California, code: NotFound404, auth: enabled123, and
+  // token: required stay valid; strong names reject
+  // short values too (otp: 123456, token: abc1234).
   const secretShaped = (candidate) =>
     candidate.length >= 8 &&
-    // Benign status/example words wearing digits are not
-    // credentials: auth: enabled123, ?code=example1 stay
-    // valid (PR #19 r3 SHOULD 11).
     !/^(?:required|documented|redacted|placeholder|example|enabled|disabled|active|pending)\d*$/i
       .test(candidate) &&
-    (/\d/.test(candidate) ||
+    !/^[A-Z][a-z]+$/.test(candidate) &&
+    (/[0-9]/.test(candidate) ||
      (/[a-z]/.test(candidate) && /[A-Z]/.test(candidate)) ||
      candidate.length >= 16);
-  // Residual spellings (PR #19 r3 SHOULD 12): backtick
-  // assignment (token=`<v>`), csrf:/otp:/nonce:/state:/
-  // code:/bearer: colon forms, token is <v>, token=><v>.
+  const decodeName = (raw) => raw.replace(
+    /%([0-9A-Fa-f]{2})/g, (match, hex) => {
+      const char = String.fromCharCode(parseInt(hex, 16));
+      return /[A-Za-z0-9_-]/.test(char) ? char : match;
+    });
+  // Credential assignment with a literal value:
+  // token = "abc123...", password: '...'.
   for (const match of value.matchAll(
-      /\b[A-Za-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd|passphrase|credential|private[_-]?key|auth|session|csrf|xsrf|otp|nonce|state|code|bearer|cookie|jwt|signature)[A-Za-z0-9_-]*["'`]?\s*(?:=>|:=|[:=]|\bis\b)\s*["'`]?([A-Za-z0-9_~+\/=-]{8,})(?![A-Za-z0-9_~+\/=-])(?!\s*\()/gi)) {
-    if (secretShaped(match[1])) return true;
+      /\b([A-Za-z][A-Za-z0-9_-]*)["'`]?\s*(?:=>|:=|[:=])\s*["'`]([^"'`\s]{3,})["'`]/g)) {
+    if (credentialValueRedacts(match[1], match[2],
+        { pair: true })) return true;
+  }
+  // XML credential element: <token><v></token>.
+  for (const match of value.matchAll(
+      /<([A-Za-z][A-Za-z0-9_-]*)>([^<]{3,})<\/\1>/g)) {
+    if (credentialValueRedacts(match[1], match[2].trim(),
+        { pair: true })) return true;
+  }
+  // Unquoted and residual spellings: token: <v>,
+  // token=<v>, token is <v>, token=><v>, token%3D<v>,
+  // %74oken=<v>, token\<v>, token -> <v>, token|<v>.
+  // The exotic separators (|, \, ->) need a secret-shaped
+  // value, so a union type (token | string) stays valid.
+  for (const match of value.matchAll(
+      /(?<![A-Za-z0-9_%-])((?:%(?!25(?:3[dD]|2[fF])|3[dD]|2[fF]|3[bB])[0-9A-Fa-f]{2}|[A-Za-z][A-Za-z0-9_-]*))["'`]?\s*(=>|:=|->|[:=|\\]|\bis\b|(?:%25(?:3[dD]|2[fF])|%3[dD]|%2[fF]))\s*["'`]?([A-Za-z0-9_~+\/=-]{3,})(?![A-Za-z0-9_~+\/=-])(?!\s*\()/gi)) {
+    const name = decodeName(match[1]);
+    const separator = match[2];
+    if (['|', '\\', '->'].includes(separator) &&
+        !secretShaped(match[3])) continue;
+    if (credentialValueRedacts(name, match[3],
+        { pair: true })) return true;
   }
   // URL credential segments (/token/<v>) and bare
   // token-shaped segments (/<v>) must not emit either;
-  // terminal routes (/auth/callback) and registry file
-  // segments stay valid via the shared lib judgement.
+  // terminal routes (/auth/callback), dated report files,
+  // and a 40-hex SHA segment stay valid via the shared
+  // lib judgement.
   for (const chunk of value.split(/[\s"'`()]+/)) {
     if (!chunk.includes('/')) continue;
     const segments = chunk.split('/');
     for (let i = 0; i < segments.length; i += 1) {
-      const segment = segments[i].replace(/[.,;:!?]+$/, '');
+      const segment = segments[i]
+        .replace(/[.,;:!?|*~]+$/, '');
       if (isSecretShapedUrlSegment(segment)) return true;
-      if (i > 0 && isCredentialPairName(segments[i - 1]) &&
-          secretShaped(segment)) return true;
+      if (i > 0 &&
+          credentialValueRedacts(segments[i - 1], segment)) {
+        return true;
+      }
     }
   }
   for (const match of value.matchAll(
-      /[?&#;](?:code|state|nonce|token|access_token|auth|key|signature|session|api[_-]?key)=([A-Za-z0-9_~+\/=-]{8,})/gi)) {
-    if (secretShaped(match[1])) return true;
+      /[?&#;]([A-Za-z][A-Za-z0-9_-]*)=([A-Za-z0-9_~+\/=-]{3,})/g)) {
+    if (credentialValueRedacts(match[1], match[2],
+        { pair: true })) return true;
   }
   if (/(?:^|[\s"'(=])\/\/[^\s/@:]+:[^\s/@]{4,}@/.test(value)) {
     return true;
   }
   // Bearer/Basic/Token/ApiKey/Digest credential token
   // (Authorization: Token <v>); prose words exempt, and
-  // the non-Bearer schemes need a secret-shaped value.
+  // the non-Bearer forms need a secret-shaped value.
   for (const match of value.matchAll(
       /\b(Bearer|Basic|Token|ApiKey|Digest)\s+([A-Za-z0-9._~+\/=-]{8,})/gi)) {
     if (/^(?:authentication|authorization|credentials?|security|scheme|header|challenge|token|session|validation|verification|expiry|rotation|handling|management|required|refresh)$/i
